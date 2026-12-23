@@ -33,6 +33,10 @@ may break callers.
   moved from `pdfacts.forms.model` to `pdfacts.core.geometry`; the name
   `pdfacts.DeviceColour` and `pdfacts.forms.model.DeviceColour` are as
   before.
+- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
+  also where one of them holds a period, which `name` refuses; the Unknown
+  of `partial_names` where that is unknown. It equals `name` where `name`
+  is known (#164).
 
 ### Changed
 
@@ -70,6 +74,10 @@ may break callers.
   checked against PDFium's characters on the corpus at the gate of M4b, not
   at run time. The text probe of M4b decided this; decisions of the
   maintainer, 2026-10-07.
+- "Fields and widgets": `written_name` of a field, beside `name`, the
+  non-empty partial names joined with `.` as written, where a partial name
+  holding a period leaves `name` unknown; two fields can share one written
+  name (#164).
 
 ## 0.2.0 (2026-10-06)
 

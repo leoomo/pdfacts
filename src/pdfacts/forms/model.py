@@ -81,6 +81,15 @@ class Field:
     # Whether the field tree reaches the widget from /AcroForm /Fields.
     in_form: bool | Unknown
 
+    @property
+    def written_name(self) -> str | Unknown:
+        """The non-empty partial names joined with '.', also where one of
+        them holds a period; the Unknown of `partial_names` where that is
+        unknown. It equals `name` where `name` is known."""
+        if isinstance(self.partial_names, Unknown):
+            return self.partial_names
+        return ".".join(part for part in self.partial_names if part)
+
     def __post_init__(self) -> None:
         if not isinstance(self.ref, FieldRef):
             raise TypeError(f"ref must be a FieldRef, not {type(self.ref).__name__}")
