@@ -3968,11 +3968,8 @@ def _read_alike(
             # Where nothing comes out of a filter, PDFium reads what went in
             # (measured). That is nothing for it either where no word of it can be
             # an operator and none stands before, whose operands it could take.
-            if (
-                not part
-                and "/Filter" in one
-                and (begun or not _NO_OPERATOR.fullmatch(one.read_raw_bytes()))
-            ):
+            raw = b"" if part else one.read_raw_bytes()
+            if raw and (begun or not _NO_OPERATOR.fullmatch(raw)):
                 return False
             begun = begun or bool(part.strip(b"\x00\t\n\x0c\r "))
             parts.append(part)

@@ -583,7 +583,9 @@ def test_a_part_that_nothing_comes_out_of(empty):
     drawn[13] = stream(b"/W 112 /H 1 /IM true ID Z EI /Y Do [ \x01 EI /X Do")
     assert reasons(file(b"", objects={**drawn, 12: empty})) == {UNREADABLE}
     # One that is empty in the file, or holds a space, is nothing for both.
-    for nothing in (stream(b""), stream(zlib.compress(b" "), b"/Filter /FlateDecode")):
+    nothings = [stream(b""), stream(b"", b"/Filter []"), stream(b"", b"/Filter /FlateDecode")]
+    nothings.append(stream(zlib.compress(b" "), b"/Filter /FlateDecode"))
+    for nothing in nothings:
         assert colours(file(b"", objects={**drawn, 12: nothing})) == [RED]
 
 
