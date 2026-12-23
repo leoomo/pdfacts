@@ -39,6 +39,7 @@ import argparse
 import io
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -161,6 +162,54 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
     return True
 
 
+# The tests of the sdist collect and run with the group "dev" minus ruff:
+# pytest, numpy and scipy. The group "bench", pypdf and PyMuPDF, the gate
+# tests load only where a gate itself needs them.
+SDIST_TEST_DEPS = ("pytest", "numpy", "scipy")
+
+
+def check_sdist(checkout: Path, scratch: Path) -> bool:
+    """Unpack the sdist built into scratch/dist into a fresh directory,
+    install from it into a fresh environment and collect its tests.
+
+    The collection is what --all runs; the whole suite of the unpacked
+    sdist ran once, and its duration is stated in the pull request (#197).
+    """
+    sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
+    if len(sdists) != 1:
+        print(f"expected one sdist in {scratch / 'dist'}, found {len(sdists)}")
+        return False
+    source = scratch / "sdist"
+    shutil.rmtree(source, ignore_errors=True)
+    source.mkdir()
+    with tarfile.open(sdists[0]) as archive:
+        archive.extractall(source, filter="data")
+    unpacked = next(p for p in source.iterdir() if p.is_dir())
+    environment = scratch / "sdist-env"
+    python = environment / "bin" / "python"
+    version = (checkout / ".python-version").read_text(encoding="utf-8").strip()
+    for command in (
+        ["uv", "venv", str(environment), "--python", version],
+        ["uv", "pip", "install", "--python", str(python), str(unpacked), *SDIST_TEST_DEPS],
+    ):
+        if not _run(command, cwd=scratch):
+            return False
+    result = subprocess.run(
+        [str(python), "-m", "pytest", "--collect-only", "-q"],
+        cwd=unpacked,
+        env=clean_environment(os.environ),
+        capture_output=True,
+        text=True,
+    )
+    print(result.stdout, end="")
+    print(result.stderr, end="", file=sys.stderr)
+    if result.returncode != 0:
+        return False
+    collected = [line for line in result.stdout.splitlines() if "test" in line]
+    print("; ".join(collected[-1:]))
+    return True
+
+
 def steps() -> tuple[Step, ...]:
     return (
         Step("install the locked dependencies", ("uv", "sync", "--locked")),
@@ -174,6 +223,7 @@ def steps() -> tuple[Step, ...]:
         Step("tests", ("uv", "run", "--locked", "pytest")),
         Step("build", ("uv", "build", "--out-dir", f"{SCRATCH}/dist")),
         Step("wheel", action=check_wheel),
+        Step("sdist", action=check_sdist),
     )
 
 
