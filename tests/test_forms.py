@@ -392,7 +392,7 @@ def b10_file(entries: bytes) -> bytes:
 
 
 def test_b10_flags_compared_as_written_modulo_2_32():
-    """PDFium reads 0; the written integer is 276447231 modulo 2^32."""
+    """PDFium 161.0.8216.0 reads 2147483647; the integer is 276447231 modulo 2^32."""
     with pdfacts.open(b10_file(b"/F 99999999999999")) as document:
         (widget_,) = pdfacts.widgets(document, 0)
     assert isinstance(widget_.field, Unknown)

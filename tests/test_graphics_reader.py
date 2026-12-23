@@ -509,12 +509,17 @@ def test_a_state_named_by_a_real_number_leaves_the_annotation_unknown():
         (b"4294967296", b"/0"),
         (b"2147483648", b"/-2147483648"),
         (b"+2147483648", b"/-2147483648"),
+        (b"0" * 255 + b"1", b"/1"),
+        (b"0" * 256 + b"1", b"/1"),
+        (b"1", b"/1"),
     ],
+    ids=["2^32", "2^31", "+2^31", "256 digits", "257 digits", "1"],
 )
-def test_a_state_named_by_an_integer_beyond_32_bits_is_not_guessed(where, number, state):
+def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
     """The two states hold the same bytes, so the text cannot tell which one
     PDFium draws, and their boxes place the rectangle differently: which one
-    it draws depends on the build and on a written sign."""
+    it draws depends on the build, on a written sign, and on the length of
+    the number, of which it reads 256 bytes. QPDF gives the value alone."""
     entries = {
         "/AS": b"/AS " + number,
         "/V": b"/V " + number,

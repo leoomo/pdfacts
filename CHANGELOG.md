@@ -25,12 +25,15 @@ may break callers.
   pattern colour space, which no image may have, is `unreadable` in its
   colour space and bits per pixel, where the colour space was
   `invalid-in-file` and the bits per pixel a number ("Paths and images").
-- That build no longer wraps every integer beyond 32 bits; which ones it
-  does depends on a written sign. Where an integer outside -2^31 to 2^31 - 1
-  names the state of an appearance (`/AS`, `/V`), the paths and images of
-  the annotation are `unreadable`; where the engines read an `/F` such as
-  4294967296 differently, the facts of the annotation or widget are
-  `engines-disagree`. Both were known before.
+- Where a number and not a name selects the state of an appearance (`/AS 1`,
+  or `/V` in its place), `Annotation.appearance` and the paths and images of
+  the annotation are `unreadable`. Before, an integer was taken for the name
+  of a state, which was wrong for one of more than 256 bytes and, with the
+  new build, for some beyond 32 bits (#199).
+- An `/F` of 4294967296 and more is read differently by the new build:
+  `widgets()`, `paths()` and `images()` give `engines-disagree` for all
+  facts of the annotation, where only its flags were `invalid-in-file`
+  (#199).
 
 ## 0.3.0 (2026-12-23)
 
