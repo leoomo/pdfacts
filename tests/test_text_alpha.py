@@ -1674,3 +1674,72 @@ def test_the_alphas_do_not_take_the_decimal_defaults_of_the_caller():
     )
     done = subprocess.run([sys.executable, "-c", script], input=data, capture_output=True)
     assert (done.stdout.strip(), done.stderr) == (b"0.3333333333333333", b"")
+
+
+@pytest.fixture
+def interrupted_closes(monkeypatch):
+    """Have the close_each of the QPDF side raise at its n-th call, before it
+    closed anything or after the first of what it was given; and give the
+    inputs opened since."""
+    sources: list = []
+    real_opened, real_close_each = qpdf_backend._opened, qpdf_backend.close_each
+
+    def opened(data, password, into, **options):
+        view = real_opened(data, password, into, **options)
+        sources.extend(source for source in into if source not in sources)
+        return view
+
+    def arm(call: int, first_closed: bool) -> None:
+        calls = 0
+
+        def close_each(*closables):
+            nonlocal calls
+            calls += 1
+            if calls == call:
+                if first_closed:
+                    closables[0].close()
+                raise KeyboardInterrupt
+            real_close_each(*closables)
+
+        monkeypatch.setattr(qpdf_backend, "close_each", close_each)
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    return sources, arm
+
+
+@pytest.mark.parametrize("first_closed", [False, True])
+@pytest.mark.parametrize("call", [1, 2], ids=["the document", "the quiet view"])
+def test_a_close_finishes_what_an_interrupt_between_two_closes_left(
+    interrupted_closes, call, first_closed
+):
+    sources, arm = interrupted_closes
+    data = page(
+        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /ca 0.5 >>"},
+    )
+    document = pdfacts.open(data)
+    pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert len(sources) == 3
+    arm(call, first_closed)
+    with pytest.raises(KeyboardInterrupt):
+        document.close()
+    document.close()
+    assert [source.closed for source in sources] == [True] * 3
+
+
+@pytest.mark.parametrize("first_closed", [False, True])
+def test_a_view_that_warned_is_not_read_again_when_its_close_is_interrupted(
+    interrupted_closes, first_closed
+):
+    """QPDF would give what it made of the broken object without a word."""
+    sources, arm = interrupted_closes
+    data = page(b"", objects={6: TWICE})
+    quiet = _QuietView(data, None)
+    step = lambda view: view.get_object((6, 0)).objgen  # noqa: E731
+    arm(1, first_closed)
+    with pytest.raises(KeyboardInterrupt):
+        quiet.read("broken", step)
+    assert quiet.read("broken", step) is _UNREAD
+    assert quiet.openings == 2
+    assert [source.closed for source in sources] == [True] * 2
