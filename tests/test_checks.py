@@ -39,7 +39,8 @@ def test_the_checks_are_the_agreed_ones():
         "uv run --locked pytest",
         "uv build --out-dir {scratch}/dist",
     ]
-    assert checks.steps()[-1].action is checks.check_wheel
+    assert checks.steps()[-2].action is checks.check_wheel
+    assert checks.steps()[-1].action is checks.check_sdist
 
 
 def test_a_failing_check_does_not_stop_the_checks_after_it(tmp_path):
@@ -162,6 +163,72 @@ def test_the_wheel_check_passes_when_the_installed_wheel_is_imported(wheel_setup
     add_wheels(1)
     fake_python(prints=str(scratch / "wheel-env" / "lib" / "pdfacts" / "__init__.py"), status=0)
     assert checks.check_wheel(checkout, scratch)
+
+
+# check_sdist: the unpack is real, over a small archive built in the test;
+# the environment is not created for real, and its Python answers the
+# collection the way the test needs.
+
+
+@pytest.fixture
+def sdist_setup(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".python-version").write_text("3.13\n", encoding="utf-8")
+    scratch = tmp_path / "scratch"
+    (scratch / "dist").mkdir(parents=True)
+    monkeypatch.setattr(checks, "_run", lambda command, cwd: True)
+
+    def add_sdist(count: int, names=("tests/test_one.py", ".python-version")) -> None:
+        for number in range(count):
+            name = f"pdfacts-0.0.{number}"
+            archive = scratch / "dist" / f"{name}.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                for member in names:
+                    bundle.addfile(tarfile.TarInfo(f"{name}/{member}"), io.BytesIO())
+
+    def fake_python(*, prints: str, status: int) -> None:
+        program = scratch / "sdist-env" / "bin" / "python"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text(f"#!/bin/sh\necho '{prints}'\nexit {status}\n", encoding="utf-8")
+        program.chmod(program.stat().st_mode | stat.S_IXUSR)
+
+    return checkout, scratch, add_sdist, fake_python
+
+
+def test_the_sdist_check_needs_exactly_one_sdist(sdist_setup):
+    checkout, scratch, add_sdist, fake_python = sdist_setup
+    fake_python(prints="3 tests collected", status=0)
+    assert not checks.check_sdist(checkout, scratch)
+    add_sdist(2)
+    assert not checks.check_sdist(checkout, scratch)
+
+
+def test_the_sdist_check_fails_when_the_collection_fails(sdist_setup):
+    checkout, scratch, add_sdist, fake_python = sdist_setup
+    add_sdist(1)
+    fake_python(prints="no tests ran", status=1)
+    assert not checks.check_sdist(checkout, scratch)
+
+
+def test_the_sdist_check_fails_when_a_file_of_the_root_is_missing(sdist_setup, capsys):
+    checkout, scratch, add_sdist, fake_python = sdist_setup
+    fake_python(prints="3 tests collected", status=0)
+    for name in ("uv.lock", "CLAUDE.md", "SECURITY.md"):
+        (checkout / name).touch()
+    add_sdist(1)
+    assert not checks.check_sdist(checkout, scratch)
+    assert "the sdist lacks SECURITY.md\n" in capsys.readouterr().out
+
+
+def test_the_sdist_check_passes_when_the_tests_are_collected(sdist_setup):
+    checkout, scratch, add_sdist, fake_python = sdist_setup
+    add_sdist(1)
+    fake_python(prints="3 tests collected in 0.01s", status=0)
+    assert checks.check_sdist(checkout, scratch)
+    # The unpack is fresh: only the archive's own directory is in it.
+    unpacked = scratch / "sdist"
+    assert [p.name for p in unpacked.iterdir()] == ["pdfacts-0.0.0"]
 
 
 def git(repository: Path, *arguments: str) -> None:
