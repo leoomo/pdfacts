@@ -37,6 +37,7 @@ jobs belong to the engines it stands on.
   [the edit session](#the-edit-session)
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
+- [Limits](#limits)
 - [Every value identical on every platform](#every-value-identical-on-every-platform)
 - [Supported platforms](#supported-platforms)
 - [Interface](#interface)
@@ -300,6 +301,37 @@ Never a default that looks like a real value, never an empty result in
 place of a failure, never mock or placeholder data. The text of an
 `Unknown`'s reason is written for people, not to be parsed; the reason
 itself is a stable enum value.
+
+## Limits
+
+No limit is set by default. A service that takes files from strangers sets them:
+
+```python
+limits = pdfacts.Limits(
+    max_bytes=20 * 2**20,
+    max_pages=500,
+    max_objects=100_000,
+    max_items_per_page=50_000,
+    max_forms_per_page=5_000,
+    deadline_seconds=180,
+)
+with pdfacts.open(data, limits=limits) as document:
+    for page in document.pages:
+        print(page.index)
+```
+
+A file that goes beyond one raises `LimitExceededError`, when it is opened or
+when the page that goes beyond is read. A page whose forms cannot be counted
+raises `LimitUncheckedError`. The values are
+well above what the project's two corpora need; "Limits" in
+[docs/conventions.md](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
+has the numbers.
+
+Limits do not hold everything. A small file can still decode to much
+more memory than its size, and the deadline is looked at between steps, so it
+does not end one that runs. Read files from strangers in a process of its own,
+which is ended from outside beyond a time and a memory you choose
+([SECURITY.md](https://github.com/leoomo/pdfacts/blob/main/SECURITY.md)).
 
 ## Every value identical on every platform
 

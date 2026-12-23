@@ -1459,6 +1459,38 @@ identity") the count can miss what PDFium parses.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
+A service that takes files from strangers should set them. These values let
+through every file of the project's two corpora that opens, 168 files with 1566
+pages, with the same text and paths as without limits (measured, #212):
+
+| Limit | Value | The largest in those files |
+| --- | --- | --- |
+| `max_bytes` | 20 MiB | 5.0 MiB |
+| `max_pages` | 500 | 171 |
+| `max_objects` | 100,000 | 20,770 |
+| `max_items_per_page` | 50,000 | 10,611 |
+| `max_forms_per_page` | 5,000 | 1,016 |
+| `deadline_seconds` | 180 | 71, for every reader on every page of one file, on a busy machine |
+
+One exception: 16 pages of one file raise `LimitUncheckedError` with
+`max_forms_per_page`, for QPDF mis-reads an object there; without that limit
+their `TextRules.V2` text is unknown, `unreadable`.
+
+What the limits do not hold:
+
+- What a stream decodes to. The operators of a content are read one after
+  another and take no memory each, but the different names they use do, and one
+  array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
+- The number of operators in a content, and so the time it takes to read.
+- An object stream is decoded before `max_objects` is checked, a page's content
+  before `max_forms_per_page` is.
+- `deadline_seconds` counts from the start of `open()`. It is checked before a
+  page is loaded, when a reader begins, and after the forms are counted; a step
+  that runs is not ended.
+
+So such a service reads each file in a process of its own, and ends it from
+outside beyond a time and a memory.
+
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
 `widgets()` or `fields()` begins.

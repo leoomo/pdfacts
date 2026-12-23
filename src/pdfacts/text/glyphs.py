@@ -283,6 +283,9 @@ def _box(
 # --- TextRules.V2 ---------------------------------------------------------------------
 
 
+_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
+
+
 def content_glyphs_of(
     page_index: int, rotation: int, codes: Sequence[ContentGlyph]
 ) -> tuple[Glyph, ...]:
@@ -307,9 +310,8 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
     else:
         text = Unknown(_UNREADABLE, "the font maps the code to no text")
     a, b, c, d, e, f = code.matrix
-    beyond = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
     origin: Point | Unknown = (
-        finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else beyond
+        finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else _BEYOND
     )
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
@@ -318,7 +320,7 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
     box: Quad | Unknown
     upright: bool | Unknown
     if not (math.isfinite(length) and math.isfinite(area)):
-        direction = size = box = upright = beyond
+        direction = size = box = upright = _BEYOND
     elif length == 0 or area == 0:
         direction = size = box = upright = Unknown(_UNREADABLE, "the glyph matrix has no extent")
     else:
@@ -387,10 +389,11 @@ def _content_box(
     start, end = (0.0, advance) if advance >= 0 else (advance, 0.0)
     ux, uy = along
     vx, vy = -uy, ux
-    corners = [
-        (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
-        for u, v in ((start, low), (end, low), (end, high), (start, high))
-    ]
-    if not all(math.isfinite(x) and math.isfinite(y) for x, y in corners):
-        return Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
-    return quad(*(finite_point(x, y) for x, y in corners))
+    x, y = origin.x, origin.y
+    xs = x + start * ux + low * vx, x + end * ux + low * vx
+    xs += x + end * ux + high * vx, x + start * ux + high * vx
+    ys = y + start * uy + low * vy, y + end * uy + low * vy
+    ys += y + end * uy + high * vy, y + start * uy + high * vy
+    if not (all(map(math.isfinite, xs)) and all(map(math.isfinite, ys))):
+        return _BEYOND
+    return quad(*map(finite_point, xs, ys))

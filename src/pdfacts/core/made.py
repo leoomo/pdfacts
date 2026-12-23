@@ -36,12 +36,16 @@ def _finite(value: float, name: str) -> float:
 
 def point(x: float, y: float) -> Point:
     """Point(x, y) of two floats pdfacts computed."""
-    return made(Point, x=_finite(x, "x"), y=_finite(y, "y"))
+    return finite_point(_finite(x, "x"), _finite(y, "y"))
 
 
 def finite_point(x: float, y: float) -> Point:
     """Point(x, y) of two floats the caller has found finite, which is not checked again."""
-    return made(Point, x=x + 0.0, y=y + 0.0)  # turns -0.0 into 0.0, as _finite does
+    # As made() does it, without its loop: a glyph has five points.
+    fact = object.__new__(Point)
+    object.__setattr__(fact, "x", x + 0.0)  # turns -0.0 into 0.0, as _finite does
+    object.__setattr__(fact, "y", y + 0.0)
+    return fact
 
 
 def rect(x0: float, y0: float, x1: float, y1: float) -> Rect:
