@@ -30,10 +30,10 @@ may break callers.
   the annotation are `unreadable`. Before, an integer was taken for the name
   of a state, which was wrong for one of more than 256 bytes and, with the
   new build, for some beyond 32 bits (#199).
-- An `/F` of 4294967296 and more is read differently by the new build:
-  `widgets()`, `paths()` and `images()` give `engines-disagree` for all
-  facts of the annotation, where only its flags were `invalid-in-file`
-  (#199).
+- The new build reads some `/F` beyond 32 bits otherwise, so whether the
+  engines agree on one can change. With `/F 4294967296`, for example,
+  `widgets()` and `paths()` give `engines-disagree` for all facts of the
+  annotation, where only its flags were `invalid-in-file` (#199).
 
 ## 0.3.0 (2026-12-23)
 
