@@ -519,7 +519,7 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | XMP metadata on save (2026-09-28) | pikepdf writes the XMP anew to set the PDF version in it (`fix_metadata_version`, on by default): its bytes change in every corpus file with XMP, XMP it cannot parse becomes an empty packet, and a metadata stream it cannot decode fails the save (review, round 5). With the option off, the metadata keeps its content; QPDF writes a metadata stream without a filter |
 | Page attributes | inherited attributes are pushed onto the pages |
 | Incremental save | not available; every save rewrites the file |
-| Minimum Python version | 3.11 for pikepdf 10.14.0 |
+| Minimum Python version | 3.11 for pikepdf 10.19.0 |
 
 ### Across platforms
 

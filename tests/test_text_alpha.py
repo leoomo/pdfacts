@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import pikepdf
@@ -1471,7 +1472,8 @@ SPENT = Unknown(
 
 
 def shown_under(names: list[bytes]) -> bytes:
-    return b"BT /F1 11 Tf " + b" ".join(name + b" gs (A) Tj" for name in names) + b" ET"
+    # The font again after each gs: a state that is not read may have set one.
+    return b"BT " + b" ".join(name + b" gs /F1 11 Tf (A) Tj" for name in names) + b" ET"
 
 
 def openings(document) -> int:
@@ -1479,9 +1481,10 @@ def openings(document) -> int:
         return access._qpdf._quiet_view.openings
 
 
-def test_the_broken_states_of_a_dictionary_cost_one_view():
+def test_the_broken_states_of_a_dictionary_cost_two_views():
     """Nine broken states, one of them under many names, and two sound ones:
-    one view finds them, a second reads the sound."""
+    one view hears that there are some, a second finds which, a third reads
+    the sound."""
     names = [b"/G%d" % i for i in range(20)]
     entries = b" ".join(b"%s %d 0 R" % (n, 20 + min(i, 8)) for i, n in enumerate(names))
     data = page(
@@ -1493,7 +1496,7 @@ def test_the_broken_states_of_a_dictionary_cost_one_view():
         for _ in range(2):
             found = [g.fill_alpha for g in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
             assert found == [STATE_UNREAD] * 20 + [0.5, 0.5]
-            assert openings(document) == 2
+            assert openings(document) == 3
         assert document.warnings == ()
 
 
@@ -1507,6 +1510,67 @@ def test_a_broken_object_qpdf_makes_null_of():
     )
     found = [glyph.fill_alpha for glyph in v2(data)]
     assert found == [STATE_UNREAD, STATE_UNREAD, STATE_UNREAD, 0.5, 0.25, STATE_UNREAD]
+
+
+def streamed(objects: list[tuple[int, bytes]], extgstate: bytes, names: list[bytes]) -> bytes:
+    """A page that shows a text under each of `names`; `objects` lie in one object stream."""
+    return build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << " + extgstate + b" >> >> >>",
+            4: stream(shown_under(names)),
+            5: HELVETICA,
+        },
+        objects,
+        {number: index for index, (number, _) in enumerate(objects)},
+        1,
+    )
+
+
+def test_a_null_qpdf_made_beside_a_sound_state():
+    """QPDF warns of the broken object when it is asked for the one beside it."""
+    states = b"/A 11 0 R /G 10 0 R /Y << /ca 0.75 /SMask /None >>"
+    beside = b"<< /ca .25 >>"
+    names = [b"/A", b"/G", b"/Z", b"/Y"]
+    data = streamed([(10, beside), (11, b"]")], states, names)
+    assert [g.fill_alpha for g in v2(data)] == [STATE_UNREAD] * 3 + [0.75]
+    # A null the file writes is a name without a state.
+    data = streamed([(10, beside), (11, b"null")], states, names)
+    first, second, third, last = (g.fill_alpha for g in v2(data))
+    assert [first.reason, third.reason] == [UnknownReason.INVALID] * 2
+    assert last == 0.75
+
+
+def test_the_states_are_read_in_one_order_whatever_the_process():
+    """Seven states in one object stream with a broken one, more than it has
+    views for in some orders: a state beside them is still read."""
+    objects = [(10 + n, b"<< /ca .25 >>") for n in range(6)] + [(16, TWICE)]
+    states = b" ".join(b"/G%d %d 0 R" % (n, 10 + n) for n in range(7))
+    names = [b"/G%d" % n for n in range(6)] + [b"/Y"]
+    data = streamed(objects, states + b" /Y << /ca 0.75 /SMask /None >>", names)
+    with pdfacts.open(data) as document:
+        found = [glyph.fill_alpha for glyph in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
+        assert found == [STATE_UNREAD] * 6 + [0.75]
+
+
+def test_a_long_name_of_a_state_is_not_taken_apart():
+    long = b"/\xff" + b"A" * 100_000
+    data = page(
+        shown_under([b"/Y"]),
+        extgstate=b"/Y << /ca .75 >> " + long + b" 6 0 R",
+        objects={6: b"<< /ca .2 >>"},
+    )
+    with pdfacts.open(data) as document:
+        tracemalloc.start()
+        try:
+            (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert glyph.fill_alpha == 0.75
+    assert peak < 20 * len(long)
 
 
 def test_the_soft_mask_of_a_state_that_is_unread_is_unknown():
@@ -1745,12 +1809,18 @@ def test_a_view_that_warned_is_not_read_again_when_its_close_is_interrupted(
     assert [source.closed for source in sources] == [True] * 2
 
 
-@pytest.mark.parametrize("extgstate", [b"/G 6 0 R", b"/G << /ca 7 0 R >>"], ids=["names", "state"])
-def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypatch, extgstate):
+@pytest.mark.parametrize(
+    ("extgstate", "views"),
+    [(b"/G 6 0 R", 3), (b"/G << /ca 7 0 R >>", 2)],
+    ids=["names", "state"],
+)
+def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(
+    monkeypatch, extgstate, views
+):
     """The warning is heard and the view not closed yet: read again, it would
     give the value QPDF made of the broken object, without a word."""
     data = page(
-        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        b"BT /G gs /F1 11 Tf (A) Tj ET",
         extgstate=extgstate,
         objects={6: TWICE, 7: b"<< /S 1 /S 2 >>"},
     )
@@ -1766,7 +1836,7 @@ def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypat
             pdfacts.glyphs(document, 0, rules=TextRules.V2)
         (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
         assert glyph.fill_alpha == STATE_UNREAD
-        assert openings(document) == 2
+        assert openings(document) == views
 
 
 @pytest.mark.parametrize("line", ["step", "warnings"])

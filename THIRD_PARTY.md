@@ -8,7 +8,7 @@ notices.
 
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
-and on 2026-12-23 for Pillow and pypdfium2). Other platforms ship the same
+and on 2026-12-23 for pikepdf, Pillow and pypdfium2). Other platforms ship the same
 projects but may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
 
 ## Bundled data
@@ -28,8 +28,8 @@ states what was extracted.
 | --- | --- | --- | --- |
 | pypdfium2 | 5.16.0 | Apache-2.0 or BSD-3-Clause | binding to PDFium |
 | PDFium | 161.0.8216.0 (pypdfium2's own sourcebuild-toolchained build, without V8 and XFA) | see the wheel's `BUILD_LICENSES/pdfium.txt` | engine |
-| pikepdf | 10.14.0 | MPL-2.0 | binding to QPDF |
-| QPDF | 12.4.1 | Apache-2.0 | engine |
+| pikepdf | 10.19.0 | MPL-2.0 | binding to QPDF |
+| QPDF | 12.4.4 | Apache-2.0 | engine |
 | Pillow | 13.0.0 | MIT-CMU | dependency of pikepdf, also required by pdfacts at this minimum version |
 | lxml | 6.1.3 | BSD-3-Clause | dependency of pikepdf |
 | packaging | 26.3 | Apache-2.0 or BSD-2-Clause | dependency of pikepdf |
