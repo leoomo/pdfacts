@@ -12,9 +12,10 @@ from pdfacts.backends.protocols import SelectedAppearance, Written
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import DeviceColour
-from pdfacts.core.refs import AnnotationRef
+from pdfacts.core.refs import AnnotationRef, ObjectRef
 from pdfacts.core.strings import decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.core.written import flags_of, matrix_of, rect_of
 
 __all__ = ["annotations"]
 
@@ -77,27 +78,19 @@ def _annotation(entry, page_index: int) -> Annotation:
 
 
 def _rect(written: Written | None):
-    """The rectangle as the widgets reader reads it."""
-    if written is None:
-        return Unknown(_INVALID, "/Rect is absent")
-    if written.kind != "array" or len(written.data) != 4:
-        return Unknown(_INVALID, "/Rect is not an array of four numbers")
-    numbers = []
-    for item in written.data:
-        if item.kind not in ("integer", "real"):
-            return Unknown(_INVALID, "/Rect is not an array of four numbers")
-        numbers.append(float(item.data))
-    from pdfacts.core.geometry import Rect
-
-    return Rect(numbers[0], numbers[1], numbers[2], numbers[3])
+    return rect_of(
+        written,
+        absent="/Rect is absent",
+        detail="/Rect is not an array of four numbers",
+    )
 
 
 def _flags(written: Written | None):
-    if written is None:
-        return Unknown(_INVALID, "/F is absent")
-    if written.kind != "integer":
-        return Unknown(_INVALID, "/F is not an integer")
-    return written.data
+    return flags_of(
+        written,
+        absent=Unknown(_INVALID, "/F is absent"),
+        detail="the /F of the annotation is not a 32-bit integer",
+    )
 
 
 def _contents(written: Written | None) -> str | Unknown | None:
@@ -129,15 +122,18 @@ def _colour(written: Written | None) -> DeviceColour | Unknown | None:
 def _appearance(selected: SelectedAppearance | str | None) -> AnnotationAppearance | Unknown | None:
     if selected is None or isinstance(selected, str):
         return None if selected is None else Unknown(_UNREADABLE, selected)
-    bbox = selected.bbox
-    matrix = selected.matrix
     return AnnotationAppearance(
-        object_number=selected.object_number,
-        generation=selected.generation,
-        bbox=None
-        if bbox is None or bbox.kind != "array"
-        else tuple(float(i.data) for i in bbox.data),
-        matrix=None
-        if matrix is None or matrix.kind != "array"
-        else tuple(float(i.data) for i in matrix.data),
+        ref=None
+        if selected.object_number is None
+        else ObjectRef(object_number=selected.object_number, generation=selected.generation),
+        bbox=rect_of(
+            selected.bbox,
+            absent=None,
+            detail="the /BBox of the appearance is not four numbers",
+        ),
+        matrix=matrix_of(
+            selected.matrix,
+            absent=None,
+            detail="the /Matrix of the appearance is not six numbers",
+        ),
     )

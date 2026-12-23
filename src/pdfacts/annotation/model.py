@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pdfacts.core.geometry import DeviceColour, Rect
-from pdfacts.core.refs import AnnotationRef
+from pdfacts.core.geometry import DeviceColour, Matrix, Rect
+from pdfacts.core.refs import AnnotationRef, ObjectRef
 from pdfacts.core.values import Unknown
 
 __all__ = ["Annotation", "AnnotationAppearance"]
@@ -15,18 +15,29 @@ __all__ = ["Annotation", "AnnotationAppearance"]
 class AnnotationAppearance:
     """The appearance an annotation's /AP selects, as the file writes it.
 
-    None for the parts the stream does not name; `ref` is None where the
-    appearance is written directly into /AP's dictionary.
+    `ref` is the object the appearance stream is written in, None where it
+    is written directly into /AP's dictionary. `bbox` is the /BBox of the
+    appearance, in the appearance's own space; `matrix` its /Matrix, as a
+    PDF matrix. None for the parts the stream does not name; unknown,
+    invalid-in-file, where a part is written and is not exactly four, or
+    six, finite numbers — a boolean is no number. One bad part leaves the
+    others and the object known.
     """
 
-    # The object the selected appearance stream is written in; None where it
-    # is written directly in the /N entry's place.
-    object_number: int | None
-    generation: int | None
-    # /BBox and /Matrix of the appearance stream, as written; None where
-    # absent.
-    bbox: tuple[float, float, float, float] | None
-    matrix: tuple[float, float, float, float, float, float] | None
+    ref: ObjectRef | None
+    # /BBox and /Matrix of the appearance stream, as written.
+    bbox: Rect | Unknown | None = None
+    matrix: Matrix | Unknown | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.ref is None or isinstance(self.ref, ObjectRef)):
+            raise TypeError(f"ref must be an ObjectRef or None, not {type(self.ref).__name__}")
+        if not (self.bbox is None or isinstance(self.bbox, (Rect, Unknown))):
+            raise TypeError(f"bbox must be a Rect, None or Unknown, not {type(self.bbox).__name__}")
+        if not (self.matrix is None or isinstance(self.matrix, (Matrix, Unknown))):
+            raise TypeError(
+                f"matrix must be a Matrix, None or Unknown, not {type(self.matrix).__name__}"
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

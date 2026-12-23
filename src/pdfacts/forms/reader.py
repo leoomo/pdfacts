@@ -16,6 +16,7 @@ from pdfacts.core.geometry import Rect
 from pdfacts.core.refs import AnnotationRef, FieldRef
 from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.core.written import flags_of, rect_of
 from pdfacts.forms.model import (
     BorderStyle,
     ChoiceOption,
@@ -493,25 +494,12 @@ def _export_value(entry: WidgetEntry, terminal: int, chain, facts, nodes, node_i
 
 
 def _rect(written: Written | None) -> Rect | Unknown:
-    if written is None or written.kind != "array" or len(written.data) != 4:
-        return _invalid("the /Rect of the widget is not an array of four numbers")
-    numbers = []
-    for item in written.data:
-        if item.kind not in ("integer", "real"):
-            return _invalid("the /Rect of the widget is not an array of four numbers")
-        numbers.append(float(item.data))
-    try:
-        return Rect(*numbers)
-    except (ValueError, TypeError):
-        return _invalid("the /Rect of the widget is not usable")
+    detail = "the /Rect of the widget is not an array of four numbers"
+    return rect_of(written, absent=detail, detail=detail)
 
 
 def _flags(written: Written | None) -> int | Unknown:
-    if written is None:
-        return 0
-    if written.kind == "integer" and 0 <= written.data <= 2**32 - 1:
-        return written.data
-    return _invalid("the /F of the widget is not a 32-bit integer")
+    return flags_of(written, absent=0, detail="the /F of the widget is not a 32-bit integer")
 
 
 def _states(entry: WidgetEntry) -> tuple | None | Unknown:

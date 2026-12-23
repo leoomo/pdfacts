@@ -6,6 +6,24 @@ may break callers.
 
 ## Unreleased
 
+### Changed
+
+- `AnnotationAppearance.ref` in place of `object_number` and `generation`;
+  `bbox` is a `Rect` and `matrix` a `Matrix`, in place of the two tuples of
+  numbers. The class has not been in a release (#201).
+
+### Fixed
+
+- Malformed values in an annotation no longer raise, or give wrong or
+  absent values: `/BBox` or `/Matrix` of another shape than exactly four,
+  or six, finite numbers — a boolean is no number — is `invalid-in-file`,
+  one bad part leaving the others and the object known; `/F` outside 32
+  bits is `invalid-in-file` in both readers, where it raised; and an
+  annotation whose `/Subtype` is a name without bytes is not listed, as
+  the conventions say of such names, where it raised. The rectangle, the
+  matrix and the flag field of a file are decided in one place, for
+  `annotations()`, `widgets()` and the graphics reader (#201).
+
 ### Added
 
 - `written_name` of `Field`: the non-empty `partial_names` joined with `.`,

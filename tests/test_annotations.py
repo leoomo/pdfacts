@@ -20,9 +20,9 @@ from pdfacts import (
     UnknownReason,
 )
 from pdfacts.annotation.model import Annotation
-from pdfacts.core.geometry import Rect
-from pdfacts.core.refs import AnnotationRef
-from synthetic.builder import build
+from pdfacts.core.geometry import Matrix, Rect
+from pdfacts.core.refs import AnnotationRef, ObjectRef
+from synthetic.builder import build, stream
 
 PAGES = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
 
@@ -175,7 +175,9 @@ def test_flags_of_another_type():
     data = page(
         listed(b"5 0 R"), {5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F (4) >>"}
     )
-    assert one(data)[0].annotation_flags == Unknown(UnknownReason.INVALID, "/F is not an integer")
+    assert one(data)[0].annotation_flags == Unknown(
+        UnknownReason.INVALID, "the /F of the annotation is not a 32-bit integer"
+    )
 
 
 @pytest.mark.parametrize(
@@ -268,10 +270,9 @@ def test_the_appearance_of_a_stream():
         },
     )
     assert one(data)[0].appearance == AnnotationAppearance(
-        object_number=6,
-        generation=0,
-        bbox=(0.0, 0.0, 10.0, 10.0),
-        matrix=(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
+        ref=ObjectRef(object_number=6, generation=0),
+        bbox=Rect(0.0, 0.0, 10.0, 10.0),
+        matrix=Matrix(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
     )
 
 
@@ -291,7 +292,7 @@ def test_the_appearance_selected_by_a_state():
         },
     )
     assert one(data)[0].appearance == AnnotationAppearance(
-        object_number=6, generation=0, bbox=(0.0, 0.0, 10.0, 10.0), matrix=None
+        ref=ObjectRef(object_number=6, generation=0), bbox=Rect(0.0, 0.0, 10.0, 10.0), matrix=None
     )
 
 
@@ -384,3 +385,222 @@ def test_engines_that_count_annotations_differently(monkeypatch):
     found = one(data)
     assert found.reason is UnknownReason.ENGINES_DISAGREE
     assert "QPDF finds 2 annotations on the page, PDFium 1" in found.detail
+
+
+# --- malformed values (#201) --------------------------------------------------------------
+
+
+def appearance_of(entries: bytes, stream_entries: bytes = b"/BBox [0 0 10 10]") -> bytes:
+    return page(
+        listed(b"5 0 R"),
+        {
+            5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /AP << /N 6 0 R >> >>",
+            6: stream(b"", b"/Type /XObject /Subtype /Form " + stream_entries),
+        },
+    )
+
+
+def test_an_appearance_bbox_of_another_shape_is_invalid():
+    """`/BBox (x)` was None, as if absent; `/BBox [1 2]` was its numbers; a
+    name among them raised. One bad entry leaves the object and the
+    /Matrix known."""
+    for written, ids in (
+        (b"/BBox (x)", "a string"),
+        (b"/BBox [1 2]", "two numbers"),
+        (b"/BBox [0 1 /bad 3]", "a name among them"),
+        (b"/BBox [0 0 10]", "three numbers"),
+        (b"/BBox [true 0 10 10]", "a boolean among them"),
+        (b"/BBox []", "empty"),
+        (b"/BBox [[0 0] [10 10]]", "nested"),
+    ):
+        found = one(appearance_of(b"/BBox [0 0 10 10]", written))[0].appearance
+        assert found == AnnotationAppearance(
+            ref=ObjectRef(object_number=6, generation=0),
+            bbox=Unknown(UnknownReason.INVALID, "the /BBox of the appearance is not four numbers"),
+            matrix=None,
+        ), ids
+
+
+def test_an_appearance_bbox_of_four_numbers_is_a_rect():
+    found = one(appearance_of(b"/BBox [0 0 10 10]", b"/BBox [3 1 0 10] /Matrix [1 0 0 1 0 0]"))[
+        0
+    ].appearance
+    assert found == AnnotationAppearance(
+        ref=ObjectRef(object_number=6, generation=0),
+        bbox=Rect(0.0, 1.0, 3.0, 10.0),
+        matrix=Matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    )
+
+
+def test_an_appearance_bbox_absent_is_none():
+    found = one(appearance_of(b"/BBox [0 0 10 10]", b"/Matrix [1 0 0 1 0 0]"))[0].appearance
+    assert found == AnnotationAppearance(
+        ref=ObjectRef(object_number=6, generation=0),
+        bbox=None,
+        matrix=Matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    )
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        b"/Matrix [true 0 0 1 0 0]",
+        b"/Matrix [1 0 0 1 0]",
+        b"/Matrix [1 0 0 1 0 0 0]",
+        b"/Matrix (x)",
+        b"/Matrix [1 0 0 1 /bad 0]",
+    ],
+    ids=["a boolean", "five numbers", "seven numbers", "a string", "a name among them"],
+)
+def test_an_appearance_matrix_of_another_shape_is_invalid(written):
+    """`/Matrix [true 0 0 1 0 0]` was the identity, as if known."""
+    found = one(appearance_of(b"", b"/BBox [0 0 10 10] " + written))[0].appearance
+    assert found == AnnotationAppearance(
+        ref=ObjectRef(object_number=6, generation=0),
+        bbox=Rect(0.0, 0.0, 10.0, 10.0),
+        matrix=Unknown(UnknownReason.INVALID, "the /Matrix of the appearance is not six numbers"),
+    )
+
+
+def test_an_appearance_matrix_absent_is_none():
+    found = one(appearance_of(b"", b"/BBox [0 0 10 10] /Matrix [1 0 0 1 0 0]"))[0].appearance
+    assert found == AnnotationAppearance(
+        ref=ObjectRef(object_number=6, generation=0),
+        bbox=Rect(0.0, 0.0, 10.0, 10.0),
+        matrix=Matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    )
+
+
+def test_an_appearance_of_a_state_that_holds_no_stream_is_none():
+    """/AP /N a dictionary of states whose values name no stream: QPDF
+    selects none. A stream is always an indirect object, so a selected
+    appearance has its object, and `ref` is None for a caller that makes
+    the fact of one written directly, which no file can hold."""
+    data = page(
+        listed(b"5 0 R"),
+        {
+            5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /AP << /N << /Yes 6 0 R >> >> >>",
+            6: b"<< /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream",
+        },
+    )
+    assert one(data)[0].appearance is None
+
+
+@pytest.mark.parametrize("written", [b"/F -1", b"/F 4294967296"])
+def test_a_flag_field_outside_32_bits_is_invalid(written):
+    data = page(
+        listed(b"5 0 R"),
+        {5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] " + written + b" >>"},
+    )
+    assert one(data)[0].annotation_flags == Unknown(
+        UnknownReason.INVALID, "the /F of the annotation is not a 32-bit integer"
+    )
+
+
+def test_a_subtype_of_no_bytes_is_not_listed():
+    """`/Subtype /` names a name of no bytes; it was a ValueError."""
+    data = page(listed(b"5 0 R"), {5: b"<< /Type /Annot /Subtype / /Rect [0 0 10 10] >>"})
+    assert one(data) == ()
+
+
+def test_the_appearance_model_holds_and_refuses():
+    ref = ObjectRef(object_number=6, generation=0)
+    assert AnnotationAppearance(ref=ref).bbox is None
+    assert AnnotationAppearance(ref=ref).matrix is None
+    assert AnnotationAppearance(ref=None).ref is None
+    assert AnnotationAppearance(ref=ref, bbox=Rect(0, 0, 10, 10)).bbox == Rect(0, 0, 10, 10)
+    assert AnnotationAppearance(ref=ref, matrix=Matrix(1, 0, 0, 1, 0, 0)).matrix == Matrix(
+        1, 0, 0, 1, 0, 0
+    )
+    why = Unknown(UnknownReason.INVALID, "why")
+    assert AnnotationAppearance(ref=ref, bbox=why).bbox is why
+    assert AnnotationAppearance(ref=ref, matrix=why).matrix is why
+    with pytest.raises(TypeError):
+        AnnotationAppearance(ref=6)
+    with pytest.raises(TypeError):
+        AnnotationAppearance(ref=ref, bbox=(0.0, 0.0, 10.0, 10.0))
+    with pytest.raises(TypeError):
+        AnnotationAppearance(ref=ref, matrix=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    with pytest.raises(TypeError):
+        AnnotationAppearance(ref=ref, bbox=Rect(0, 0, 10, 10), matrix=Rect(0, 0, 10, 10))
+
+
+VALUES = [
+    (b"null", "null"),
+    (b"true", "a boolean"),
+    (b"7", "a small integer"),
+    (b"4294967296", "an integer beyond 32 bits"),
+    (b"18446744073709551617", "an integer beyond 64 bits"),
+    (b"1.5", "a real"),
+    (b"(a string)", "a string"),
+    (b"/AName", "a name"),
+    (b"/#zz", "a name without bytes"),
+    (b"[]", "an empty array"),
+    (b"[[1 2] [3 4]]", "a nested array"),
+    (b"<< /A 1 >>", "a dictionary"),
+    (b"99 0 R", "a reference to no object"),
+    (b"5 0 R", "a reference to itself"),
+]
+
+ANNOTATION_KEYS = [b"Rect", b"F", b"Contents", b"C", b"AP", b"Subtype"]
+WIDGET_KEYS = [
+    b"Rect",
+    b"F",
+    b"AS",
+    b"T",
+    b"TU",
+    b"FT",
+    b"Ff",
+    b"V",
+    b"DV",
+    b"Opt",
+    b"Parent",
+    b"MK",
+    b"BS",
+    b"AP",
+]
+
+ROWS = [
+    (key, written, f"{key.decode('ascii')} {label}")
+    for key in ANNOTATION_KEYS + WIDGET_KEYS
+    for written, label in VALUES
+]
+
+
+@pytest.mark.parametrize(("key", "written", "ids"), ROWS, ids=[row[2] for row in ROWS])
+def test_both_readers_over_malformed_values(key, written, ids):
+    """A malformed value at an entry of an annotation and of a widget: both
+    readers give what they give, and raise nothing but the errors "Errors"
+    lists (issue #201). A /Subtype of no bytes names no kind: the annotation
+    is not listed, and the entry is no widget."""
+    if key == b"Subtype":
+        annot = b"<< /Type /Annot /Subtype " + written + b" /Rect [0 0 10 10] >>"
+        widget = annot
+    else:
+        annot = (
+            b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4"
+            b" /" + key + b" " + written + b" >>"
+        )
+        widget = (
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 10 10]"
+            b" /" + key + b" " + written + b" >>"
+        )
+    data = page(listed(b"5 0 R"), {5: annot, 6: widget})
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+            b" /Annots [5 0 R 6 0 R] >>",
+            5: annot,
+            6: widget,
+        },
+        1,
+    )
+    with pdfacts.open(data) as document:
+        found = pdfacts.annotations(document, 0)
+        widgets = pdfacts.widgets(document, 0)
+    assert isinstance(found, tuple) or isinstance(found, Unknown)
+    assert isinstance(widgets, tuple) or isinstance(widgets, Unknown)
+    for annotation in found or ():
+        assert isinstance(annotation.ref.kind, str) and annotation.ref.kind != ""

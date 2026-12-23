@@ -573,7 +573,7 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | annotation_flags | `/F` as written, an integer; unknown, `invalid-in-file`, where absent or not an integer |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
-| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in and its `/BBox` and `/Matrix` as numbers; None where `/AP` selects none; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, None where the appearance stream is written directly, which no file can hold, for a stream is always indirect), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None for the parts the stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
 
 Where every value from QPDF is unknown ("Object identity"), the
 annotations of the page are that unknown, as the widgets are.

@@ -541,7 +541,13 @@ class QpdfDocument:
             found: list[OtherAnnotation] = []
             for position, item in enumerate(annots):
                 entry = _annotation_entry(position, item)
-                if isinstance(entry.subtype, bytes) and entry.subtype != b"Widget":
+                if (
+                    isinstance(entry.subtype, bytes)
+                    and entry.subtype != b"Widget"
+                    and entry.subtype != b""
+                ):
+                    # A name of no bytes, such as a bare /, is not a name
+                    # the convention lists (issue #201).
                     found.append(
                         _other_annotation(item, entry, top, self._kept, self._compressed())
                     )
