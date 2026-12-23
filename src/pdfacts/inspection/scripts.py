@@ -1,7 +1,7 @@
-"""The JavaScript scripts of a file's actions, under a byte bound (#191).
+"""The scripts of a file's JavaScript actions, under a bound the caller gives.
 
-A script is untrusted text: it is decoded and returned as written and never
-executed, searched or judged.
+A script is text the file brings: it is decoded and given back, never run,
+searched or judged (docs/conventions.md, "Inspection").
 """
 
 from __future__ import annotations
@@ -19,16 +19,15 @@ __all__ = ["Script", "scripts"]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Script:
-    """One JavaScript action's script as written, and where `/JS` is written.
+    """The script of one action of kind `JavaScript`.
 
-    `action_index` is the action's index in `inspect(document).active_content.actions`.
-    `ref` is the object `/JS` is written in: the stream, an indirect string's
-    own object, or None for a string written directly in the action (or where
-    `/JS` is absent). `script` is the decoded text string, or `Unknown`:
-    `not-read` where the script is longer than `max_bytes` or has a filter or
-    predictor pdfacts does not read under a bound; `unreadable` where the
-    Flate stream is damaged or truncated or QPDF warns on `/JS`; `invalid-in-file`
-    where `/JS` is absent or not a string or stream.
+    - `action_index`: the action, as an index into
+      `inspect(document).active_content.actions`.
+    - `ref`: the object that holds the script; None where it is written in
+      the action itself, or absent.
+    - `script`: the text. Unknown, `not-read`, where it does not fit the bound
+      or has a filter that cannot be held to it; `unreadable` where its data
+      is damaged; `invalid-in-file` where the action has none.
     """
 
     action_index: int
@@ -47,12 +46,13 @@ class Script:
 
 
 def scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown:
-    """The scripts of every action of kind `JavaScript` under `max_bytes`.
+    """The script of each action of kind `JavaScript`, in the order of
+    `inspect(document).active_content.actions`; unknown where that is.
 
-    `max_bytes` (an int of at least 0, never a bool) bounds a script's bytes
-    before it is decoded as text: no more than `max_bytes` and one byte are
-    decoded for a Flate stream. Where the list of `inspect()`'s actions is
-    unknown, `scripts()` is unknown with the same reason and detail.
+    All scripts together take no more than `max_bytes` bytes, as they stand
+    in the file after decoding. A script several actions share counts once.
+    One that does not fit what the scripts before it left is unknown,
+    `not-read`; the ones after it are still read where they fit.
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
@@ -60,31 +60,29 @@ def scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown:
         raise TypeError(f"max_bytes must be an int, not {type(max_bytes).__name__}")
     if max_bytes < 0:
         raise ValueError(f"max_bytes is at least 0, not {max_bytes}")
-
-    report = inspect(document)
-    content = report.active_content
+    content = inspect(document).active_content
     if isinstance(content, Unknown):
         return content
-    actions = content.actions
-    if isinstance(actions, Unknown):
-        return actions
-
+    if isinstance(content.actions, Unknown):
+        return content.actions
     with document._access() as access:
-        if access.qpdf_unknown is not None:
-            return access.qpdf_unknown
         rows = access.action_scripts(max_bytes)
-    document._deadline()
-
+    # The text of each object, decoded once.
+    texts: dict[tuple[int, int], str | Unknown] = {}
     found: list[Script] = []
-    for action_index, objgen, data, reason, detail in rows:
-        ref = (
-            ObjectRef(object_number=objgen[0], generation=objgen[1]) if objgen is not None else None
+    for row in rows:
+        text = texts.get(row.written_in) if row.written_in is not None else None
+        if text is None:
+            text = (
+                decode_text_string(row.data)
+                if row.data is not None
+                else Unknown(UnknownReason(row.reason), row.detail)
+            )
+            if row.written_in is not None:
+                texts[row.written_in] = text
+        ref = row.written_in and ObjectRef(
+            object_number=row.written_in[0], generation=row.written_in[1]
         )
-        if reason is not None and detail is not None:
-            script: str | Unknown = Unknown(UnknownReason(reason), detail)
-        elif reason is None and data is not None:
-            script = decode_text_string(data)
-        else:
-            script = Unknown(UnknownReason.UNREADABLE, "the script was not read")
-        found.append(Script(action_index=action_index, ref=ref, script=script))
+        found.append(Script(action_index=row.action, ref=ref, script=text))
+    document._deadline()
     return tuple(found)

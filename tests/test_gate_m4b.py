@@ -65,15 +65,17 @@ run = partial(gate_corpus.run, m4b)
 # A value of each field of each fact, other than written()'s first fact holds.
 OTHER = {
     "glyphs": {
-        "ref": GlyphRef(page_index=0, glyph_index=99),
+        "ref": GlyphRef(page_index=0, glyph_index=99, rules=TextRules.V1),
         "text": "Z",
         "origin": Point(1.0, 2.0),
         "direction": 1.0,
         "size": 3.0,
         "box": Quad(Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0)),
         "upright": False,
-        "render_mode": 2,
+        "render_mode": 4,
         "hyphen": True,
+        "fill_alpha": 0.5,
+        "stroke_alpha": Unknown(UnknownReason.NOT_READ, "another state"),
     },
     "words": {"page_index": 1, "glyphs": (99,), "text": "Z", "box": Rect(0.0, 0.0, 1.0, 1.0)},
     "lines": {"page_index": 1, "words": (99,), "text": "Z", "box": Rect(0.0, 0.0, 1.0, 1.0)},
@@ -324,12 +326,13 @@ def test_12_each_digest_holds_every_value(monkeypatch, name, kind):
 
 
 def test_13_the_digests_are_those_of_the_m4a_gate_of_the_same_facts():
-    """digest_page of the M4a gate, over the glyphs, words and lines of V2."""
+    """digest_page of the M4a gate, over the glyphs, words and lines of V2,
+    with this gate's values of a glyph."""
     digests = {key: m4a.Digest() for key in ("glyphs", "words", "lines")}
     with pdfacts.open(written()) as document:
         facts = m4b.read_page(document, 0)
     assert not isinstance(facts, Unknown)
-    m4a.digest_page(digests, *facts)
+    m4a.digest_page(digests, *facts, values=m4b.GLYPH_VALUES)
     entry = m4b.read_file(written())
     assert {key: entry[key] for key in digests} == {k: d.hexdigest() for k, d in digests.items()}
 

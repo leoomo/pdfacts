@@ -13,18 +13,42 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
-- `fields` and `flags` of `Action`: `/Fields` and `/Flags` of `ResetForm`
-  and `SubmitForm` actions as written (None for every other kind and where
-  absent, each alone unknown, `invalid-in-file`, where malformed), and
-  `scripts(document, max_bytes)` with `Script`, both exported from
-  `pdfacts`: each action of kind `JavaScript`, its index in
-  `inspect()`'s actions, where its `/JS` is written, and its script read
-  under `max_bytes` (no filter or one `/FlateDecode` without a predictor
-  above 1; never decoded past the bound and one byte). A script is
-  untrusted text, never executed ("Inspection", #191).
+- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
+  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
+  max_bytes)`: the script of each `JavaScript` action, all together no longer
+  than `max_bytes` ("Inspection", #191).
+- `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
+  the alpha constants of the content's `gs`, times those of the transparency
+  groups the glyph is drawn in; None where the render mode does not paint that
+  side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
+  of the text on the page. A Glyph pickled by an earlier version has to be
+  read anew ("Glyphs, words and lines", #165).
+- `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
+  as written. It is not compared with the page that lists the annotation
+  ("Annotations", #190).
 
 ### Changed
 
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
+- `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
+  `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
+  glyphs, and gave one reference before. The constructor requires it (#204).
+- `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
+  field that has no object number, and None for any other; unknown for one that
+  a widget holds directly. Before, two such fields had equal references. The
+  constructor requires it (#204).
+- `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
+  names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
+  an annotation had another reference than in `paths()` and `images()` (#204).
+- `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
+  and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
+  of tuples of numbers. Its fields are given by name only (#201).
+- `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
+  that it mis-read an object of the file. Before, a value it gave up was taken
+  for absent ("Annotations", #201).
 - `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
   `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
   a second handle on the same document and `pickle` failed with a
@@ -83,12 +107,21 @@ may break callers.
 
 ### Fixed
 
+- `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
+  cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
+  is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits
+  are unknown, `invalid-in-file`, and leave the other values of the annotation
+  known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
+  not listed (#201).
 - `glyphs()`, `words()` and `lines()` with the default rules no longer raise
   `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
   and does not say that it generated it; the character is left out, as those it
   calls generated are. Any other character of no text object that it does not
   call generated is still an error (#210).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
+- `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
+  the rules of `annotations()`. Before, they were None for every widget, also
+  where the file has them ("Fields and widgets", #202).
 
 ## 0.3.0 (2026-12-23)
 

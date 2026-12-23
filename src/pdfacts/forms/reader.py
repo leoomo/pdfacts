@@ -8,14 +8,24 @@ of D8, over the plain data of P1; and the public entry points `widgets()` and
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
-from pdfacts.backends.protocols import AnnotationView, FieldEntry, FieldTree, WidgetEntry, Written
+from pdfacts.annotation import reader as annotation_reader
+from pdfacts.backends.protocols import (
+    AnnotationView,
+    FieldEntry,
+    FieldTree,
+    QuietAnnotation,
+    WidgetEntry,
+    Written,
+)
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import Rect
 from pdfacts.core.refs import AnnotationRef, FieldRef
 from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.core.written import flags_of, rect_of
 from pdfacts.forms.model import (
     BorderStyle,
     ChoiceOption,
@@ -33,6 +43,7 @@ _OBJECT_UNKNOWN = 0
 _OBJECT_STRING = 3
 _OBJECT_NULLOBJ = 8
 _OBJECT_REFERENCE = 9
+_LOST = Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
 
 
 def _invalid(detail: str) -> Unknown:
@@ -60,12 +71,30 @@ class _NodeTable:
     terminal: tuple[bool, ...]  # per node index: a terminal field
     invalid: tuple[bool, ...]  # per node index: a structurally invalid field
     by_object: dict[tuple[int, int], int]  # object number and generation -> index
+    places: tuple[int, ...]  # per node index: its index in /Fields or its parent's /Kids
+
+    def path(self, index: int) -> tuple[int, ...]:
+        """The indices from /Fields through each /Kids to the node."""
+        path = [self.places[index]]
+        while (parent := self.tree.nodes[index].parent) is not None:
+            index = parent
+            path.append(self.places[index])
+        return tuple(reversed(path))
+
+
+class _KidsSummary(NamedTuple):
+    """What _nodes asks of the entries of one /Fields or /Kids array."""
+
+    fields: bool  # one is a field
+    others: bool  # one is a dictionary and no field
+    none: bool  # one is no dictionary
+    misplaced: bool  # one names another /Parent, or is reached twice
 
 
 def _nodes(tree: FieldTree | None) -> _NodeTable:
     """The table of D7, computed once per call of widgets() and fields()."""
     if tree is None:
-        return _NodeTable(None, (), (), (), {})
+        return _NodeTable(None, (), (), (), {}, ())
     count = len(tree.nodes)
     fields = [False] * count
     for index in tree.roots:
@@ -74,39 +103,43 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
     for index, node in enumerate(tree.nodes):
         if b"T" in node.entry.entries or node.entry.kids:
             fields[index] = True
-    kid_nodes: list[tuple[int, ...]] = []
-    for node in tree.nodes:
-        if node.kids is None:
-            kid_nodes.append(())
-        else:
-            kid_nodes.append(tuple(kid for kid in node.kids if kid is not None))
+    # Many nodes can hold one tuple of kids, an array the file names again and
+    # again; it is looked at once.
+    places = [0] * count
+    summaries: dict[int, _KidsSummary] = {}
+    for kids in (tree.roots, *(node.kids for node in tree.nodes)):
+        if kids is None or id(kids) in summaries:
+            continue
+        summaries[id(kids)] = _KidsSummary(
+            fields=any(kid is not None and fields[kid] for kid in kids),
+            others=any(kid is not None and not fields[kid] for kid in kids),
+            none=any(kid is None for kid in kids),
+            misplaced=any(
+                kid is not None
+                and (not tree.nodes[kid].parent_matches or tree.nodes[kid].reached_twice)
+                for kid in kids
+            ),
+        )
+        # From the last to the first: of two entries for one node the first counts.
+        for place in reversed(range(len(kids))):
+            if (kid := kids[place]) is not None:
+                parent = tree.nodes[kid].parent
+                if (tree.roots if parent is None else tree.nodes[parent].kids) is kids:
+                    places[kid] = place
     terminal = [False] * count
-    for index in range(count):
-        if fields[index]:
-            terminal[index] = not any(fields[kid] for kid in kid_nodes[index])
-            if tree.nodes[index].kids is None:
-                terminal[index] = False
     invalid = [False] * count
     by_object: dict[tuple[int, int], int] = {}
     for index, node in enumerate(tree.nodes):
         if node.entry.object_number is not None:
             by_object[(node.entry.object_number, node.entry.generation)] = index
-    # The rules that look at a node's kids, then the ancestors, each once.
-    for index, node in enumerate(tree.nodes):
         if not fields[index]:
             continue
-        bad = node.reached_twice or not node.parent_matches
+        invalid[index] = node.reached_twice or not node.parent_matches
         if node.kids is not None:
-            mix = any(fields[kid] for kid in kid_nodes[index]) and any(
-                not fields[kid] for kid in kid_nodes[index]
-            )
-            none_kid = any(kid is None for kid in node.kids)
-            terminal_bad = terminal[index] and any(
-                not tree.nodes[kid].parent_matches or tree.nodes[kid].reached_twice
-                for kid in kid_nodes[index]
-            )
-            bad = bad or mix or none_kid or terminal_bad
-        invalid[index] = bad
+            kids = summaries[id(node.kids)]
+            terminal[index] = not kids.fields
+            if (kids.fields and kids.others) or kids.none or (terminal[index] and kids.misplaced):
+                invalid[index] = True
     # A node is invalid also when one of its ancestors is.
     for index in range(count):
         if not fields[index] or invalid[index]:
@@ -117,7 +150,9 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
                 invalid[index] = True
                 break
             parent = tree.nodes[parent].parent
-    return _NodeTable(tree, tuple(fields), tuple(terminal), tuple(invalid), by_object)
+    return _NodeTable(
+        tree, tuple(fields), tuple(terminal), tuple(invalid), by_object, tuple(places)
+    )
 
 
 def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
@@ -140,7 +175,7 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             chain.append(tree.nodes[parent].entry)
             parent = tree.nodes[parent].parent
         entry = node.entry
-        ref = _field_ref(entry)
+        ref = _field_ref(entry, nodes, index)
         facts = _field_facts(chain)
         if nodes.invalid[index]:
             facts = {name: _invalid("the field tree is not valid here") for name in facts}
@@ -163,10 +198,21 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
     return tuple(fields)
 
 
-def _widget(entry: WidgetEntry, page_index: int, nodes: _NodeTable) -> Widget:
-    """D4 and D5: one widget's facts from QPDF's plain data, unchecked."""
+def _widget(
+    entry: WidgetEntry,
+    page_index: int,
+    nodes: _NodeTable,
+    quiet: QuietAnnotation | str,
+    made: dict[tuple, tuple],
+) -> Widget:
+    """D4 and D5: one widget's facts from QPDF's plain data, unchecked.
+
+    `quiet` holds the values read apart, or why they are unreadable; `made` is
+    that of annotation_reader._quiet_facts.
+    """
     field, export_value = _field_of(entry, nodes)
     values = entry.entries
+    contents, colour, appearance, written_page = annotation_reader._quiet_facts(quiet, made)
     return Widget(
         ref=AnnotationRef(
             page_index=page_index,
@@ -177,6 +223,10 @@ def _widget(entry: WidgetEntry, page_index: int, nodes: _NodeTable) -> Widget:
         ),
         rect=_rect(values.get(b"Rect")),
         annotation_flags=_flags(values.get(b"F")),
+        contents=contents,
+        colour=colour,
+        appearance=appearance,
+        written_page=written_page,
         field=field,
         states=_states(entry),
         state=_state(values.get(b"AS")),
@@ -212,7 +262,7 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
         unknown = _invalid("the /Parent of the widget does not list it")
         return unknown, unknown
 
-    ref = _field_ref(head)
+    ref = _field_ref(head, nodes, node_index)
     facts = _field_facts(field_chain)
     if node_index is not None and nodes.invalid[node_index]:
         for name in (
@@ -261,10 +311,22 @@ def _link_holds(
     return True
 
 
-def _field_ref(entry: FieldEntry) -> FieldRef:
+def _field_ref(entry: FieldEntry, nodes: _NodeTable, node_index: int | None) -> FieldRef:
+    path: tuple[int, ...] | None | Unknown = None
+    if entry.object_number is None:
+        path = (
+            nodes.path(node_index)
+            if node_index is not None
+            else Unknown(
+                _NOT_READ,
+                "the field is written directly in the widget; its place in the field tree "
+                "is not looked for",
+            )
+        )
     return FieldRef(
         object_number=entry.object_number,
         generation=entry.generation,
+        path=path,
     )
 
 
@@ -493,25 +555,12 @@ def _export_value(entry: WidgetEntry, terminal: int, chain, facts, nodes, node_i
 
 
 def _rect(written: Written | None) -> Rect | Unknown:
-    if written is None or written.kind != "array" or len(written.data) != 4:
-        return _invalid("the /Rect of the widget is not an array of four numbers")
-    numbers = []
-    for item in written.data:
-        if item.kind not in ("integer", "real"):
-            return _invalid("the /Rect of the widget is not an array of four numbers")
-        numbers.append(float(item.data))
-    try:
-        return Rect(*numbers)
-    except (ValueError, TypeError):
-        return _invalid("the /Rect of the widget is not usable")
+    detail = "the /Rect of the widget is not an array of four numbers"
+    return rect_of(written, absent=detail, detail=detail)
 
 
 def _flags(written: Written | None) -> int | Unknown:
-    if written is None:
-        return 0
-    if written.kind == "integer" and 0 <= written.data <= 2**32 - 1:
-        return written.data
-    return _invalid("the /F of the widget is not a 32-bit integer")
+    return flags_of(written, absent=0, detail="the /F of the widget is not a 32-bit integer")
 
 
 def _states(entry: WidgetEntry) -> tuple | None | Unknown:
@@ -598,6 +647,8 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
             return page.ref.object_number
         count = access.annotation_count(page_index)
         if count is None:
+            if access.lost_a_value():
+                return _LOST
             return Unknown(_INVALID, "/Annots is not an array")
         theirs = access.pdfium_annotation_count(page_index)
         if access.max_items_per_page is not None and max(count, theirs) > access.max_items_per_page:
@@ -606,16 +657,19 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 allowed=access.max_items_per_page,
                 found=max(count, theirs),
             )
+        annotations = access.annotations(page_index)
+        nodes = _nodes(access.field_tree())
+        if access.lost_a_value():
+            return _LOST
         if count != theirs:
             return Unknown(
                 UnknownReason.ENGINES_DISAGREE,
                 f"QPDF finds {count} annotations on the page, PDFium {theirs}",
             )
-        annotations = access.annotations(page_index)
         views = access.annotation_views(page_index)
-        nodes = _nodes(access.field_tree())
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
+        made: dict[tuple, tuple] = {}
         for k, view in enumerate(views):
             entry = annotations.entries[k] if k < len(annotations.entries) else None
             ours = entry is not None and entry.subtype == b"Widget"
@@ -626,7 +680,13 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 if detail is not None:
                     out.append(_disagreed(k, page_index, detail))
                 else:
-                    out.append(_widget(widget_entry, page_index, nodes))
+                    quiet = access.annotation_quiet(
+                        page_index,
+                        widget_entry.annotation.index,
+                        annotation_reader._objgen_of(widget_entry.annotation),
+                        page_only=False,
+                    )
+                    out.append(_widget(widget_entry, page_index, nodes, quiet, made))
             elif ours or theirs:
                 side = "QPDF" if ours else "PDFium"
                 out.append(_disagreed(k, page_index, f"only {side} sees a widget here"))
@@ -748,6 +808,10 @@ def _disagreed(annotation_index: int, page_index: int, detail: str) -> Widget:
         ),
         rect=unknown,
         annotation_flags=unknown,
+        contents=unknown,
+        colour=unknown,
+        appearance=unknown,
+        written_page=unknown,
         field=unknown,
         states=unknown,
         state=unknown,

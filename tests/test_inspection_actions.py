@@ -10,19 +10,15 @@ from __future__ import annotations
 
 import dataclasses
 import io
-import json
 import subprocess
 import sys
-import time
 import zlib
-from pathlib import Path
 
 import pikepdf
 import pytest
 
 import pdfacts
 from pdfacts import ObjectRef, Unknown, UnknownReason
-from pdfacts.backends.qpdf import QpdfDocument
 from pdfacts.core.strings import decode_text_string
 from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
@@ -31,14 +27,14 @@ INVALID = UnknownReason.INVALID
 UNREADABLE = UnknownReason.UNREADABLE
 NOT_READ = UnknownReason.NOT_READ
 
-FIELD_NOT_ARRAY = "/Fields is not an array"
-FIELD_BAD_ENTRY = "/Fields holds an entry that is no string or reference"
+FIELD_NOT_ARRAY = "the /Fields of the action is not an array"
+FIELD_BAD_ENTRY = "the /Fields of the action holds an entry that is no string and no reference"
 FLAGS_NOT_INT = "the /Flags of the action is not an integer"
 
-JS_ABSENT = "/JS of a JavaScript action is absent"
-JS_NOT_STRING_OR_STREAM = "/JS of a JavaScript action is not a string or stream"
-SCRIPT_WARN = "QPDF warns while the script's /JS is read"
-SCRIPT_STREAM_UNREAD = "the Flate stream is damaged or truncated"
+JS_ABSENT = "the action has no /JS"
+JS_NOT_STRING_OR_STREAM = "the /JS of the action is neither a string nor a stream"
+SCRIPT_STREAM_UNREAD = "the Flate data of the stream is damaged or ends early"
+BEYOND_BOUND = Unknown(NOT_READ, "the data is longer than what the bound leaves for it")
 
 
 def hexstr(raw: bytes) -> bytes:
@@ -337,9 +333,7 @@ def test_script_exactly_max_bytes_and_one_more(source):
         )
     assert one_script(data, 5).script == "abcde"
     over = one_script(data, 4)
-    assert isinstance(over.script, Unknown)
-    assert over.script.reason is NOT_READ
-    assert "4" in over.script.detail
+    assert over.script == BEYOND_BOUND
     # A Flate stream whose compressed bytes exceed max_bytes still fits by decoded size.
     if source == "flate-stream":
         assert len(zlib.compress(text_bytes)) > 5
@@ -397,8 +391,7 @@ def test_max_bytes_zero_clean_cases():
     s1 = one_script(js_openaction(b"/JS ()"), 0)
     assert s1.script == ""
     s2 = one_script(js_openaction(b"/JS (a)"), 0)
-    assert isinstance(s2.script, Unknown) and s2.script.reason is NOT_READ
-    assert "0" in s2.script.detail
+    assert s2.script == BEYOND_BOUND
     s3 = one_script(
         js_openaction(b"/JS 20 0 R", {20: stream(zlib.compress(b""), b"/Filter /FlateDecode")}), 0
     )
@@ -410,8 +403,7 @@ def test_max_bytes_zero_clean_cases():
     s6 = one_script(
         js_openaction(b"/JS 20 0 R", {20: stream(zlib.compress(b"x"), b"/Filter /FlateDecode")}), 0
     )
-    assert isinstance(s6.script, Unknown) and s6.script.reason is NOT_READ
-    assert "0" in s6.script.detail
+    assert s6.script == BEYOND_BOUND
 
 
 @pytest.mark.parametrize(
@@ -498,9 +490,7 @@ def test_script_missing_and_non_string_non_stream_js():
 
     for entry in (b"/JS null", b"/JS 99 0 R"):
         s = one_script(js_openaction(entry), 1000)
-        assert s.script == Unknown(INVALID, JS_ABSENT) or (
-            isinstance(s.script, Unknown) and s.script.reason is INVALID
-        )
+        assert s.script == Unknown(INVALID, JS_ABSENT)
         assert s.ref is None
 
     for entry in (b"/JS 5", b"/JS /Name", b"/JS [1]", b"/JS << /A 1 >>"):
@@ -677,37 +667,6 @@ def test_encrypted_script_raw_bytes_decrypt_and_do_not_filter(aes):
     assert isinstance(s.script, Unknown) and s.script.reason is NOT_READ
 
 
-def test_backend_warning_on_one_script_object_is_unreadable_for_that_entry_alone():
-    data = build(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R /OpenAction 10 0 R /AA << /WC 11 0 R >> >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
-            10: b"<< /S /JavaScript /JS 30 0 R >>",
-            11: b"<< /S /JavaScript /JS (clean script B) >>",
-            30: b"<< /A 1 /A 2 >>",
-        },
-        1,
-    )
-    qdoc = QpdfDocument.open(data, None)
-    try:
-        rows = qdoc.action_scripts(1000)
-    finally:
-        qdoc.close()
-    assert len(rows) == 2
-    by_index = {row[0]: row for row in rows}
-    assert by_index[0][2] is None and by_index[0][3] == "unreadable"
-    assert by_index[1][2] == b"clean script B" and by_index[1][3] is None
-
-    # Public scripts(): inspect()'s list of actions is unknown on the misread object,
-    # so scripts() is unknown as a whole with the same reason and detail.
-    with pdfacts.open(data) as document:
-        report = pdfacts.inspect(document)
-        found = pdfacts.scripts(document, 1000)
-    assert isinstance(report.active_content, Unknown)
-    assert found == report.active_content
-
-
 def test_script_model_validation():
     s = pdfacts.Script(action_index=0, ref=None, script="a")
     assert (s.action_index, s.ref, s.script) == (0, None, "a")
@@ -727,114 +686,88 @@ def test_script_model_validation():
         s.script = "changed"  # type: ignore[misc]
 
 
-# --- memory under a small bound ------------------------------------------------
-
-SCRIPT_MEMORY_BOUND = 1000
-PROCESS_RSS_CAP = 1_200_000_000  # about 1.2 GB
-PEAK_RSS_LIMIT_MB = 128  # stated peak-RSS limit for the child process (MiB)
+# --- many scripts, and scripts that inflate --------------------------------------
 
 
-@pytest.fixture(scope="session")
-def bomb_pdf(tmp_path_factory) -> Path:
-    """A PDF on disk whose one /JS Flate stream inflates to 256 MiB."""
-    compressor = zlib.compressobj(1)
-    chunk = b"\x00" * (4 * 1024 * 1024)
-    parts = []
-    for _ in range(64):  # 64 * 4 MiB = 256 MiB uncompressed
-        parts.append(compressor.compress(chunk))
-    parts.append(compressor.flush())
-    comp = b"".join(parts)
-    assert len(comp) < 2 * 1024 * 1024  # compressed form is tiny
-    data = build(
+def with_actions(actions: list[bytes], objects: dict[int, bytes]) -> bytes:
+    """A file with these actions as objects 100, 101, ..., which no entry names."""
+    return build(
         {
-            1: b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
-            4: b"<< /S /JavaScript /JS 5 0 R >>",
-            5: b"<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream" % (len(comp), comp),
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+            **objects,
+            **{100 + n: b"<< /Type /Action " + body + b" >>" for n, body in enumerate(actions)},
         },
         1,
     )
-    path = tmp_path_factory.mktemp("script-bound") / "bomb.pdf"
-    path.write_bytes(data)
-    return path
 
 
-MEMORY_CHILD = r"""
-import json
-import os
-import resource
-import sys
-import threading
-import time
-from pathlib import Path
-
-CAP = int(sys.argv[2])
-BOUND = int(sys.argv[3])
-done = threading.Event()
-FACTOR = 1 if sys.platform == "darwin" else 1024
+def flate(text: bytes) -> bytes:
+    return stream(zlib.compress(text), b"/Filter /FlateDecode")
 
 
-def watch():
-    while not done.is_set():
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
-        if rss > CAP:
-            os._exit(70)
-        done.wait(0.01)
+def test_the_bound_holds_for_all_scripts_together():
+    data = with_actions(
+        [b"/S /JavaScript /JS %b" % js for js in (b"(12345)", b"20 0 R", b"21 0 R", b"(67)")],
+        {20: flate(b"abcdef"), 21: hexstr(b"xyz")},
+    )
+    with pdfacts.open(data) as document:
+        at_10 = [one.script for one in pdfacts.scripts(document, 10)]
+        at_16 = [one.script for one in pdfacts.scripts(document, 16)]
+    # 5 of 10 are taken; 6 more do not fit, the 3 and the 2 after them do.
+    assert at_10 == ["12345", BEYOND_BOUND, "xyz", "67"]
+    assert at_16 == ["12345", "abcdef", "xyz", "67"]
 
 
-thread = threading.Thread(target=watch, daemon=True)
-thread.start()
+def test_a_script_several_actions_name_counts_once():
+    data = with_actions([b"/S /JavaScript /JS 20 0 R"] * 3, {20: flate(b"abcdef")})
+    with pdfacts.open(data) as document:
+        found = pdfacts.scripts(document, 6)
+    assert [(one.action_index, one.ref, one.script) for one in found] == [
+        (n, ref(20), "abcdef") for n in range(3)
+    ]
+    assert found[0].script is found[2].script
 
+
+def test_a_fields_array_several_actions_name_is_read_once():
+    data = with_actions([b"/S /ResetForm /Fields 20 0 R"] * 3, {20: b"[(one) 3 0 R]"})
+    with pdfacts.open(data) as document:
+        actions = pdfacts.inspect(document).active_content.actions
+    assert [action.fields for action in actions] == [("one", ref(3))] * 3
+    assert actions[0].fields is actions[2].fields
+
+
+def test_a_stream_whose_data_is_in_another_file_is_not_read():
+    data = js_openaction(b"/JS 20 0 R", {20: stream(b"not the script", b"/F (other.js)")})
+    assert one_script(data, 100).script == Unknown(
+        NOT_READ, "the data of the stream is in another file"
+    )
+
+
+INFLATING = """
+import resource, sys
 import pdfacts
 
-baseline = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
-t0 = time.monotonic()
-with pdfacts.open(Path(sys.argv[1]).read_bytes()) as document:
-    found = pdfacts.scripts(document, BOUND)
-elapsed = time.monotonic() - t0
-done.set()
-peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
-
-ok_tuple = isinstance(found, tuple) and len(found) == 1
-s = found[0].script if ok_tuple else None
-is_unk = isinstance(s, pdfacts.Unknown)
-summary = {
-    "count": len(found) if isinstance(found, tuple) else -1,
-    "script_is_unknown": is_unk,
-    "reason": s.reason.value if is_unk else None,
-    "bound_in_detail": is_unk and "1000" in s.detail,
-    "peak_mb": peak / (1024 * 1024),
-    "baseline_mb": baseline / (1024 * 1024),
-    "call_seconds": elapsed,
-}
-print(json.dumps(summary))
+unit = 1 if sys.platform == "darwin" else 1024
+document = pdfacts.open(sys.stdin.buffer.read())
+pdfacts.scripts(document, 1)
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+found = pdfacts.scripts(document, 1000)
+grown = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) * unit
+print(*{one.script.reason.value for one in found}, len(found), grown)
 """
 
 
-def test_stream_inflating_to_200mb_under_bound_of_1000_uses_little_memory(bomb_pdf):
-    t0 = time.monotonic()
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            MEMORY_CHILD,
-            str(bomb_pdf),
-            str(PROCESS_RSS_CAP),
-            str(SCRIPT_MEMORY_BOUND),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
+def test_scripts_that_inflate_past_the_bound_take_no_memory_for_it():
+    """Eight streams of 32 MiB each: decoded, any one of them would show."""
+    zeros = flate(bytes(32 << 20))
+    data = with_actions(
+        [b"/S /JavaScript /JS %d 0 R" % (20 + n) for n in range(8)],
+        {20 + n: zeros for n in range(8)},
     )
-    wall = time.monotonic() - t0
-    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
-    summary = json.loads(result.stdout.strip().splitlines()[-1])
-    assert summary["count"] == 1
-    assert summary["script_is_unknown"] is True
-    assert summary["reason"] == "not-read"
-    assert summary["bound_in_detail"] is True
-    assert summary["peak_mb"] < PEAK_RSS_LIMIT_MB, summary
-    assert summary["peak_mb"] - summary["baseline_mb"] < 64, summary
-    assert summary["call_seconds"] < 2.0, summary
-    assert wall < 2.0, f"child process took {wall:.3f}s"
+    child = subprocess.run([sys.executable, "-c", INFLATING], input=data, capture_output=True)
+    assert child.returncode == 0, child.stderr
+    reason, count, grown = child.stdout.split()
+    assert (reason, count) == (b"not-read", b"8")
+    assert int(grown) < 8 << 20
