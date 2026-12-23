@@ -45,7 +45,6 @@ if hasattr(os, "register_at_fork"):
 # references whose document is gone.
 _closes: dict[weakref.ref, Callable[[], None]] = {}
 _gone: list[weakref.ref] = []
-_closing_the_gone = False
 
 
 @contextmanager
@@ -76,22 +75,29 @@ def closed(reference: weakref.ref) -> None:
     _closes.pop(reference, None)
 
 
+class _Run:
+    """One run of _close_the_gone(). It lives as long as the call that holds it."""
+
+
+_run: weakref.ref[_Run] | None = None
+
+
 def _close_the_gone() -> None:
-    global _closing_the_gone
+    global _run
     # Not again from within a close, as a signal handler might: the engine may
-    # still need what the close under way has not yet released.
-    if _closing_the_gone or not _gone:
+    # still need what the close under way has not yet released. The run is known
+    # by a weak reference, which needs no resetting that an interrupt could
+    # prevent.
+    if not _gone or (_run is not None and _run() is not None):
         return
-    try:
-        _closing_the_gone = True
-        while _gone:
-            close = _closes.get(_gone[0])
-            if close is not None:
-                close()
-            closed(_gone[0])
-            del _gone[0]
-    finally:
-        _closing_the_gone = False
+    run = _Run()
+    _run = weakref.ref(run)
+    while _gone:
+        close = _closes.get(_gone[0])
+        if close is not None:
+            close()
+        closed(_gone[0])
+        del _gone[0]
 
 
 _requested = FontPolicy.EMBEDDED_ONLY

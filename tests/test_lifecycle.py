@@ -268,7 +268,7 @@ def test_the_garbage_collector_runs_no_code_of_the_library(monkeypatch):
     freed = native_closes(monkeypatch)  # which closes it
 
 
-def test_a_dropped_document_is_closed_by_the_next_operation_on_one(monkeypatch):
+def test_a_dropped_document_is_closed_by_the_next_open(monkeypatch):
     document = pdfacts.open(PLAIN)
     document.pages[0].render(1.0)
     freed = native_closes(monkeypatch)
@@ -313,6 +313,68 @@ def test_a_close_is_not_run_again_from_within_itself():
         assert runs == ["begins", "within", "ends"]
     with runtime.engine():
         assert len(runs) == 3
+
+
+def test_the_bytes_stay_until_pdfium_has_closed_the_document(monkeypatch):
+    """A document is opened in the middle of the close of a dropped one, just
+    before PDFium is called, which still reads the input's bytes then."""
+    data = bytes(bytearray(PLAIN))
+    document = pdfacts.open(data)
+    document.pages[0].render(1.0)
+    held: list[int] = []
+
+    def opening():
+        if not held:
+            held.append(sys.getrefcount(data))
+            with pdfacts.open(PLAIN):
+                pass
+            held.append(sys.getrefcount(data))
+
+    free = pdfium_c.FPDF_CloseDocument
+    monkeypatch.setattr(pdfium_c, "FPDF_CloseDocument", lambda handle: (opening(), free(handle))[1])
+    del document
+    collect()
+    assert held[1] == held[0]
+    assert sys.getrefcount(data) < held[0]
+
+
+def test_an_interrupt_at_any_line_keeps_no_later_document_open():
+    """Of the function that closes the dropped ones, one line after the other."""
+    collect()
+    kept = len(runtime._closes)
+    code = runtime._close_the_gone.__code__
+    lines = 0
+    while True:
+        pdfacts.open(PLAIN)
+        gc.collect()
+        left = [lines]
+
+        def trace(frame, event, argument, left=left):
+            if frame.f_code is not code:
+                return None
+            if event == "line":
+                if left[0] == 0:
+                    raise KeyboardInterrupt
+                left[0] -= 1
+            return trace
+
+        before = sys.gettrace()
+        interrupted = False
+        sys.settrace(trace)
+        try:
+            with runtime.engine():
+                pass
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            sys.settrace(before)
+        pdfacts.open(PLAIN)
+        collect()
+        assert (len(runtime._closes), runtime._gone) == (kept, []), lines
+        if not interrupted:
+            break
+        lines += 1
+    assert lines > 5
 
 
 def test_a_close_of_a_dropped_document_that_is_interrupted_is_run_again(monkeypatch):
