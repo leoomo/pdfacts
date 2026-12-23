@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from enum import StrEnum
 
 from pdfacts.backends import pdfium
@@ -40,34 +41,57 @@ if hasattr(os, "register_at_fork"):
         after_in_child=engine_lock.release,
     )
 
-# The closes of documents that were dropped without close().
-_deferred: list[Callable[[], None]] = []
+# The close of every document that is open, by a weak reference to it, and the
+# references whose document is gone.
+_closes: dict[weakref.ref, Callable[[], None]] = {}
+_gone: list[weakref.ref] = []
+_closing_the_gone = False
 
 
 @contextmanager
 def engine() -> Iterator[None]:
-    """Hold the engine lock; first run the closes finalizers handed over."""
+    """Hold the engine lock; first close the documents nobody closed."""
     with engine_lock:
-        while _deferred:
-            close = _deferred[0]
-            close()
-            # Only now: one that was interrupted is run again. A signal handler
-            # that used pdfacts meanwhile may have run and removed it.
-            with suppress(ValueError):
-                _deferred.remove(close)
+        _close_the_gone()
         yield
 
 
-def close_later(close: Callable[[], None]) -> None:
-    """Have the next holder of engine() run `close`.
+def close_when_gone(owner: object, close: Callable[[], None]) -> weakref.ref:
+    """Have `close` run once `owner` was collected, by the next holder of
+    engine(), unless closed() was told of the reference before.
 
-    For finalizers. The garbage collector runs them in any thread and at any
-    point, so they must not wait for the lock; nor do they take it when it is
-    free, for an interrupt that comes just then would leave it taken for ever.
-    `close` can be repeated. It raises only an interrupt or a MemoryError,
-    which go up from the operation that runs it.
+    The garbage collector runs in any thread and at any point, so it cannot
+    wait for the lock, and what it calls can be interrupted anywhere. So it
+    runs no code of this library: it appends the reference to a list. `close`
+    can be repeated. It raises only an interrupt or a MemoryError, which go up
+    from the operation that runs it and leave it to be run again.
     """
-    _deferred.append(close)
+    reference = weakref.ref(owner, _gone.append)
+    _closes[reference] = close
+    return reference
+
+
+def closed(reference: weakref.ref) -> None:
+    """The owner was closed: nothing is left to run."""
+    _closes.pop(reference, None)
+
+
+def _close_the_gone() -> None:
+    global _closing_the_gone
+    # Not again from within a close, as a signal handler might: the engine may
+    # still need what the close under way has not yet released.
+    if _closing_the_gone or not _gone:
+        return
+    try:
+        _closing_the_gone = True
+        while _gone:
+            close = _closes.get(_gone[0])
+            if close is not None:
+                close()
+            closed(_gone[0])
+            del _gone[0]
+    finally:
+        _closing_the_gone = False
 
 
 _requested = FontPolicy.EMBEDDED_ONLY

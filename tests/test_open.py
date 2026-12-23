@@ -609,14 +609,20 @@ def test_the_finalizer_does_not_wait_for_the_lock_and_the_next_holder_closes(mon
     assert held == [True, True]
 
 
-def test_the_interpreter_exits_while_another_thread_holds_the_lock():
+@pytest.mark.parametrize("dropped", [False, True])
+def test_the_interpreter_exits_while_another_thread_holds_the_lock(dropped):
     code = f"""
-import sys, threading, time
+import gc, sys, threading, time
 sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
 from synthetic import cases
 import pdfacts
 from pdfacts.core import runtime
 document = pdfacts.open(cases.plain_page().data)
+document.pages[0].render(1.0)
+if {dropped}:
+    del document
+    gc.collect()
+    assert len(runtime._gone) == 1
 taken = threading.Event()
 def hold():
     with runtime.engine_lock:

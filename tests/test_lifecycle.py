@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import types
+from pathlib import Path
 
 import pikepdf
 import pypdfium2
@@ -241,39 +242,80 @@ def test_what_pdfium_did_not_close_is_closed_under_the_lock_when_the_document_go
     assert freed == [True]
 
 
-def test_the_garbage_collector_closes_nothing_and_takes_no_lock(monkeypatch):
-    """An interrupt between taking the lock and letting it go would leave it
-    taken; so the finalizer only hands the close over."""
+def test_the_garbage_collector_runs_no_code_of_the_library(monkeypatch):
+    """What it runs can be interrupted anywhere, and the document would be lost
+    or the lock stay taken; so nothing of core/runtime.py is called."""
     document = pdfacts.open(PLAIN)
+    document.pages[0].render(1.0)
     freed = native_closes(monkeypatch)
-    with monkeypatch.context() as patched:
-        patched.setattr(runtime, "engine_lock", None)
+    called: list[str] = []
+
+    def trace(frame, event, argument):
+        if "pdfacts" in Path(frame.f_code.co_filename).parts:
+            called.append(frame.f_code.co_qualname)
+
+    monkeypatch.setattr(runtime, "engine_lock", None)
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
         del document
         gc.collect()
+    finally:
+        sys.settrace(before)
+    assert called == []
     assert freed == []
+    monkeypatch.undo()
+    freed = native_closes(monkeypatch)  # which closes it
+
+
+def test_a_dropped_document_is_closed_by_the_next_operation_on_one(monkeypatch):
+    document = pdfacts.open(PLAIN)
+    document.pages[0].render(1.0)
+    freed = native_closes(monkeypatch)
+    del document
+    gc.collect()
+    assert freed == []
+    with pdfacts.open(PLAIN):
+        assert freed == [True, True]
+
+
+def test_nothing_is_kept_of_documents_that_were_closed():
+    collect()
+    kept = len(runtime._closes)
+    for _ in range(3):
+        with pdfacts.open(PLAIN):
+            assert len(runtime._closes) == kept + 1
     pdfacts.open(PLAIN)
-    assert freed == [True]
+    collect()
+    assert (len(runtime._closes), runtime._gone) == (kept, [])
 
 
-def test_a_close_that_uses_the_library_itself_is_run_and_done():
-    """As a signal handler might in the middle of it."""
-    runs: list[int] = []
+def test_a_close_is_not_run_again_from_within_itself():
+    """As a signal handler that opens a document would: the engine still needs
+    what the close under way has not released."""
+    collect()
+
+    class Owner:
+        pass
+
+    runs: list[str] = []
 
     def close():
-        runs.append(len(runs))
-        if len(runs) == 1:
-            with runtime.engine():
-                pass
+        runs.append("begins")
+        with runtime.engine():
+            runs.append("within")
+        runs.append("ends")
 
-    runtime.close_later(close)
+    owner = Owner()
+    runtime.close_when_gone(owner, close)
+    del owner
     with runtime.engine():
-        assert runs == [0, 1]
-        assert runtime._deferred == []
+        assert runs == ["begins", "within", "ends"]
     with runtime.engine():
-        assert runs == [0, 1]
+        assert len(runs) == 3
 
 
-def test_a_close_handed_over_and_interrupted_is_run_again(monkeypatch):
+def test_a_close_of_a_dropped_document_that_is_interrupted_is_run_again(monkeypatch):
     """The operation that closes a dropped document is interrupted before PDFium
     closes; the next one closes it."""
     document = pdfacts.open(PLAIN)

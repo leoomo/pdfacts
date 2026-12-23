@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import math
 import time
-import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from types import TracebackType
@@ -380,13 +379,10 @@ class Document(_InThisProcess):
         # Whether a close() ran to its end; one that was interrupted did not.
         self._close_done = False
         # A document dropped without close() is closed under the engine lock
-        # by the next operation that takes it (runtime.close_later).
-        # Otherwise pypdfium2 would close it whenever the garbage collector
-        # runs, in whichever thread, while another thread may be in PDFium.
-        # At interpreter exit pypdfium2's own handler may come first.
-        self._finalizer = weakref.finalize(
-            self, runtime.close_later, _quiet_close(opened.pdfium, opened.qpdf)
-        )
+        # by an operation that follows (runtime.close_when_gone). Otherwise
+        # pypdfium2 would close it whenever the garbage collector runs, in
+        # whichever thread, while another thread may be in PDFium.
+        self._registered = runtime.close_when_gone(self, _quiet_close(opened.pdfium, opened.qpdf))
 
     @property
     def page_count(self) -> int:
@@ -438,12 +434,12 @@ class Document(_InThisProcess):
                     _qpdf_call(self._qpdf.close)
             self._close_done = True
             if failures:
-                # The finalizer stays: what an engine did not close is tried
-                # again there, under the lock.
+                # Still registered: what an engine did not close is tried again
+                # once the document is gone.
                 for other in failures[1:]:
                     failures[0].add_note(f"also: {other}")
                 raise failures[0]
-            self._finalizer.detach()
+            runtime.closed(self._registered)
 
     def __enter__(self) -> Document:
         self._check_open()
