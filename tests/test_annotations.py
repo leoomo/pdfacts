@@ -115,6 +115,27 @@ def test_each_subtype_is_listed(subtype, listed_kind):
     assert [a.ref.kind for a in one(data)] == [listed_kind]
 
 
+@pytest.mark.parametrize(
+    ("subtype", "kind"),
+    [(b"/X#FE", "X\u00fe"), (b"/#FE", "\u00fe"), (b"/#FF", "\u00ff"), (b"/#C3#A9", "\u00e9")],
+)
+def test_the_kind_is_the_name_as_text_for_every_reader(subtype, kind):
+    """So that an annotation has one reference and two do not share one (#204)."""
+    data = page(
+        listed(b"5 0 R"),
+        {
+            5: b"<< /Type /Annot /Subtype " + subtype + b" /Rect [0 0 10 10] /F 4"
+            b" /AP << /N 6 0 R >> >>",
+            6: stream(b"0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"),
+        },
+    )
+    with pdfacts.open(data) as document:
+        (annotation,) = pdfacts.annotations(document, 0)
+        (path,) = pdfacts.paths(document, 0)
+    assert annotation.ref.kind == kind
+    assert path.ref.annotation == annotation.ref
+
+
 def test_no_subtype_is_not_listed():
     data = page(listed(b"5 0 R"), {5: b"<< /Type /Annot /Rect [0 0 10 10] >>"})
     assert one(data) == ()

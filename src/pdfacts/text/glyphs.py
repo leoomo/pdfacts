@@ -16,6 +16,7 @@ from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, _finite_float
 from pdfacts.core.made import finite_point, made, point, quad
 from pdfacts.core.refs import GlyphRef, _is_int
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.angles import degrees_of
 
@@ -216,7 +217,7 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         hyphen = Unknown(_UNREADABLE, "PDFium does not say whether it is a line-end hyphen")
     return made(
         Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index),
+        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V1),
         text=_text_of(cluster),
         origin=origin,
         direction=direction,
@@ -337,7 +338,7 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
     stroke = _glyph_alpha(code.stroke_alpha, render_mode, render_mode not in _NO_STROKE)
     return made(
         Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index),
+        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V2),
         text=text,
         origin=origin,
         direction=direction,

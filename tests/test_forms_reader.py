@@ -786,3 +786,40 @@ def test_a21_fields():
     six = widgets_of(data)[0]
     (field,) = fields_of(data)
     assert field == six.field
+
+
+# --- the references of fields (#204) ---------------------------------------------------
+
+
+def test_a_field_without_an_object_number_is_named_by_its_path():
+    """Two of one name in /Fields, and two more beneath a node that has a number."""
+    direct = b"<< /FT /Tx /T (a) >>"
+    fields = fields_of(
+        forms_file(
+            {},
+            fields=b"[" + direct + b" 8 0 R " + direct + b"]",
+            objects={
+                8: b"<< /T (g) /Kids [<< /FT /Tx /T (a) /Parent 8 0 R >> 9 0 R"
+                b" << /T (h) /Parent 8 0 R /Kids [<< /FT /Tx /T (a) >>] >>] >>",
+                9: b"<< /FT /Tx /T (b) /Parent 8 0 R >>",
+            },
+        )
+    )
+    assert [(field.ref.object_number, field.ref.path) for field in fields] == [
+        (None, (0,)),
+        (None, (1, 0)),
+        (9, None),
+        (None, (1, 2, 0)),
+        (None, (2,)),
+    ]
+    assert len({field.ref for field in fields}) == 5
+
+
+def test_the_field_a_widget_holds_directly_has_no_known_path():
+    """Nothing tells whether it is one of the dictionaries in /Fields."""
+    merged = b"<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /FT /Tx /T (a) >>"
+    data = plain_file({}, annots=b"[" + merged + b"]", acroform=b"<< /Fields [" + merged + b"] >>")
+    ref = one_widget(data).field.ref
+    assert ref.object_number is None
+    assert unreadable(ref.path)
+    assert fields_of(data)[0].ref.path == (0,)

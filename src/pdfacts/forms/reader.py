@@ -63,6 +63,15 @@ class _NodeTable:
     invalid: tuple[bool, ...]  # per node index: a structurally invalid field
     by_object: dict[tuple[int, int], int]  # object number and generation -> index
 
+    def path(self, index: int) -> tuple[int, ...]:
+        """The indices from /Fields through each /Kids to the node."""
+        path: list[int] = []
+        while (parent := self.tree.nodes[index].parent) is not None:
+            path.append(self.tree.nodes[parent].kids.index(index))
+            index = parent
+        path.append(self.tree.roots.index(index))
+        return tuple(reversed(path))
+
 
 def _nodes(tree: FieldTree | None) -> _NodeTable:
     """The table of D7, computed once per call of widgets() and fields()."""
@@ -142,7 +151,7 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             chain.append(tree.nodes[parent].entry)
             parent = tree.nodes[parent].parent
         entry = node.entry
-        ref = _field_ref(entry)
+        ref = _field_ref(entry, nodes, index)
         facts = _field_facts(chain)
         if nodes.invalid[index]:
             facts = {name: _invalid("the field tree is not valid here") for name in facts}
@@ -214,7 +223,7 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
         unknown = _invalid("the /Parent of the widget does not list it")
         return unknown, unknown
 
-    ref = _field_ref(head)
+    ref = _field_ref(head, nodes, node_index)
     facts = _field_facts(field_chain)
     if node_index is not None and nodes.invalid[node_index]:
         for name in (
@@ -263,10 +272,18 @@ def _link_holds(
     return True
 
 
-def _field_ref(entry: FieldEntry) -> FieldRef:
+def _field_ref(entry: FieldEntry, nodes: _NodeTable, node_index: int | None) -> FieldRef:
+    path: tuple[int, ...] | None | Unknown = None
+    if entry.object_number is None:
+        path = (
+            nodes.path(node_index)
+            if node_index is not None
+            else _unreadable("the field has no object number to find it by in the field tree")
+        )
     return FieldRef(
         object_number=entry.object_number,
         generation=entry.generation,
+        path=path,
     )
 
 

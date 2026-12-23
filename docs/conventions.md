@@ -585,6 +585,23 @@ refuses, as QPDF reads it, without a note.
 Reason: a wrong object number is worse than none. A later change to the file
 would address the wrong object.
 
+A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
+`GlyphRef`) is valid for exactly the bytes it was read from. The bytes
+`recover()`, `decrypt()` or an `EditSession` give are another file, with
+references of its own.
+
+Every reader gives an annotation the same `AnnotationRef`; its `kind` is the
+`/Subtype` as text, decoded as every name is ("Text strings and names").
+
+A field written directly into `/Fields` or a `/Kids` has no object number. Its
+`FieldRef.path` tells it from others: its index in `/Fields`, then one index
+for each `/Kids` on the way. Where a widget itself holds such a field, nothing
+tells where the field tree has it, and `path` is unknown, `unreadable`. A field
+with an object number has no `path`.
+
+A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same.
+
 ## Annotations
 
 `annotations(document, page_index)` gives the annotations of a page other
