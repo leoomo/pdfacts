@@ -35,7 +35,7 @@ from pdfacts import (
 sys.path.insert(0, str(Path(__file__).parent))
 
 from synthetic.builder import build, stream  # noqa: E402
-from test_backend_pdfium_text import rtl_file  # noqa: E402
+from synthetic.rtl import letters, origins, rtl_file, v2_texts  # noqa: E402
 
 WIDTHS = b"[" + b" ".join([b"1000"] * 95) + b"]"
 FONT = (
@@ -306,53 +306,33 @@ def test_the_entry_points_and_the_capability():
 # --- right-to-left text with PDFium's own spaces (#210) -------------------
 
 
-def test_right_to_left_text_and_the_own_spaces_of_the_engine():
-    """Three runs of Arabic letters, each followed by an explicit space and
-    a step. PDFium puts in a space of its own of no text object between the
-    runs (the backend test says so); it is no glyph. The glyphs are the
-    letters of the runs in the order PDFium reads them, the last run first,
-    each run right to left (measured, issue #210): the pen then steps back
-    a glyph at a time, so the words and the lines of the default rules are
-    one letter each — the rules measure the pen as if the text ran left to
-    right. `TextRules.V2` reads the content in its own order: three words,
-    one line."""
-    data = rtl_file()
-    letters = [
-        ("ع", 376.0),
-        ("أ", 340.0),
-        ("ب", 304.0),
-        ("ع", 268.0),
-        ("خ", 232.0),
-        ("ع", 196.0),
-        ("ب", 160.0),
-        ("ع", 467.8),
-        ("د", 431.8),
-        ("ر", 395.8),
-        ("خ", 359.8),
-        ("ب", 323.8),
-        ("ع", 287.8),
-        ("ع", 635.2),
-        ("أ", 599.2),
-        ("خ", 563.2),
-        ("ب", 527.2),
-        ("خ", 491.2),
-        ("ع", 455.2),
-        ("ع", 419.2),
-    ]
+@pytest.mark.parametrize("drawn_spaces", [True, False], ids=["drawn", "not drawn"])
+def test_right_to_left_text_and_the_own_spaces_of_the_engine(drawn_spaces):
+    """Three runs of Arabic letters, the space of a simple font drawn
+    between them, or not. PDFium puts a space of its own between the runs
+    either way, and where it does, the drawn space is given no more: V1
+    leaves out PDFium's own space and, where one is drawn, the drawn space
+    too, which V2 gives. The glyphs are the letters of the runs in the
+    order PDFium reads them, each run right to left, the origins the runs'
+    starts plus the index times 36 (from the table of runs); the pen then
+    steps back a glyph at a time, so the words and the lines of the default
+    rules are one letter each — the rules measure the pen as if the text
+    ran left to right."""
+    data = rtl_file(drawn_spaces=drawn_spaces)
+    variant = "drawn" if drawn_spaces else "own"
+    texts = [chr(code) for code in letters(variant)]
+    xs = origins(variant)
     with pdfacts.open(data) as document:
         found = glyphs(document, 0)
         made_words = words(document, 0)
         made_lines = lines(document, 0)
-        v2_words = pdfacts.words(document, 0, rules=TextRules.V2)
-        v2_lines = pdfacts.lines(document, 0, rules=TextRules.V2)
-    assert [(g.text, round(g.origin.x, 1)) for g in found] == letters
+        v2_found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert [(g.text, round(g.origin.x, 1)) for g in found] == list(zip(texts, xs, strict=True))
     assert all(g.upright and g.size == 36.0 for g in found)
+    # What V1 leaves out: PDFium's own spaces, and the drawn space, which
+    # V2 gives.
+    assert [g.text for g in v2_found] == [chr(code) for code in v2_texts(variant)]
     assert [(w.text, round(w.box.x0, 1), round(w.box.x1, 1)) for w in made_words] == [
-        (text, x, x + 36.0) for text, x in letters
+        (text, x, x + 36.0) for text, x in zip(texts, xs, strict=True)
     ]
-    assert [line.text for line in made_lines] == [text for text, _ in letters]
-    # V2 reads the content in its own order; the runs of the file overlap,
-    # as the runs of the file this construction mimics do, so each run is a
-    # word of its own and a line of its own.
-    assert [w.text for w in v2_words] == ["بعخعبأع", "عبخردع", "ععخبخأع"]
-    assert [line.text for line in v2_lines] == ["بعخعبأع", "عبخردع", "ععخبخأع"]
+    assert [line.text for line in made_lines] == texts

@@ -16,6 +16,7 @@ import pytest
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import EngineFailure, PageText, TextCharacter, TextReader
 from synthetic.builder import build, stream
+from synthetic.rtl import letters, rtl_file
 
 WIDTHS = b"[" + b" ".join([b"1000"] * 95) + b"]"
 FONT = (
@@ -388,71 +389,16 @@ def test_the_text_types_have_their_fields_and_are_frozen():
 
 # --- the spaces PDFium puts in of its own in right-to-left text (#210) ----
 
-# A font of Arabic letters, drawn as CIDs of a Type0 font of Identity-H, and
-# beside it a simple font whose code 32 is a space of its own.
-RTL_TO_UNICODE = (
-    b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-    b"1 begincodespacerange\n<0015> <0045>\nendcodespacerange\n"
-    b"6 beginbfchar\n"
-    b"<0015> <0623>\n<0020> <062E>\n<0028> <062F>\n<0032> <0631>\n"
-    b"<0041> <0628>\n<0045> <0639>\n"
-    b"endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
-)
-RTL_TYPE0 = (
-    b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Rtl /Encoding /Identity-H"
-    b" /DescendantFonts [8 0 R] /ToUnicode 9 0 R >>"
-)
-RTL_DESCENDANT = (
-    b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Rtl"
-    b" /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
-    b" /DW 1000 /FontDescriptor 10 0 R >>"
-)
-RTL_DESCRIPTOR = (
-    b"<< /Type /FontDescriptor /FontName /ABCDEF+Rtl /Flags 4 /FontBBox [0 -200 1000 900]"
-    b" /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
-)
-RTL_SIMPLE = (
-    b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+RtlSpace /Encoding /WinAnsiEncoding"
-    b" /FirstChar 9 /LastChar 32 /Widths [400 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 250]"
-    b" /FontDescriptor 11 0 R >>"
-)
 
-
-def rtl_file() -> bytes:
-    """Three runs of Arabic letters at one baseline, each followed by an
-    explicit space of the simple font and a small step: PDFium puts in a
-    space of its own between the runs, of no text object and not said
-    generated (measured, issue #210). The letters the runs draw, by their
-    /ToUnicode, are the first 21 codes of RTL_LETTERS."""
-    content = (
-        b"BT /F1 1 Tf 36 0 0 36 160 733 Tm <0041004500200045004100150045> Tj"
-        b" /F2 1 Tf 3.26 0 TD ( ) Tj /F1 1 Tf 0.29 0 TD <004500410020003200280045> Tj"
-        b" /F2 1 Tf 3.36 0 TD ( ) Tj /F1 1 Tf 0.29 0 TD <0045004500200041002000150045> Tj ET"
-    )
-    return build(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
-            b" /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
-            4: stream(content),
-            5: RTL_TYPE0,
-            8: RTL_DESCENDANT,
-            9: stream(RTL_TO_UNICODE),
-            10: RTL_DESCRIPTOR,
-            6: RTL_SIMPLE,
-            11: DESCRIPTOR,
-        },
-        1,
-    )
-
-
-def test_the_own_spaces_of_right_to_left_text_are_left_out():
-    """The page has a U+0020 of no text object that PDFium does not call
-    generated (checked against the engine here); it is none of the page's
+@pytest.mark.parametrize("drawn_spaces", [True, False], ids=["drawn", "not drawn"])
+def test_the_own_spaces_of_right_to_left_text_are_left_out(drawn_spaces):
+    """Between the runs the page has U+0020 of no text object that PDFium
+    does not call generated — one between each pair of runs, drawn space or
+    not (checked against the engine here); they are none of the page's
     characters, as a generated one is not, and the characters are the
-    letters the runs draw."""
-    data = rtl_file()
+    letters the runs draw. PDFium composes the runs of right-to-left text
+    right to left, each run's letters in reverse (measured, issue #210)."""
+    data = rtl_file(drawn_spaces=drawn_spaces)
     # The precondition, against the engine: the space is there, of no
     # object, and not said generated.
     import pypdfium2
@@ -471,36 +417,9 @@ def test_the_own_spaces_of_right_to_left_text_are_left_out():
     textpage.close()
     # One between each pair of runs.
     assert len(own_spaces) == 2
-    # The characters: the letters the three runs draw, the spaces of the
-    # simple font and the own spaces of PDFium none of them. Which letter
-    # comes first is PDFium's reading of right-to-left text; the letters are
-    # those the runs draw (the order is pinned below, measured, issue #210).
     text = text_of(data)
     assert all(code != 0x20 for code in codes(text))
-    # The letters of the three runs, each its /ToUnicode, in the order
-    # PDFium reads them (measured, issue #210).
-    assert codes(text) == [
-        0x639,
-        0x623,
-        0x628,
-        0x639,
-        0x62E,
-        0x639,
-        0x628,
-        0x639,
-        0x62F,
-        0x631,
-        0x62E,
-        0x628,
-        0x639,
-        0x639,
-        0x623,
-        0x62E,
-        0x628,
-        0x62E,
-        0x639,
-        0x639,
-    ]
+    assert codes(text) == letters("own")
 
 
 def test_a_character_of_no_text_object_that_is_no_space_is_an_error(monkeypatch):
