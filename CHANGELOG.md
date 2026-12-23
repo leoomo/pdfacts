@@ -14,6 +14,23 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
+### Fixed
+
+- `EditSession.apply()` with a `Decrypt` and a `Rewrite` on a damaged
+  encrypted file held the result to the limits that the result itself is
+  under: `max_objects` and `max_pages` are checked against the written file
+  there as for an intact input, and the check opens it without
+  `max_bytes`, which holds the input, so that a result larger than its
+  input is not refused for its size ("The edit session", #203).
+- A password that does not open a damaged encrypted input, with a `Decrypt`
+  and a `Rewrite` in one session, is `PasswordRequiredError` with
+  `password_was_given`, as for a `Rewrite` alone, not `EngineError`
+  (#203).
+- `apply()` works on a snapshot of the operations and leaves the session as
+  it was: an empty session no longer gains a `Rewrite` by being applied,
+  also where the apply failed, so that an operation added afterwards keeps
+  its meaning (#203).
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified

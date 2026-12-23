@@ -1071,10 +1071,15 @@ input no engine can compare pages. The result of any session with a
 `Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
 input's encryption, written anew (and an encrypted write is never the same
 twice, as recover()'s is). The order of the operations in one session does
-not change the written file. The errors are the operations' own, in their
-order; `max_bytes` holds the input, `max_pages` and `max_objects` the
-result, and `deadline_seconds` counts from the start of `apply()`. An empty
-session writes the file anew as it is, checked as `Rewrite` checks it.
+not change the written file. apply() works on a snapshot of the operations
+and leaves the session as it was: an empty session stays empty after it,
+also where it failed, and a `Decrypt` added afterwards stands alone. The
+errors are the operations' own, in their order; for a damaged encrypted
+input, which QPDF rebuilds before it decrypts, a password that does not
+open it is PasswordRequiredError, as for `Rewrite` alone. `max_bytes` holds
+the input, `max_pages` and `max_objects` the result, and `deadline_seconds`
+counts from the start of `apply()`. An empty session writes the file anew
+as it is, checked as `Rewrite` checks it.
 
 ## Decryption
 

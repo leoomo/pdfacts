@@ -298,3 +298,79 @@ def test_a_damaged_decrypt_result_with_other_pages_refused(monkeypatch):
         pdfacts.DecryptionFailedError, match="the written file has 0 pages, QPDF wrote 1"
     ):
         EditSession(data).add(Rewrite()).add(Decrypt()).apply()
+
+
+def test_the_object_limit_holds_a_damaged_encrypted_result():
+    """max_objects holds the result whatever the input: a damaged encrypted
+    input is checked on its own, under the same limits as an intact one."""
+    data = damaged(encrypted(PLAIN))
+    with pytest.raises(pdfacts.LimitExceededError) as raised:
+        EditSession(data).add(Rewrite()).add(Decrypt()).apply(limits=pdfacts.Limits(max_objects=1))
+    assert raised.value.limit == "max_objects"
+
+
+def test_the_result_check_opens_without_max_bytes(monkeypatch):
+    """max_bytes holds the input: the check of a result opens it without the
+    caller's max_bytes, so a result larger than its input is not refused
+    for its size."""
+    import dataclasses
+
+    seen = []
+    real_open = pdfacts.core.decryption.open
+
+    def open_recording(data, *, password=None, limits=None):
+        seen.append(limits)
+        return real_open(data, password=password, limits=limits)
+
+    monkeypatch.setattr("pdfacts.core.decryption.open", open_recording)
+    data = encrypted(PLAIN)
+    limits = pdfacts.Limits(max_bytes=len(data))
+    EditSession(data).add(Decrypt()).apply(limits=limits)
+    # The result's check opened the result; that open carried no max_bytes.
+    assert seen and all(
+        limit is None or dataclasses.replace(limit, max_bytes=None) == limit for limit in seen
+    )
+
+
+@pytest.mark.parametrize("order", [(Rewrite(), Decrypt()), (Decrypt(), Rewrite())])
+def test_a_wrong_password_for_a_damaged_encrypted_file(order):
+    """A damaged encrypted input is rebuilt before it is decrypted: QPDF
+    fails on the password while it rebuilds, and that is a password the
+    caller gave, not an engine failure."""
+    data = damaged(encrypted(PLAIN, user="u"))
+    session = EditSession(data, password="wrong")
+    for operation in order:
+        session.add(operation)
+    with pytest.raises(pdfacts.PasswordRequiredError) as raised:
+        session.apply()
+    assert raised.value.password_was_given is True
+
+
+def test_a_missing_password_for_a_damaged_encrypted_file():
+    data = damaged(encrypted(PLAIN, user="u"))
+    with pytest.raises(pdfacts.PasswordRequiredError) as raised:
+        EditSession(data).add(Rewrite()).add(Decrypt()).apply()
+    assert raised.value.password_was_given is False
+
+
+def test_an_empty_session_stays_empty_after_apply():
+    """apply() works on a snapshot: an empty session stays empty, so a later
+    add(Decrypt()) keeps its meaning — Decrypt alone, which refuses a
+    damaged input rather than rebuilding it."""
+    data = damaged(encrypted(PLAIN))
+    session = EditSession(data)
+    session.apply()  # empty: the file written anew, its encryption kept
+    session.add(Decrypt())
+    with pytest.raises(pdfacts.DamagedFileError):
+        session.apply()
+
+
+def test_a_failed_apply_leaves_the_session_as_it_was():
+    """A failed apply() leaves the operations as they were: the Decrypt
+    added afterwards stands alone, and a damaged input is refused."""
+    session = EditSession(damaged(encrypted(PLAIN)))
+    with pytest.raises(pdfacts.LimitExceededError):
+        session.apply(limits=pdfacts.Limits(max_bytes=1))
+    session.add(Decrypt())
+    with pytest.raises(pdfacts.DamagedFileError):
+        session.apply()

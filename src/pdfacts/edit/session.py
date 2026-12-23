@@ -9,12 +9,13 @@ expressible here beside them.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pdfacts.backends import qpdf
-from pdfacts.backends.protocols import EngineFailure
+from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.core import runtime
 from pdfacts.core.decryption import _check_encrypted, _verify
 from pdfacts.core.document import _deadline, classified, open
@@ -22,6 +23,7 @@ from pdfacts.core.errors import (
     DamagedFileError,
     DecryptionFailedError,
     LimitExceededError,
+    PasswordRequiredError,
 )
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _recovery_error, _verified
@@ -79,29 +81,34 @@ class EditSession:
     ) -> Edited:
         """Write the file with every operation applied, and check each.
 
+        The session itself is left as it is: apply() works on a snapshot of
+        the operations, and an empty session stays empty.
+
         The errors are the operations' own, in their order: for `Rewrite`
         RecoveryFailedError, for `Decrypt` NotEncryptedError (from pdfacts)
         and DecryptionFailedError; LimitExceededError for max_bytes on the
         input and max_pages and max_objects on the result; EngineError when
-        an engine fails otherwise. deadline_seconds counts from the start of
-        apply(), checked once the file is written and after each operation's
-        check. An empty session writes the file anew as it is, checked as
-        `Rewrite` checks it.
+        an engine fails otherwise — but for a damaged encrypted input, which
+        QPDF rebuilds before it decrypts, a password that does not open it
+        is PasswordRequiredError, as for `Rewrite` alone. deadline_seconds
+        counts from the start of apply(), checked once the file is written
+        and after each operation's check. An empty session writes the file
+        anew as it is, checked as `Rewrite` checks it.
         """
-        if not self._operations:
-            self._operations.append(Rewrite())
+        operations = self._operations or [Rewrite()]
         started = _clock()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, _clock)
-        decrypting = any(isinstance(operation, Decrypt) for operation in self._operations)
+        decrypting = any(isinstance(operation, Decrypt) for operation in operations)
+        damaged = None
         if decrypting:
-            self._check_decrypt_input()
+            damaged = self._check_decrypt_input(operations)
         # The runtime starts before PDFium sees the result.
         with runtime.engine():
             try:
                 written = qpdf.rewrite_written(self._data, self._password, decrypting)
             except EngineFailure as failure:
-                raise self._failure(failure) from failure
+                raise self._failure(failure, decrypting, damaged) from failure
         deadline()
         if limits.max_pages is not None and written.page_count > limits.max_pages:
             raise LimitExceededError(
@@ -114,15 +121,22 @@ class EditSession:
             self._check_rewrite(written, limits, deadline)
         return Edited(data=written.data, page_count=written.page_count, warnings=written.warnings)
 
-    def _failure(self, failure: EngineFailure) -> Exception:
-        decrypting = any(isinstance(operation, Decrypt) for operation in self._operations)
+    def _failure(
+        self, failure: EngineFailure, decrypting: bool, damaged: DamagedFileError | None
+    ) -> Exception:
         from pdfacts.core.decryption import _decryption_error
 
         if decrypting:
+            if damaged is not None and failure.kind is FailureKind.PASSWORD:
+                # The input is damaged and QPDF rebuilds it before it
+                # decrypts: the password fails while it rebuilds, as it
+                # fails for `Rewrite` alone — the same error, with the same
+                # attribute.
+                return PasswordRequiredError(password_was_given=self._password is not None)
             return _decryption_error(failure)
         return _recovery_error(failure, self._password)
 
-    def _check_decrypt_input(self) -> DamagedFileError | None:
+    def _check_decrypt_input(self, operations: list) -> DamagedFileError | None:
         """The Decrypt operation's reading of its input, as decrypt() reads
         it: a password that does not open it and a file that is not
         encrypted are refused here, before anything is written. A damaged
@@ -132,7 +146,7 @@ class EditSession:
         try:
             source = open(self._data, password=self._password)
         except DamagedFileError as error:
-            if any(isinstance(operation, Rewrite) for operation in self._operations):
+            if any(isinstance(operation, Rewrite) for operation in operations):
                 return error
             raise
         with source:
@@ -159,14 +173,28 @@ class EditSession:
             # must be: open, not encrypted, with /Size and no warning, its
             # pages as many as QPDF wrote for it (rule 4: the outcome the
             # operation names, not more than the input can tell).
-            self._check_written_alone(written)
+            self._check_written_alone(written, limits, deadline)
             return
         with source:
-            _verify(source, written.data, limits, deadline)
+            # max_bytes holds the input (decrypt() passes the result's check
+            # the same limits minus it).
+            _verify(
+                source,
+                written.data,
+                dataclasses.replace(limits, max_bytes=None),
+                deadline,
+            )
 
-    def _check_written_alone(self, written) -> None:
-        result = open(written.data)
+    def _check_written_alone(self, written, limits: Limits, deadline: Callable[[], None]) -> None:
+        # The result is opened under the limits that hold it — max_pages and
+        # max_objects, not max_bytes, which holds the input, and not
+        # deadline_seconds, whose deadline the session counts and passes on.
+        result = open(
+            written.data,
+            limits=dataclasses.replace(limits, max_bytes=None, deadline_seconds=None),
+        )
         try:
+            deadline()
             if result.warnings:
                 raise DecryptionFailedError(
                     detail=f"the written file gives warnings: {'; '.join(result.warnings)}"
