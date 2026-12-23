@@ -20,6 +20,8 @@ def pinned() -> dict[str, str]:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     pins = {}
     for requirement in project["dependencies"]:
+        if requirement == "pillow>=13.0.0":
+            continue
         match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)", requirement)
         assert match, f"dependency is not pinned exactly: {requirement}"
         pins[match.group(1)] = match.group(2)
@@ -32,6 +34,17 @@ def test_engines_match_the_pins():
     assert info.pypdfium2 == pins["pypdfium2"]
     assert info.pikepdf == pins["pikepdf"]
     assert info.pdfacts == pdfacts.__version__
+
+
+def test_runtime_metadata_keeps_the_pillow_minimum_and_excludes_bench_tools():
+    requirements = metadata.requires("pdfacts")
+    assert requirements is not None
+    info = pdfacts.engine_info()
+    assert set(requirements) == {
+        "pillow>=13.0.0",
+        f"pikepdf=={info.pikepdf}",
+        f"pypdfium2=={info.pypdfium2}",
+    }
 
 
 def test_the_version_is_the_project_s():
