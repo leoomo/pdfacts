@@ -40,6 +40,7 @@ from pdfacts.backends.protocols import (
     Painted,
     QuietAnnotation,
     RawBitmap,
+    WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
@@ -351,6 +352,16 @@ class FeatureAccess:
     def appearance_painted(self, index: int, position: int, cap: int) -> tuple[Painted, ...] | None:
         """The colours QPDF reads for each path of an annotation's appearance."""
         return _qpdf_call(lambda: self._qpdf_ready().appearance_painted(index, position, cap))
+
+    def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
+        """QPDF's paths and subpath origins for written_as, None where refused."""
+        return _qpdf_call(lambda: self._qpdf_ready().page_path_walk(index, cap))
+
+    def appearance_path_walk(
+        self, index: int, position: int, cap: int
+    ) -> tuple[WalkedPath, ...] | None:
+        """As page_path_walk(), for the normal appearance at `position`."""
+        return _qpdf_call(lambda: self._qpdf_ready().appearance_path_walk(index, position, cap))
 
     def structure(self) -> FileStructure:
         """QPDF's objects by kind, encryption and each page's /Contents."""

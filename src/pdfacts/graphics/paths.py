@@ -3,7 +3,9 @@
 The shape rules are those of docs/conventions.md, "Paths and images". They work
 on segments in user space, as PDFium gives them: PDFium turns `re`,
 `m l l l h` and `m l l l l h` into the same five points, the last segment
-closed, and cannot tell them apart; so neither can these rules.
+closed, and cannot tell them apart; so neither can the shape rules.
+`Subpath.written_as` tells what the content wrote where QPDF's walk and
+PDFium's paths agree.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from enum import StrEnum
 
 from pdfacts.core.geometry import Point, Quad, Rect, _finite_float
 from pdfacts.core.refs import GraphicRef, _is_int
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, UnknownReason
 
 __all__ = [
     "Dash",
@@ -26,6 +28,7 @@ __all__ = [
     "SegmentKind",
     "ShapeKind",
     "Subpath",
+    "SubpathSource",
 ]
 
 
@@ -74,19 +77,37 @@ class ShapeKind(StrEnum):
     CURVES = "curves"
 
 
+class SubpathSource(StrEnum):
+    """What the content wrote a subpath with: `re`, or `m` and its segments."""
+
+    RECTANGLE = "rectangle-operator"
+    SEGMENTS = "segments"
+
+
+# A subpath a caller builds has no content read behind it: one shared Unknown.
+_WRITTEN_NOT_READ = Unknown(
+    UnknownReason.NOT_READ, "a subpath built by a caller, not read from a file"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Subpath:
     """A move, the segments that follow it, and the shape they make.
 
     Only the last segment may close the subpath. The shape follows from the
     segments; `rect` is set for a rectangle and `quad` for a quad, both are
-    None otherwise.
+    None otherwise. `written_as` is `rectangle-operator` for a subpath the
+    content wrote with `re`, `segments` for one written with `m` and its
+    operators or begun after `h`, and Unknown where QPDF's walk and PDFium's
+    paths do not agree or cannot be read; a subpath built by a caller has
+    Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on it.
     """
 
     segments: tuple[Segment, ...]
     shape: ShapeKind = field(init=False)
     rect: Rect | None = field(init=False)
     quad: Quad | None = field(init=False)
+    written_as: SubpathSource | Unknown = _WRITTEN_NOT_READ
 
     def __post_init__(self) -> None:
         if type(self.segments) is not tuple or not self.segments:
@@ -99,6 +120,10 @@ class Subpath:
             raise ValueError("a subpath holds one move, its first segment")
         if any(s.closes for s in self.segments[:-1]):
             raise ValueError("only the last segment of a subpath closes it")
+        if not isinstance(self.written_as, (SubpathSource, Unknown)):
+            raise TypeError(
+                f"written_as must be SubpathSource or Unknown, not {type(self.written_as).__name__}"
+            )
         shape, rect, quad = _shape(self.segments)
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "rect", rect)

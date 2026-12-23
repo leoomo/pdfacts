@@ -57,6 +57,7 @@ from pdfacts.backends.protocols import (
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
+    WalkedPath,
     WidgetEntry,
     Written,
 )
@@ -912,6 +913,47 @@ class QpdfDocument:
                 return None
             misread = self._misread()
             found = _painted(lambda: selected, top.drawing(selected), cap)
+            if self._heard():
+                return None
+            return None if misread else found
+
+    def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
+        """QPDF's paths and subpath origins for `written_as` (_walked); None
+        where the walk refuses the content (colours not asked for)."""
+        self._check_open()
+        objgen = self._annotated_page(index)
+        with _translated():
+            page = self._unwalked.get_object(objgen)
+            resources = _inherited(page, "/Resources")
+            top = _Context(resources, ("page",), resources, ("page",))
+            counter = _ParsedStreams(self._compressed())
+            self.warnings()
+            misread = self._misread()
+            found = _walked(lambda: counter._page_content(page), top, cap)
+            if self._heard() or counter._scratch.get_warnings():
+                return None
+            return None if misread else found
+
+    def appearance_path_walk(
+        self, index: int, position: int, cap: int
+    ) -> tuple[WalkedPath, ...] | None:
+        """As page_path_walk(), for the normal appearance at `position`."""
+        self._check_open()
+        objgen = self._annotated_page(index)
+        with _translated():
+            page = self._unwalked.get_object(objgen)
+            annots = page.get("/Annots")
+            if not isinstance(annots, pikepdf.Array) or not 0 <= position < len(annots):
+                return None
+            resources = _inherited(page, "/Resources")
+            top = _Context(resources, ("page",), resources, ("page",))
+            self.warnings()
+            item = annots[position]
+            selected = _selected_appearance(item) if isinstance(item, pikepdf.Dictionary) else None
+            if not isinstance(selected, pikepdf.Stream):
+                return None
+            misread = self._misread()
+            found = _walked(lambda: selected, top.drawing(selected), cap)
             if self._heard():
                 return None
             return None if misread else found
@@ -3589,6 +3631,60 @@ _OPERATORS = frozenset(
 )
 
 
+def _outside_strings(data: bytes, byte: int) -> bool:
+    """Whether byte `byte` (0 to 255) occurs outside a string in `data` (PDF
+    syntax): literal strings with nested parentheses and backslash escapes,
+    or hex strings between `<` and `>` (`<<` opens a dictionary). One pass in
+    linear time and constant space; an unclosed string runs to the end."""
+    n = len(data)
+    i = 0
+    depth = 0
+    in_hex = False
+    while i < n:
+        b = data[i]
+        if depth:
+            if b == 0x5C:  # backslash escape: the next byte is inside too
+                i += 2
+                continue
+            if b == 0x28:  # (
+                depth += 1
+            elif b == 0x29:  # )
+                depth -= 1
+            i += 1
+            continue
+        if in_hex:
+            if b == 0x3E:  # >
+                in_hex = False
+            i += 1
+            continue
+        if b == byte:
+            return True
+        if b == 0x28:  # (
+            depth = 1
+        elif b == 0x3C:  # <
+            if i + 1 < n and data[i + 1] == 0x3C:
+                i += 2
+                continue
+            in_hex = True
+        i += 1
+    return False
+
+
+def _walked(
+    owner: Callable[[], pikepdf.Stream], context: _Context, cap: int
+) -> tuple[WalkedPath, ...] | None:
+    """The paths of `owner()` from `_paint` with their subpath origins, a byte
+    0x0B refused only outside strings; None where `_paint` refuses them."""
+    try:
+        out: list[WalkedPath] = []
+        _paint(owner(), context, 0, (_BLACK, _BLACK), [], {}, cap, walked=out, walked_seen={})
+    except MemoryError:
+        raise
+    except Exception:
+        return None
+    return tuple(out)
+
+
 def _painted(
     owner: Callable[[], pikepdf.Stream], context: _Context, cap: int
 ) -> tuple[Painted, ...] | None:
@@ -3725,6 +3821,8 @@ def _paint(
     out: list[Painted],
     seen: dict[tuple, tuple[Painted, ...]],
     cap: int,
+    walked: list[WalkedPath] | None = None,
+    walked_seen: dict[tuple, tuple[WalkedPath, ...]] | None = None,
 ) -> None:
     """Add to `out` the paths of `owner`, drawn from `state`, the colours QPDF
     reads for the fill and the stroke, and those of the forms it draws down
@@ -3732,17 +3830,28 @@ def _paint(
     in, from _ENTERED. _CannotCount where the engines
     may read the content otherwise, where a pattern of another kind than
     _known_pattern takes is set, and once `out` holds more than `cap` paths."""
-    if b"\x0b" in owner.read_bytes():
-        raise _CannotCount("a byte 0x0B, which QPDF takes for white space and PDFium not")
+    if walked is None:
+        if b"\x0b" in owner.read_bytes():
+            raise _CannotCount("a byte 0x0B, which QPDF takes for white space and PDFium not")
+    elif _outside_strings(owner.read_bytes(), 0x0B):
+        raise _CannotCount("a byte 0x0B outside a string, which QPDF reads otherwise")
     fill, stroke = state
     saved: list[tuple[Components | None, Components | None]] = []
     # The current point's move, and the path's first point once it has a
     # segment.
     point: tuple[float, float] | None = None
     first: tuple[float, float] | None = None
+    # Subpath origins of the path being built (walked is not None only):
+    # subpaths begun so far, the open m's start (None after h or re, which
+    # close), whether it has a segment, and the last closed subpath's start.
+    subs: list[tuple[float, float, str]] = []
+    open_start: tuple[float, float] | None = None
+    open_seg = False
+    close_start: tuple[float, float] | None = None
 
     def read(op: str | None, operands: list, count: int) -> None:
         nonlocal fill, stroke, point, first
+        nonlocal subs, open_start, open_seg, close_start
         if op is None:
             raise _CannotCount("an inline image, which the engines may end at different places")
         if op not in _OPERATORS:
@@ -3753,11 +3862,35 @@ def _paint(
             raise _CannotCount(f"{op} with operands PDFium may read otherwise")
         if op == "m":
             point = (float(operands[0]), float(operands[1]))
+            if walked is not None:
+                if open_start is not None and not open_seg and subs:
+                    subs[-1] = (point[0], point[1], "m")
+                else:
+                    subs.append((point[0], point[1], "m"))
+                open_start, open_seg = point, False
         elif op == "re":
             point = (float(operands[0]), float(operands[1]))
             first = first or point
+            if walked is not None:
+                if open_start is not None and not open_seg and subs:
+                    subs.pop()
+                subs.append((point[0], point[1], "re"))
+                open_start = None
+                close_start = point
         elif op in _SEGMENTS:
             first = first or point
+            if walked is not None:
+                if open_start is not None:
+                    open_seg = True
+                elif close_start is not None:
+                    # Begun where the closed subpath began (no m in content).
+                    subs.append((close_start[0], close_start[1], "h"))
+                    open_start, open_seg = close_start, True
+        elif op == "h":
+            if walked is not None and open_start is not None:
+                if not open_seg and subs:
+                    subs.pop()
+                close_start, open_start = open_start, None
         elif op in _PAINTING:
             if first is not None:
                 fill_mode, strokes = _PAINTING[op]
@@ -3772,11 +3905,16 @@ def _paint(
                 )
                 if len(out) > cap:
                     raise _CannotCount("QPDF reads more paths than PDFium makes")
+                if walked is not None:
+                    keep = subs[:-1] if open_start is not None and not open_seg else subs
+                    walked.append(WalkedPath(fill_mode, strokes, first, tuple(keep)))
             elif point is not None:
                 raise _CannotCount("a move alone, of which PDFium may make a path")
             point = first = None
+            subs, open_start, open_seg, close_start = [], None, False, None
         elif op == "n":
             point = first = None
+            subs, open_start, open_seg, close_start = [], None, False, None
         elif op == "q":
             saved.append((fill, stroke))
         elif op == "Q":
@@ -3810,11 +3948,16 @@ def _paint(
                 if key not in seen:
                     part: list[Painted] = []
                     entry = (_ENTERED, _ENTERED)
-                    _paint(drawn, inner, depth + 1, entry, part, seen, cap)
+                    part_w: list[WalkedPath] | None = [] if walked is not None else None
+                    _paint(drawn, inner, depth + 1, entry, part, seen, cap, part_w, walked_seen)
                     seen[key] = tuple(part)
+                    if part_w is not None:
+                        walked_seen[key] = tuple(part_w)
                 out.extend(_drawn_from(path, fill, stroke) for path in seen[key])
                 if len(out) > cap:
                     raise _CannotCount("QPDF reads more paths than PDFium makes")
+                if walked is not None:
+                    walked.extend(walked_seen[key])
 
     if _parse_content(owner, read):
         raise _CannotCount("an inline image's EI before its ID and image data")

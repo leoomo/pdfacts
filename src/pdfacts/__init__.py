@@ -57,6 +57,7 @@ from pdfacts.graphics.paths import (
     SegmentKind,
     ShapeKind,
     Subpath,
+    SubpathSource,
 )
 from pdfacts.graphics.reader import images, paths
 from pdfacts.inspection.active_content import (
@@ -166,6 +167,7 @@ __all__ = [
     "SegmentKind",
     "ShapeKind",
     "Subpath",
+    "SubpathSource",
     "TextRules",
     "Unknown",
     "UnknownReason",
