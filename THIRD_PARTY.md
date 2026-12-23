@@ -8,7 +8,7 @@ notices.
 
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
-and on 2026-12-23 for Pillow). Other platforms ship the same projects but
+and on 2026-12-23 for Pillow and pypdfium2). Other platforms ship the same projects but
 may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
 
 ## Bundled data
@@ -26,8 +26,8 @@ states what was extracted.
 
 | Component | Version | License | Role |
 | --- | --- | --- | --- |
-| pypdfium2 | 5.13.0 | Apache-2.0 or BSD-3-Clause | binding to PDFium |
-| PDFium | 153.0.7999.0 (pdfium-binaries build, without V8 and XFA) | see the wheel's `pdfium.txt` | engine |
+| pypdfium2 | 5.16.0 | Apache-2.0 or BSD-3-Clause | binding to PDFium |
+| PDFium | 161.0.8216.0 (pypdfium2's own sourcebuild-toolchained build, without V8 and XFA) | see the wheel's `BUILD_LICENSES/pdfium.txt` | engine |
 | pikepdf | 10.14.0 | MPL-2.0 | binding to QPDF |
 | QPDF | 12.4.1 | Apache-2.0 | engine |
 | Pillow | 13.0.0 | MIT-CMU | dependency of pikepdf, also required by pdfacts at this minimum version |
@@ -36,9 +36,19 @@ states what was extracted.
 
 ## Components inside the pypdfium2 wheel
 
-The wheel ships one license file for each of these: abseil, agg23, fast_float,
-FreeType, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, llvm-libc,
-simdutf, zlib, pdfium-binaries.
+The wheels of 5.16.0 (built by pypdfium2 itself, origin
+`sourcebuild-toolchained`, no build flags declared) ship 37 license files,
+identical on macOS arm64, Linux arm64 and Linux x86_64 (read on 2026-12-23).
+Of these, 4 are the binding's own licenses (`LICENSES/`: Apache-2.0,
+BSD-3-Clause, CC-BY-4.0, and Apache-2.0 shared again under
+`BUILD_LICENSES/SHARED/`). The `BUILD_LICENSES/` files carry the licenses of
+what the PDFium build compiles in: abseil, agg23, llvm-libc (on all platforms
+but musl), catapult, cpu_features and libunwind (Android), libgcc and
+libstdc++ (the manylinux musl builds), brotli, musl, PDFium itself and
+pdfium-binaries' notice, simdutf, zlib, dragonbox (two licenses), fast_float,
+FreeType, harfbuzz, highway, ICU, Little CMS, libjpeg-turbo (IJG and
+libjpeg-turbo), OpenJPEG, libpng, libtiff, libyuv, and, in the V8-and-XFA
+builds only, bigint, fdlibm, fp16, inspector_protocol, strongtalk and V8.
 
 ## Components inside the pikepdf wheel
 
