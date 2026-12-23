@@ -31,6 +31,9 @@ _NOT_READ = UnknownReason.NOT_READ
 # one Unknown object, shared by every glyph of the rule set.
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
 
+# Below it a number above 0 comes near what a float holds as 0.
+_LEAST_ALPHA = Decimal("1e-300")
+
 # The render modes that fill nothing, and that stroke nothing (ISO 32000-1,
 # Table 106).
 _NO_FILL = (1, 3, 5, 7)
@@ -359,12 +362,9 @@ def _glyph_alpha(
         return None
     if isinstance(value, tuple):
         return Unknown(UnknownReason(value[0]), value[1])
-    number = float(value)
-    if number == 0.0 and value > 0:
-        return Unknown(
-            _UNREADABLE, "the alphas multiply to a positive number that a float holds as 0"
-        )
-    return number
+    if 0 < value < _LEAST_ALPHA:
+        return Unknown(_UNREADABLE, "the alphas multiply to a number above 0 and below 1e-300")
+    return float(value)
 
 
 def _content_box(

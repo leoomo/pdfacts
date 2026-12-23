@@ -2471,7 +2471,8 @@ class _QuietView:
         except (pikepdf.PasswordError, pikepdf.PdfError):
             value, warned = _UNREAD, True
         except BaseException:
-            self.close()
+            with suppress(Exception):
+                self.close()
             raise
         if warned:
             self.close()
@@ -2499,7 +2500,7 @@ class _QuietView:
         try:
             if view is not None:
                 view.close()
-        except pikepdf.PdfError:
+        except (pikepdf.PasswordError, pikepdf.PdfError):
             pass
         finally:
             for source in sources:
@@ -2606,26 +2607,31 @@ def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
     its object, _IN_PLACE, or _UNREAD where QPDF warns of the object; another
     name for None, or for _UNREAD where QPDF made null of an object it warned
     of. All are resolved at once, so that the broken states of a dictionary
-    cost one view, however many they are."""
+    cost one view, however many they are; those that share an object stream
+    with a broken object are found out one by one."""
     states = _held(view, holder)
     if view.get_warnings():
         return _UNREAD, True
     found: list[object] = []
-    broken: set[object] = set()
-    lost = False
+    broken: set[tuple[int, int]] = set()
+    lost = heard = False
     # The values one after another, in the order of the names' bytes: listing
     # the names resolves all of them, and leaves out those that are null.
     for value in states.as_dict().values():
-        state = value.objgen if getattr(value, "is_indirect", False) else _IN_PLACE
-        if warned := bool(view.get_warnings()):
-            broken.add(state)
+        warned = bool(view.get_warnings())
+        heard = heard or warned
         if value is None:
             lost = lost or warned
+        elif getattr(value, "is_indirect", False):
+            # QPDF warns for the first name of an object only.
+            if warned:
+                broken.add(value.objgen)
+            found.append(_UNREAD if value.objgen in broken else value.objgen)
         else:
-            found.append(_UNREAD if state in broken else state)
+            found.append(_UNREAD if warned else _IN_PLACE)
     names = sorted(name.encode("utf-8", "surrogateescape") for name in states.keys())
     named = dict(zip(names, found, strict=True))
-    return (named, _UNREAD if lost else None), bool(broken)
+    return (named, _UNREAD if lost else None), heard
 
 
 def _state_sets(found: object) -> tuple | None:
