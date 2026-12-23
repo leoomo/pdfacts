@@ -126,6 +126,12 @@ except pdfacts.DamagedFileError:
     document = pdfacts.open(data)
 ```
 
+Both engines are native code, and a crafted file can crash the process that
+reads it, or worse. Read files from sources you do not trust in a process of
+their own;
+[SECURITY.md](https://github.com/leoomo/pdfacts/blob/main/SECURITY.md) says
+how, and lists what is published about the engines' vulnerabilities.
+
 ## The facts of a page
 
 Each family is one call. The examples below run exactly as written.
