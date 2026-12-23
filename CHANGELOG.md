@@ -6,6 +6,13 @@ may break callers.
 
 ## Unreleased
 
+### Fixed
+
+- The default text rules read right-to-left text again: a U+0020 that
+  PDFium puts in of its own, of no text object, is left out like a
+  generated character; any other character of no text object, and one
+  whose object is not among the page's, is still an error (#210).
+
 ### Added
 
 - `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
