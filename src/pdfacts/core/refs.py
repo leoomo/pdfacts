@@ -86,8 +86,8 @@ class AnnotationRef:
 class FieldRef:
     """Which field: its object in the file, or its place where it has none.
 
-    Where the object number or the path is unknown, the reference tells no
-    field from another: two such references are equal by their reasons alone.
+    Where the object number or the path is unknown, two equal references need
+    not stand for the same field.
     """
 
     # None for a field written directly into /Fields, a /Kids or an /Annots.

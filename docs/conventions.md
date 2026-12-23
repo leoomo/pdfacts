@@ -602,8 +602,9 @@ for each `/Kids` on the way. Where a widget itself holds such a field, its
 place in the field tree is not looked for, and `path` is unknown, `not-read`. A
 field with an object number has no `path`.
 
-A reference with an unknown part tells no object from another: two of them are
-equal where their reasons are, whatever they stand for.
+References are equal where all their fields are, the detail of an `Unknown`
+among them. Where a part is unknown, two equal references need not stand for
+the same object.
 
 A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
 `TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
@@ -741,8 +742,8 @@ is structurally invalid, every fact of the field but its reference and
 `in_form` is unknown. `in_form` is true when the terminal field is a node of
 the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
-number. A `Field` returned by `fields()` equals the `field` of every widget
-of it whose check passed.
+number. A `Field` returned by `fields()` that has an object number equals the
+`field` of every widget of it whose check passed.
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
