@@ -284,6 +284,22 @@ CHECKS = {
     "a next below 0": (lambda: Action(kind=None, ref=ref(1), next=-1), ValueError),
     "a bool for a next": (lambda: Action(kind=None, ref=ref(1), next=True), TypeError),
     "a str for a next": (lambda: Action(kind=None, ref=ref(1), next="0"), TypeError),
+    "an action's fields a list": (
+        lambda: Action(kind=None, ref=ref(1), next=None, fields=["a"]),
+        TypeError,
+    ),
+    "an action's fields with a number": (
+        lambda: Action(kind=None, ref=ref(1), next=None, fields=(3,)),
+        TypeError,
+    ),
+    "an action's flags a bool": (
+        lambda: Action(kind=None, ref=ref(1), next=None, flags=True),
+        TypeError,
+    ),
+    "an action's flags a string": (
+        lambda: Action(kind=None, ref=ref(1), next=None, flags="1"),
+        TypeError,
+    ),
     "an owner no ObjectRef": (
         lambda: ActionTrigger(
             place=ActionPlace.DOCUMENT,

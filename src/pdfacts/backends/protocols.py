@@ -850,6 +850,25 @@ class Action:
     # None where /Next names none. Actions whose /Next is the same give the
     # same index.
     next: int | None
+    # /Fields and /Flags of a ResetForm or SubmitForm action, None for every
+    # other kind and where absent, a detail where neither can be stated:
+    # the bytes of each string and the object of each reference; an integer.
+    fields: tuple[bytes | tuple[int, int], ...] | str | None = None
+    flags: int | str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActionScript:
+    """The /JS of an action of kind JavaScript."""
+
+    # An index into ActiveContent.actions.
+    action: int
+    # The object /JS names; None for one written in the action, or absent.
+    written_in: tuple[int, int] | None
+    # Its bytes, decoded by its filter; None with a reason and a detail.
+    data: bytes | None
+    reason: str | None
+    detail: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -936,6 +955,8 @@ class ActiveContentReader(Protocol):
     """What the inspection asks QPDF of a file's active content."""
 
     def active_content(self) -> ActiveContent: ...
+
+    def action_scripts(self, max_bytes: int) -> tuple[ActionScript, ...]: ...
 
 
 class ObjectReader(Protocol):
