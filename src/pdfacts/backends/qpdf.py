@@ -2752,13 +2752,19 @@ class _Alphas:
                 break
         if holder in (None, _UNREAD, _SPENT):
             return holder
-        names = quiet.read(
+        found = quiet.read(
             ("names", holder), lambda view: _state_names(view, holder), warned_apart=True
         )
-        if names in (_UNREAD, _SPENT):
-            return names
-        named, unnamed = names
-        state = named.get(bytes(name), unnamed)
+        if found not in (_UNREAD, _SPENT) and found[1]:
+            # One of them is broken: which, a view that has not warned tells.
+            named = found[0]
+            found = quiet.read(
+                ("states", holder), lambda view: _sound(view, holder, named), warned_apart=True
+            )
+        if found in (_UNREAD, _SPENT):
+            return found
+        # What a name that is not among them stands for: False is None here.
+        state = found[0].get(bytes(name), found[1] or None)
         if state in (None, _UNREAD):
             return state
         if state is _IN_PLACE:
@@ -2814,36 +2820,46 @@ def _held(view: pikepdf.Pdf, holder: _Holder):
 
 
 def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
-    """What the names of an /ExtGState dictionary stand for, with what any other
-    name stands for, and whether QPDF warned. A name stands for the number of
-    its object, _IN_PLACE, or _UNREAD where QPDF warns of the object; another
-    name for None, or for _UNREAD where QPDF made null of an object it warned
-    of. All are resolved at once, so that the broken states of a dictionary
-    cost one view, however many they are; those that share an object stream
-    with a broken object are found out one by one."""
+    """What the names of an /ExtGState dictionary stand for, the number of an
+    object or _IN_PLACE, with whether QPDF warned, and that once more, for
+    _QuietView. Listing them resolves every object, and leaves out what is null."""
+    states = _held(view, holder)
+    named: dict[bytes, object] = {}
+    for name in states.keys():
+        raw = name.encode("utf-8", "surrogateescape")
+        if not name.isascii():
+            # Written with an escape for each byte: a name that is not UTF-8
+            # finds nothing as text.
+            name = pikepdf.Object.parse(b"/" + b"".join(b"#%02x" % byte for byte in raw[1:]))
+        with pikepdf.explicit_conversion():
+            # A number too as an object, which knows its reference.
+            value = states.get(name)
+        if value is not None:
+            named[raw] = value.objgen if value.is_indirect else _IN_PLACE
+    heard = bool(view.get_warnings())
+    return (named, heard), heard
+
+
+def _sound(view: pikepdf.Pdf, holder: _Holder, named: dict[bytes, object]) -> tuple[object, bool]:
+    """`named` with _UNREAD for the objects QPDF warns of, and with what any
+    other name stands for: None, or _UNREAD where QPDF made null of an object
+    it warned of. All are resolved in one view, so that the broken states of a
+    dictionary cost no more views, however many they are; those that share an
+    object stream with a broken object are found out one by one."""
     states = _held(view, holder)
     if view.get_warnings():
         return _UNREAD, True
-    found: list[object] = []
-    broken: set[tuple[int, int]] = set()
-    lost = heard = False
-    # The values one after another, in the order of the names' bytes: listing
-    # the names resolves all of them, and leaves out those that are null.
-    for value in states.as_dict().values():
-        warned = bool(view.get_warnings())
-        heard = heard or warned
-        if value is None:
-            lost = lost or warned
-        elif getattr(value, "is_indirect", False):
-            # QPDF warns for the first name of an object only.
-            if warned:
-                broken.add(value.objgen)
-            found.append(_UNREAD if value.objgen in broken else value.objgen)
-        else:
-            found.append(_UNREAD if warned else _IN_PLACE)
-    names = sorted(name.encode("utf-8", "surrogateescape") for name in states.keys())
-    named = dict(zip(names, found, strict=True))
-    return (named, _UNREAD if lost else None), heard
+    broken: dict[object, bool] = {_IN_PLACE: False}
+    for place in named.values():
+        if place not in broken:
+            # Asked for its kind, an object is resolved; QPDF warns of it once.
+            isinstance(view.get_object(place), pikepdf.Dictionary)
+            broken[place] = bool(view.get_warnings())
+    # And what QPDF makes null.
+    states.keys()
+    lost = bool(view.get_warnings())
+    found = {name: _UNREAD if broken[place] else place for name, place in named.items()}
+    return (found, _UNREAD if lost else None), lost or any(broken.values())
 
 
 def _state_sets(found: object) -> tuple | None:

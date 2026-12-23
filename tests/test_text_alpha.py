@@ -1479,9 +1479,10 @@ def openings(document) -> int:
         return access._qpdf._quiet_view.openings
 
 
-def test_the_broken_states_of_a_dictionary_cost_one_view():
+def test_the_broken_states_of_a_dictionary_cost_two_views():
     """Nine broken states, one of them under many names, and two sound ones:
-    one view finds them, a second reads the sound."""
+    one view hears that there are some, a second finds which, a third reads
+    the sound."""
     names = [b"/G%d" % i for i in range(20)]
     entries = b" ".join(b"%s %d 0 R" % (n, 20 + min(i, 8)) for i, n in enumerate(names))
     data = page(
@@ -1493,7 +1494,7 @@ def test_the_broken_states_of_a_dictionary_cost_one_view():
         for _ in range(2):
             found = [g.fill_alpha for g in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
             assert found == [STATE_UNREAD] * 20 + [0.5, 0.5]
-            assert openings(document) == 2
+            assert openings(document) == 3
         assert document.warnings == ()
 
 
@@ -1745,8 +1746,14 @@ def test_a_view_that_warned_is_not_read_again_when_its_close_is_interrupted(
     assert [source.closed for source in sources] == [True] * 2
 
 
-@pytest.mark.parametrize("extgstate", [b"/G 6 0 R", b"/G << /ca 7 0 R >>"], ids=["names", "state"])
-def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypatch, extgstate):
+@pytest.mark.parametrize(
+    ("extgstate", "views"),
+    [(b"/G 6 0 R", 3), (b"/G << /ca 7 0 R >>", 2)],
+    ids=["names", "state"],
+)
+def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(
+    monkeypatch, extgstate, views
+):
     """The warning is heard and the view not closed yet: read again, it would
     give the value QPDF made of the broken object, without a word."""
     data = page(
@@ -1766,7 +1773,7 @@ def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypat
             pdfacts.glyphs(document, 0, rules=TextRules.V2)
         (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
         assert glyph.fill_alpha == STATE_UNREAD
-        assert openings(document) == 2
+        assert openings(document) == views
 
 
 @pytest.mark.parametrize("line", ["step", "warnings"])
