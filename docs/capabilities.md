@@ -555,3 +555,86 @@ A corpus that depends on addresses stays reproducible only as long as the
 publishers keep the files. Five entries were lost that way between collection
 and this check. The durable copy of the corpus is kept privately by the
 maintainer.
+
+## The general corpus: what pdfacts gives beyond official German forms
+
+Run on 2026-12-23 with `bench/gates/general.py` on commit
+`00f33203f91583d42f428c6ae0533f5d0cb200df`, on macOS arm64 (macOS 27.2.1),
+Python 3.13.5, with pypdfium2 5.13.0, PDFium 153.0.7999.0, pikepdf 10.14.0,
+QPDF 12.4.1 and the font policy embedded-only. The corpus is
+`bench/corpus/general.csv`: 65 public files of 54,586,533 bytes in all,
+each at most 5 MB, fetched from sources whose terms allow the download, the
+licence named per entry. Every file is read in a process of its own with a
+wall time limit of 60 seconds and a memory limit of 2,048 MiB, at most four
+children at once, through the public interface: open(), geometry, glyphs,
+words and lines with each of `TextRules.V1`, V2 and V3, widgets, fields,
+annotations, paths, images and inspect(). The run took 119.3 s.
+
+| Category | Files | Bytes | Pages | Glyphs of V2 | Words of V2 | Lines of V2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| forms of other countries (IRS, 2023 editions) | 8 | 904,367 | 16 | 54,731 | 12,565 | 5,722 |
+| scientific papers made with TeX (arXiv, versioned) | 8 | 6,151,375 | 156 | 524,445 | 99,439 | 15,215 |
+| Chinese, Japanese and Korean | 6 | 430,944 | 10 | 4,471 | 450 | 209 |
+| Arabic | 5 | 330,698 | 12 | 23,726 | 4,701 | 1,816 |
+| Greek and Cyrillic | 5 | 1,119,759 | 25 | 67,910 | 13,218 | 4,795 |
+| scans | 10 | 21,894,921 | 343 | 350,674 | 65,322 | 19,497 |
+| slides and drawings with many paths | 7 | 12,863,523 | 135 | 39,172 | 6,582 | 3,003 |
+| tagged reports with annotations and links | 4 | 9,043,005 | 212 | 507,838 | 81,290 | 12,422 |
+| encrypted, damaged or unusual files of public test suites | 5 | 64,803 | 5 | 170 | 26 | 9 |
+| read, together | 58 | 52,803,395 | 914 | 1,573,137 | 283,593 | 62,688 |
+
+Seven files gave a whole-file error and one file a finding:
+
+| File | Outcome |
+| --- | --- |
+| `test-pr6531-1.pdf`, `test-pr6531-2.pdf`, `test-issue3371.pdf` (pdf.js) | `PasswordRequiredError`; no password is published for them, so this is the expected result |
+| `test-scan-bad.pdf`, `test-xref-missing.pdf` (pdf.js) | `DamagedFileError`; the files are damaged by design |
+| `test-encrypted-attachment.pdf` (pdf.js) | `DamagedFileError`, though the file is encrypted and ends with `%%EOF`: an encrypted file that `open()` refuses as damaged rather than as asking for a password |
+| `tagged-nist-sp800-57.pdf` | the finding: the child was killed at the 60-second wall limit, and no function had finished; NIST SP 800-57 Rev. 5 has 168 pages of dense tables |
+
+No child crashed, none passed the memory limit (the largest peak was
+194 MiB, for the USGS map sheet), and no exception that is no `PdfactsError`
+was raised. Of V1's words and lines, the four Arabic pdf.js files give none:
+their text is drawn as presentation forms that V1's glyphs do not group,
+while V2 reads the codes through `/ToUnicode` and groups 4,701 words.
+
+### The pages whose V2 text is unknown
+
+5 of the 914 pages (0.5%) have text that is unknown as a whole:
+
+| Pages | Reason and detail | Where |
+| --- | --- | --- |
+| 2 | `not-read`, "pdfacts does not read the CMap /Identity-V" | vertical writing, the pdf.js CJK test files |
+| 1 | `not-read`, "…/UniJIS-UCS2-H" | a Japanese font with a non-Identity-H encoding |
+| 1 | `not-read`, "…/UniJIS-UTF16-V" | vertical writing |
+| 1 | `unreadable`, "QPDF warns while it reads the content" | every page of the OASIS-CC presentation deck (16 pages) carries this warning; in V2's glyphs it is this one page's, in words and lines the mis-read object warning of the same file |
+
+Counted per page and function together, the six text functions of V2 and V3
+give 60 unknown page facts: 32 "QPDF warns that it mis-read an object of the
+file", 16 "QPDF warns while it reads the content", 6 `/Identity-V`, 3
+`/UniJIS-UCS2-H` and 3 `/UniJIS-UTF16-V`. All of them are the two CJK cases
+above and one slide deck; the forms, the TeX papers, the Arabic and the
+Greek and Cyrillic files, the scans and the tagged reports give every page's
+text.
+
+### Notes on the categories
+
+| Observation | Entries |
+| --- | --- |
+| all 10 scans carry a text layer (12,345 to 65,662 glyphs each); none without one was found at 5 MB or less | the NTRS scans are OCR'd; the scanned-image pages of pdf.js carry OCR text too |
+| the Greek and Cyrillic files are the Unicode code charts of the two scripts and their extended blocks; they hold the scripts' letters and their names, not prose | no Greek- or Cyrillic-language prose source was found whose terms are stated and whose host serves an automated client |
+| the Chinese, Japanese and Korean files are one specimen book with CJK, kana and hangul, one Chinese fact sheet of the CDC, and four pdf.js CJK files whose text is unknown as a whole (the table above) | `cjk-han-designguide.pdf`, `cjk-cdc-wnv-chinese.pdf`, the rest |
+| the tagged reports are NIST FIPS 186-5 and FIPS 197 and two USGS reports; NIST SP 800-57 Rev. 5 is the finding above | their 1,075 annotations are links and appearance selections (of the 2,848 annotations the whole corpus gives) |
+| the Arabic files are four pdf.js test files and the Unicode Arabic code chart | their words of V1 are none, of V2 4,701 |
+
+Whole-file errors aside, what the sources left out: hosts whose terms or
+behaviour refused the corpus — the European Parliament's and EUR-Lex's and
+UNFCCC's gates answer an automated client with a challenge, the World Bank's
+and WHO's repositories forbid every address to a client whose name contains
+"Fetch" (their robots.txt forbids a crawler of that name, and the substring
+matches the fetch script's own name), FAO's repository was unreachable —
+files larger than 5 MB (several NTRS reports of 9 to 45 MB, an 18.8 MB ERIC
+scan of a Peace Corps Russian course, which would have been a scan without a
+text layer), and sources whose terms are unclear (an Israeli government
+site, a publisher's Japanese translation on the Internet Archive, test files
+uploaded as GitHub issue attachments).

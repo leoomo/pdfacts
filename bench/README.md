@@ -8,9 +8,17 @@ is part of the wheel.
 `corpus/manifest.csv` names 104 official German forms by size and SHA-256. The
 files are fetched from their sources and are never committed.
 
+`corpus/general.csv` names 65 public files beyond those forms, in the
+categories of issue #194, each with its size and SHA-256, the licence or
+terms the publisher states and the page that names them, and, where the
+source publishes one, the password that opens the file. `fetch.py --manifest
+bench/corpus/general.csv` reads it; its files go to `corpus/general/`, which
+git ignores. The behaviour towards the hosts is the same for both manifests.
+
 ```bash
 uv run python bench/corpus/fetch.py                 # verify what is present, fetch the rest
 uv run python bench/corpus/fetch.py --verify-only   # no network access
+uv run python bench/corpus/fetch.py --manifest bench/corpus/general.csv --verify-only
 uv run python bench/corpus/fetch.py --from DIR      # copy matching files from a local folder
 uv run python bench/corpus/fetch.py --check-sources # download every verified source and compare; writes nothing
 ```
@@ -81,6 +89,7 @@ installed the font policy. What is there:
 | `gates/m4b_time.py` | the time gate of M4b, on the host alone: the processor time per file of PyMuPDF's text extraction, of `pdfacts.open` to the page's lines with `TextRules.V2`, and with the default rules |
 | `gates/m5a.py` | the M5a gate: what `pdfacts.inspect()` finds, checked with pikepdf; the encrypted files decrypted, and read and written by pypdf and PyMuPDF; faults introduced into the results of `decrypt()` and `recover()` |
 | `gates/m5b.py` | the M5b gate: the annotations other than widgets and the words and lines of `TextRules.V3` of the corpus, digested for comparing platforms; per file an EditSession with `Decrypt` alone and one with `Rewrite` alone, each compared with the function it replaces |
+| `gates/general.py` | the general gate: every file of `general.csv` in a process of its own, with a wall time and a memory limit, read through the public interface; per function the pages known and unknown, the time and a digest |
 
 The M2, M3, M4a, M4b, M5a and M5b gates take the same `--commit`, `--out`,
 `--only` and `--corpus` as the M1 gate and refuse a run on the same grounds;
@@ -237,6 +246,39 @@ whose gate fails leaves `run.py` no receipt to compare:
 ```bash
 uv run python bench/gates/compare.py bench/out/m5b-darwin-arm64.json bench/out/m5b-linux-arm64.json bench/out/m5b-linux-amd64.json
 ```
+
+### The general gate
+
+The general gate measures what pdfacts gives for files beyond official
+German forms (`docs/capabilities.md`, "The general corpus"). It reads
+`corpus/general.csv` and takes the same `--commit`, `--out`, `--only` and
+`--corpus` as the other gates, with `--corpus` defaulting to
+`bench/corpus/general/`; `--seconds` bounds a file's wall time (60 s) and
+`--memory` its resident size (2,048 MiB):
+
+```bash
+uv run python bench/gates/general.py --commit "$(git rev-parse HEAD)" --out bench/out/general-manual.json
+```
+
+Every file is read in a child process of its own, at most four children at
+once, through the public interface: `open()`, geometry, glyphs, words and
+lines with each of `TextRules.V1`, V2 and V3, widgets, fields, annotations,
+paths, images and `inspect()`. A password that the source publishes stands
+in the manifest's `password` column and is given to `open()`; for a file
+with none, `PasswordRequiredError` is the expected result. The receipt holds
+per file and per function the pages known, the pages unknown by reason and
+detail, the count, the time and a digest, and per file the child's peak
+resident size and wall time; it holds no text of a document.
+
+A `PdfactsError` is recorded under `errors` with its type, whatever the
+file. A crash of the child, a limit reached, or an exception that is no
+`PdfactsError` is a finding, recorded under `findings`; the gate exits 1
+when there is one, 2 when the run was refused. The memory limit is enforced
+two ways: the child sets `RLIMIT_AS`, which Linux enforces; macOS does not
+enforce it reliably, so the parent measures each child's resident size from
+the outside — the peak on Linux, `ps` polled twice a second on macOS — and
+kills a child past the limit. `compare.py` does not compare the receipts of
+this gate yet; a recorded run is in `docs/capabilities.md`.
 
 ## Comparison with other libraries
 
