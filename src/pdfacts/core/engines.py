@@ -14,7 +14,7 @@ from pdfacts.core import runtime
 from pdfacts.core.values import _check_str_tuple
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True)
 class EngineInfo:
     """The versions a fact depends on, and the font policy."""
 

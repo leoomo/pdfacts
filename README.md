@@ -76,6 +76,10 @@ Python 3.13 or newer. The engines are dependencies and their versions are
 pinned exactly — extracted facts depend on the engine build, so an upgrade
 is a reviewed change, never a side effect.
 
+So pdfacts cannot be installed beside a package that needs other versions of
+pypdfium2 or pikepdf; the installer then reports a conflict or takes an older
+release of that package. Give the two an environment each.
+
 The package is not on a public index yet; install it from a checkout:
 
 ```bash
@@ -322,8 +326,8 @@ Before version 1.0 the interface may change in ways that break callers;
 every such change is recorded in [CHANGELOG.md](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). From 1.0
 on, a change that breaks callers needs a new major version. A minor version
 may add names, fields, members of an enumeration and reasons of `Unknown`,
-and may correct a fact or change it with a newer engine; the changelog says
-where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
+may correct a fact or change it with a newer engine, and may need a newer
+Python or system; the changelog says where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
 has the whole list.
 
 ## Documentation

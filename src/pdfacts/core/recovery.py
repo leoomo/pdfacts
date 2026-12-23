@@ -51,8 +51,9 @@ def _check_file(data: object, page_count: object) -> None:
         raise ValueError("data is a whole file, not empty")
     if type(page_count) is not int:
         raise TypeError(f"page_count must be an int, not {type(page_count).__name__}")
-    if page_count < 0:
-        raise ValueError(f"page_count is at least 0, not {page_count}")
+    if page_count < 1:
+        # open() refuses a file without a page, and with it the result.
+        raise ValueError(f"page_count is at least 1, not {page_count}")
 
 
 def recover(

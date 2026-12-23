@@ -114,6 +114,7 @@ def test_a_fact_holds_what_it_was_given(kind, values):
                 ({"data": b""}, ValueError),
                 ({"page_count": True}, TypeError),
                 ({"page_count": 1.0}, TypeError),
+                ({"page_count": 0}, ValueError),
                 ({"page_count": -1}, ValueError),
             )
         ),
