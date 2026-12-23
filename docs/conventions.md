@@ -270,6 +270,17 @@ document's. A view that has warned is closed, and a document opens at most 8.
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
+A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
+an array of a reference to a font dictionary and a number (ISO 32000-1, Table
+58). Where it leaves unknown which font is set, the font before it is not used:
+the text of the page is unknown if text is shown, or a `TJ` moves by a number,
+before a `Tf`, another `gs` or a `Q` sets a font. That is so for a `/Font` of
+any other form, `invalid-in-file`, and for a state that is `unreadable` as
+above. A state read without its soft mask still gives its font. A `gs` that
+names no state sets no font. PDFium takes the size from such a state and keeps
+the font before it (measured, PDFium 161.0.8216.0): there `TextRules.V1` gives
+the glyphs of a font the file does not set.
+
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
 follows. A `/Descent` above 0 is read as its negation; one of 0 is kept. An

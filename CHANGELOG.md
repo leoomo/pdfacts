@@ -80,6 +80,9 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V2` and `V3` read the font and the size a graphics state sets
+  (`gs` with a `/Font`). Before, the text after it was given with the font set
+  before it, or was unknown where there was none (#193).
 - `glyphs()`, `words()` and `lines()` with the default rules no longer raise
   `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
   and does not say that it generated it; the character is left out, as those it
