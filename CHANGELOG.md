@@ -14,6 +14,18 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
+### Changed
+
+- pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
+  153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
+  `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
+  statements of the conventions follow the new build (consent of the
+  maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
+  the nearest float, no longer as 0 ("Damaged files"); and an image in a
+  pattern colour space, which no image may have, is `unreadable`, no longer
+  `invalid-in-file`, in its colour space and bits per pixel ("Paths and
+  images").
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified

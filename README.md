@@ -76,6 +76,10 @@ Python 3.13 or newer. The engines are dependencies and their versions are
 pinned exactly — extracted facts depend on the engine build, so an upgrade
 is a reviewed change, never a side effect.
 
+So pdfacts cannot be installed beside a package that needs other versions of
+pypdfium2 or pikepdf; the installer then reports a conflict or takes an older
+release of that package. Give the two an environment each.
+
 The package is not on a public index yet; install it from a checkout:
 
 ```bash

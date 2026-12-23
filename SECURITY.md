@@ -48,14 +48,12 @@ which no call was found are left out.
 The other four were not reproduced here. QPDF 12.4.2, in pikepdf 10.18.6, the
 newest release, is within the affected range of all five.
 
-### PDFium 153.0.7999.0 (pypdfium2 5.13.0)
+### PDFium 161.0.8216.0 (pypdfium2 5.16.0)
 
-PDFium's vulnerabilities are published with Chrome's releases. Since the
-pinned build, 16 that name PDFium have been
-([list](https://github.com/leoomo/pdfacts/issues/199)), from CVE-2026-87585 of
-2026-09-09 to CVE-2026-153142 of 2026-12-16. Chrome rates ten of them high;
-two are named for Windows only. Which of them the pinned build has, and which
-pdfacts can reach, has not been determined. pypdfium2 5.16.0 has PDFium
-build 8216, whose history holds the original of every change on PDFium's
-release branches for Chrome 153 to 159, up to 159.0.8154.107;
-[#199](https://github.com/leoomo/pdfacts/issues/199) follows the upgrade.
+PDFium's vulnerabilities are published with Chrome's releases. The pinned
+build, 8216, holds in its history the original of every change on PDFium's
+release branches for Chrome 153 to 159, up to 159.0.8154.107. The 16
+vulnerabilities published from 2026-09-09 (CVE-2026-87585) to 2026-12-16
+(CVE-2026-153142) that name PDFium are listed in
+[#199](https://github.com/leoomo/pdfacts/issues/199). None is known here that
+was published since and names PDFium (as of 2026-12-23).

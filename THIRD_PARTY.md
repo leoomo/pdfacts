@@ -8,8 +8,8 @@ notices.
 
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
-and on 2026-12-23 for Pillow and pypdfium2). Other platforms ship the same projects but
-may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
+and on 2026-12-23 for Pillow and pypdfium2). Other platforms ship the same
+projects but may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
 
 ## Bundled data
 
@@ -36,19 +36,17 @@ states what was extracted.
 
 ## Components inside the pypdfium2 wheel
 
-The wheels of 5.16.0 (built by pypdfium2 itself, origin
-`sourcebuild-toolchained`, no build flags declared) ship 37 license files,
-identical on macOS arm64, Linux arm64 and Linux x86_64 (read on 2026-12-23).
-Of these, 4 are the binding's own licenses (`LICENSES/`: Apache-2.0,
-BSD-3-Clause, CC-BY-4.0, and Apache-2.0 shared again under
-`BUILD_LICENSES/SHARED/`). The `BUILD_LICENSES/` files carry the licenses of
-what the PDFium build compiles in: abseil, agg23, llvm-libc (on all platforms
-but musl), catapult, cpu_features and libunwind (Android), libgcc and
-libstdc++ (the manylinux musl builds), brotli, musl, PDFium itself and
-pdfium-binaries' notice, simdutf, zlib, dragonbox (two licenses), fast_float,
-FreeType, harfbuzz, highway, ICU, Little CMS, libjpeg-turbo (IJG and
-libjpeg-turbo), OpenJPEG, libpng, libtiff, libyuv, and, in the V8-and-XFA
-builds only, bigint, fdlibm, fp16, inspector_protocol, strongtalk and V8.
+pypdfium2 5.16.0 builds PDFium itself (origin `sourcebuild-toolchained`). Its
+wheels for the three supported platforms carry the same 37 license files (read
+on 2026-12-23), under `pypdfium2-5.16.0.dist-info/licenses/`:
+
+| Folder | What the files are for |
+| --- | --- |
+| `LICENSES/` | pypdfium2's own: Apache-2.0, BSD-3-Clause, CC-BY-4.0 |
+| `BUILD_LICENSES/` | PDFium, abseil, agg23, dragonbox, fast_float, FreeType, HarfBuzz, Highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, libyuv, simdutf, zlib; the notice of pdfium-binaries |
+| `BUILD_LICENSES/all_except_musl/` | llvm-libc |
+| `BUILD_LICENSES/pbin_and_sbuild/` | Brotli |
+| `BUILD_LICENSES/android/`, `cibw_musl/`, `pbin_musl/`, `v8_xfa/` | builds for Android, for musl and with V8 and XFA; none of these is a build pdfacts is checked with |
 
 ## Components inside the pikepdf wheel
 
