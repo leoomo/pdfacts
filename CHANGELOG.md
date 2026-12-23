@@ -22,9 +22,15 @@ may break callers.
   statements of the conventions follow the new build (consent of the
   maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
   the nearest float, no longer as 0 ("Damaged files"); and an image in a
-  pattern colour space, which no image may have, is `unreadable`, no longer
-  `invalid-in-file`, in its colour space and bits per pixel ("Paths and
-  images").
+  pattern colour space, which no image may have, is `unreadable` in its
+  colour space and bits per pixel, where the colour space was
+  `invalid-in-file` and the bits per pixel a number ("Paths and images").
+- That build no longer wraps every integer beyond 32 bits; which ones it
+  does depends on a written sign. Where an integer outside -2^31 to 2^31 - 1
+  names the state of an appearance (`/AS`, `/V`), the paths and images of
+  the annotation are `unreadable`; where the engines read an `/F` such as
+  4294967296 differently, the facts of the annotation or widget are
+  `engines-disagree`. Both were known before.
 
 ## 0.3.0 (2026-12-23)
 

@@ -399,6 +399,22 @@ def test_b10_flags_compared_as_written_modulo_2_32():
     assert "flags" in widget_.field.detail
 
 
+@pytest.mark.parametrize("number", [b"4294967296", b"+2147483648"])
+def test_b10_flags_beyond_32_bits_disagree(number):
+    """PDFium 161.0.8216.0 reads neither as the integer modulo 2^32."""
+    with pdfacts.open(b10_file(b"/F " + number)) as document:
+        (widget_,) = pdfacts.widgets(document, 0)
+    for value in (widget_.rect, widget_.annotation_flags, widget_.field):
+        assert isinstance(value, Unknown)
+        assert value.reason is UnknownReason.ENGINES_DISAGREE
+
+
+def test_b10_flags_the_largest_of_32_bits_agree():
+    with pdfacts.open(b10_file(b"/F 4294967295")) as document:
+        (widget_,) = pdfacts.widgets(document, 0)
+    assert widget_.annotation_flags == 4294967295
+
+
 def test_b10_flags_negative_integer_agrees_modulo_2_32():
     """PDFium reads -1; -1 and 4294967295 are equal modulo 2^32."""
     with pdfacts.open(b10_file(b"/F -1")) as document:

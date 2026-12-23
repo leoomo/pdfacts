@@ -502,6 +502,50 @@ def test_a_state_named_by_a_real_number_leaves_the_annotation_unknown():
     assert path.ref.annotation.kind == "Square"
 
 
+@pytest.mark.parametrize("where", ["/AS", "/V", "/V of the /Parent"])
+@pytest.mark.parametrize(
+    ("number", "state"),
+    [
+        (b"4294967296", b"/0"),
+        (b"2147483648", b"/-2147483648"),
+        (b"+2147483648", b"/-2147483648"),
+    ],
+)
+def test_a_state_named_by_an_integer_beyond_32_bits_is_not_guessed(where, number, state):
+    """The two states hold the same bytes, so the text cannot tell which one
+    PDFium draws, and their boxes place the rectangle differently: which one
+    it draws depends on the build and on a written sign."""
+    entries = {
+        "/AS": b"/AS " + number,
+        "/V": b"/V " + number,
+        "/V of the /Parent": b"/Parent 9 0 R",
+    }[where]
+    content = b"0 0 100 20 re f"
+    data = page_file(
+        b"",
+        annots=b"[6 0 R]",
+        objects={
+            6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 210 50] %s"
+            b" /AP << /N << %s 7 0 R /Off 8 0 R >> >> >>" % (entries, state),
+            7: appearance(content),
+            8: stream(content, b"/Type /XObject /Subtype /Form /BBox [0 0 200 20]"),
+            9: b"<< /V %s >>" % number,
+        },
+    )
+    (path,), (image,) = read(data)
+    for value in (path.subpaths, path.fill, image.corners):
+        assert isinstance(value, Unknown) and value.reason is UnknownReason.UNREADABLE
+
+
+def test_flags_beyond_32_bits_leave_the_annotation_unknown():
+    """PDFium 161.0.8216.0 reads 4294967296 as a real number, QPDF as an
+    integer; the older build wrapped it to 0 and the engines agreed."""
+    objects = {6: square(b"/F 4294967296"), 7: appearance(b"0 0 100 20 re f")}
+    (path,), _ = read(page_file(b"", annots=b"[6 0 R]", objects=objects))
+    for value in (path.subpaths, path.annotation_flags):
+        assert isinstance(value, Unknown) and value.reason is UnknownReason.ENGINES_DISAGREE
+
+
 @pytest.mark.parametrize(
     ("rect", "bbox"),
     [(b"[10 10 210]", b"[0 0 100 20]"), (b"[10 10 210 50]", b"[0 0 100 0]")],

@@ -199,8 +199,7 @@ def test_v_two_parents_up_is_not_looked_at():
         (b"/AS 007", b"/7"),
         (b"/AS -0", b"/0"),
         (b"/AS -2147483648", b"/-2147483648"),
-        (b"/AS 2147483648", b"/-2147483648"),
-        (b"/AS 4294967296", b"/0"),
+        (b"/AS 2147483647", b"/2147483647"),
         (b"/AS true", b"/true"),
         (b"/V 5", b"/5"),
     ],
@@ -216,9 +215,13 @@ def test_a_number_or_a_boolean_names_a_state_as_its_text(entries, state):
         (b"/AS 5.5", "/AS"),
         (b"/V 5.0", "/V"),
         (b"/Parent 7 0 R", "/Parent"),
+        (b"/AS 2147483648", "/AS"),
+        (b"/AS +2147483648", "/AS"),
+        (b"/AS -2147483649", "/AS"),
+        (b"/V 4294967296", "/V"),
     ],
 )
-def test_a_real_number_leaves_it_undecided(entries, where):
+def test_a_real_number_or_an_integer_beyond_32_bits_leaves_it_undecided(entries, where):
     found = one(entries + b" " + N, {7: b"<< /FT /Btn /T (p) /V 2.5 /Kids [6 0 R] >>"})
     assert found.appearance is None
     assert found.undecided is not None and where in found.undecided

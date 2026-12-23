@@ -2858,11 +2858,12 @@ def _other_annotation(
 def _state_text(value: object, where: str) -> bytes | str:
     """What PDFium reads as the name of a state: b"" where it reads nothing.
 
-    The bytes of a name or a string, true or false, the digits of an integer
-    wrapped to PDFium's 32 bits — 2147483648 names the state -2147483648
-    (measured, issue G2) — and 5.0 names the state 5, but a real number's own
-    spelling QPDF cannot tell. A str where QPDF cannot tell at all: a name
-    without bytes (_name_bytes), or a real number.
+    The bytes of a name or a string, true or false, the digits of an integer.
+    A str where QPDF cannot tell: a name without bytes (_name_bytes); a real
+    number, which PDFium writes out from its own spelling; an integer that a
+    signed 32-bit integer does not hold, which PDFium wraps or reads as a
+    real number by whether a sign is written, and QPDF gives no sign
+    (measured on PDFium 161.0.8216.0, #199).
     """
     if isinstance(value, pikepdf.Name):
         data = _name_bytes(value)
@@ -2872,7 +2873,9 @@ def _state_text(value: object, where: str) -> bytes | str:
     if isinstance(value, bool):
         return b"true" if value else b"false"
     if isinstance(value, int):
-        return b"%d" % (((value + 2**31) % 2**32) - 2**31)
+        if not -(2**31) <= value < 2**31:
+            return f"{where} is an integer beyond 32 bits, which PDFium reads by its spelling"
+        return b"%d" % value
     if isinstance(value, Decimal):
         return f"{where} is a number PDFium writes out in its own way to name a state"
     return b""

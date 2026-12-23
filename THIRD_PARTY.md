@@ -44,6 +44,7 @@ on 2026-12-23), under `pypdfium2-5.16.0.dist-info/licenses/`:
 | --- | --- |
 | `LICENSES/` | pypdfium2's own: Apache-2.0, BSD-3-Clause, CC-BY-4.0 |
 | `BUILD_LICENSES/` | PDFium, abseil, agg23, dragonbox, fast_float, FreeType, HarfBuzz, Highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, libyuv, simdutf, zlib; the notice of pdfium-binaries |
+| `BUILD_LICENSES/SHARED/` | the text of Apache-2.0 |
 | `BUILD_LICENSES/all_except_musl/` | llvm-libc |
 | `BUILD_LICENSES/pbin_and_sbuild/` | Brotli |
 | `BUILD_LICENSES/android/`, `cibw_musl/`, `pbin_musl/`, `v8_xfa/` | builds for Android, for musl and with V8 and XFA; none of these is a build pdfacts is checked with |
