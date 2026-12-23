@@ -121,8 +121,8 @@ def this_environment(monkeypatch):
 
 @pytest.mark.parametrize("name", CASES)
 def test_the_adapter_of_pdfacts_has_an_answer_for_every_case(tmp_path, this_environment, name):
-    """An adapter that broke is not an answer. What pdfacts answers is judged by ask_libraries.py; the
-    facts themselves have tests of their own."""
+    """An adapter that broke is not an answer. ask_libraries.py judges what pdfacts answers;
+    the facts themselves have tests of their own."""
     file = tmp_path / "case.pdf"
     file.write_bytes(CASES[name].data)
     assert "broken" not in asking.ask("pdfacts V2", name, file)
