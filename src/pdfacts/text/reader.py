@@ -32,7 +32,8 @@ _PATTERN = Unknown(
     "the content sets a pattern colour, for which PDFium gives none that can be used",
 )
 _UNSCANNED = Unknown(
-    UnknownReason.UNREADABLE, "QPDF cannot read whether the content sets a pattern colour"
+    UnknownReason.UNREADABLE,
+    "whether the content sets a pattern colour cannot be read, or QPDF and PDFium may differ on it",
 )
 _PAINTS_TOO_DEEP = Unknown(
     UnknownReason.UNREADABLE, "a form lies deeper than PDFium reads forms: its text has no colour"
@@ -94,7 +95,8 @@ def _read(
             unknown = access.qpdf_unknown
             content = access.page_content_text(page_index, cap) if unknown is None else None
             paints = None
-            if coloured and content is not None and content.glyphs:
+            # A page that is refused below is not asked for its colours.
+            if coloured and content is not None and content.glyphs and not content.stopped:
                 paints = _paints(access, page_index, content)
         else:
             content = None

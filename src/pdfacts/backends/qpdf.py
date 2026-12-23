@@ -924,7 +924,7 @@ class QpdfDocument:
             machine = TextMachine(cap)
             fonts = _PageFonts(self._fonts, self._heard, self._unwalked)
             states = _States(self._quiet_view, objgen)
-            colours = _Colours()
+            colours = _Colours(self._compressed())
             try:
                 # pikepdf repeats some of QPDF's warnings about the content as
                 # Python warnings; QPDF's queue, read below, holds them too.
@@ -2863,6 +2863,7 @@ def _draw_form(
 ) -> None:
     """Do: a form's text, where it is drawn; any other XObject has none."""
     drawn, _ = context.lookup("/XObject", name)
+    colours.drawn_by(name, drawn)
     if not (isinstance(drawn, pikepdf.Stream) and _subtype_is(drawn.get("/Subtype"), b"Form")):
         return
     if drawn.objgen in entered:
@@ -3398,26 +3399,50 @@ _COLOUR_OPERATORS = frozenset(("cs", "CS", "scn", "SCN"))
 
 class _Colours:
     """The pattern colours and the colour spaces the content of a page sets,
-    collected while its text is read (ContentText.colours)."""
+    collected while its text is read (ContentText.colours). Where PDFium may
+    read something of the content otherwise, the colours it gives need not be
+    those of the text QPDF reads, however many texts both find."""
 
-    def __init__(self) -> None:
+    def __init__(self, compressed: frozenset[int]) -> None:
+        self._compressed = compressed
         self._pattern: bool | None = False
-        self._spaces: set[tuple[bytes, tuple, tuple]] = set()
+        # The keys alone count: a set would be read in another order by another
+        # process, and the view the spaces are read in has a limit.
+        self._spaces: dict[tuple[bytes, tuple, tuple], None] = {}
 
     def set_by(self, op: str, operands, context: _Context) -> None:
         """scn, SCN, cs or CS, as _pattern_in reads them."""
         name = operands[-1] if len(operands) else None
         if self._pattern or not isinstance(name, pikepdf.Name):
             return
-        if _name_bytes(name) is None:
-            self._pattern = None
-        elif op in ("scn", "SCN") or bytes(name) == b"/Pattern":
+        if op in ("scn", "SCN") or bytes(name) == b"/Pattern":
             self._pattern = True
+        elif self._read_alike(name):
+            self._spaces[bytes(name), context.key, context.fallback_key] = None
+
+    def drawn_by(self, name: pikepdf.Name, drawn: object) -> None:
+        """Do: `drawn` is what QPDF finds for `name`."""
+        if not self._read_alike(name) or not isinstance(drawn, pikepdf.Dictionary | pikepdf.Stream):
+            return
+        form = _subtype_is(drawn.get("/Subtype"), b"Form")
+        if isinstance(drawn, pikepdf.Stream):
+            alike = form == _drawn_form(drawn)
         else:
-            self._spaces.add((bytes(name), context.key, context.fallback_key))
+            alike = not (form and drawn.is_indirect and drawn.objgen[0] in self._compressed)
+        if not alike:
+            self._pattern = self._pattern or None
+
+    def _read_alike(self, name: pikepdf.Name) -> bool:
+        """Whether PDFium reads all of `name` (_whole_name)."""
+        try:
+            _whole_name(name)
+        except _CannotCount:
+            self._pattern = self._pattern or None
+            return False
+        return True
 
     def used(self) -> ColoursUsed:
-        return ColoursUsed(self._pattern, frozenset(self._spaces))
+        return ColoursUsed(self._pattern, tuple(self._spaces))
 
 
 def _is_pattern_space(named: _Named, name: bytes, *places: tuple) -> bool | None:

@@ -7,6 +7,9 @@ Each file is built byte by byte; names and colours are those it writes.
 from __future__ import annotations
 
 import dataclasses
+import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,7 +22,7 @@ from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.backends.qpdf import _QuietView
 
 sys.path.insert(0, str(Path(__file__).parent))
-from synthetic.builder import build, stream  # noqa: E402
+from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
 
 BLACK = DisplayColour(0, 0, 0, 255)
 RED = DisplayColour(255, 0, 0, 255)
@@ -212,6 +215,118 @@ def test_a_broken_colour_space_costs_the_colours_alone():
         assert document.warnings == ()
 
 
+# --- What PDFium may read otherwise -------------------------------------------------------
+
+# A name of 87 bytes; written as LONG it is too long for PDFium, which stops
+# within its last bytes and finds SHORT.
+WHOLE = b"/" + b"Z" * 85 + b"XY"
+SHORT = WHOLE[:-1]
+LONG = b"/" + b"#5A" * 84 + b"ZXY"
+A_RED = stream(b"BT /F1 10 Tf 1 0 0 rg (a) Tj ET", FORM)
+B_BLUE = stream(b"BT /F1 10 Tf 0 0 1 rg (b) Tj ET", FORM)
+
+
+def resources(entries: bytes) -> bytes:
+    return b"<< /Font << /F1 5 0 R >> " + entries + b" >>"
+
+
+def test_a_form_whose_name_pdfium_cuts():
+    """PDFium draws the blue b, at the place of the red a."""
+    names = resources(b"/XObject << " + WHOLE + b" 7 0 R " + SHORT + b" 8 0 R >>")
+    data = file(LONG + b" Do", objects={3: names, 7: A_RED, 8: B_BLUE})
+    assert [glyph.text for glyph in read(data, rules=TextRules.V1)] == ["b"]
+    assert [glyph.text for glyph in read(data)] == ["a"]
+    assert reasons(data) == {UNREADABLE}
+
+
+@pytest.mark.parametrize("op", [b"cs", b"CS"])
+def test_a_colour_space_whose_name_pdfium_cuts(op):
+    names = b"/ColorSpace << " + WHOLE + b" /DeviceRGB " + SHORT + b" /Pattern >>"
+    data = file(LONG + b" " + op + b" BT /F1 10 Tf (a) Tj ET", objects={3: resources(names)})
+    assert reasons(data) == {UNREADABLE}
+
+
+def test_a_name_of_84_bytes_is_read_by_both():
+    name = b"/" + b"Z" * 84
+    names = resources(
+        b"/XObject << " + name + b" 7 0 R >> /ColorSpace << " + name + b" /DeviceRGB >>"
+    )
+    data = file(name + b" cs " + name + b" Do", objects={3: names, 7: A_RED})
+    assert colours(data) == [RED]
+
+
+def test_a_form_that_one_engine_draws():
+    """/X is a form for QPDF's reader alone, /Y, by a generation the file does
+    not have, for PDFium alone: one text each, at one place."""
+    x = A_RED.replace(b"/Subtype /Form", b"/Subtype (/Form)")
+    names = resources(b"/XObject << /X 7 0 R /Y 8 1 R >>")
+    data = file(b"/X Do /Y Do", objects={3: names, 7: x, 8: B_BLUE})
+    assert [glyph.text for glyph in read(data)] == ["a"]
+    assert reasons(data) == {UNREADABLE}
+
+
+def test_a_form_in_an_object_stream():
+    """PDFium reads the stream, which sets a pattern colour; QPDF a dictionary."""
+    form = stream(b"/Pattern cs 0 0 4 4 re f", FORM)
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources " + resources(b"/XObject << /X 6 0 R >>") + b" >>",
+            4: stream(b"BT /F1 10 Tf 1 0 0 rg (a) Tj ET /X Do"),
+            5: HELVETICA,
+        },
+        [(6, form)],
+        {6: 0},
+        1,
+    )
+    assert [glyph.text for glyph in read(data)] == ["a"]
+    assert reasons(data) == {UNREADABLE}
+
+
+def test_every_process_reads_the_colour_spaces_in_one_order(tmp_path):
+    """Ten broken spaces of the first page spend the view; whether /Good, which
+    both pages set, was read before them may not change from run to run."""
+    broken = range(40, 50)
+    spaces = b" ".join(b"/S%d [%d 0 R /DeviceRGB]" % (n - 40, n) for n in broken)
+    names = resources(
+        b"/XObject << /X 7 0 R >> /ColorSpace << /Good /DeviceGray " + spaces + b" >>"
+    )
+    form = stream(b"/Good cs BT /F1 10 Tf 1 0 0 rg (a) Tj ET", FORM + b"/Resources 3 0 R")
+    first = b" ".join(b"/S%d cs" % n for n in range(10)) + b" /X Do"
+    objects = {3: names, 7: form, **{n: b"<< /A 1 /A 2 >>" for n in broken}}
+    path = tmp_path / "spaces.pdf"
+    path.write_bytes(file(first, b"/X Do", objects=objects))
+    script = (
+        "import sys, pdfacts, pathlib\n"
+        "with pdfacts.open(pathlib.Path(sys.argv[1]).read_bytes()) as document:\n"
+        "    for page in (0, 1):\n"
+        "        print(pdfacts.glyphs(document, page, rules=pdfacts.TextRules.V2)[0].fill_colour)\n"
+    )
+    answers = {
+        subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in (1, 2, 3, 4, 5, 6)
+    }
+    assert len(answers) == 1, answers
+
+
+def test_a_refused_page_is_not_asked_for_its_colours(monkeypatch):
+    asked = []
+    monkeypatch.setattr(PdfiumDocument, "page_text_paints", lambda *a: asked.append(a) or ())
+    limits = pdfacts.Limits(max_items_per_page=1)
+    with pdfacts.open(file(b"BT /F1 10 Tf (abc) Tj ET"), limits=limits) as document:
+        with pytest.raises(pdfacts.LimitExceededError):
+            pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert asked == []
+
+
 # --- PDFium's text and the operators, one for one -----------------------------------------
 
 
@@ -221,6 +336,22 @@ def test_text_placed_by_a_font_with_cut_widths():
     (*_, last) = read(file(b"BT /F2 10 Tf (" + b"a" * 100 + b") Tj 1 0 0 rg (a) Tj ET"))
     assert last.origin.x == pytest.approx(500.8)
     assert last.fill_colour == RED
+
+
+@pytest.mark.parametrize("x", [0, 10_000])
+@pytest.mark.parametrize("angle", [0, 45, 90])
+@pytest.mark.parametrize(("codes", "known"), [(120, True), (130, False)])
+def test_the_distance_allowed_is_a_tenth_of_the_size(x, angle, codes, known):
+    """0.008 units for each code at size 10: 0.96 and 1.04, in any direction."""
+    cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    matrix = b"%.9f %.9f %.9f %.9f %d 0 Tm" % (cos, sin, -sin, cos, x)
+    content = b"BT /F2 10 Tf " + matrix + b" (" + b"a" * codes + b") Tj 1 0 0 rg (a) Tj ET"
+    *_, last = read(file(content))
+    if known:
+        assert last.fill_colour == RED
+    else:
+        assert isinstance(last.fill_colour, Unknown)
+        assert last.fill_colour.reason is UnknownReason.ENGINES_DISAGREE
 
 
 @pytest.mark.parametrize(

@@ -362,14 +362,12 @@ def _same_place(glyphs: Sequence[Glyph], show: tuple[int, float, float], paint: 
     """Whether the text begins at one place. PDFium cuts the widths of a font to
     whole thousandths, so that text placed by the text before it lies up to a
     thousandth of the size further back for each code of that (measured): a
-    tenth of the size is allowed."""
+    tenth of the size is allowed. PDFium's 32-bit floats need a distance for
+    small text too."""
     first = show[0]
     size = glyphs[first].size if first < len(glyphs) else 0.0
-    allowed = 2e-3 + (0.0 if isinstance(size, Unknown) else size / 10)
-    return paint.origin is not None and all(
-        math.isclose(ours, theirs, rel_tol=1e-6, abs_tol=allowed)
-        for ours, theirs in zip(show[1:], paint.origin, strict=True)
-    )
+    allowed = 0.0 if isinstance(size, Unknown) else size / 10
+    return paint.origin is not None and math.dist(show[1:], paint.origin) <= max(allowed, 2e-3)
 
 
 def _content_glyph(

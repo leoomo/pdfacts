@@ -571,11 +571,11 @@ class ColoursUsed:
     ContentTextReader.text_uses_pattern."""
 
     # Whether scn or SCN takes a name, or cs or CS takes /Pattern; None where
-    # a name one of them takes has no bytes.
+    # PDFium may read a name, or a form that is drawn, otherwise than QPDF.
     pattern: bool | None
-    # The other names cs and CS take, each with the keys of the resources it is
-    # looked up in.
-    spaces: frozenset[tuple[bytes, tuple, tuple]]
+    # The other names cs and CS take, each once and in content order, with the
+    # keys of the resources it is looked up in.
+    spaces: tuple[tuple[bytes, tuple, tuple], ...]
 
 
 @dataclass(frozen=True, slots=True)

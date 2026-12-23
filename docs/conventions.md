@@ -276,13 +276,17 @@ What was read stays; a state or a `/Group` that would need a ninth view is
 The fill colour is PDFium's, for the text object it makes of each operator that
 shows a string. The operators pdfacts reads on QPDF's tokens and PDFium's text
 objects are taken one for one, in content order. Where their numbers differ, or
-two that are taken together begin more than a tenth of the text's size apart,
+two that are taken together begin more than a tenth of the text's size apart
+(for text smaller than 0.02 units, more than 0.002 units),
 every fill colour of the page is unknown, `engines-disagree`. (PDFium cuts the
 widths of a font to whole thousandths, so that text placed by the text before
 it drifts; measured, PDFium 161.0.8216.0.) Where the content sets a pattern
 colour, or a colour space that is one, anywhere on the page, PDFium has no colour
 that can be used, and every fill colour of the page is unknown, `unreadable`; so
-it is where a colour space the content names cannot be read. The colour spaces
+it is where a colour space the content names cannot be read, and where the two
+engines may read the content differently: where the name of a colour space or of
+an XObject has more than 84 bytes, which PDFium may cut, or `Do` names what only
+one of them takes for a form. The colour spaces
 are read in another view of their own, with its own limit of 8. The alpha of the
 fill colour is PDFium's and leaves out the transparency groups, which the fill
 alpha has. An unknown colour leaves the text known. The colours are read only
