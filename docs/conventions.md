@@ -297,11 +297,25 @@ it drifts; measured, PDFium 161.0.8216.0.) Where the content sets a pattern
 colour, or a colour space that is one, anywhere on the page, PDFium has no colour
 that can be used, and every fill colour of the page is unknown, `unreadable`; so
 it is where a colour space the content names cannot be read, and where the two
-engines may read the content differently: where the name of a colour space or of
-an XObject has more than 84 bytes, which PDFium may cut, or `Do` names what only
-one of them takes for a form. The colour spaces
-are read in another view of their own, with its own limit of 8. The alpha of the
-fill colour is PDFium's and leaves out the transparency groups, which the fill
+engines may read the content of the page, or of a form it draws, differently:
+
+- a byte 0x0B, 0x80 or 0xFF outside strings and comments, which one of them takes
+  for white space;
+- a name of a colour space or of an XObject of more than 84 bytes, which PDFium
+  may cut;
+- a `Do` whose name stands for nothing, or for what only one of them takes for a
+  form;
+- a comment that is still open where one of several content streams ends;
+- an inline image, unless it has no filter and no colour space and its data is as
+  long as its width and height need, without one of the bytes `()<>%`, 0x0B, 0x80
+  and 0xFF. The engines look for its end in different ways.
+
+One case is not seen: a reference whose generation is not the object's, which
+QPDF reads as null and PDFium follows (#220). Where the resources of a form are
+given so, a name in it can stand for another form for each of them, and the
+colour can be that of the other. The colour
+spaces are read in another view of their own, with its own limit of 8. The alpha
+of the fill colour is PDFium's and leaves out the transparency groups, which the fill
 alpha has. An unknown colour leaves the text known. The colours are read only
 for `glyphs()`: `words()` and `lines()` hold none and do not wait for them.
 

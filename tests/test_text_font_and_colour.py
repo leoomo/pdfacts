@@ -484,6 +484,50 @@ def test_an_inline_image_leaves_the_colours_unknown():
     assert reasons(file(image, objects={7: DRAWN_RED, 8: DRAWN_BLUE})) == {UNREADABLE}
 
 
+PIXEL = b"BI /IM true /W 1 /H 1 /BPC 1 ID \x00\nEI "
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        PIXEL,
+        b"BI /Width 9 /Height 2 /ImageMask true /D [1 0] /I false ID abcd EI ",
+        b"BI /W 3 /H 1 /BPC 8 ID \x01 \r\n EI ",
+    ],
+)
+def test_an_image_whose_size_says_where_it_ends_costs_nothing(image):
+    content = b"1 0 0 rg " + image + TEXT + image + b"/Y Do"
+    objects = {8: DRAWN_BLUE}
+    assert colours(file(content, objects=objects)) == [RED, BLUE]
+    # PDFium finds both texts too.
+    found = read(file(content, objects=objects), rules=TextRules.V1)
+    assert "".join(glyph.text for glyph in found) == "ab"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        b"BI /IM true /W 1 /H 1 /F /RL ID \x00\nEI ",
+        b"BI /W 1 /H 1 /CS /G /BPC 8 ID \x00\nEI ",
+        b"BI /IM true /W 17 /H 1 ID \x00\nEI ",
+        b"BI /IM true /W 1 /H 1 ID \x00a\nEI ",
+        b"BI /IM true /W 1 /H 1 ID \xff\nEI ",
+        b"BI /IM true /W 1 /H 1 ID (\nEI ",
+        b"BI /IM true /W 1 /W 9 /H 1 ID \x00\nEI ",
+        b"BI /IM true /W 1 /H 1 /K 2 ID \x00\nEI ",
+        b"BI /IM true /W 1 /H 1 x /K ID \x00\nEI ",
+        b"BI /IM true /W 1 ID \x00\nEI ",
+        b"BI /W 1 /H 0 ID \x00\nEI ",
+        b"BI /W 1 /H -1 ID \x00\nEI ",
+        b"BI /W true /H 1 ID \x00\nEI ",
+        b"BI /IM true /W 1 /H 1 ID%\x00\nEI ",
+        b"BI /W 1 /H 1 " + b"/I true " * 9 + b"ID \x00\nEI ",
+    ],
+)
+def test_another_image_leaves_the_colours_unknown(image):
+    assert reasons(file(b"1 0 0 rg " + image + TEXT)) == {UNREADABLE}
+
+
 def test_a_name_that_draws_nothing_for_qpdf():
     """A reference of a generation the object has not is null for QPDF."""
     broken = {
