@@ -673,6 +673,32 @@ Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 active content lists it); the `/Parent` of a Popup beyond its object
 reference; writing any annotation.
 
+`pdfacts.appearances(document, page_index, max_bytes)` gives the streams the
+`/AP` of each annotation of the page names, widgets included, as a tuple of
+`AppearanceStream` (`AppearanceKind` of N, R and D, all exported from
+`pdfacts`), in the order of `/Annots`, then N, R, D, then the state names in
+byte order; it is the same unknown where `annotations()` is unknown for the
+page as a whole. Each item gives the annotation (`annotation`), the entry
+(`kind`, and `state` a `Name` or None), the stream's `ObjectRef` (`ref`),
+its `/BBox` and `/Matrix` (`bbox`, `matrix`, by `AnnotationAppearance`'s
+rules and code), and its bytes (`data`, from which length and digest
+follow). `max_bytes` (an `int` of at least 0 that is no bool, else
+`TypeError` or `ValueError` as `scripts()` raises them) bounds all data read
+in one call together: a stream several entries name is read, held and
+counted once, and one that does not fit what is left is unknown, `not-read`,
+while those after it are still read where they fit. Streams and filters read
+are those of `scripts()` ("Inspection"): another filter, a predictor or `/F`
+is `not-read`, damaged or truncated Flate data `unreadable`. An annotation
+without `/AP` gives no item; `/AP` that is no dictionary, an `/N`, `/R` or `/D`
+neither a stream nor a dictionary of states, or a state value that is no
+stream (null counts as absent) gives one item for that entry alone with
+`data` unknown, `invalid-in-file`, and its `ref`, `bbox` and `matrix` None.
+`max_items_per_page` bounds the number of items listed before any data is
+read, and exceeding it raises `LimitExceededError`. Streams are read in a
+QPDF view of their own: a stream QPDF warns on is `unreadable` for its rows,
+and warnings there are not among `Document.warnings` and cost no other fact
+of the page. Data is given as written, never drawn or run.
+
 ## Forms
 
 ### Text strings and names

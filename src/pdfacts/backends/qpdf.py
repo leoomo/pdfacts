@@ -31,6 +31,7 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     AnnotationAppearance,
     AnnotationEntry,
+    AppearanceStreamRow,
     Box,
     Components,
     ContentsForm,
@@ -602,6 +603,107 @@ class QpdfDocument:
         if found is _SPENT:
             return _ANNOT_QUIET_SPENT
         return found
+
+    def appearance_streams(
+        self, index: int, max_bytes: int, check_items: Callable[[int], None]
+    ) -> tuple[AppearanceStreamRow, ...]:
+        """The /AP streams of the page's annotations, all data together no
+        longer than `max_bytes`. One stream several entries name is read,
+        held and counted once; one that does not fit what is left is
+        `not-read`, and the ones after it are read where they fit.
+
+        `check_items` is called with the number of rows before any stream
+        data is read. Data is read in one view of its own, warnings drained
+        per stream.
+        """
+        self._check_open()
+        page_objgen = self._annotated_page(index)
+        with self._own_view() as pdf:
+            annots = pdf.get_object(page_objgen).get("/Annots")
+            plan: list[tuple[AnnotationEntry, tuple]] = []
+            if isinstance(annots, pikepdf.Array):
+                plans: dict[tuple[int, int], tuple] = {}
+                for position, item in enumerate(annots):
+                    entry = _annotation_entry(position, item)
+                    if (
+                        not entry.dictionary
+                        or not isinstance(entry.subtype, bytes)
+                        or not entry.subtype
+                    ):
+                        continue
+                    ap = item.get("/AP")
+                    if ap is None:
+                        continue
+                    for one in _read_once(ap, plans, _ap_entries):
+                        plan.append((entry, one))
+        check_items(len(plan))
+
+        with self._own_view() as pdf:
+            left = max_bytes
+            read: dict[tuple[int, int], tuple] = {}
+            rows: list[AppearanceStreamRow] = []
+            for entry, (kind, state_bytes, objgen, invalid) in plan:
+                if objgen is None:
+                    rows.append(
+                        AppearanceStreamRow(
+                            annotation=entry,
+                            kind=kind,
+                            state=state_bytes,
+                            ref=None,
+                            bbox=None,
+                            matrix=None,
+                            data=None,
+                            reason="invalid-in-file",
+                            detail=invalid,
+                        )
+                    )
+                    continue
+                part = read.get(objgen)
+                if part is None:
+                    bbox_w: Written | str | None
+                    matrix_w: Written | str | None
+                    try:
+                        target = pdf.get_object(objgen)
+                        if isinstance(target, pikepdf.Stream):
+                            kept = _Kept()
+                            b = target.get("/BBox")
+                            m = target.get("/Matrix")
+                            bbox_w = None if b is None else _written(b, 0, kept)
+                            matrix_w = None if m is None else _written(m, 0, kept)
+                            box_warned = bool(pdf.get_warnings())
+                            data, reason, detail = _stream_under_bound(target, left)
+                            data_warned = bool(pdf.get_warnings())
+                        else:
+                            bbox_w = matrix_w = None
+                            box_warned = data_warned = True
+                            data, reason, detail = None, "unreadable", _AP_WARNED
+                    except pikepdf.PdfError:
+                        bbox_w = matrix_w = None
+                        box_warned = data_warned = True
+                        data, reason, detail = None, "unreadable", _AP_WARNED
+                    if box_warned:
+                        bbox_w = matrix_w = _AP_WARNED
+                    if box_warned or data_warned:
+                        part = (bbox_w, matrix_w, None, "unreadable", _AP_WARNED)
+                    else:
+                        part = (bbox_w, matrix_w, data, reason, detail)
+                    left -= len(part[2] or b"")
+                    read[objgen] = part
+                bbox, matrix, data, reason, detail = part
+                rows.append(
+                    AppearanceStreamRow(
+                        annotation=entry,
+                        kind=kind,
+                        state=state_bytes,
+                        ref=objgen,
+                        bbox=bbox,
+                        matrix=matrix,
+                        data=data,
+                        reason=reason,
+                        detail=detail,
+                    )
+                )
+        return tuple(rows)
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -4020,6 +4122,53 @@ def _script(value: object, bound: int) -> _Bounded:
         data = bytes(value)
         return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
     return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
+
+
+_AP_NO_DICT = "the /AP of the annotation is not a dictionary"
+_AP_KIND = "the entry of /AP is not a stream or a dictionary of states"
+_AP_STATE = "the state entry of /AP is not a stream"
+_AP_WARNED = "QPDF warns while an appearance stream is read"
+
+
+def _ap_entries(
+    ap: object,
+) -> tuple[tuple[str, bytes | None, tuple[int, int] | None, str | None], ...]:
+    """The entries of one /AP as (kind "N"/"R"/"D", state name bytes or None,
+    stream objgen or None, detail on an invalid entry or None): planned in the
+    order N, R, D and the state names in byte order, without reading streams."""
+    if not isinstance(ap, pikepdf.Dictionary) or isinstance(ap, pikepdf.Stream):
+        return (("N", None, None, _AP_NO_DICT),)
+    out: list[tuple[str, bytes | None, tuple[int, int] | None, str | None]] = []
+    for key, kind in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+        value = ap.get(key)
+        if value is None:
+            continue
+        if isinstance(value, pikepdf.Stream):
+            if value.is_indirect:
+                out.append((kind, None, _objgen(value), None))
+            else:
+                out.append((kind, None, None, _AP_KIND))
+        elif isinstance(value, pikepdf.Dictionary):
+            states = sorted(
+                (
+                    (
+                        state_key.encode("utf-8", "surrogateescape")[1:],
+                        state_value,
+                    )
+                    for state_key, state_value in value.items()
+                ),
+                key=lambda item: item[0],
+            )
+            for state_bytes, state_value in states:
+                if state_value is None:
+                    continue
+                if isinstance(state_value, pikepdf.Stream) and state_value.is_indirect:
+                    out.append((kind, state_bytes, _objgen(state_value), None))
+                else:
+                    out.append((kind, state_bytes, None, _AP_STATE))
+        else:
+            out.append((kind, None, None, _AP_KIND))
+    return tuple(out)
 
 
 def _stream_under_bound(stream: pikepdf.Stream, bound: int) -> _Bounded:

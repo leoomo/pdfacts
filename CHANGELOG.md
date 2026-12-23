@@ -26,6 +26,10 @@ may break callers.
 - `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
   as written. It is not compared with the page that lists the annotation
   ("Annotations", #190).
+- `appearances(document, page_index, max_bytes)`, `AppearanceStream` and
+  `AppearanceKind`: the streams `/AP` of each annotation names, with its
+  `/BBox` and `/Matrix` and its data, all together no longer than
+  `max_bytes` ("Annotations", #192).
 
 ### Changed
 

@@ -246,6 +246,25 @@ class OtherAnnotation:
 
 
 @dataclass(frozen=True, slots=True)
+class AppearanceStreamRow:
+    """One appearance stream of an /AP for one annotation and kind/state."""
+
+    annotation: AnnotationEntry
+    # "N", "R" or "D".
+    kind: str
+    # Bytes of the state name, None where the stream is directly at N/R/D or invalid.
+    state: bytes | None
+    # Objgen of the stream; None on an invalid entry (no stream named).
+    ref: tuple[int, int] | None
+    # /BBox and /Matrix as Written, or the detail str where QPDF warned reading them.
+    bbox: Written | str | None
+    matrix: Written | str | None
+    data: bytes | None
+    reason: str | None
+    detail: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class PageAnnotations:
     """The /Annots of one page and its widgets, as the file writes them."""
 

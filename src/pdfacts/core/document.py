@@ -25,6 +25,7 @@ from pdfacts.backends.protocols import (
     AnnotationAppearance,
     AnnotationView,
     AppearanceDrawing,
+    AppearanceStreamRow,
     Box,
     ContentText,
     DecryptedOtherwise,
@@ -340,6 +341,18 @@ class FeatureAccess:
     def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
+
+    def appearance_streams(self, index: int, max_bytes: int) -> tuple[AppearanceStreamRow, ...]:
+        """QPDF's /AP appearance streams under one bound, as plain rows."""
+        limit = self.max_items_per_page
+
+        def check_items(found: int) -> None:
+            if limit is not None and found > limit:
+                raise LimitExceededError(limit="max_items_per_page", allowed=limit, found=found)
+
+        return _qpdf_call(
+            lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
+        )
 
     def page_uses_pattern(self, index: int) -> bool | None:
         """Whether QPDF finds a pattern colour set in the page's content."""

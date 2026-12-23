@@ -214,6 +214,9 @@ with pdfacts.open(data) as document:
         print(annotation.ref.kind, annotation.rect, annotation.contents)
 ```
 
+`pdfacts.appearances(document, page_index, max_bytes)` gives the streams
+each annotation's `/AP` names (widgets included), under one byte bound shared by the call.
+
 ### Inspection
 
 A file's structure, encryption and active content as one report:
