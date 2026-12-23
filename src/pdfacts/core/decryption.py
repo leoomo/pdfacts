@@ -8,7 +8,6 @@ engines; the caller opens those bytes.
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import math
 import time
@@ -30,7 +29,7 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Colour
-from pdfacts.core.document import Document, FeatureAccess, _deadline, classified, open
+from pdfacts.core.document import Document, FeatureAccess, _deadline, _open, classified
 from pdfacts.core.errors import (
     DamagedFileError,
     DecryptionFailedError,
@@ -127,7 +126,7 @@ def decrypt(
     started = _clock()
     limits = classified(data, password, limits)
     deadline = _deadline(limits.deadline_seconds, started, _clock)
-    with open(data, password=password, limits=limits) as source:
+    with _open(data, password, limits, deadline) as source:
         return _decrypted(source, data, password, limits, deadline)
 
 
@@ -139,7 +138,8 @@ def _decrypted(
     deadline: Callable[[], None],
 ) -> Decryption:
     """decrypt() from the opened input on, shared with the edit session:
-    `source` is `data` opened. max_bytes does not hold the result."""
+    `source` is `data` opened within `deadline`. max_bytes does not hold the
+    result."""
     _check_encrypted(source)
     # The runtime started in open().
     with runtime.engine():
@@ -152,7 +152,7 @@ def _decrypted(
         raise DecryptionFailedError(
             detail=f"QPDF reported while it decrypted the file: {'; '.join(written.warnings)}"
         )
-    _verify(source, written.data, dataclasses.replace(limits, max_bytes=None), deadline)
+    _verify(source, written.data, limits, deadline)
     return Decryption(data=written.data, page_count=source.page_count)
 
 
@@ -231,7 +231,7 @@ def _refused_filter(entries: EncryptionEntries) -> str | None:
 
 def _verify(source: Document, data: bytes, limits: Limits, deadline: Callable[[], None]) -> None:
     try:
-        result = open(data, limits=limits)
+        result = _open(data, None, limits, deadline)
     except (InputError, PasswordRequiredError) as error:
         # An EngineError passes: it says nothing about the result.
         raise DecryptionFailedError(detail=f"the decrypted file does not open: {error}") from error

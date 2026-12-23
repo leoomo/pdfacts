@@ -900,11 +900,12 @@ def test_a_warning_while_qpdf_writes():
 
 
 def test_an_input_that_gives_warnings():
-    """PDFium reads 2^32 as 0, so its media box is flat and it puts in US
-    letter, where QPDF reads the box as written (docs/conventions.md,
-    "Damaged files"): the page's values from QPDF are unknown, with a
-    warning."""
-    data = encrypt(plain(box=b"[0 0 4294967296 200]"), user="", owner="o")
+    """PDFium holds a real in 32 bits, so 33554433 is read as 33554432.0,
+    where QPDF reads the integer as written (docs/conventions.md, "Damaged
+    files"): the page's values from QPDF are unknown, with a warning.
+    Measured on PDFium 161.0.8216.0; on the build before it, an integer
+    beyond 32 bits read as 0 gave the same refusal."""
+    data = encrypt(plain(box=b"[0 0 33554433 200]"), user="", owner="o")
     with pytest.raises(DecryptionFailedError, match=": the file gives warnings: page 0"):
         pdfacts.decrypt(data)
 
@@ -1166,7 +1167,7 @@ def test_a_warning_from_the_field_tree_is_caught(monkeypatch):
 
 
 def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
-    """Two pages: the deadline passed while the result's first page is read,
+    """Two pages: the deadline passed while the input's first page is read,
     nothing more is read."""
     now = [0.0]
     read = []
@@ -1185,7 +1186,7 @@ def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
             _clock=lambda: now[0],
         )
     assert raised.value.limit == "deadline_seconds"
-    assert read == [0, 0]
+    assert read == [0]  # those of the result are not begun
 
 
 def test_max_items_per_page_holds_the_entries_qpdf_reads(monkeypatch):

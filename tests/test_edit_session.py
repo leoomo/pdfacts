@@ -227,8 +227,9 @@ def without_trailer(data: bytes) -> bytes:
 
 
 def wider_result() -> bytes:
-    """An encrypted input whose decrypted result is larger than it: the
-    catalog names thirty streams, encryption pads every one of them."""
+    """An encrypted input whose decrypted result is larger than it: QPDF
+    compresses the thirty streams of one byte the catalog names, and what it
+    writes for each is longer."""
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R /Extra ["
         + b" ".join(b"%d 0 R" % n for n in range(4, 34))
@@ -323,30 +324,34 @@ def test_a_result_that_does_not_open_is_decryption_failed(monkeypatch):
     """A written file that does not open is a fault of the written file, not
     of the input: DecryptionFailedError, as _verify reports it."""
 
-    def refused(data, *, limits=None):  # the result, opened inside _verify
+    def refused(*arguments):  # the result, opened inside _verify
         raise pdfacts.PasswordRequiredError(password_was_given=False)
 
-    monkeypatch.setattr("pdfacts.core.decryption.open", refused)
+    monkeypatch.setattr("pdfacts.core.decryption._open", refused)
     data = damaged(encrypted(PLAIN))
     with pytest.raises(pdfacts.DecryptionFailedError, match="does not open"):
         EditSession(data).add(Rewrite()).add(Decrypt()).apply()
 
 
-def test_a_deadline_that_passes_at_the_last_check_is_noticed(monkeypatch):
+@pytest.mark.parametrize("damage", [bytes, damaged], ids=["intact", "damaged"])
+def test_the_checks_of_the_result_get_no_time_of_their_own(damage, monkeypatch):
+    """The result opens at 4 of 5 seconds and is open at 6: no page of either
+    file is rendered, which max_render_pixels would refuse."""
     now = [0.0]
-    real_open = pdfacts.core.decryption.open
+    real_open = pdfacts.core.decryption._open
 
-    def slow(data, *, limits=None):  # the result, opened inside _verify
+    def slow(*arguments):  # the result, opened inside _verify
+        now[0] = 4.0
+        result = real_open(*arguments)
         now[0] = 6.0
-        return real_open(data, limits=limits)
+        return result
 
-    monkeypatch.setattr("pdfacts.core.decryption.open", slow)
-    data = damaged(encrypted(PLAIN))
+    monkeypatch.setattr("pdfacts.core.decryption._open", slow)
     with pytest.raises(pdfacts.LimitExceededError) as raised:
-        EditSession(data).add(Rewrite()).add(Decrypt()).apply(
-            limits=pdfacts.Limits(deadline_seconds=5), _clock=lambda: now[0]
+        EditSession(damage(encrypted(PLAIN))).add(Rewrite()).add(Decrypt()).apply(
+            limits=pdfacts.Limits(deadline_seconds=5, max_render_pixels=1), _clock=lambda: now[0]
         )
-    assert raised.value.limit == "deadline_seconds"
+    assert (raised.value.limit, raised.value.found) == ("deadline_seconds", 6.0)
 
 
 KINDS = [
@@ -492,12 +497,13 @@ def test_the_deadline_precedes_the_refusal_of_qpdfs_warnings(monkeypatch):
     [
         ("open the input", ["open the input"]),
         ("rebuild", ["open the input", "rebuild"]),
-        ("open the rebuilt", ["open the input", "rebuild", "open the rebuilt"]),
+        ("open the rebuilt", ["open the input", "rebuild", "open the rebuilt", "check"]),
+        ("check", ["open the input", "rebuild", "open the rebuilt", "check"]),
     ],
 )
 def test_nothing_is_begun_after_the_deadline(late, steps, data, monkeypatch):
-    """The time runs out in one step; the next one is not begun, and the
-    rebuilt file does not get the time again."""
+    """The time runs out in one step; the next one is not begun, "check" up to
+    its first read, and the rebuilt file does not get the time again."""
     now = [0.0]
     done = []
 
@@ -513,9 +519,10 @@ def test_nothing_is_begun_after_the_deadline(late, steps, data, monkeypatch):
 
     monkeypatch.setattr(
         session_module,
-        "open",
-        recorded(pdfacts.open, lambda: "open the rebuilt" if done else "open the input"),
+        "_open",
+        recorded(session_module._open, lambda: "open the rebuilt" if done else "open the input"),
     )
+    monkeypatch.setattr(session_module, "_decrypted", recorded(session_module._decrypted, "check"))
     monkeypatch.setattr(qpdf, "rewrite_recovered", recorded(qpdf.rewrite_recovered, "rebuild"))
     monkeypatch.setattr(qpdf, "rewrite_decrypted", recorded(qpdf.rewrite_decrypted, "decrypt"))
     with pytest.raises(pdfacts.LimitExceededError) as raised:
@@ -584,3 +591,29 @@ def test_what_the_rebuilding_warned_of_is_noted_on_a_failure(monkeypatch):
         session_of(data, (Rewrite(), Decrypt())).apply()
     (note,) = raised.value.__notes__
     assert all(message in note for message in warned)
+
+
+def test_the_deadline_at_the_very_end_keeps_what_qpdf_reported(monkeypatch):
+    now = [0.0]
+    real = session_module._decrypted
+
+    def slow(*arguments):
+        found = real(*arguments)
+        now[0] = 6.0
+        return found
+
+    monkeypatch.setattr(session_module, "_decrypted", slow)
+    session = EditSession(wrong_startxref(encrypted(PLAIN))).add(Rewrite()).add(Decrypt())
+    with pytest.raises(pdfacts.LimitExceededError) as raised:
+        session.apply(limits=pdfacts.Limits(deadline_seconds=5), _clock=lambda: now[0])
+    (note,) = raised.value.__notes__
+    assert note.startswith("QPDF reported while it rebuilt the file: ")
+
+
+def test_a_rewrite_of_a_derived_class_is_a_rewrite():
+    class Derived(Rewrite):
+        pass
+
+    data = damaged(encrypted(PLAIN))
+    found = EditSession(data).add(Derived()).add(Decrypt()).apply()
+    assert found == EditSession(data).add(Rewrite()).add(Decrypt()).apply()

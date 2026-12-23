@@ -9,13 +9,12 @@ expressible here beside them.
 
 from __future__ import annotations
 
-import dataclasses
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
-from pdfacts.core.document import _deadline, classified, open
+from pdfacts.core.document import _deadline, _open, classified
 from pdfacts.core.errors import DamagedFileError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _recovered
@@ -85,34 +84,31 @@ class EditSession:
                 page_count=rewritten.page_count,
                 warnings=rewritten.warnings,
             )
-        data, warnings = self._data, ()
-        source = None
         try:
-            source = open(data, password=self._password, limits=limits)
+            source = _open(self._data, self._password, limits, deadline)
         except DamagedFileError:
-            if Rewrite() not in operations:
+            if not any(isinstance(operation, Rewrite) for operation in operations):
                 raise
-        if source is None:
+        else:
+            with source:
+                decrypted = _decrypted(source, self._data, self._password, limits, deadline)
             deadline()
-            rebuilt = _recovered(data, self._password, limits, deadline)
-            data, warnings = rebuilt.data, rebuilt.warnings
-            # max_bytes holds the input. The deadline is apply()'s own: one
-            # that starts here would give the rebuilt file its time again.
-            beyond = dataclasses.replace(limits, max_bytes=None, deadline_seconds=None)
-            source = open(data, password=self._password, limits=beyond)
-        with source:
-            try:
-                if data is not self._data:
-                    deadline()
-                decrypted = _decrypted(source, data, self._password, limits, deadline)
-            except PdfactsError as error:
-                if warnings:
-                    error.add_note(
-                        f"QPDF reported while it rebuilt the file: {'; '.join(warnings)}"
-                    )
-                raise
+            return Edited(data=decrypted.data, page_count=decrypted.page_count, warnings=())
         deadline()
-        return Edited(data=decrypted.data, page_count=decrypted.page_count, warnings=warnings)
+        rebuilt = _recovered(self._data, self._password, limits, deadline)
+        try:
+            with _open(rebuilt.data, self._password, limits, deadline) as source:
+                decrypted = _decrypted(source, rebuilt.data, self._password, limits, deadline)
+            deadline()
+        except PdfactsError as error:
+            if rebuilt.warnings:
+                error.add_note(
+                    f"QPDF reported while it rebuilt the file: {'; '.join(rebuilt.warnings)}"
+                )
+            raise
+        return Edited(
+            data=decrypted.data, page_count=decrypted.page_count, warnings=rebuilt.warnings
+        )
 
 
 @dataclass(frozen=True, slots=True)

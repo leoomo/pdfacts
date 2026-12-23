@@ -270,6 +270,19 @@ def test_the_bitmap_holds_no_native_memory():
     assert sum(bitmap.data) > 0
 
 
+def test_rendering_logs_no_warning(caplog):
+    """pypdfium2 warns when a bitmap is closed whose memory PDFium allocated."""
+    first_page(cases.one_rectangle().data).render()
+    assert caplog.records == []
+
+
+def test_a_bitmap_of_more_bytes_than_pdfium_allocates_is_refused():
+    """400 x 300 at scale 134 are 2 154 720 000 grey pixels, just over 2^31 - 1 bytes. Were
+    the memory allocated for PDFium, it would draw into all of it."""
+    with pytest.raises(pdfacts.EngineError):
+        first_page(cases.one_rectangle().data).render(134)
+
+
 @pytest.mark.parametrize("scale", [0, -1, math.inf, math.nan, 0.0])
 def test_a_scale_that_is_not_finite_and_above_zero_is_refused(monkeypatch, scale):
     calls = recording_renders(monkeypatch)
