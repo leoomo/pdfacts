@@ -10,13 +10,13 @@ import copy
 import gc
 import os
 import pickle
-import signal
 import subprocess
 import sys
 import threading
-import time
 import types
 
+import pikepdf
+import pypdfium2
 import pytest
 
 import pdfacts
@@ -116,131 +116,162 @@ def _contains(root, target) -> bool:
     return False
 
 
+def handles(monkeypatch) -> list[str]:
+    """What is closed from here on, in order: PDFium's and QPDF's documents."""
+    closed: list[str] = []
+    for kind, name in ((pypdfium2.PdfDocument, "PDFium"), (pikepdf.Pdf, "QPDF")):
+        real = kind.close
+
+        def close(self, real=real, name=name):
+            closed.append(name)
+            return real(self)
+
+        monkeypatch.setattr(kind, "close", close)
+    return closed
+
+
+def test_the_bytes_live_until_pdfium_has_closed_both_documents(monkeypatch):
+    """PDFium reads from the bytes it was given for as long as a document is open."""
+    data = bytes(bytearray(PLAIN))
+    document = pdfacts.open(data)
+    document.pages[0].render(1.0)
+    held: list[bool] = []
+    real = pypdfium2.PdfDocument.close
+
+    def close(self):
+        held.append(_contains(document, data))
+        real(self)
+
+    monkeypatch.setattr(pypdfium2.PdfDocument, "close", close)
+    document.close()
+    assert held == [True, True]
+    assert not _contains(document, data)
+
+
+@pytest.mark.parametrize("kind", [pypdfium2.PdfDocument, pikepdf.Pdf], ids=["PDFium", "QPDF"])
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("e")], ids=repr)
+def test_a_close_that_breaks_off_still_closes_the_rest(kind, error, monkeypatch):
+    """The first of an engine's two documents fails to close. An interrupt goes
+    up, and closing again finishes what it left; an engine's failure is an
+    EngineError, once everything else is closed."""
+    data, secret = _make_inputs()
+    document = pdfacts.open(data, password=secret)
+    document.pages[0].render(1.0)
+    closed = handles(monkeypatch)
+    recorded = kind.close
+    failed: list[object] = []
+
+    def close(self):
+        if not failed:
+            failed.append(self)
+            raise error
+        recorded(self)
+
+    monkeypatch.setattr(kind, "close", close)
+    interrupted = isinstance(error, KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt if interrupted else pdfacts.EngineError):
+        document.close()
+    assert document.closed
+    if interrupted:
+        document.close()
+        assert not _contains(document, data)
+        assert not _contains(document, secret)
+        assert closed.count("QPDF" if kind is pikepdf.Pdf else "PDFium") >= 2
+    assert {"PDFium", "QPDF"} <= set(closed)
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no os.fork")
-def test_a_fork_while_two_threads_read_does_not_hang(tmp_path):
-    """Run in a child process of the test with a wall time limit: on main,
-    a child forked while two threads hold the engine lock in a reader hangs
-    for good, so without a limit the whole test session would hang."""
-    script = tmp_path / "fork_probe.py"
-    script.write_text(FORK_PROBE, encoding="utf-8")
-    (tmp_path / "plain.pdf").write_bytes(PLAIN)
-    started = time.monotonic()
-    with subprocess.Popen(
-        [sys.executable, "-I", str(script), str(tmp_path / "plain.pdf")],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    ) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=20)
-        except subprocess.TimeoutExpired as error:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate(timeout=10)
-            raise AssertionError("the forked child hung while two threads read") from error
-    elapsed = time.monotonic() - started
-    assert process.returncode == 0, f"the probe failed after {elapsed:.1f} s:\n{stdout}\n{stderr}"
-    assert stdout.strip().splitlines()[-1] == "FORK-OK"
+def test_a_fork_waits_for_the_engine_call_of_another_thread():
+    """Another thread holds the engine when the process forks, and lets it go
+    only some time after the fork was begun. The child opens a file; an alarm
+    ends it if it finds the lock held."""
+    done = subprocess.run(
+        [sys.executable, "-c", FORK_PROBE], input=PLAIN, capture_output=True, timeout=60
+    )
+    assert (done.returncode, done.stdout) == (0, b"1 page"), done.stderr.decode()
 
 
 FORK_PROBE = r"""
-import os
-import sys
-import threading
-import time
-
+import os, signal, sys, threading, time
 import pdfacts
 from pdfacts.core import runtime
 
-with open(sys.argv[1], "rb") as file:
-    DATA = file.read()
-runtime.start()
-with pdfacts.open(DATA) as warm:
-    pdfacts.glyphs(warm, 0)
+data = sys.stdin.buffer.read()
+held, forking = threading.Event(), threading.Event()
 
-errors = []
-stop = threading.Event()
-start_barrier = threading.Barrier(3)
+def hold():
+    with runtime.engine():
+        held.set()
+        forking.wait()
+        time.sleep(0.2)
 
-def reader():
-    start_barrier.wait()
-    while not stop.is_set():
-        try:
-            with pdfacts.open(DATA) as doc:
-                pdfacts.glyphs(doc, 0)
-        except Exception as error:  # noqa: BLE001
-            errors.append(error)
-            stop.set()
-
-threads = [threading.Thread(target=reader) for _ in range(2)]
-for thread in threads:
-    thread.start()
-start_barrier.wait()
-time.sleep(0.05)
-
-results = []
-for trial in range(20):
-    pid = os.fork()
-    if pid == 0:
-        try:
-            with pdfacts.open(DATA) as doc:
-                found = pdfacts.glyphs(doc, 0)
-            results.append(len(found) if isinstance(found, tuple) else 0)
-            os._exit(0 if isinstance(found, tuple) and len(found) > 0 else 1)
-        except BaseException:
-            os._exit(2)
-    _, status = os.waitpid(pid, 0)
-    results.append(status)
-
-stop.set()
-for thread in threads:
-    thread.join(timeout=10)
-assert not errors, errors
-statuses = [s for s in results if isinstance(s, int)]
-clean = len(statuses) == 20 and all(os.WIFEXITED(s) and os.WEXITSTATUS(s) == 0 for s in statuses)
-assert clean, statuses
-print("FORK-OK", flush=True)
+# Registered after pdfacts' own, so run before it.
+os.register_at_fork(before=forking.set)
+thread = threading.Thread(target=hold)
+thread.start()
+held.wait()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)
+    with pdfacts.open(data) as document:
+        os.write(1, b"%d page" % document.page_count)
+    os._exit(0)
+thread.join()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 """
 
 
-def test_close_against_reads_in_other_threads_gives_result_or_closed_error():
-    """close() racing readers: every read ends with its result or ClosedError,
-    and afterwards the document stays closed."""
+def test_a_read_that_has_begun_when_the_document_closes(monkeypatch):
+    """The page is read, then another thread closes the document: the glyphs
+    still have to be asked for."""
+    document = pdfacts.open(PLAIN)
+    real = document._page
+
+    def page(index):
+        found = real(index)
+        thread = threading.Thread(target=document.close)
+        thread.start()
+        thread.join(timeout=30)
+        assert document.closed
+        return found
+
+    monkeypatch.setattr(document, "_page", page)
+    with pytest.raises(pdfacts.ClosedError):
+        pdfacts.glyphs(document, 0)
+
+
+def test_reads_in_other_threads_while_the_document_closes():
+    """Each read of each thread gives its result or ClosedError."""
+    rounds, repeats = 15, 5
     outcomes: list[str] = []
-    lock = threading.Lock()
-
-    def read_once(document):
-        return [
-            lambda: document.pages[0].geometry,
-            lambda: pdfacts.glyphs(document, 0),
-            lambda: pdfacts.widgets(document, 0),
-            lambda: document.pages[0].render(1.0),
-        ]
-
-    for _trial in range(15):
+    for _ in range(rounds):
         document = pdfacts.open(PLAIN)
-        trials = read_once(document)
-        barrier = threading.Barrier(4)
+        reads = [
+            lambda document=document: document.pages[0].geometry,
+            lambda document=document: pdfacts.glyphs(document, 0),
+            lambda document=document: pdfacts.widgets(document, 0),
+            lambda document=document: document.pages[0].render(1.0),
+        ]
+        ready = threading.Barrier(len(reads) + 1)
 
-        def reader(index: int, barrier=barrier, trials=trials) -> None:
-            barrier.wait(timeout=10)
-            for _ in range(5):
+        def reader(read, ready=ready) -> None:
+            ready.wait(timeout=30)
+            for _ in range(repeats):
                 try:
-                    trials[index]()
-                    outcome = "result"
+                    read()
+                    outcomes.append("result")
                 except pdfacts.ClosedError:
-                    outcome = "closed"
-                except Exception as error:  # noqa: BLE001 - what we assert is none
-                    outcome = f"unexpected {type(error).__name__}: {error}"
-                with lock:
-                    outcomes.append(outcome)
+                    outcomes.append("closed")
+                except Exception as error:  # noqa: BLE001 - the test is that there is none
+                    outcomes.append(repr(error))
 
-        threads = [threading.Thread(target=reader, args=(i,)) for i in range(4)]
+        threads = [threading.Thread(target=reader, args=(read,)) for read in reads]
         for thread in threads:
             thread.start()
+        ready.wait(timeout=30)
         document.close()
         for thread in threads:
-            thread.join(timeout=15)
-        assert document.closed is True
-
-    assert outcomes and set(outcomes) <= {"result", "closed"}, set(outcomes)
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+    assert len(outcomes) == rounds * repeats * 4
+    assert set(outcomes) <= {"result", "closed"}

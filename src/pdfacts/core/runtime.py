@@ -29,10 +29,10 @@ class FontPolicy(StrEnum):
 # start() takes it directly.
 engine_lock = threading.RLock()
 
-# A fork takes a copy of the lock as it is: if another thread holds it at
-# that instant, the child has the lock held and never lets it go (#205).
-# Holding it across the fork means no engine call is under way when the
-# process is copied and the child gets an unheld lock.
+# A fork copies the lock as it is: held by another thread, it would stay held in
+# the child for ever (#205). So the thread that forks takes it first, which
+# waits for the engine call of another thread. A fork from within an engine
+# call of the same thread is not made safe by this (docs/architecture.md).
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
         before=engine_lock.acquire,

@@ -1019,25 +1019,21 @@ class QpdfDocument:
         return tuple(self._warnings)
 
     def close(self) -> None:
-        """Close the document. A second call does nothing."""
-        if self._closed:
-            return
+        """Close the document. A further call does nothing but finish this one."""
         self._closed = True
+        with _translated():
+            try:
+                self._walked.close()
+            finally:
+                try:
+                    self._unwalked.close()
+                finally:
+                    for source in self._sources:
+                        source.close()
         self._fonts.clear()
-        # The document lets go of the input too, not only of the engine's handles.
+        self._sources = []
         self._data = b""
         self._password = None
-        try:
-            with _translated():
-                self._walked.close()
-        finally:
-            try:
-                with _translated():
-                    self._unwalked.close()
-            finally:
-                for source in self._sources:
-                    source.close()
-                self._sources = []
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -2866,11 +2862,11 @@ def _other_annotation(
 def _state_text(value: object, where: str) -> bytes | str:
     """What PDFium reads as the name of a state: b"" where it reads nothing.
 
-    The bytes of a name or a string, true or false, the digits of an integer
-    wrapped to PDFium's 32 bits — 2147483648 names the state -2147483648
-    (measured, issue G2) — and 5.0 names the state 5, but a real number's own
-    spelling QPDF cannot tell. A str where QPDF cannot tell at all: a name
-    without bytes (_name_bytes), or a real number.
+    The bytes of a name or a string, true or false. A str where QPDF cannot
+    tell: a name without bytes (_name_bytes), and any number. PDFium names the
+    state by the number as it reads it: of an integer the first 256 bytes,
+    zeros in front among them, and beyond 32 bits by whether a sign is written
+    (measured on PDFium 161.0.8216.0, #199). QPDF gives the value alone.
     """
     if isinstance(value, pikepdf.Name):
         data = _name_bytes(value)
@@ -2879,10 +2875,8 @@ def _state_text(value: object, where: str) -> bytes | str:
         return bytes(value)
     if isinstance(value, bool):
         return b"true" if value else b"false"
-    if isinstance(value, int):
-        return b"%d" % (((value + 2**31) % 2**32) - 2**31)
-    if isinstance(value, Decimal):
-        return f"{where} is a number PDFium writes out in its own way to name a state"
+    if isinstance(value, int | Decimal):
+        return f"{where} is a number, which PDFium reads by its spelling to name a state"
     return b""
 
 

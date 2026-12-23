@@ -165,20 +165,19 @@ allows one font policy per process and serializes calls. Callers that need
 isolation between documents should use separate processes.
 
 **Threads.** Any number of threads may read a document, the same document as
-well. One engine call runs at a time under the process-wide lock, so threads
-make reading no faster; processes do. `close()` while another thread reads:
-that read ends with its result, or with `ClosedError` when it had not begun.
-An `EditSession` belongs to one thread: `add()` and `apply()` are not
-synchronised against another thread on the same session.
+well. One engine call runs at a time, under a lock of the process, so threads
+make reading no faster; processes do. When `close()` runs while another thread
+reads, that read gives its result, or `ClosedError` where it still had to ask
+an engine. An `EditSession` belongs to one thread.
 
-**Processes.** `spawn`, `forkserver` and `fork` work. A document cannot be
-sent to another process; send the bytes and open them there. A forked child can read a document it inherited from its
-parent, but this is not promised; open the bytes in the child. The runtime
-holds the engine lock over a `fork()` through `os.register_at_fork`, so a
-fork waits for an engine call running in another thread, no engine call is
-under way when the process is copied, and the child gets the lock unheld.
-`subprocess` is not affected: it does not run these functions unless a
-`preexec_fn` is given.
+**Processes.** Send the bytes to another process and open them there; a document
+cannot be sent. `spawn` and `forkserver` are the start methods to use. After a
+`fork` the child may open files of its own: the fork waits until no other thread
+is in an engine, so that the child does not find the lock held. A document
+opened before the fork is not to be used in the child, and a signal handler or a
+finalizer, which may run in the middle of an engine call, is not to fork. On
+macOS Python itself warns against `fork`, whose child may crash in a library of
+the system.
 
 ## Enforcement
 

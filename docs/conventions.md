@@ -391,7 +391,7 @@ annotation's facts unknown, `invalid-in-file`.
 | line width, dash | where the transform does not scale every direction alike: its two scales differ by more than a thousandth, or the cosine of the angle between its two directions exceeds about a thousandth; elsewhere they are given in user space, scaled by the geometric mean of the two scales. A negative width or dash length and a dash of zeros are `invalid-in-file`; a transform that makes every dash length 0 leaves the dash unknown |
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
-| an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel); a pattern colour space is `invalid-in-file`; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
+| an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel), an image in a pattern colour space among them; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
@@ -931,17 +931,12 @@ A `Document`, a `Page` and a `Pages` are not copied and not pickled:
 `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
 would share the engines' handles with the original.
 
-`close()` lets go of the document's references to the input's bytes and to
-its password together with the engines' handles. It erases nothing: the
-caller's own bytes and strings are the caller's, and what an engine copied
-while the document was open lives by the engine's own rules.
-
-`close()` from one thread while another thread reads: the read ends with
-its result, or with `ClosedError` where it had not begun. Reads check that
-the document is open under the engine lock, which `close()` takes as well.
-A fork holds that lock across the fork, so a fork in one thread waits for an
-engine call running in another; what a child may do after a fork is stated
-in `docs/architecture.md`, "Process-wide constraints".
+`close()` closes the engines' documents and then lets go of the input's bytes
+and of its password. It erases nothing: the caller's own bytes and strings are
+the caller's, and what an engine copied is the engine's. A read that runs in
+another thread meanwhile gives its result, or `ClosedError` where it still had
+to ask an engine. Threads and processes are described in
+`docs/architecture.md`, "Process-wide constraints".
 
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not
@@ -1047,11 +1042,12 @@ crop box outside the media box; none of these is a box the file writes. The
 file's boxes are read through QPDF, so the flat cases are seen only where QPDF
 can read the page.
 
-A known gap (measured): PDFium can read a box as flat where the file writes
-one with an area. It reads an integer outside -2^31 to 2^32 - 1 as 0, and one
-above 2^31 - 1 when it has a plus sign; it holds reals in 32 bits, so
-`100.000001` becomes `100`. QPDF reads such a box as written. Where the
-engines then disagree, the page's values from QPDF are unknown; the page is
+A known gap (measured, PDFium 161.0.8216.0): PDFium can read a box as flat, or
+its edges moved, where the file writes another. It holds a box's numbers as
+floats of 32 bits, so `100.000001` becomes `100`, `33554433` becomes
+`33554432` and `-2147483649` becomes `-2147483648`; an integer that such a
+float holds exactly, `4294967296` for one, is read as written. QPDF reads
+every such box as written. Where the engines then disagree, the page's values from QPDF are unknown; the page is
 not counted as damaged, and its geometry is what PDFium makes of the box: US
 letter for a flat media box, the media box for a flat crop box, neither of
 which the file writes. QPDF reads integers from -2^63 to 2^63 - 1; outside,
