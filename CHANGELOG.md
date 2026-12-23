@@ -8,6 +8,20 @@ may break callers.
 
 ### Added
 
+- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
+  also where one of them holds a period, which `name` refuses; the Unknown
+  of `partial_names` where that is unknown. It equals `name` where `name`
+  is known. Two fields can share one written name ("Fields and widgets",
+  #164).
+
+## 0.3.0 (2026-12-23)
+
+This release adds two opt-in text rule sets, annotation reading and verified
+edit sessions. Existing calls to `glyphs()`, `words()` and `lines()` still
+use `TextRules.V1`.
+
+### Added
+
 - `TextRules`, with `V1` (M4a's rules) and `V2`, and `rules` of `glyphs()`:
   `glyphs(document, page_index, rules=TextRules.V2)` gives the codes the
   content shows, read on QPDF's tokens, white space included. `V1` stays the
@@ -27,16 +41,12 @@ may break callers.
 - `annotations(document, page_index)`: the annotations of a page other than
   widgets, with their `/Rect`, `/F`, `/Contents`, `/C` colour and the
   appearance their `/AP` selects, as the convention "Annotations" states.
-  The types `Annotation` gains `contents`, `colour` and `appearance`
-  (fields with defaults; `Widget` unchanged in what it fills), the new
-  `AnnotationAppearance`, and the capability `ANNOTATIONS`. `DeviceColour`
-  moved from `pdfacts.forms.model` to `pdfacts.core.geometry`; the name
-  `pdfacts.DeviceColour` and `pdfacts.forms.model.DeviceColour` are as
-  before.
-- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
-  also where one of them holds a period, which `name` refuses; the Unknown
-  of `partial_names` where that is unknown. It equals `name` where `name`
-  is known (#164).
+  `Annotation` gains `contents`, `colour` and `appearance` (fields with
+  defaults; `Widget` unchanged in what it fills). The type
+  `AnnotationAppearance` and the capability `ANNOTATIONS` are new.
+  `DeviceColour` moved from `pdfacts.forms.model` to
+  `pdfacts.core.geometry`; the names `pdfacts.DeviceColour` and
+  `pdfacts.forms.model.DeviceColour` are as before.
 
 ### Changed
 
@@ -74,10 +84,6 @@ may break callers.
   checked against PDFium's characters on the corpus at the gate of M4b, not
   at run time. The text probe of M4b decided this; decisions of the
   maintainer, 2026-10-07.
-- "Fields and widgets": `written_name` of a field, beside `name`, the
-  non-empty partial names joined with `.` as written, where a partial name
-  holding a period leaves `name` unknown; two fields can share one written
-  name (#164).
 
 ## 0.2.0 (2026-10-06)
 
