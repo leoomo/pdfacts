@@ -84,7 +84,7 @@ class DeviceColour:
 
 @dataclass(frozen=True, slots=True)
 class Rect:
-    """A rectangle with x0 <= x1 and y0 <= y1; the corners are put in order.
+    """A rectangle with `x0 <= x1` and `y0 <= y1`; the corners are put in order.
 
     - `x0`, `y0`: The lower left corner, where y points upwards.
     - `x1`, `y1`: The upper right corner.
@@ -142,7 +142,7 @@ class Quad:
 
 @dataclass(frozen=True, slots=True)
 class Matrix:
-    """A PDF matrix: x' = a*x + c*y + e, y' = b*x + d*y + f.
+    """A PDF matrix: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
 
     - `a`, `b`, `c`, `d`, `e`, `f`: The six numbers of the matrix, in the
       order a PDF writes them.

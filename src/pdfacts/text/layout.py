@@ -49,9 +49,12 @@ def _indices(value: object, name: str) -> None:
 class Word:
     """Glyphs of one line with no space between them.
 
-    `glyphs` are the glyphs' indices on the page, in content order, none of
-    them white space. `text` is their text, with TextRules.V1 U+0002 written
-    as "-"; unknown where the text of one of them is. `box` holds their boxes.
+    - `page_index`: The page, from 0.
+    - `glyphs`: The glyphs' indices on the page, in content order, none of
+      them white space.
+    - `text`: Their text, with `TextRules.V1` U+0002 written as "-"; unknown
+      where the text of one of them is.
+    - `box`: The rectangle that holds their boxes, in user space.
     """
 
     page_index: int
@@ -71,10 +74,12 @@ class Word:
 class Line:
     """Words one after another along one baseline.
 
-    `words` are the words' indices on the page, in content order. `text` is
-    their text, one space between two; unknown where the text of one of them
-    is. `box` holds their boxes, and with TextRules.V2 those of the white
-    space glyphs on the line.
+    - `page_index`: The page, from 0.
+    - `words`: The words' indices on the page, in content order.
+    - `text`: Their text, one space between two; unknown where the text of one
+      of them is.
+    - `box`: The rectangle that holds their boxes, in user space, and with
+      `TextRules.V2` and `V3` those of the white space glyphs on the line.
     """
 
     page_index: int
