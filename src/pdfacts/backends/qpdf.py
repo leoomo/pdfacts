@@ -2451,8 +2451,11 @@ class _QuietView:
 
     A constructed file can hold any number of broken objects, so a document
     opens at most BOUND views: after that, what is not read yet is unread.
-    Only the errors of the engine count as unread; a mistake of ours
-    raises, and MemoryError passes."""
+    The keys are the caller's, and say which fact and where: a broken state
+    that many pages share is a key of its own on each of them, and uses up
+    one view per page, so after the bound the clean states of later pages
+    are unread too. Only the errors of the engine count as unread; a
+    mistake of ours raises, and MemoryError passes."""
 
     BOUND = 8
 
@@ -2494,6 +2497,10 @@ class _QuietView:
                 return _UNREAD
             self._sources += sources
             self.openings += 1
+            # The warnings of the opening are the file's, not this read's:
+            # left in the queue, they would lose the key of every read, one
+            # view at a time, until the bound.
+            self._view.get_warnings()
         try:
             value = function(self._view)
         except MemoryError:
@@ -2552,7 +2559,10 @@ class _Alphas:
         all three unknown, invalid-in-file. A state is read once per page."""
         if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
             return _GS_OPERANDS, _GS_OPERANDS, _GS_OPERANDS
-        key = ("state", entered, bytes(operands[0]))
+        # The page belongs in the key: a form without resources of its own
+        # falls back to the page's, so the same name at the same chain reads
+        # another object on another page.
+        key = ("state", self._page_objgen, entered, bytes(operands[0]))
         values = self._states.get(key)
         if values is None:
             result = self._document._quiet_view.read(

@@ -944,3 +944,79 @@ def test_the_document_closes_with_the_view_open_and_without_it():
     # Leaving the with closes the document with the view open.
     with pdfacts.open(page(b"BT /F1 11 Tf 72 770 Td (A) Tj ET")) as document:
         pdfacts.glyphs(document, 0, rules=TextRules.V2)  # the view never opens
+
+
+# --- the two faults of the view after the review of the review ------------
+
+
+def test_a_file_that_opens_with_a_warning_keeps_its_alphas():
+    """QPDF warns of the /Size while it opens and of nothing else: the
+    warning is not this read's, the state gives what it writes, and one
+    view was opened."""
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G 6 0 R >> >> >>",
+            4: stream(b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET"),
+            5: HELVETICA,
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+        },
+        1,
+    ).replace(b"/Size 7", b"/Size 99")
+    with pdfacts.open(data) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert not isinstance(glyphs, Unknown)
+        assert [g.text for g in glyphs] == ["A"]
+        assert alphas(glyphs[0]) == (0.5, None)
+        with document._access() as access:
+            assert access._qpdf._quiet_view.openings == 1
+
+
+def test_the_page_belongs_in_the_key():
+    """Two pages without forms, both entries named /G: page 0's names an
+    object with a key twice, page 1's is a direct state of /ca 0.8. The
+    alphas are the constructed ones on both pages, in both orders of the
+    pages."""
+    entries = {
+        6: b"<< /Type /ExtGState /ca 0.8 >>",
+        7: b"<< /LW 1 /LW 1 >>",
+    }
+
+    def file_of(kids: bytes) -> bytes:
+        return build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids " + kids + b" /Count 2 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+                b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G 7 0 R >> >> >>",
+                4: stream(b"q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q"),
+                5: HELVETICA,
+                8: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 9 0 R"
+                b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G 6 0 R >> >> >>",
+                9: stream(b"q /G gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q"),
+                **entries,
+            },
+            1,
+        )
+
+    for kids, letters in ((b"[3 0 R 8 0 R]", ("A", "B")), (b"[8 0 R 3 0 R]", ("B", "A"))):
+        data = file_of(kids)
+        # Both pages of one document, in the order of the pages: the key of
+        # a read says which page it is on.
+        with pdfacts.open(data) as document:
+            for index, letter in enumerate(letters):
+                # A is the letter of the page whose /G is broken; B the
+                # letter of the page whose /G is the direct state.
+                fill = STATE_UNREAD if letter == "A" else 0.8
+                glyphs = pdfacts.glyphs(document, index, rules=TextRules.V2)
+                words = pdfacts.words(document, index, rules=TextRules.V2)
+                lines = pdfacts.lines(document, index, rules=TextRules.V2)
+                assert not isinstance(glyphs, Unknown), (kids, index)
+                assert [g.text for g in glyphs] == [letter]
+                assert alphas(glyphs[0]) == (fill, None)
+                assert [w.text for w in words] == [letter]
+                assert [line.text for line in lines] == [letter]
+        with pdfacts.open(data) as document:
+            assert document.warnings == ()
