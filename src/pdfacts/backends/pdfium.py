@@ -452,10 +452,21 @@ def _page_text(page: pypdfium2.PdfPage, cap: int | None) -> PageText:
             if generated == 1:
                 continue
             obj = pdfium_c.FPDFText_GetTextObject(raw, i)
-            position = order.get(ctypes.cast(obj, ctypes.c_void_p).value) if obj else None
-            if position is None:
+            if not obj:
+                # In right-to-left text PDFium puts in spaces of its own for
+                # which IsGenerated answers 0 (measured, issue #210): they
+                # have no text object and are none of the page's characters,
+                # as the characters it flags generated are not.
+                if pdfium_c.FPDFText_GetUnicode(raw, i) == 0x20:
+                    continue
                 raise EngineFailure(
                     FailureKind.OTHER, "PDFium gives a character of no text object on the page"
+                )
+            position = order.get(ctypes.cast(obj, ctypes.c_void_p).value)
+            if position is None:
+                raise EngineFailure(
+                    FailureKind.OTHER,
+                    "PDFium gives a character whose text object is not among the page's",
                 )
             found.append((position, i))
         found.sort()

@@ -17,7 +17,8 @@ from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, _open, classified
 from pdfacts.core.errors import DamagedFileError, PdfactsError
 from pdfacts.core.limits import Limits
-from pdfacts.core.recovery import _recovered
+from pdfacts.core.recovery import _check_file, _recovered
+from pdfacts.core.values import _check_str_tuple
 
 __all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
 
@@ -32,6 +33,10 @@ class Edited:
     page_count: int
     # What QPDF reported while it read and wrote.
     warnings: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
+        _check_str_tuple("warnings", self.warnings)
 
 
 class EditSession:

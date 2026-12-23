@@ -24,7 +24,7 @@ from pdfacts.core.errors import (
     RecoveryFailedError,
 )
 from pdfacts.core.limits import Limits
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, _check_str_tuple
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -37,6 +37,23 @@ class Recovery:
     page_count: int
     # What QPDF reported while it read the damaged file.
     warnings: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
+        _check_str_tuple("warnings", self.warnings)
+
+
+def _check_file(data: object, page_count: object) -> None:
+    """The bytes of a file pdfacts wrote, and its pages."""
+    if type(data) is not bytes:
+        raise TypeError(f"data must be bytes, not {type(data).__name__}")
+    if not data:
+        raise ValueError("data is a whole file, not empty")
+    if type(page_count) is not int:
+        raise TypeError(f"page_count must be an int, not {type(page_count).__name__}")
+    if page_count < 1:
+        # open() refuses a file without a page, and with it the result.
+        raise ValueError(f"page_count is at least 1, not {page_count}")
 
 
 def recover(

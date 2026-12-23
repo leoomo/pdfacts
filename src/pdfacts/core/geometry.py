@@ -36,12 +36,19 @@ def _finite_float(value: float, name: str) -> float:
     return number + 0.0  # turns -0.0 into 0.0
 
 
+def _check_kind(name: str, value: object, kind: type) -> None:
+    if not isinstance(value, kind):
+        raise TypeError(f"{name} must be a {kind.__name__}, not {type(value).__name__}")
+
+
 def _coordinate(value: float, name: str) -> float:
     return _finite_float(value, name)
 
 
 @dataclass(frozen=True, slots=True)
 class Point:
+    """A point of user space or of display space."""
+
     x: float
     y: float
 
@@ -133,6 +140,8 @@ class Matrix:
             object.__setattr__(self, name, _coordinate(getattr(self, name), name))
 
     def apply(self, point: Point) -> Point:
+        """Where the matrix takes the point; ValueError where that is beyond a float."""
+        _check_kind("point", point, Point)
         return Point(
             self.a * point.x + self.c * point.y + self.e,
             self.b * point.x + self.d * point.y + self.f,
@@ -140,6 +149,7 @@ class Matrix:
 
     def apply_rect(self, rect: Rect) -> Rect:
         """The bounding rectangle of the four transformed corners."""
+        _check_kind("rect", rect, Rect)
         points = [self.apply(Point(x, y)) for x in (rect.x0, rect.x1) for y in (rect.y0, rect.y1)]
         xs = [p.x for p in points]
         ys = [p.y for p in points]
@@ -147,6 +157,7 @@ class Matrix:
 
     def then(self, other: Matrix) -> Matrix:
         """The matrix that applies self first and other second."""
+        _check_kind("other", other, Matrix)
         return Matrix(
             other.a * self.a + other.c * self.b,
             other.b * self.a + other.d * self.b,
@@ -157,6 +168,8 @@ class Matrix:
         )
 
     def inverse(self) -> Matrix:
+        """The matrix that undoes this one; ValueError where none can be computed,
+        for example where this one puts a page on a line."""
         determinant = self.a * self.d - self.b * self.c
         if determinant == 0 or not math.isfinite(determinant):
             raise ValueError(
