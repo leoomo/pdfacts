@@ -48,6 +48,45 @@ A run over all sources sends 132 requests to 34 hosts. Do not repeat it
 several times a day: one host answered with status 429 after three such runs
 on 2026-09-27.
 
+## Comparison with other libraries
+
+```bash
+uv run python bench/libraries/ask_libraries.py            # ask and judge, print the table
+uv run python bench/libraries/ask_libraries.py --table    # print the table of the last receipt
+```
+
+`libraries/library_cases.py` builds small files and asks one question of each;
+the answer follows from the construction, never from a library.
+`libraries/adapters/` holds one file per library: how it is asked, and notes on
+its answers. Each library runs in an environment of its own. Its version is
+pinned; what it brings along is recorded in the receipt.
+
+| Result | Meaning |
+| --- | --- |
+| right | the value constructed, within the tolerance of the case; where the right answer is to refuse, a refusal for that reason |
+| wrong | another value, given as if it were known |
+| refused | an error, or a statement that the value is not known |
+| absent | nothing, and no sign that something is there |
+| no interface | the library has no documented way to ask |
+
+One rule holds for all of them:
+
+- A library is asked in the best way its documentation shows, with settings
+  other than the defaults where they help. The note in the adapter says what
+  the defaults give.
+- An asterisk marks an answer the library has no call for, which the adapter
+  put together from entries of the file's objects, from the operators of a
+  content, or with a function of a C interface.
+- A library's own reading of a damaged file counts, also where it is a step
+  of its own that writes the file anew.
+- Left out are ways that take away or switch off content to see what is left,
+  in the file or in memory, that need another program, or that would have the
+  adapter interpret fonts or colour spaces itself.
+
+The cases were chosen by the authors of pdfacts, from facts that pdfacts sets
+out to give. They show what each library says in these cases, not which one is
+better. A correction of an adapter by someone who knows the library is welcome.
+
 ## Referees
 
 A comparison needs a referee that is independent of the libraries being
