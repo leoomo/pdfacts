@@ -33,6 +33,20 @@ may break callers.
 
 ### Changed
 
+- Reading a page's content no longer takes memory for each of its operators, only
+  for the different names it uses, and a name a stream repeats is not looked up
+  each time. 1 MiB of `q Q`, for one, took 200 MiB
+  with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
+  than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
+  and `V3` costs less work: `lines()` takes a tenth less processor time on the
+  project's forms, with the same values.
+- With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
+  an operand that holds an operator, as in `[1 0 R] TJ`, and an operator that is
+  not UTF-8 leave the text of the page unknown, `invalid-in-file`. Before, they
+  raised `EngineError`, but for an image with a header and no data, which was
+  passed over (#212).
+- The README and "Limits" say which limits a service that takes files from
+  strangers should set, and what they do not hold (#212).
 - "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
   something else than the text a page shows: a replacement from `/ActualText`,
   spaces left out, a ligature spelled out. `TextRules.V2` has the text as
