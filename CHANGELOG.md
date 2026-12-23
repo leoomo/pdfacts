@@ -111,6 +111,9 @@ may break callers.
   - A dictionary that repeats a key very often: `recover()` gives the file with
     warnings, where it failed, and the text of `TextRules.V2` is unknown as
     `unreadable`, no longer as `engines-disagree`.
+  - Finding the broken state among the graphics states of a dictionary takes one
+    more of the 8 views a document has for them. In a file with several such
+    dictionaries an alpha that was known can be `unreadable`.
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
