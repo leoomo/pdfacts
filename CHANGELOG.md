@@ -16,6 +16,10 @@ may break callers.
 
 ### Changed
 
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  a space left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
 - `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
   `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
   a second handle on the same document and `pickle` failed with a
