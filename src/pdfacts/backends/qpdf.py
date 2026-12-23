@@ -776,7 +776,7 @@ class QpdfDocument:
             pdf.get_warnings()
             left = max_bytes
             read: dict[tuple[int, int], ActionScript] = {}
-            filters: dict[tuple[int, int], object] = {}
+            filters = _Filters()
             rows: list[ActionScript] = []
             for index, action in enumerate(actions):
                 if action.kind != b"JavaScript":
@@ -4266,7 +4266,7 @@ def _action_flags(value: object) -> int | str | None:
     return _FLAGS_NO_INTEGER if number is None else number
 
 
-def _script(value: object, bound: int, filters: dict[tuple[int, int], object]) -> _Bounded:
+def _script(value: object, bound: int, filters: _Filters) -> _Bounded:
     """The bytes of an action's /JS, no more than `bound`."""
     if isinstance(value, pikepdf.Stream):
         return _stream_under_bound(value, bound, filters)
@@ -4276,30 +4276,43 @@ def _script(value: object, bound: int, filters: dict[tuple[int, int], object]) -
     return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
 
 
-def _is_flate(value: object) -> bool:
-    return isinstance(value, pikepdf.Name) and bytes(value) == b"/FlateDecode"
+class _Filters:
+    """What the /Filter of each stream of a call says. A name can be long, and
+    many streams can share it, or an array that holds it: each is read once."""
+
+    def __init__(self) -> None:
+        self._written: dict[tuple[int, int], object] = {}
+        self._names: dict[tuple[int, int], object] = {}
+
+    def flate_alone(self, written: object) -> object:
+        """Whether `written` names one filter, /FlateDecode; None for no
+        filter: no entry or an empty array."""
+        return _read_once(written, self._written, self._read)
+
+    def _read(self, written: object) -> object:
+        if isinstance(written, pikepdf.Array):
+            if len(written) == 0:
+                return None
+            written = written[0] if len(written) == 1 else False
+        elif written is None:
+            return None
+        return _read_once(written, self._names, _is_flate)
 
 
-def _stream_under_bound(
-    stream: pikepdf.Stream, bound: int, filters: dict[tuple[int, int], object]
-) -> _Bounded:
+def _is_flate(name: object) -> bool:
+    return isinstance(name, pikepdf.Name) and bytes(name) == b"/FlateDecode"
+
+
+def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -> _Bounded:
     """The data of a stream, decrypted and decoded, no more than `bound`
     bytes: one byte more than that is the most that is decoded. Only a stream
     without a filter, or with one /FlateDecode without a predictor, is read;
     with another the bound could not be held. Bytes after the end of the Flate
-    data are passed over, as the engines do. `filters` holds for each filter's
-    name that is an object of its own whether it is /FlateDecode, for the
-    streams that share it: a name can be long."""
+    data are passed over, as the engines do."""
     if stream.get("/F") is not None:
         return None, "not-read", _STREAM_ELSEWHERE
-    written = stream.get("/Filter")
-    if isinstance(written, pikepdf.Array) and len(written) < 2:
-        filtered = len(written) == 1
-        written = written[0] if filtered else None
-    else:
-        filtered = written is not None
-    flate = filtered and _read_once(written, filters, _is_flate)
-    if filtered:
+    flate = filters.flate_alone(stream.get("/Filter"))
+    if flate is not None:
         parameters = stream.get("/DecodeParms")
         if isinstance(parameters, pikepdf.Array) and len(parameters) == 1:
             parameters = parameters[0]

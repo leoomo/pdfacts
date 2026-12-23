@@ -774,7 +774,7 @@ def test_a_reference_is_given_whatever_it_names(written):
     assert (script.ref, script.script) == (ref(20), Unknown(INVALID, JS_NOT_STRING_OR_STREAM))
 
 
-@pytest.mark.parametrize("written", [b"20 0 R", b"[20 0 R]", b"21 0 R"])
+@pytest.mark.parametrize("written", [b"20 0 R", b"[20 0 R]", b"21 0 R", b"22 0 R"])
 def test_a_filter_name_many_streams_share_is_read_once(monkeypatch, written):
     calls = []
     real = qpdf_backend._is_flate
@@ -784,6 +784,7 @@ def test_a_filter_name_many_streams_share_is_read_once(monkeypatch, written):
         {
             20: b"/" + b"A" * 100,
             21: b"[20 0 R]",
+            22: b"[/" + b"A" * 100 + b"]",
             **{30 + n: stream(b"x", b"/Filter " + written) for n in range(9)},
         },
     )
