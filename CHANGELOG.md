@@ -22,6 +22,12 @@ may break callers.
 
 ### Changed
 
+- `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
+  and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
+  of tuples of numbers. Its fields are given by name only (#201).
+- `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
+  that it mis-read an object of the file. Before, a value it gave up was taken
+  for absent ("Annotations", #201).
 - `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
   `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
   a second handle on the same document and `pickle` failed with a
@@ -80,6 +86,12 @@ may break callers.
 
 ### Fixed
 
+- `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
+  cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
+  is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits
+  are unknown, `invalid-in-file`, and leave the other values of the annotation
+  known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
+  not listed (#201).
 - `glyphs()`, `words()` and `lines()` with the default rules no longer raise
   `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
   and does not say that it generated it; the character is left out, as those it
