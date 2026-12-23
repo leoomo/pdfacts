@@ -252,14 +252,19 @@ do not hold, or naming a value that is no dictionary, makes both alphas and
 the soft mask unknown, `invalid-in-file`, until a later `gs` sets them or
 `Q` restores them; so does a `/ca` or a `/CA` that is no number from 0 to
 1, whose bounds are checked on the number as it is written, before it is
-rounded. The states and the `/Group` are read in a view of QPDF's own,
-that the text is not read from, so that a warning of theirs never costs a
-page its text: a read that leaves the view with a warning, as an object
-that does not parse does, gives unknown, `unreadable`, for the alphas and
-the mask it would set, and for the alphas of the text in a form whose
-`/Group` was read so; the view is closed and the next read opens a new one,
-so that a read gives the same on whichever page it falls. A document opens
-at most 8 such views; after that, what is not read yet is unread. None of this makes the text of the page unknown,
+rounded — the `/ca` for the fill alone, the `/CA` for the stroke alone. A
+positive number that the float holds as 0, and a product of positive
+alphas that the float holds as 0, make the side they paint unreadable, on
+the range; a real 0 stays 0. The states and the `/Group` are read in a
+view of QPDF's own, that the text is not read from, so that a warning of
+theirs never costs a page its text: a read that leaves the view with a
+warning, as an object that does not parse does, gives unknown,
+`unreadable`, for the alphas and for the soft mask it would set, and for
+the alphas of the text in a form whose `/Group` was read so. What was read
+stays for the document, by the object it was read from, on whichever page
+or rule set; what was not read by then is unreadable: a document opens at
+most 8 such views, and after that a state or a `/Group` not read yet gives
+unreadable with a detail that says so. None of this makes the text of the page unknown,
 and no verdict on whether the text is seen is given: what lies over the
 text is not read.
 

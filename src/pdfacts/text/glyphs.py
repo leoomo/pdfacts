@@ -31,7 +31,7 @@ _NOT_READ = UnknownReason.NOT_READ
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
 
 # The render modes that fill nothing, and that stroke nothing (ISO 32000-1,
-# Table 53).
+# Table 106).
 _NO_FILL = (1, 3, 5, 7)
 _NO_STROKE = (0, 3, 4, 7)
 

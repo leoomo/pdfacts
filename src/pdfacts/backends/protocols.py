@@ -565,7 +565,7 @@ class ContentGlyph:
     render_mode: int
     # The alpha the fill paints the glyph with: the alpha of the groups the
     # content is drawn in, times the nonstroking alpha of the text state
-    # (ISO 32000-1, 8.4.4, 11.6.6). A float from 0 to 1, or the
+    # (ISO 32000-1, 8.4.5, 11.6.6). A float from 0 to 1, or the
     # (reason, detail) of the Unknown where pdfacts cannot know it.
     fill_alpha: float | tuple[str, str]
     # The alpha the stroke paints with, from the stroking alpha, likewise.

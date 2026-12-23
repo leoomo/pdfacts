@@ -15,13 +15,21 @@ import pytest
 
 import pdfacts
 from pdfacts import Glyph, GlyphRef, Point, Quad, TextRules, Unknown, UnknownReason
-from pdfacts.backends.qpdf import _QuietView
+from pdfacts.backends import qpdf as qpdf_backend
+from pdfacts.backends.qpdf import _UNREAD, _QuietView
 
 # The views a document opens for the reads beside the text, at most.
 _QUIET_BOUND = _QuietView.BOUND
 
 sys.path.insert(0, str(Path(__file__).parent))
-from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
+
+from synthetic.builder import (  # noqa: E402 build, build_with_object_stream, stream
+    build,
+    build_with_object_stream,
+    stream,
+)
+
+real_alpha_values = qpdf_backend._alpha_values
 
 HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 PLAIN_FORM = b"/Type /XObject /Subtype /Form"
@@ -99,6 +107,7 @@ def test_the_issue_example_a_fill_alpha_of_0_through_gs():
         (2, (0.5, 0.25)),
         (3, (None, None)),
         (4, (0.5, None)),
+        (5, (None, 0.25)),
         (6, (0.5, 0.25)),
         (7, (None, None)),
     ],
@@ -519,39 +528,39 @@ def test_a_state_the_view_warns_of_does_not_cost_a_page_its_text():
     stay known, the alphas the state would set are unreadable, and the
     document warns of nothing."""
     broken = two_page(b"/G 7 0 R", b"/H << /ca 0.8 >>", {7: b"<< /LW 1 /LW 1 >>"})
-    for index, letter, known in ((0, "A", None), (1, "B", 0.8)):
-        glyphs, words, lines = glyphs_at(broken, index)
-        assert not isinstance(glyphs, Unknown), index
-        assert [g.text for g in glyphs] == [letter]
-        if known is None:
-            assert alphas(glyphs[0]) == (STATE_UNREAD, None)
-        else:
-            assert alphas(glyphs[0]) == (known, None)
-        assert [w.text for w in words] == [letter]
-        assert [line.text for line in lines] == [letter]
-    swapped = two_page(b"/G << /ca 0.8 >>", b"/H 7 0 R", {7: b"<< /LW 1 /LW 1 >>"})
-    glyphs, words, lines = glyphs_at(swapped, 0)
-    assert [g.text for g in glyphs] == ["A"]
-    assert alphas(glyphs[0]) == (0.8, None)
-    assert [w.text for w in words] == ["A"]
-    assert [line.text for line in lines] == ["A"]
-    glyphs, words, lines = glyphs_at(swapped, 1)
-    assert [g.text for g in glyphs] == ["B"]
-    assert alphas(glyphs[0]) == (STATE_UNREAD, None)
-    assert [w.text for w in words] == ["B"]
-    assert [line.text for line in lines] == ["B"]
     with pdfacts.open(broken) as document:
+        for index, letter, known in ((0, "A", None), (1, "B", 0.8)):
+            glyphs = pdfacts.glyphs(document, index, rules=TextRules.V2)
+            words = pdfacts.words(document, index, rules=TextRules.V2)
+            lines = pdfacts.lines(document, index, rules=TextRules.V2)
+            assert not isinstance(glyphs, Unknown), index
+            assert [g.text for g in glyphs] == [letter]
+            if known is None:
+                assert alphas(glyphs[0]) == (STATE_UNREAD, None)
+            else:
+                assert alphas(glyphs[0]) == (known, None)
+            assert [w.text for w in words] == [letter]
+            assert [line.text for line in lines] == [letter]
+        assert document.warnings == ()
+    swapped = two_page(b"/G << /ca 0.8 >>", b"/H 7 0 R", {7: b"<< /LW 1 /LW 1 >>"})
+    with pdfacts.open(swapped) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert [g.text for g in glyphs] == ["A"]
+        assert alphas(glyphs[0]) == (0.8, None)
+        glyphs = pdfacts.glyphs(document, 1, rules=TextRules.V2)
+        assert [g.text for g in glyphs] == ["B"]
+        assert alphas(glyphs[0]) == (STATE_UNREAD, None)
         assert document.warnings == ()
     # The control without the fault: the state is read, and gives what it
     # writes.
     sound = two_page(b"/G 7 0 R", b"/H << /ca 0.8 >>", {7: b"<< /LW 1 >>"})
-    glyphs, words, lines = glyphs_at(sound, 0)
-    assert [g.text for g in glyphs] == ["A"]
-    assert alphas(glyphs[0]) == (1.0, None)
-    glyphs, words, lines = glyphs_at(sound, 1)
-    assert [g.text for g in glyphs] == ["B"]
-    assert alphas(glyphs[0]) == (0.8, None)
     with pdfacts.open(sound) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert [g.text for g in glyphs] == ["A"]
+        assert alphas(glyphs[0]) == (1.0, None)
+        glyphs = pdfacts.glyphs(document, 1, rules=TextRules.V2)
+        assert [g.text for g in glyphs] == ["B"]
+        assert alphas(glyphs[0]) == (0.8, None)
         assert document.warnings == ()
 
 
@@ -572,15 +581,16 @@ def test_a_group_the_view_warns_of_does_not_cost_a_page_its_text():
             7: b"<< /S /Transparency /S /Transparency >>",
         },
     )
-    found = v2(data)
-    assert [g.text for g in found] == ["F", "P"]
-    assert found[0].fill_alpha == GROUP_UNREAD
-    assert found[0].stroke_alpha is None  # Tr 0 strokes nothing
-    assert found[1].fill_alpha == 1.0  # P follows the Q
-    glyphs, words, lines = glyphs_at(data, 0)
-    assert [w.text for w in words] == ["F", "P"]
-    assert [line.text for line in lines] == ["F", "P"]
     with pdfacts.open(data) as document:
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert [g.text for g in found] == ["F", "P"]
+        assert found[0].fill_alpha == GROUP_UNREAD
+        assert found[0].stroke_alpha is None  # Tr 0 strokes nothing
+        assert found[1].fill_alpha == 1.0  # P follows the Q
+        words = pdfacts.words(document, 0, rules=TextRules.V2)
+        lines = pdfacts.lines(document, 0, rules=TextRules.V2)
+        assert [w.text for w in words] == ["F", "P"]
+        assert [line.text for line in lines] == ["F", "P"]
         assert document.warnings == ()
     # The control without the fault: the group is read, and takes the
     # nonstroking alpha of where it is drawn.
@@ -597,18 +607,18 @@ def test_a_group_the_view_warns_of_does_not_cost_a_page_its_text():
             7: b"<< /S /Transparency >>",
         },
     )
-    found = v2(sound)
-    assert [g.text for g in found] == ["F", "P"]
-    assert found[0].fill_alpha == 0.5
-    assert found[1].fill_alpha == 1.0
     with pdfacts.open(sound) as document:
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert [g.text for g in found] == ["F", "P"]
+        assert found[0].fill_alpha == 0.5
+        assert found[1].fill_alpha == 1.0
         assert document.warnings == ()
 
 
 def test_a_state_in_an_object_stream_beside_a_sound_one():
-    """A faulty state in an object stream: the whole stream is decoded for
-    each of its states, so the sound state beside it is unread as well, the
-    text stays known, and the document warns of nothing."""
+    """A faulty state in an object stream: the sound state beside it gives
+    what it writes, the faulty one is unread, the text stays known, and the
+    document warns of nothing."""
     data = build_with_object_stream(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -625,12 +635,11 @@ def test_a_state_in_an_object_stream_beside_a_sound_one():
         {5: 0, 6: 1},
         1,
     )
-    found = v2(data)
-    assert [g.text for g in found] == ["B", "A"]
-    # The stream decodes whole: both reads meet the faulty entry.
-    assert alphas(found[0]) == (STATE_UNREAD, None)
-    assert alphas(found[1]) == (STATE_UNREAD, None)
     with pdfacts.open(data) as document:
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert [g.text for g in found] == ["B", "A"]
+        assert alphas(found[0]) == (STATE_UNREAD, None)
+        assert found[1].fill_alpha == 0.5  # the sound state: nothing warns of its read
         assert document.warnings == ()
 
 
@@ -889,20 +898,23 @@ def test_two_states_that_share_one_broken_object():
     broken = b"<< /LW 1 /LW 1 >>"
     for swap, letters in ((False, ("A", "B")), (True, ("B", "A"))):
         data = two_page(first, second, {7: broken}, swap=swap)
-        for index, letter in enumerate(letters):
-            glyphs, words, lines = glyphs_at(data, index)
-            assert not isinstance(glyphs, Unknown), (swap, index)
-            assert [g.text for g in glyphs] == [letter]
-            assert alphas(glyphs[0]) == (STATE_UNREAD, None)
-            assert [w.text for w in words] == [letter]
-            assert [line.text for line in lines] == [letter]
         with pdfacts.open(data) as document:
+            for index, letter in enumerate(letters):
+                glyphs = pdfacts.glyphs(document, index, rules=TextRules.V2)
+                words = pdfacts.words(document, index, rules=TextRules.V2)
+                lines = pdfacts.lines(document, index, rules=TextRules.V2)
+                assert not isinstance(glyphs, Unknown), (swap, index)
+                assert [g.text for g in glyphs] == [letter]
+                assert alphas(glyphs[0]) == (STATE_UNREAD, None)
+                assert [w.text for w in words] == [letter]
+                assert [line.text for line in lines] == [letter]
             assert document.warnings == ()
 
 
-def test_more_broken_states_than_the_bound():
+def test_more_broken_states_than_one_view():
     """Ten states, each naming its own broken object: the text is there,
-    every alpha is unread, and eight views were opened, the bound."""
+    every alpha is unread, and they were read in one view — the queue is
+    drained before each read, so no warning of one falls on the next."""
     entries = b" ".join(b"/G%d %d 0 R" % (i, 10 + i) for i in range(10))
     content = b" ".join(
         b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
@@ -928,7 +940,7 @@ def test_more_broken_states_than_the_bound():
         assert [g.text for g in glyphs] == [chr(ord("A") + i) for i in range(10)]
         assert all(g.fill_alpha == STATE_UNREAD for g in glyphs)
         with document._access() as access:
-            assert access._qpdf._quiet_view.openings == _QUIET_BOUND
+            assert access._qpdf._quiet_view.openings == 1
         assert document.warnings == ()
 
 
@@ -1020,3 +1032,245 @@ def test_the_page_belongs_in_the_key():
                 assert [line.text for line in lines] == [letter]
         with pdfacts.open(data) as document:
             assert document.warnings == ()
+
+
+# --- the view: one boundary, kept for the document, dropped on faults -----
+
+
+def test_a_memory_error_from_a_read_lets_the_next_read_begin_fresh(monkeypatch):
+    """A callback that raises MemoryError after the object it reads has
+    made QPDF warn: the MemoryError goes up unchanged, and the clean state
+    of the next page is known — the view is dropped first, so nothing of
+    the warning falls on it."""
+    data = two_page(b"/G 7 0 R", b"/H << /ca 0.5 >>", {7: b"<< /LW 1 /LW 1 >>"})
+    raised = []
+
+    def memory_error(state):
+        raised.append(True)
+        raise MemoryError
+
+    monkeypatch.setattr(qpdf_backend, "_alpha_values", memory_error)
+    with pdfacts.open(data) as document:
+        with pytest.raises(MemoryError):
+            pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert raised == [True]
+        monkeypatch.setattr(qpdf_backend, "_alpha_values", real_alpha_values)
+        glyphs = pdfacts.glyphs(document, 1, rules=TextRules.V2)
+        assert not isinstance(glyphs, Unknown), glyphs
+        assert alphas(glyphs[0]) == (0.5, None)
+
+
+def test_a_memory_error_while_a_view_opens_releases_the_source(monkeypatch):
+    """An encrypted file whose beside-the-text view fails to open with a
+    MemoryError: the error goes up, and the source the opening had acquired
+    is closed."""
+
+
+def test_an_engine_error_from_the_queue_makes_this_read_unread(monkeypatch):
+    """pikepdf's PdfError from get_warnings, at the opening's drain or after
+    the callback: this one fact is unread, it never surfaces, and the next
+    key is read in a fresh view."""
+    import pikepdf
+
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 >>"},
+    )
+
+    def pdf_error(self):
+        raise pikepdf.PdfError("the queue is broken")
+
+    view = _QuietView(data, None)
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", pdf_error)
+    assert view.read(("first",), lambda pdf: 42) is _UNREAD
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", lambda self: [])
+    assert view.read(("second",), lambda pdf: 42) == 42
+    assert view.openings == 2
+
+
+def test_an_engine_error_while_the_view_closes_changes_no_answer(monkeypatch):
+    """A read that warns, and whose view raises PdfError while it is
+    dropped: the fact is unread, and the error of the close never
+    surfaces."""
+    import pikepdf
+
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 7 0 R",
+        objects={7: b"<< /LW 1 /LW 1 >>"},
+    )
+    view = _QuietView(data, None)
+    result = view.read(("first",), lambda pdf: pdf.get_object((7, 0)).get("/LW"))
+    assert result is _UNREAD
+    monkeypatch.setattr(
+        pikepdf.Pdf, "close", lambda self: (_ for _ in ()).throw(pikepdf.PdfError("close broken"))
+    )
+    view._view = qpdf_backend._opened(
+        view._data, None, [], attempt_recovery=False, inherit_page_attributes=False
+    )
+    view.openings += 1
+    result = view.read(("second",), lambda pdf: pdf.get_object((7, 0)).get("/LW"))
+    assert result is _UNREAD
+
+
+def test_v2_v3_and_v2_again_give_the_same_alphas():
+    """One page with a good state and eight broken ones: V2, V3 and V2
+    again — the alphas are kept for the document, so all three give the
+    same."""
+    entries = b" ".join([b"/G0 6 0 R"] + [b"/G%d %d 0 R" % (i, 10 + i) for i in range(1, 9)])
+    content = b" ".join(
+        b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
+        for i in range(9)
+    )
+    objects = {6: b"<< /Type /ExtGState /ca 0.5 >>"}
+    objects.update({10 + i: b"<< /LW 1 /LW 1 >>" for i in range(1, 9)})
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << " + entries + b" >> >> >>",
+            4: stream(content),
+            5: HELVETICA,
+            **objects,
+        },
+        1,
+    )
+    with pdfacts.open(data) as document:
+        v2 = [alphas(g) for g in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
+        v3 = [alphas(g) for g in pdfacts.glyphs(document, 0, rules=TextRules.V3)]
+        v2_again = [alphas(g) for g in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
+    assert v2 == v3 == v2_again
+    assert v2[0] == (0.5, None)
+    assert all(a == (STATE_UNREAD, None) for a in v2[1:])
+
+
+def test_eight_names_of_one_broken_dictionary_then_a_good_one():
+    """Eight states of one /ExtGState dictionary that has a key twice: they
+    are read by the object they resolve to, so they cost one opening, and
+    the good state after them is known."""
+    names = b" ".join(b"/G%d 7 0 R" % i for i in range(8))
+    content = (
+        b" ".join(
+            b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
+            for i in range(8)
+        )
+        + b" /G9 gs BT /F1 11 Tf 72 610 Td (I) Tj ET"
+    )
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >>"
+            b" /ExtGState << " + names + b" /G9 6 0 R >> >> >>",
+            4: stream(content),
+            5: HELVETICA,
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            7: b"<< /LW 1 /LW 1 >>",
+        },
+        1,
+    )
+    with pdfacts.open(data) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert not isinstance(glyphs, Unknown)
+        assert [g.text for g in glyphs] == [chr(ord("A") + i) for i in range(9)]
+        assert all(g.fill_alpha == STATE_UNREAD for g in glyphs[:8])
+        assert glyphs[8].fill_alpha == 0.5
+        with document._access() as access:
+            assert access._qpdf._quiet_view.openings == 1
+        assert document.warnings == ()
+
+
+def test_after_the_bound_a_key_not_read_says_so(monkeypatch):
+    """A document whose views are spent: a key not read before gives
+    unreadable with a detail that says so, not the warning's."""
+    monkeypatch.setattr(_QuietView, "BOUND", 0)
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 >>"},
+    )
+    (glyph,) = v2(data)
+    assert glyph.text == "A"
+    assert glyph.fill_alpha == Unknown(
+        UnknownReason.UNREADABLE,
+        "the state was not read: the document has opened the views it allows"
+        " for the reads beside the text",
+    )
+
+
+# --- the range of the alphas (the review of the review) -------------------
+
+
+def nested_groups(levels: int, ca: bytes, ca_stroke: bytes) -> bytes:
+    """`levels` transparency groups drawn one in another, each entered
+    under a state of /ca `ca` and /CA `ca_stroke` of its own: the text in
+    the innermost is painted with `levels` factors of `ca` and its stroke
+    with them and the /CA."""
+    objects: dict[int, bytes] = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS 1000 0 R >>"
+        b" /XObject << /G 7 0 R >> >> >>",
+        4: stream(b"/GS gs /G Do"),
+        5: HELVETICA,
+    }
+    for level in range(levels):
+        objects[1000 + level] = b"<< /Type /ExtGState /ca " + ca + b" /CA " + ca_stroke + b" >>"
+        if level + 1 < levels:
+            content = b"/GS gs /G Do"
+            xobject = b" /XObject << /G %d 0 R >>" % (7 + level + 1)
+        else:
+            content = b"/GS gs BT /F1 11 Tf 2 Tr 10 10 Td (N) Tj ET"
+            xobject = b""
+        objects[7 + level] = stream(
+            content,
+            b"/Type /XObject /Subtype /Form /Group << /S /Transparency >>"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS %d 0 R >>"
+            % (1000 + level)
+            + xobject
+            + b" >>",
+        )
+    return build(objects, 1)
+
+
+def test_thirty_three_small_factors_make_the_side_unreadable_on_the_range():
+    """Thirty-three groups of /ca .0000000001: the fill is their product, a
+    positive number the float holds as 0 — unreadable, on the range; the
+    stroke is its own product, through the groups' factor and the /CA of
+    .3, and is unreadable the same way."""
+    found = v2(nested_groups(33, b".0000000001", b".3"))
+    (glyph,) = found
+    assert glyph.text == "N"
+    assert glyph.fill_alpha == Unknown(
+        UnknownReason.UNREADABLE,
+        "the alphas multiply to a positive number that a float holds as 0",
+    )
+    assert glyph.stroke_alpha == Unknown(
+        UnknownReason.UNREADABLE,
+        "the alphas multiply to a positive number that a float holds as 0",
+    )
+
+
+def test_a_real_below_the_float_range_is_unreadable_on_the_range():
+    """/ca 1e-400: a positive number the float holds as 0."""
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0." + b"0" * 399 + b"1 >>"},
+    )
+    (glyph,) = v2(data)
+    assert alphas(glyph) == (
+        Unknown(UnknownReason.UNREADABLE, "the alpha is a positive number that a float holds as 0"),
+        None,
+    )
+
+
+def test_a_real_zero_in_the_nesting_stays_zero():
+    """Thirty-three groups of /ca 0: the fill is 0, known."""
+    found = v2(nested_groups(33, b"0", b".3"))
+    (glyph,) = found
+    assert glyph.fill_alpha == 0.0

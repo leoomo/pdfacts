@@ -20,14 +20,22 @@ IDENTITY: Transform = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _SOFT_MASK: tuple[str, str] = ("not-read", "a soft mask is set")
 
 
+_ALPHAS_RANGE = ("unreadable", "the alphas multiply to a positive number that a float holds as 0")
+
+
 def multiplied(factor, alpha):
     """`factor` * `alpha`, a number or the (reason, detail) pair of an
-    Unknown: an unknown operand's pair is the product."""
+    Unknown: an unknown operand's pair is the product. A product of
+    positive factors that the float holds as 0 is unreadable, on the
+    range; a real 0 stays 0."""
     if isinstance(factor, tuple):
         return factor
     if isinstance(alpha, tuple):
         return alpha
-    return factor * alpha
+    product = factor * alpha
+    if product == 0.0 and factor > 0.0 and alpha > 0.0:
+        return _ALPHAS_RANGE
+    return product
 
 
 class TextUnread(Exception):
@@ -62,7 +70,7 @@ class _State:
     """The parts of the graphics state the text depends on.
 
     `fill_alpha` and `stroke_alpha` are the nonstroking and the stroking
-    alpha a `gs` sets (ISO 32000-1, 8.4.4); `soft_mask` whether one is set;
+    alpha a `gs` sets (ISO 32000-1, 8.4.5); `soft_mask` whether one is set;
     `factor` the alpha of the transparency groups the content is drawn in
     (11.6.6), 1.0 on the page. An alpha that cannot be known is the
     (reason, detail) of the Unknown in place of the number.
@@ -190,7 +198,7 @@ class TextMachine:
         self._state.size = size
 
     def extgstate(self, fill, stroke, mask) -> None:
-        """gs (ISO 32000-1, 8.4.4): each of `fill` and `stroke` a float or an
+        """gs (ISO 32000-1, 8.4.5): each of `fill` and `stroke` a float or an
         (reason, detail) pair, None for a /ca or a /CA absent, which leaves
         the state as it is; `mask` True where a soft mask is set, False where
         the name /None unsets it, a pair where the file does not allow what
@@ -224,7 +232,7 @@ class TextMachine:
         if font is None:
             raise TextUnread("invalid-in-file", "the content shows text before Tf sets a font")
         size, scale = state.size, state.scale
-        # The alphas of the text state (8.4.4, 11.6.6): the groups' factor
+        # The alphas of the text state (8.4.5, 11.6.6): the groups' factor
         # times the nonstroking and the stroking alpha; a soft mask set
         # makes them unknown, not-read, until it is unset or restored.
         mask = state.soft_mask
