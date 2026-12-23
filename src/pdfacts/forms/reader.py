@@ -594,14 +594,16 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 allowed=access.max_items_per_page,
                 found=max(count, theirs),
             )
+        annotations = access.annotations(page_index)
+        nodes = _nodes(access.field_tree())
+        if access.misread():
+            return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
         if count != theirs:
             return Unknown(
                 UnknownReason.ENGINES_DISAGREE,
                 f"QPDF finds {count} annotations on the page, PDFium {theirs}",
             )
-        annotations = access.annotations(page_index)
         views = access.annotation_views(page_index)
-        nodes = _nodes(access.field_tree())
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
         for k, view in enumerate(views):

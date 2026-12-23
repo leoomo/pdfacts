@@ -49,11 +49,13 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
                 allowed=access.max_items_per_page,
                 found=max(count, theirs),
             )
+        found = access.annotations_other(page_index)
+        if access.misread():
+            return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
         if count != theirs:
             return Unknown(
                 _DISAGREE, f"QPDF finds {count} annotations on the page, PDFium {theirs}"
             )
-        found = access.annotations_other(page_index)
     return tuple(_annotation(entry, page_index) for entry in found)
 
 
@@ -123,9 +125,9 @@ def _appearance(selected: SelectedAppearance | str | None) -> AnnotationAppearan
     if selected is None or isinstance(selected, str):
         return None if selected is None else Unknown(_UNREADABLE, selected)
     return AnnotationAppearance(
-        ref=None
-        if selected.object_number is None
-        else ObjectRef(object_number=selected.object_number, generation=selected.generation),
+        # A stream is always an indirect object: its object number and
+        # generation are those of the stream.
+        ref=ObjectRef(object_number=selected.object_number, generation=selected.generation),
         bbox=rect_of(
             selected.bbox,
             absent=None,

@@ -11,27 +11,26 @@ from pdfacts.core.values import Unknown
 __all__ = ["Annotation", "AnnotationAppearance"]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class AnnotationAppearance:
     """The appearance an annotation's /AP selects, as the file writes it.
 
-    `ref` is the object the appearance stream is written in, None where it
-    is written directly into /AP's dictionary. `bbox` is the /BBox of the
-    appearance, in the appearance's own space; `matrix` its /Matrix, as a
-    PDF matrix. None for the parts the stream does not name; unknown,
-    invalid-in-file, where a part is written and is not exactly four, or
-    six, finite numbers — a boolean is no number. One bad part leaves the
-    others and the object known.
+    `ref` is the object the appearance stream is written in. `bbox` is the
+    /BBox of the appearance, in the appearance's own space; `matrix` its
+    /Matrix, as a PDF matrix. None for the parts the stream does not name;
+    unknown, invalid-in-file, where a part is written and is not exactly
+    four, or six, finite numbers — a boolean is no number. One bad part
+    leaves the others and the object known.
     """
 
-    ref: ObjectRef | None
+    ref: ObjectRef
     # /BBox and /Matrix of the appearance stream, as written.
     bbox: Rect | Unknown | None = None
     matrix: Matrix | Unknown | None = None
 
     def __post_init__(self) -> None:
-        if not (self.ref is None or isinstance(self.ref, ObjectRef)):
-            raise TypeError(f"ref must be an ObjectRef or None, not {type(self.ref).__name__}")
+        if not isinstance(self.ref, ObjectRef):
+            raise TypeError(f"ref must be an ObjectRef, not {type(self.ref).__name__}")
         if not (self.bbox is None or isinstance(self.bbox, (Rect, Unknown))):
             raise TypeError(f"bbox must be a Rect, None or Unknown, not {type(self.bbox).__name__}")
         if not (self.matrix is None or isinstance(self.matrix, (Matrix, Unknown))):
@@ -55,16 +54,19 @@ class Annotation:
     # /F as written, an int from 0 to 2^32 - 1.
     annotation_flags: int | Unknown
     # /Contents, the text a markup annotation carries, decoded as "Text
-    # strings and names" decodes; None where absent or not a string, Unknown
-    # where QPDF cannot read it. Widgets read their label from /TU instead.
+    # strings and names" decodes; None where absent, Unknown where it is
+    # not a string or QPDF cannot read it. Widgets read their label from
+    # /TU instead.
     contents: str | Unknown | None = None
     # /C, the colour to draw the annotation in: 0, 1, 3 or 4 components,
-    # each from 0 to 1. None where absent or of another shape; PDFium's
-    # colour interface does not answer it (measured), so it is as written.
+    # each from 0 to 1. None where absent, unknown where it is of another
+    # shape; PDFium's colour interface does not answer it (measured), so
+    # it is as written.
     colour: DeviceColour | Unknown | None = None
-    # The appearance the /AP of the annotation selects, as the forms reader
-    # selects a widget's; None where /AP is absent, or where /AS names a
-    # state /N does not hold, or where QPDF cannot read it.
+    # The appearance the /AP of the annotation selects, as the forms
+    # reader selects one: None where /AP selects none (or is absent),
+    # unknown where QPDF cannot tell which one PDFium draws or it cannot
+    # be read.
     appearance: AnnotationAppearance | Unknown | None = None
 
     def __post_init__(self) -> None:

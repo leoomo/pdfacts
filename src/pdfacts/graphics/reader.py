@@ -30,7 +30,7 @@ from pdfacts.core.geometry import Matrix, Point, Quad
 from pdfacts.core.refs import AnnotationRef, GraphicRef
 from pdfacts.core.strings import decode_name
 from pdfacts.core.values import Unknown, UnknownReason
-from pdfacts.core.written import flags_of, numbers_of, rect_of
+from pdfacts.core.written import flags_of, matrix_of, rect_of
 from pdfacts.graphics.images import ColourSpace, Image
 from pdfacts.graphics.paths import (
     Dash,
@@ -315,26 +315,29 @@ def _placement(entry: AnnotationAppearance, selected: SelectedAppearance) -> Tra
     Its /Matrix, then its /BBox, transformed, scaled and moved onto /Rect.
     """
     rect = rect_of(
-        entry.rect, absent=None, detail="the /Rect of the annotation is not four numbers"
+        entry.rect,
+        absent="the /Rect of the annotation is not four numbers",
+        detail="the /Rect of the annotation is not four numbers",
     )
-    if rect is None:
-        return Unknown(_INVALID, "the /Rect of the annotation is not four numbers")
     if isinstance(rect, Unknown):
         return rect
     bbox = rect_of(
-        selected.bbox, absent=None, detail="the /BBox of the appearance is not four numbers"
+        selected.bbox,
+        absent="the /BBox of the appearance is not four numbers",
+        detail="the /BBox of the appearance is not four numbers",
     )
-    if bbox is None:
-        return Unknown(_INVALID, "the /BBox of the appearance is not four numbers")
     if isinstance(bbox, Unknown):
         return bbox
     if selected.matrix is None:
         matrix = Matrix(1, 0, 0, 1, 0, 0)
     else:
-        numbers = numbers_of(selected.matrix, 6)
-        if numbers is None:
-            return Unknown(_INVALID, "the /Matrix of the appearance is not six numbers")
-        matrix = Matrix(*numbers)
+        matrix = matrix_of(
+            selected.matrix,
+            absent="the /Matrix of the appearance is not six numbers",
+            detail="the /Matrix of the appearance is not six numbers",
+        )
+        if isinstance(matrix, Unknown):
+            return matrix
     try:
         box = matrix.apply_rect(bbox)
         if box.width == 0 or box.height == 0:

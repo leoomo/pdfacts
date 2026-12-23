@@ -10,7 +10,8 @@ may break callers.
 
 - `AnnotationAppearance.ref` in place of `object_number` and `generation`;
   `bbox` is a `Rect` and `matrix` a `Matrix`, in place of the two tuples of
-  numbers. The class has not been in a release (#201).
+  numbers. The class has not been in a release; its fields are now
+  keyword-only (#201).
 
 ### Fixed
 
@@ -18,11 +19,16 @@ may break callers.
   absent values: `/BBox` or `/Matrix` of another shape than exactly four,
   or six, finite numbers — a boolean is no number — is `invalid-in-file`,
   one bad part leaving the others and the object known; `/F` outside 32
-  bits is `invalid-in-file` in both readers, where it raised; and an
-  annotation whose `/Subtype` is a name without bytes is not listed, as
-  the conventions say of such names, where it raised. The rectangle, the
-  matrix and the flag field of a file are decided in one place, for
-  `annotations()`, `widgets()` and the graphics reader (#201).
+  bits is `invalid-in-file` in `annotations()`, which raised (`widgets()`
+  already gave `invalid-in-file`); and an annotation whose `/Subtype` is a
+  name without bytes is not listed, as the conventions say of such names,
+  where it raised. Where QPDF warns that it mis-read an object of a page
+  as `annotations()` or `widgets()` reads it, the page's annotations or
+  widgets are unknown, `unreadable`, rather than values it gave up being
+  taken for absent. An integer outside signed 32 bits in `/AS`, `/V` or a
+  parent's `/V` leaves the selection of an appearance undecided. The
+  rectangle, the matrix and the flag field of a file are decided in one
+  place, for `annotations()`, `widgets()` and the graphics reader (#201).
 
 ### Added
 

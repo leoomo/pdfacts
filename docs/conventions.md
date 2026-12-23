@@ -570,13 +570,19 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | Value | Rule |
 | --- | --- |
 | rect | `/Rect` as QPDF reads it, four numbers, in user space; unknown, `invalid-in-file`, where absent or not four numbers. PDFium is not asked: it gives zeros for a `/Rect` it cannot use, as for a widget's |
-| annotation_flags | `/F` as written, an integer; unknown, `invalid-in-file`, where absent or not an integer |
+| annotation_flags | `/F` as written, an integer from 0 to 2^32 - 1; unknown, `invalid-in-file`, where absent, not an integer, or outside 32 bits |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
-| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
-| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, None where the appearance stream is written directly, which no file can hold, for a stream is always indirect), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None for the parts the stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
+| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws, among it `/AS`, `/V` or the `/V` of `/Parent` written as an integer outside signed 32 bits, which PDFium wraps and QPDF does not tell `2147483648` and `+2147483648` apart in |
 
-Where every value from QPDF is unknown ("Object identity"), the
-annotations of the page are that unknown, as the widgets are.
+Where QPDF warns, as the page is read, that it mis-read an object of the
+file (its warning names an object and an offset, as for `glyphs()`), the
+annotations of the page are unknown as a whole, `unreadable`: a value QPDF
+gave up on can look absent, and a list whose entries were lost cannot be
+told from a whole one (#201). A reference to an object the file does not
+have is null and so stays absent, and QPDF's warnings are kept with the
+document's. Where every value from QPDF is unknown ("Object identity"),
+the annotations of the page are that unknown, as the widgets are.
 
 Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 `/InkList`, `/Vertices`); the action of a Link's `/A` (the inspection's
@@ -632,7 +638,10 @@ the widget's own dictionary is compared: values inherited from a parent
 field, `/Opt` and the appearance streams are not. Where
 the check fails, every fact of the widget is unknown with the reason
 `engines-disagree`, and the detail names the attribute that differs; where a
-widget appears on one side only, the same unknown says so. Where neither the
+widget appears on one side only, the same unknown says so. Where QPDF warns
+that it mis-read an object of the page as it is read ("Annotations"), the
+widgets of the page are unknown as a whole, `unreadable`, as the other
+annotations of the page are (#201). Where neither the
 rectangle nor the own `/T` could be compared, nothing identifies the widget
 and the check fails. PDFium holds rectangles as 32-bit floats, so corners are
 compared within 0.001 plus a millionth of the larger magnitude, and its flag
@@ -916,7 +925,7 @@ What each entry raises (measured, 2026-10-06):
 | `recover()` | the argument errors of `open()`; `EmptyInputError`, `NotPdfError`, `PasswordRequiredError`; `RecoveryFailedError` where QPDF cannot rebuild the file or the result fails a check, never `DamagedFileError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`, `deadline_seconds`; `EngineError` |
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
-| `widgets()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `annotations()`, `widgets()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |

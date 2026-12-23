@@ -1016,9 +1016,7 @@ class QpdfDocument:
         with _translated():
             walked = [str(message) for message in self._walked.get_warnings()]
             unwalked = [str(message) for message in self._unwalked.get_warnings()]
-        self._warnings.extend(walked)
-        self._known_warnings.update(walked)
-        for message in unwalked:
+        for message in (*walked, *unwalked):
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
@@ -2869,10 +2867,11 @@ def _state_text(value: object, where: str) -> bytes | str:
     """What PDFium reads as the name of a state: b"" where it reads nothing.
 
     The bytes of a name or a string, true or false, the digits of an integer
-    wrapped to PDFium's 32 bits — 2147483648 names the state -2147483648
-    (measured, issue G2) — and 5.0 names the state 5, but a real number's own
-    spelling QPDF cannot tell. A str where QPDF cannot tell at all: a name
-    without bytes (_name_bytes), or a real number.
+    within 32 bits as it is. An integer outside signed 32 bits names nothing
+    here: PDFium wraps it, and differently for 2147483648 and +2147483648,
+    which QPDF does not tell apart (#201) — it leaves the selection
+    undecided, as a real number does, whose own spelling QPDF cannot tell.
+    A str also where a name has no bytes (_name_bytes).
     """
     if isinstance(value, pikepdf.Name):
         data = _name_bytes(value)
@@ -2882,7 +2881,9 @@ def _state_text(value: object, where: str) -> bytes | str:
     if isinstance(value, bool):
         return b"true" if value else b"false"
     if isinstance(value, int):
-        return b"%d" % (((value + 2**31) % 2**32) - 2**31)
+        if -(2**31) <= value <= 2**31 - 1:
+            return b"%d" % value
+        return f"{where} is an integer outside 32 bits"
     if isinstance(value, Decimal):
         return f"{where} is a number PDFium writes out in its own way to name a state"
     return b""
