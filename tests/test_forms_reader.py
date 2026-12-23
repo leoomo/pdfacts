@@ -82,6 +82,7 @@ def widgets_of(data: bytes):
                     else None,
                     page_only=False,
                 ),
+                {},
             )
             for entry in document.annotations(0).widgets
         ]
