@@ -581,8 +581,8 @@ annotations of the page are unknown as a whole, `unreadable`: a value QPDF
 gave up on can look absent, and a list whose entries were lost cannot be
 told from a whole one (#201). That holds for the whole document from the
 warning on, wherever the object lies: a content stream that writes `/Length`
-twice, read by `glyphs()` for another page, makes the annotations unknown that
-were known before it. A name with a stray `#` is no such object: it
+twice, read by `glyphs()` with V2 or V3 for another page, makes the annotations
+unknown that were known before it. A name with a stray `#` is no such object: it
 is kept, and is a name without bytes ("Text strings and names"). A reference
 to an object the file does not have is null and so stays absent, and QPDF's
 warnings are kept with the document's. Where every value from QPDF is unknown ("Object identity"),
