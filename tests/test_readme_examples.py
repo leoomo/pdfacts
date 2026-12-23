@@ -150,6 +150,7 @@ READING = [
         "pdfacts.annotations(document, 0)",
         lambda: printed(("Link", Rect(*LINK), "a link")),
     ),
+    ("limits = pdfacts.Limits(", lambda: "0\n"),
     ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
