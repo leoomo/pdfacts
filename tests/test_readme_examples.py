@@ -155,7 +155,7 @@ READING = [
     ),
     ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
     (
-        "pdfacts.scripts(document, max_bytes=4096)",
+        "pdfacts.scripts(document, max_bytes=100_000)",
         lambda: printed((0, None, "app.alert(1)")),
     ),
 ]

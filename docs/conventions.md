@@ -966,10 +966,10 @@ An action of kind `ResetForm` or `SubmitForm` has its `/Fields` and
 `/Flags` as `fields` and `flags`, as written; for every other kind, and where
 absent, both are None. `fields` holds a string for each string written in the
 array, decoded as "Text strings and names" states, and an `ObjectRef` for each
-reference, whatever it names. Bit 1 of the flags turns the list from the
+reference to an object the file has, whatever it is. Bit 1 of the flags turns the list from the
 fields taken into the fields left out (ISO 32000-2, 12.7.6.2 and 12.7.6.3), so
 neither is read without the other. A `/Fields` that is no array or holds
-anything else, null too, is unknown, `invalid-in-file`, and so are `/Flags`
+anything else, a null or a reference to one too, is unknown, `invalid-in-file`, and so are `/Flags`
 that are no integer; each for itself alone.
 
 `scripts(document, max_bytes)` gives the script of each action of kind
@@ -980,8 +980,10 @@ searched or judged.
 - `max_bytes` bounds all scripts of the call together, counted in bytes after
   decoding by the filter and before decoding as text. A script several actions
   share counts once. One that does not fit what the scripts before it left is
-  unknown, `not-read`, and no more than one byte past the bound is decoded to
-  find out; the scripts after it are read where they fit.
+  unknown, `not-read`, and no more than one byte past what is left is decoded to
+  find out; the scripts after it are read where they fit. The bound is one of
+  what is decoded: the bytes of each stream as the file holds them are read
+  whole.
 - A stream is read where it has no filter, or one `/FlateDecode` without a
   predictor. With any other filter the bound could not be held, and a stream
   whose data is in another file (`/F`) is not opened: `not-read`. Flate data
@@ -1072,6 +1074,7 @@ What each entry raises (measured, 2026-10-06):
 | `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
