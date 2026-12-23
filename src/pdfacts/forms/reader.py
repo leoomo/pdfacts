@@ -62,21 +62,21 @@ class _NodeTable:
     terminal: tuple[bool, ...]  # per node index: a terminal field
     invalid: tuple[bool, ...]  # per node index: a structurally invalid field
     by_object: dict[tuple[int, int], int]  # object number and generation -> index
+    places: tuple[int, ...]  # per node index: its index in /Fields or its parent's /Kids
 
     def path(self, index: int) -> tuple[int, ...]:
         """The indices from /Fields through each /Kids to the node."""
-        path: list[int] = []
+        path = [self.places[index]]
         while (parent := self.tree.nodes[index].parent) is not None:
-            path.append(self.tree.nodes[parent].kids.index(index))
             index = parent
-        path.append(self.tree.roots.index(index))
+            path.append(self.places[index])
         return tuple(reversed(path))
 
 
 def _nodes(tree: FieldTree | None) -> _NodeTable:
     """The table of D7, computed once per call of widgets() and fields()."""
     if tree is None:
-        return _NodeTable(None, (), (), (), {})
+        return _NodeTable(None, (), (), (), {}, ())
     count = len(tree.nodes)
     fields = [False] * count
     for index in tree.roots:
@@ -91,6 +91,13 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
             kid_nodes.append(())
         else:
             kid_nodes.append(tuple(kid for kid in node.kids if kid is not None))
+    places = [0] * count
+    for parent, kids in ((None, tree.roots), *enumerate(node.kids for node in tree.nodes)):
+        # From the last to the first: of two entries for one node the first counts.
+        for place in reversed(range(len(kids or ()))):
+            kid = kids[place]
+            if kid is not None and tree.nodes[kid].parent == parent:
+                places[kid] = place
     terminal = [False] * count
     for index in range(count):
         if fields[index]:
@@ -128,7 +135,9 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
                 invalid[index] = True
                 break
             parent = tree.nodes[parent].parent
-    return _NodeTable(tree, tuple(fields), tuple(terminal), tuple(invalid), by_object)
+    return _NodeTable(
+        tree, tuple(fields), tuple(terminal), tuple(invalid), by_object, tuple(places)
+    )
 
 
 def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
