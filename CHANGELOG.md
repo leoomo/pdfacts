@@ -6,13 +6,6 @@ may break callers.
 
 ## Unreleased
 
-### Fixed
-
-- The default text rules no longer fail on right-to-left text: a U+0020
-  that PDFium puts in of its own, of no text object, is left out like a
-  generated character; any other character of no text object, and one
-  whose object is not among the page's, is still an error (#210).
-
 ### Added
 
 - `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
@@ -41,6 +34,13 @@ may break callers.
   engines agree on one can change. With `/F 4294967296`, for example,
   `widgets()` and `paths()` give `engines-disagree` for all facts of the
   annotation, where only its flags were `invalid-in-file` (#199).
+
+### Fixed
+
+- The default text rules no longer fail on right-to-left text: a U+0020
+  that PDFium puts in of its own, of no text object, is left out like a
+  generated character; any other character of no text object, and one
+  whose object is not among the page's, is still an error (#210).
 
 ## 0.3.0 (2026-12-23)
 
