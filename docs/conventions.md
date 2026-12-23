@@ -439,8 +439,27 @@ annotation's facts unknown, `invalid-in-file`.
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
 | an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel), an image in a pattern colour space among them; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
+| written_as | where QPDF's walk refuses the content (`unreadable`), or its paths do not agree with PDFium's (`engines-disagree`); `not-read` for a subpath a caller builds |
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
+
+`written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
+for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
+for one written with `m` and the operators after it or begun after a close
+without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
+that subpath began, as its move is placed above. A subpath a caller builds
+without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
+it. QPDF reads it on the walk that reads colours where a pattern is set
+(`_painted`/`_paint`), extended by the operator and first point of each
+subpath, for page content and for each appearance alike, forms where they are
+drawn. PDFium's paths and QPDF's are taken one for one in drawing order:
+painting, number of paths and the first point of each, and number of subpaths
+of a path and the first point of each, must agree within the tolerance the
+colours use. Where they do not, or the walk refuses the content or QPDF warns,
+`written_as` is unknown with the reason in the table and no other fact changes.
+For colours, any byte `0x0B` in a content still refuses them as stated below;
+for `written_as` a byte `0x0B` refuses only outside a string (literal with
+nested parentheses and escapes, or hex), and an inline image refuses the walk.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.

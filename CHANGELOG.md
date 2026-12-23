@@ -23,6 +23,13 @@ may break callers.
   as written. It is not compared with the page that lists the annotation
   ("Annotations", #190).
 
+- `SubpathSource` (`rectangle-operator`, `segments`) and `Subpath.written_as`:
+  how a subpath was written, read from QPDF's content walk and checked against
+  PDFium's paths on page paths and appearance paths alike. Unknown with a
+  reason where the walk refuses or they disagree; `not-read` for a subpath a
+  caller builds. `shape`, `rect` and `quad` are unchanged ("Paths and images",
+  #169).
+
 ### Changed
 
 - Reading a page's content no longer takes memory for each of its operators, only
