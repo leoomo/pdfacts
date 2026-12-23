@@ -313,10 +313,11 @@ engines may read the content of the page, or of a form it draws, differently:
 One case is not seen: a reference whose generation is not the object's, which
 QPDF reads as null and PDFium follows (#220). Where the resources of a form are
 given so, a name in it can stand for another form for each of them, and the
-colour can be that of the other. The colour
-spaces are read in another view of their own, with its own limit of 8. The alpha
-of the fill colour is PDFium's and leaves out the transparency groups, which the fill
-alpha has. An unknown colour leaves the text known. The colours are read only
+colour can be that of the other.
+
+The colour spaces are read in another view of their own, with its own limit of 8.
+The alpha of the fill colour is PDFium's and leaves out the transparency groups,
+which the fill alpha has. An unknown colour leaves the text known. The colours are read only
 for `glyphs()`: `words()` and `lines()` hold none and do not wait for them.
 
 A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
