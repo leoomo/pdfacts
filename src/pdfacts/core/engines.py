@@ -11,13 +11,18 @@ from importlib import metadata
 
 from pdfacts.backends import pdfium, qpdf
 from pdfacts.core import runtime
+from pdfacts.core.values import _check_str_tuple
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EngineInfo:
+    """The versions a fact depends on, and the font policy."""
+
+    # The version of pdfacts, and those of the two bindings and of the engines in them.
     pdfacts: str
     pypdfium2: str
     pdfium: str
+    # Who built PDFium, and the flags of the build, as pypdfium2 names them.
     pdfium_origin: str
     pdfium_flags: tuple[str, ...]
     pikepdf: str
@@ -26,7 +31,19 @@ class EngineInfo:
     # until the runtime has started.
     font_policy: runtime.FontPolicy | None
 
+    def __post_init__(self) -> None:
+        for name in ("pdfacts", "pypdfium2", "pdfium", "pdfium_origin", "pikepdf", "qpdf"):
+            value = getattr(self, name)
+            if type(value) is not str:
+                raise TypeError(f"{name} must be a str, not {type(value).__name__}")
+        _check_str_tuple("pdfium_flags", self.pdfium_flags)
+        if self.font_policy is not None and not isinstance(self.font_policy, runtime.FontPolicy):
+            raise TypeError(
+                f"font_policy must be a FontPolicy or None, not {type(self.font_policy).__name__}"
+            )
+
     def as_dict(self) -> dict[str, object]:
+        """The fields by name, for a receipt written as JSON."""
         return asdict(self)
 
 

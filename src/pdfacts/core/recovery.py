@@ -24,7 +24,7 @@ from pdfacts.core.errors import (
     RecoveryFailedError,
 )
 from pdfacts.core.limits import Limits
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, _check_str_tuple
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -37,6 +37,23 @@ class Recovery:
     page_count: int
     # What QPDF reported while it read the damaged file.
     warnings: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
+        _check_str_tuple("warnings", self.warnings)
+
+
+def _check_file(data: object, page_count: object) -> None:
+    """The bytes of a file pdfacts wrote, and its pages."""
+    if type(data) is not bytes:
+        raise TypeError(f"data must be bytes, not {type(data).__name__}")
+    if not data:
+        raise ValueError("data is a whole file, not empty")
+    if type(page_count) is not int:
+        raise TypeError(f"page_count must be an int, not {type(page_count).__name__}")
+    if page_count < 1:
+        # open() refuses a file without a page, and with it the result.
+        raise ValueError(f"page_count is at least 1, not {page_count}")
 
 
 def recover(
@@ -109,7 +126,20 @@ def recover(
     started = _clock()
     limits = classified(data, password, limits)
     deadline = _deadline(limits.deadline_seconds, started, _clock)
-    # The runtime starts in open(), before PDFium sees the result.
+    rewritten = _recovered(data, password, limits, deadline)
+    return Recovery(
+        data=rewritten.data, page_count=rewritten.page_count, warnings=rewritten.warnings
+    )
+
+
+def _recovered(
+    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
+) -> RecoveredBytes:
+    """recover()'s write and its checks, shared with the session's `Rewrite`:
+    QPDF rebuilds the file (the runtime starts before PDFium sees the
+    result), the result is held to max_pages and max_objects, and the
+    deadline is the caller's, checked once the file is rebuilt and once the
+    result is checked."""
     with runtime.engine():
         try:
             rewritten = qpdf.rewrite_recovered(data, password)
@@ -126,9 +156,7 @@ def recover(
         raise LimitExceededError(
             limit="max_objects", allowed=limits.max_objects, found=object_count
         )
-    return Recovery(
-        data=rewritten.data, page_count=rewritten.page_count, warnings=rewritten.warnings
-    )
+    return rewritten
 
 
 def _verified(rewritten: RecoveredBytes, password: str | None) -> int:
