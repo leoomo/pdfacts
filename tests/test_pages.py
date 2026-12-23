@@ -32,6 +32,7 @@ from pdfacts.backends import qpdf
 from pdfacts.backends.protocols import EngineFailure, FailureKind, PageObject
 from pdfacts.core import runtime
 from pdfacts.core.document import OBJECT_STREAMS
+from pdfium_handles import collect
 from synthetic import cases
 from synthetic.builder import PageSpec, build, build_with_object_stream, document, stream
 
@@ -537,9 +538,7 @@ def test_every_call_into_qpdf_holds_the_engine_lock(monkeypatch):
 
 def record_closes(monkeypatch) -> list[str]:
     """The backend closes from now on; earlier tests' garbage is collected first."""
-    import gc
-
-    gc.collect()
+    collect()
     closes: list[str] = []
     for cls in (qpdf.QpdfDocument, pdfium_backend.PdfiumDocument):
         original = cls.close
@@ -561,12 +560,10 @@ def test_close_closes_both_engines_once(monkeypatch):
 
 
 def test_a_document_nobody_closed_closes_both_engines(monkeypatch):
-    import gc
-
     closes = record_closes(monkeypatch)
     document_ = pdfacts.open(cases.plain_page().data)
     del document_
-    gc.collect()
+    collect()
     assert sorted(closes) == ["PdfiumDocument", "QpdfDocument"]
 
 
@@ -717,8 +714,6 @@ def test_when_both_closes_fail_the_second_failure_is_noted(monkeypatch):
 
 
 def test_a_document_nobody_closed_closes_qpdf_when_pdfium_fails_to_close(monkeypatch):
-    import gc
-
     closes = record_closes(monkeypatch)
     original = pdfium_backend.PdfiumDocument.close
 
@@ -729,7 +724,7 @@ def test_a_document_nobody_closed_closes_qpdf_when_pdfium_fails_to_close(monkeyp
     monkeypatch.setattr(pdfium_backend.PdfiumDocument, "close", failing)
     document_ = pdfacts.open(cases.plain_page().data)
     del document_
-    gc.collect()
+    collect()
     assert "QpdfDocument" in closes
 
 

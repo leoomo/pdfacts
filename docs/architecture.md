@@ -207,6 +207,26 @@ and it must not be called from several threads at once. The runtime therefore
 allows one font policy per process and serializes calls. Callers that need
 isolation between documents should use separate processes.
 
+**Threads.** Any number of threads may read a document, the same document as
+well. One engine call runs at a time, under a lock of the process, so threads
+make reading no faster; processes do. When `close()` runs while another thread
+reads, that read gives its result, or `ClosedError` where it still had to ask
+an engine. An `EditSession` belongs to one thread. Join the threads that read
+before the process ends: at its end the binding of PDFium frees PDFium's memory
+without asking for the lock.
+
+**In the middle of a call.** Python can run a signal handler, a finalizer or a
+method of an object an engine is reading in the middle of an engine call of the
+same thread, which the lock does not keep out. Such code is not to use pdfacts,
+and not to fork.
+
+**Processes.** Send the bytes to another process and open them there; a document
+cannot be sent. `spawn` and `forkserver` are the start methods to use. After a
+`fork` the child may open files of its own: the fork waits until no other thread
+is in an engine, so that the child does not find the lock held. A document
+opened before the fork is not to be used in the child. On macOS Python itself
+warns against `fork`, whose child may crash in a library of the system.
+
 ## Enforcement
 
 `tools/check_architecture.py` checks three rules on every test run:

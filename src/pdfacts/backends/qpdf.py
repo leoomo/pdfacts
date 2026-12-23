@@ -19,6 +19,7 @@ from types import MappingProxyType
 
 import pikepdf
 
+from pdfacts.backends.closing import close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
 from pdfacts.backends.protocols import (
@@ -1029,24 +1030,18 @@ class QpdfDocument:
         return tuple(self._warnings)
 
     def close(self) -> None:
-        """Close the document. A second call does nothing."""
-        if self._closed:
-            return
+        """Close the document. A further call does nothing but finish this one."""
         self._closed = True
-        self._fonts.clear()
         try:
             with _translated():
-                self._walked.close()
+                close_each(self._walked, self._unwalked, self._quiet_view, *self._sources)
         finally:
-            try:
-                with _translated():
-                    self._unwalked.close()
-            finally:
-                try:
-                    self._quiet_view.close()
-                finally:
-                    for source in self._sources:
-                        source.close()
+            self._fonts.clear()
+            self._quiet_view.forget()
+            self._data = b""
+            self._password = None
+            # An interrupt can come before one was tried: a further call closes it.
+            self._sources = [source for source in self._sources if not source.closed]
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -2408,8 +2403,11 @@ class _QuietView:
     def __init__(self, data: bytes, password: str | None) -> None:
         self._data = data
         self._password = password
-        self._sources: list[_Input] = []
+        # The view the next step reads, and all that was opened and is not
+        # closed yet: a view that an interrupt kept from being closed is no
+        # longer read, and is closed with the next one.
         self._view: pikepdf.Pdf | None = None
+        self._unclosed: list[pikepdf.Pdf | _Input] = []
         self._kept: dict[object, object] = {}
         self.openings = 0
 
@@ -2442,30 +2440,37 @@ class _QuietView:
 
     def _open(self) -> pikepdf.Pdf:
         self.openings += 1
-        self._view = _opened(
-            self._data,
-            self._password,
-            self._sources,
-            attempt_recovery=False,
-            inherit_page_attributes=False,
-        )
+        sources: list[_Input] = []
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            self._unclosed.append(view)
+        finally:
+            self._unclosed.extend(sources)
         # What QPDF says of the file as it opens is no step's.
-        self._view.get_warnings()
-        return self._view
+        view.get_warnings()
+        self._view = view
+        return view
 
     def close(self) -> None:
         """Close the view, if one is open; the next step opens another. An
-        engine's error in closing changes no answer."""
-        view, self._view = self._view, None
-        sources, self._sources = self._sources, []
-        try:
-            if view is not None:
-                view.close()
-        except (pikepdf.PasswordError, pikepdf.PdfError):
-            pass
-        finally:
-            for source in sources:
-                source.close()
+        engine's error in closing changes no answer. After an interrupt the
+        next call closes what this one did not."""
+        self._view = None
+        with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+            close_each(*self._unclosed)
+        self._unclosed = []
+
+    def forget(self) -> None:
+        """Let go of the bytes, the password and what was read."""
+        self._data = b""
+        self._password = None
+        self._kept = {}
 
 
 class _Alphas:
