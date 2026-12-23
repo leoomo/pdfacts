@@ -358,10 +358,10 @@ def test_it_takes_no_other_document():
         pdfacts.annotations(object(), 0)
 
 
-def test_a_stray_key_in_ap_n_is_a_misread_of_the_page():
+def test_a_stray_key_in_ap_n_leaves_the_other_values_known():
     """/AP /N a dictionary of states with a key whose name has no bytes: QPDF
-    warns of the object it misread, and the page's annotations are unknown,
-    unreadable (#201's rule)."""
+    warns of the name and keeps it, so nothing is lost. The appearance alone
+    is undecided."""
     data = page(
         listed(b"5 0 R"),
         {
@@ -370,8 +370,11 @@ def test_a_stray_key_in_ap_n_is_a_misread_of_the_page():
             6: b"<< /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream",
         },
     )
-    found = one(data)
-    assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE
+    (found,) = one(data)
+    assert found.rect == Rect(0, 0, 10, 10)
+    assert found.contents is None
+    assert isinstance(found.appearance, Unknown)
+    assert found.appearance.reason is UnknownReason.UNREADABLE
 
 
 def test_an_appearance_qpdf_cannot_decide_is_unknown():

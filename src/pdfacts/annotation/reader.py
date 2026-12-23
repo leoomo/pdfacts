@@ -50,7 +50,7 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
                 found=max(count, theirs),
             )
         found = access.annotations_other(page_index)
-        if access.misread():
+        if access.lost_a_value():
             return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
         if count != theirs:
             return Unknown(

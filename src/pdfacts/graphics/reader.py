@@ -69,8 +69,6 @@ _COLOUR_SPACES = {
     9: ColourSpace.DEVICE_N,
     10: ColourSpace.INDEXED,
 }
-# FPDF_COLORSPACE_PATTERN: never an image's (ISO 32000-1, 8.9.5.1, Table 89).
-_PATTERN_SPACE = 11
 # PDFDocEncoding as FPDFAnnot_GetAP maps each byte of an appearance (measured,
 # issue G3): undefined bytes become U+0000.
 _PDFIUM_TEXT = [chr(code) for code in range(256)]
@@ -672,7 +670,8 @@ def _image(
     bits: int | Unknown
     if obj.bits_per_pixel == 0:
         # Measured (issue G4): what PDFium cannot decode it reports with no
-        # colour space and 0 bits per pixel.
+        # colour space and 0 bits per pixel; an image in a Pattern colour
+        # space, which no image may have, is among it (PDFium 161.0.8216.0).
         decoded = bits = Unknown(_UNREADABLE, "PDFium cannot decode the image")
     else:
         decoded, bits = _colour_space(obj.colour_space), obj.bits_per_pixel
@@ -698,6 +697,4 @@ def _colour_space(code: int | None) -> ColourSpace | None | Unknown:
         return None
     if code in _COLOUR_SPACES:
         return _COLOUR_SPACES[code]
-    if code == _PATTERN_SPACE:
-        return Unknown(_INVALID, "the image's colour space is a pattern")
     return Unknown(_UNREADABLE, f"PDFium gives a colour space pdfacts does not know: {code}")

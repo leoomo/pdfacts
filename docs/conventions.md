@@ -391,7 +391,7 @@ annotation's facts unknown, `invalid-in-file`.
 | line width, dash | where the transform does not scale every direction alike: its two scales differ by more than a thousandth, or the cosine of the angle between its two directions exceeds about a thousandth; elsewhere they are given in user space, scaled by the geometric mean of the two scales. A negative width or dash length and a dash of zeros are `invalid-in-file`; a transform that makes every dash length 0 leaves the dash unknown |
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
-| an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel); a pattern colour space is `invalid-in-file`; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
+| an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel), an image in a pattern colour space among them; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
@@ -573,15 +573,16 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | annotation_flags | `/F` as written, an integer from 0 to 2^32 - 1; unknown, `invalid-in-file`, where absent, not an integer, or outside 32 bits |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
-| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws, among it `/AS`, `/V` or the `/V` of `/Parent` written as an integer outside signed 32 bits, which PDFium wraps and QPDF does not tell `2147483648` and `+2147483648` apart in |
+| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
 
-Where QPDF warns, as the page is read, that it mis-read an object of the
-file (its warning names an object and an offset, as for `glyphs()`), the
+Where QPDF has warned, once the page is read, that it mis-read an object of
+the file (its warning names an object and an offset, as for `glyphs()`), the
 annotations of the page are unknown as a whole, `unreadable`: a value QPDF
 gave up on can look absent, and a list whose entries were lost cannot be
-told from a whole one (#201). A reference to an object the file does not
-have is null and so stays absent, and QPDF's warnings are kept with the
-document's. Where every value from QPDF is unknown ("Object identity"),
+told from a whole one (#201). A name with a stray `#` is no such object: it
+is kept, and is a name without bytes ("Text strings and names"). A reference
+to an object the file does not have is null and so stays absent, and QPDF's
+warnings are kept with the document's. Where every value from QPDF is unknown ("Object identity"),
 the annotations of the page are that unknown, as the widgets are.
 
 Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
@@ -638,11 +639,10 @@ the widget's own dictionary is compared: values inherited from a parent
 field, `/Opt` and the appearance streams are not. Where
 the check fails, every fact of the widget is unknown with the reason
 `engines-disagree`, and the detail names the attribute that differs; where a
-widget appears on one side only, the same unknown says so. Where QPDF warns
-that it mis-read an object of the page as it is read ("Annotations"), the
-widgets of the page are unknown as a whole, `unreadable`, as the other
-annotations of the page are (#201). Where neither the
-rectangle nor the own `/T` could be compared, nothing identifies the widget
+widget appears on one side only, the same unknown says so. Where QPDF has
+warned that it mis-read an object of the file, the widgets of the page are
+unknown as a whole, `unreadable`, as its other annotations are
+("Annotations", #201). Where neither the rectangle nor the own `/T` could be compared, nothing identifies the widget
 and the check fails. PDFium holds rectangles as 32-bit floats, so corners are
 compared within 0.001 plus a millionth of the larger magnitude, and its flag
 field is signed, so an integer `/F` is compared as written, modulo 2^32, and
@@ -1040,11 +1040,12 @@ crop box outside the media box; none of these is a box the file writes. The
 file's boxes are read through QPDF, so the flat cases are seen only where QPDF
 can read the page.
 
-A known gap (measured): PDFium can read a box as flat where the file writes
-one with an area. It reads an integer outside -2^31 to 2^32 - 1 as 0, and one
-above 2^31 - 1 when it has a plus sign; it holds reals in 32 bits, so
-`100.000001` becomes `100`. QPDF reads such a box as written. Where the
-engines then disagree, the page's values from QPDF are unknown; the page is
+A known gap (measured, PDFium 161.0.8216.0): PDFium can read a box as flat, or
+its edges moved, where the file writes another. It holds a box's numbers as
+floats of 32 bits, so `100.000001` becomes `100`, `33554433` becomes
+`33554432` and `-2147483649` becomes `-2147483648`; an integer that such a
+float holds exactly, `4294967296` for one, is read as written. QPDF reads
+every such box as written. Where the engines then disagree, the page's values from QPDF are unknown; the page is
 not counted as damaged, and its geometry is what PDFium makes of the box: US
 letter for a flat media box, the media box for a flat crop box, neither of
 which the file writes. QPDF reads integers from -2^63 to 2^63 - 1; outside,

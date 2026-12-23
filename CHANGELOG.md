@@ -6,30 +6,6 @@ may break callers.
 
 ## Unreleased
 
-### Changed
-
-- `AnnotationAppearance.ref` in place of `object_number` and `generation`;
-  `bbox` is a `Rect` and `matrix` a `Matrix`, in place of the two tuples of
-  numbers. The class has not been in a release; its fields are now
-  keyword-only (#201).
-
-### Fixed
-
-- Malformed values in an annotation no longer raise, or give wrong or
-  absent values: `/BBox` or `/Matrix` of another shape than exactly four,
-  or six, finite numbers — a boolean is no number — is `invalid-in-file`,
-  one bad part leaving the others and the object known; `/F` outside 32
-  bits is `invalid-in-file` in `annotations()`, which raised (`widgets()`
-  already gave `invalid-in-file`); and an annotation whose `/Subtype` is a
-  name without bytes is not listed, as the conventions say of such names,
-  where it raised. Where QPDF warns that it mis-read an object of a page
-  as `annotations()` or `widgets()` reads it, the page's annotations or
-  widgets are unknown, `unreadable`, rather than values it gave up being
-  taken for absent. An integer outside signed 32 bits in `/AS`, `/V` or a
-  parent's `/V` leaves the selection of an appearance undecided. The
-  rectangle, the matrix and the flag field of a file are decided in one
-  place, for `annotations()`, `widgets()` and the graphics reader (#201).
-
 ### Added
 
 - `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
@@ -37,6 +13,42 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+
+### Changed
+
+- `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
+  and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
+  of tuples of numbers. Its fields are given by name only (#201).
+- `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
+  that it mis-read an object of the file. Before, a value it gave up was taken
+  for absent ("Annotations", #201).
+- pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
+  153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
+  `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
+  statements of the conventions follow the new build (consent of the
+  maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
+  the nearest float, no longer as 0 ("Damaged files"); and an image in a
+  pattern colour space, which no image may have, is `unreadable` in its
+  colour space and bits per pixel, where the colour space was
+  `invalid-in-file` and the bits per pixel a number ("Paths and images").
+- Where a number and not a name selects the state of an appearance (`/AS 1`,
+  or `/V` in its place), `Annotation.appearance` and the paths and images of
+  the annotation are `unreadable`. Before, an integer was taken for the name
+  of a state, which was wrong for one of more than 256 bytes and, with the
+  new build, for some beyond 32 bits (#199).
+- The new build reads some `/F` beyond 32 bits otherwise, so whether the
+  engines agree on one can change. With `/F 4294967296`, for example,
+  `widgets()` and `paths()` give `engines-disagree` for all facts of the
+  annotation, where only its flags were `invalid-in-file` (#199).
+
+### Fixed
+
+- `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
+  cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
+  is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits
+  are unknown, `invalid-in-file`, and leave the other values of the annotation
+  known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
+  not listed (#201).
 
 ## 0.3.0 (2026-12-23)
 

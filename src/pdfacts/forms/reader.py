@@ -596,7 +596,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
             )
         annotations = access.annotations(page_index)
         nodes = _nodes(access.field_tree())
-        if access.misread():
+        if access.lost_a_value():
             return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
         if count != theirs:
             return Unknown(
