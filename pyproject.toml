@@ -1,10 +1,11 @@
 [project]
 name = "pdfacts"
-version = "0.2.0"
+version = "0.3.0"
 description = "Structured, verifiable facts from PDF files: text, paths, images, annotations and forms with explicit geometry."
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
 # Engine versions are pinned exactly: extracted facts depend on the engine
 # build, so an engine upgrade is a reviewed change, never a side effect.
 dependencies = [
@@ -13,12 +14,24 @@ dependencies = [
     # Enforce the minimum for pikepdf's image dependency outside uv.lock too.
     "pillow>=13.0.0",
 ]
+authors = [{ name = "leoomo" }]
+keywords = ["pdf", "pdfium", "qpdf", "text-extraction", "forms", "annotations"]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 4 - Beta",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Repository = "https://github.com/leoomo/pdfacts"
+Issues = "https://github.com/leoomo/pdfacts/issues"
+Changelog = "https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/leoomo/pdfacts/blob/main/README.md"
 
 [dependency-groups]
 bench = [
@@ -41,7 +54,23 @@ build-backend = "hatchling.build"
 packages = ["src/pdfacts"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "tools", "docs", "README.md", "ROADMAP.md", "THIRD_PARTY.md", "CHANGELOG.md"]
+include = [
+    "/src",
+    "/tests",
+    "/tools",
+    "/docs",
+    "/bench",
+    "/README.md",
+    "/ROADMAP.md",
+    "/THIRD_PARTY.md",
+    "/CHANGELOG.md",
+    "/SECURITY.md",
+    "/CONTRIBUTING.md",
+    "/AGENTS.md",
+    "/.python-version",
+]
+# Files of the corpora, in whatever directory they lie.
+exclude = ["*.pdf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

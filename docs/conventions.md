@@ -657,7 +657,13 @@ entry of the `/Kids` must be a widget dictionary, the widget must not itself
 be a field node of the tree, and the terminal field must be a terminal node
 there. Names are the non-empty
 partial names joined with `.`; a partial name holding `.` makes the name
-unknown. Unknown field flags make the type unknown. A pushbutton has no
+unknown. A field has a written name besides: `written_name` is the
+non-empty partial names joined with `.`, also where one of them holds a
+period; where `partial_names` is unknown, it is that unknown. Where
+`name` is known, `written_name` is equal to it. Two different fields can
+have one written name, so a caller that uses it as an identity compares
+`ref` or `partial_names` as well.
+Unknown field flags make the type unknown. A pushbutton has no
 value. The value and the default value of a signature field, and those of a
 text field written as a stream, are not read: they are unknown, `not-read`.
 Where the field tree node
