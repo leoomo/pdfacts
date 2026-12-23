@@ -305,10 +305,10 @@ engines may read the content of the page, or of a form it draws, differently:
   may cut;
 - a `Do` whose name stands for nothing, or for what only one of them takes for a
   form;
-- a comment that is still open where one of several content streams ends;
-- an inline image, unless it has no filter and no colour space and its data is as
-  long as its width and height need, without one of the bytes `()<>%`, 0x0B, 0x80
-  and 0xFF. The engines look for its end in different ways.
+- an inline image, unless its header holds nothing but a width, a height and what
+  does not change its length (`/ImageMask`, `/BitsPerComponent`, `/Decode`,
+  `/Interpolate`), each spelled without `#`, and its data is as long as that size
+  needs. The engines look for the end of an image in different ways.
 
 One case is not seen: a reference whose generation is not the object's, which
 QPDF reads as null and PDFium follows (#220). Where the resources of a form are

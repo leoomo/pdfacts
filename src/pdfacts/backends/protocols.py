@@ -583,14 +583,15 @@ class ColoursUsed:
     ContentTextReader.text_uses_pattern."""
 
     # Whether scn or SCN takes a name, or cs or CS takes /Pattern; None where
-    # PDFium may read a name, a form that is drawn or an inline image otherwise
-    # than QPDF.
+    # PDFium may read a name or a form that is drawn otherwise than QPDF.
     pattern: bool | None
     # The other names cs and CS take, each once and in content order, with the
     # keys of the resources it is looked up in.
     spaces: tuple[tuple[bytes, tuple, tuple], ...]
-    # The forms that are drawn, each once: object number and generation.
-    forms: tuple[tuple[int, int], ...] = ()
+    # The contents that are read, each once: a form's object number and
+    # generation, None for the page's own; and for each of its inline images
+    # where its data begins in the content and how long it is.
+    contents: tuple[tuple[tuple[int, int] | None, tuple[tuple[int, int], ...]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

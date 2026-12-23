@@ -11,7 +11,7 @@ import math
 import re
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -794,11 +794,13 @@ class QpdfDocument:
             named = _Named(self._colour_view, objgen)
             found = [_is_pattern_space(named, *space) for space in used.spaces]
             if True not in found:
-                for content in (objgen, *used.forms):
-                    read = named.read(
-                        ("alike", content), lambda view, o=content: _read_alike(view, o)
+                for form, images in used.contents:
+                    key = objgen if form is None else form
+                    alike = named.read(
+                        ("alike", key),
+                        lambda view, at=key, held=images: _read_alike(view, at, held),
                     )
-                    if read is not True:
+                    if alike is not True:
                         return None
         return True if True in found else None if None in found else False
 
@@ -2259,10 +2261,6 @@ _PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf":
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
 
 
-# More than the keys and values of an image header _ends_alike knows.
-_MAX_HEADER = 13
-
-
 class _ContentParser(pikepdf.StreamParser):
     """The one parser of content streams (#212): it gives the reader one
     operator after another and keeps none, so that memory does not grow with
@@ -2272,7 +2270,7 @@ class _ContentParser(pikepdf.StreamParser):
     _MAX_OPERANDS of its operands, and how many it has; an earlier operand that
     holds an operator takes the place of the first of them, so that the reader
     meets it. For an inline image it is called once, with None for the name,
-    and what the header holds, _MAX_HEADER of it at most, and the image.
+    and with where its data begins in the content and how long it is.
 
     `ops_map` names the operators the reader wants, None for all. The others
     are passed over with their operands, those in the header of an inline image
@@ -2336,12 +2334,8 @@ class _ContentParser(pikepdf.StreamParser):
                     if op == b"EI":
                         self.fault = "an inline image's EI before its ID and image data"
                         self._inline = 0
-                        self._operands = []
                     elif op == b"ID":
                         self._inline = 2
-                    else:
-                        self._operands.append(item)
-                        del self._operands[_MAX_HEADER:]
                 elif self._inline == 3 and op == b"EI":
                     self._inline = 0
                 return
@@ -2365,10 +2359,6 @@ class _ContentParser(pikepdf.StreamParser):
             if name is not None:
                 self._give(name, operands, count)
             return
-        if self._inline == 1:
-            if len(self._operands) < _MAX_HEADER:
-                self._operands.append(item)
-            return
         if self._inline:
             if (
                 self._inline == 2
@@ -2376,8 +2366,7 @@ class _ContentParser(pikepdf.StreamParser):
                 and item._type_code == _INLINE_IMAGE
             ):
                 self._inline = 3
-                header, self._operands = self._operands, []
-                self._give(None, [*header, item], len(header) + 1)
+                self._give(None, [offset, length], 2)
             return
         self._count += 1
         operands = self._operands
@@ -3068,11 +3057,11 @@ def _read_text(
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
+    images: list[tuple[int, int]] = []
 
     def read(op: str | None, operands: list, count: int) -> None:
         if op is None:
-            if not _ends_alike(operands):
-                colours.doubted()
+            images.append((operands[0], operands[1]))
             return
         if op == "gs":
             # Outside the strict rule of the text operators: the alphas are
@@ -3144,6 +3133,7 @@ def _read_text(
 
     if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
         raise TextUnread("invalid-in-file", fault)
+    colours.read_in(entered[-1] if entered else None, images)
 
 
 def _draw_form(
@@ -3755,12 +3745,16 @@ class _Colours:
         # The keys alone count: a set would be read in another order by another
         # process, and the view the spaces are read in has a limit.
         self._spaces: dict[tuple[bytes, tuple, tuple], None] = {}
-        self._forms: dict[tuple[int, int], None] = {}
+        self._contents: dict[tuple[int, int] | None, tuple[tuple[int, int], ...]] = {}
 
     def doubted(self) -> None:
-        """PDFium may read the content otherwise: at an inline image, which
-        the engines may end at different places, for one."""
+        """PDFium may read the content otherwise."""
         self._pattern = self._pattern or None
+
+    def read_in(self, form: tuple[int, int] | None, images: list[tuple[int, int]]) -> None:
+        """The content of `form`, or of the page, was read, with `images`."""
+        if form not in self._contents:
+            self._contents[form] = tuple(images)
 
     def set_by(self, op: str, operands, context: _Context) -> None:
         """scn, SCN, cs or CS, as _pattern_in reads them."""
@@ -3788,8 +3782,6 @@ class _Colours:
             alike = False
         if not alike:
             self.doubted()
-        elif form and isinstance(drawn, pikepdf.Stream):
-            self._forms[drawn.objgen] = None
 
     def _read_whole(self, name: pikepdf.Name) -> bool:
         """Whether PDFium reads all of `name` (_whole_name)."""
@@ -3801,72 +3793,61 @@ class _Colours:
         return True
 
     def used(self) -> ColoursUsed:
-        return ColoursUsed(self._pattern, tuple(self._spaces), tuple(self._forms))
+        return ColoursUsed(self._pattern, tuple(self._spaces), tuple(self._contents.items()))
 
 
-# The keys of an inline image's header that leave its length to its size.
-_IMAGE_KEYS = {b"/W": b"/W", b"/Width": b"/W", b"/H": b"/H", b"/Height": b"/H"}
-_IMAGE_KEYS |= {b"/IM": b"/IM", b"/ImageMask": b"/IM", b"/D": b"/D", b"/Decode": b"/D"}
-_IMAGE_KEYS |= {b"/BPC": b"/BPC", b"/BitsPerComponent": b"/BPC"}
-_IMAGE_KEYS |= {b"/I": b"/I", b"/Interpolate": b"/I"}
-_IN_TOKENS = re.compile(rb"[()<>%\x0b\x80\xff]")
-
-
-def _ends_alike(image: list) -> bool:
-    """Whether both engines end an inline image at the same place, for its
-    header and the image itself. QPDF looks for an EI that content seems to
-    follow. PDFium takes as many bytes as the size of the image needs, or as
-    its filter reads, and passes over all up to an EI; without a colour space it
-    takes one bit for a pixel (measured). So an image without a filter and a
-    colour space is known, where the size needs what QPDF found.
-
-    _split_alike reads the image as content: none of the bytes that would
-    mislead it may be in it."""
-    *header, found = image
-    entries: dict[bytes, object] = {}
-    for key, value in zip(header[::2], header[1::2], strict=False):
-        name = _IMAGE_KEYS.get(bytes(key)) if isinstance(key, pikepdf.Name) else None
-        if name is None or name in entries:
-            return False
-        entries[name] = value
-    width, height = _integer(entries.get(b"/W")), _integer(entries.get(b"/H"))
-    if len(header) % 2 or not width or not height or width < 0 or height < 0:
-        return False
-    data = found._inline_image_raw_bytes()
-    size = (width + 7) // 8 * height
-    return (
-        size <= len(data)
-        and not data[size:].strip(b"\x00\t\n\x0c\r ")
-        and not _IN_TOKENS.search(data)
-    )
-
-
-# Bytes one engine takes for white space and the other for a part of a name, a
-# number or an operator: QPDF 0x0B, PDFium 0x80 and 0xFF.
-_SPLITS = re.compile(rb"[\x0b\x80\xff]|ID[()<>\[\]{}/%]")
-# What lies between them in a content: a comment, a dictionary's mark, a hex
-# string, the start of a string. Or an ID with no white space after it: QPDF
-# drops the byte that follows, PDFium only white space.
-_BETWEEN = re.compile(
-    rb"%[^\r\n]*+|<<|<[^>]*+|(\()|([\x0b\x80\xff]|(?<![^\x00\t\n\x0c\r ])ID[()<>\[\]{}/%])"
-)
+# White space for both engines: QPDF takes 0x0B for it too, PDFium 0x80 and 0xFF.
+_BLANK = rb"[\x00\t\n\x0c\r ]"
+# What makes the engines split a content differently, outside its strings and
+# comments; or an inline image that _split_alike was not told of.
+_ODD = rb"[\x0b\x80\xff]|(?<![^\x00\t\n\x0c\r ()<>\[\]{}%])BI(?![^\x00\t\n\x0c\r ()<>\[\]{}/%])"
+_ODDS = re.compile(_ODD)
+# What lies between: a comment, a dictionary's mark, a hex string, the start of
+# a string.
+_BETWEEN = re.compile(rb"%[^\r\n]*+|<<|<[^>]*+|(\()|(" + _ODD + rb")")
 _IN_STRING = re.compile(rb"(?:[^()\\]++|\\.)*+([()]?)", re.DOTALL)
+# The header of an inline image whose size alone says how long its data is.
+_IMAGE_ENTRY = (
+    rb"/([A-Za-z]++)(?:%b++(true|false|[0-9]{1,9})(?=[/\x00\t\n\x0c\r ])|%b*+\[[01 ]*+\])"
+    % (_BLANK, _BLANK)
+)
+_IMAGE_ENTRIES = re.compile(_IMAGE_ENTRY)
+_IMAGE_HEADER = re.compile(rb"BI(?:%b*+%b)++%b++ID%b" % (_BLANK, _IMAGE_ENTRY, _BLANK, _BLANK))
+_IMAGE_KEYS = {b"W": b"W", b"Width": b"W", b"H": b"H", b"Height": b"H"}
+_IMAGE_KEYS |= {b"IM": b"IM", b"ImageMask": b"IM", b"D": b"D", b"Decode": b"D"}
+_IMAGE_KEYS |= {b"BPC": b"BPC", b"BitsPerComponent": b"BPC"}
+_IMAGE_KEYS |= {b"I": b"I", b"Interpolate": b"I"}
 
 
-def _split_alike(data: bytes) -> bool:
-    """Whether both engines find the same tokens in a content whose inline
-    images _ends_alike knows: whether no byte they take differently lies outside
-    its strings and comments."""
-    if not _SPLITS.search(data):
+def _split_alike(data: bytes, images: Sequence[tuple[int, int]]) -> bool:
+    """Whether both engines find the same tokens in a content: no byte they take
+    differently lies outside its strings and comments, and both end each inline
+    image where QPDF does, `images` holding where the data of each begins and
+    how long it is."""
+    if not images and not _ODDS.search(data):
         return True
     at = 0
-    while found := _BETWEEN.search(data, at):
+    for start, length in images:
+        begin = data.rfind(b"BI", at, start)
+        if (
+            begin < 0
+            or not _tokens_alike(data, at, begin)
+            or not _ends_alike(data, begin, start, start + length)
+        ):
+            return False
+        at = start + length
+    return _tokens_alike(data, at, len(data))
+
+
+def _tokens_alike(data: bytes, at: int, end: int) -> bool:
+    """_split_alike, for a part of a content without an inline image."""
+    while found := _BETWEEN.search(data, at, end):
         if found[2]:
             return False
         at = found.end()
         depth = 1 if found[1] else 0
         while depth:
-            inside = _IN_STRING.match(data, at)
+            inside = _IN_STRING.match(data, at, end)
             at = inside.end()
             if not inside[1]:
                 return True
@@ -3874,18 +3855,42 @@ def _split_alike(data: bytes) -> bool:
     return True
 
 
-def _read_alike(view: pikepdf.Pdf, objgen: tuple[int, int]) -> bool:
+def _ends_alike(data: bytes, begin: int, start: int, end: int) -> bool:
+    """Whether PDFium ends the inline image whose BI is at `begin` and whose
+    data lies from `start` to `end` there too.
+
+    QPDF looks for an EI that content seems to follow. PDFium takes as many
+    bytes as the size of the image needs, or as its filter reads, and passes
+    over all up to an EI; without a colour space it takes one bit for a pixel
+    (measured). So the header may have nothing but a size and what does not
+    change it, each spelled as usual, and the size has to need what QPDF found.
+    """
+    if not _IMAGE_HEADER.fullmatch(data, begin, start):
+        return False
+    entries: dict[bytes, bytes] = {}
+    for key, value in _IMAGE_ENTRIES.findall(data, begin, start):
+        name = _IMAGE_KEYS.get(key)
+        if name is None or name in entries:
+            return False
+        entries[name] = value
+    width, height = entries.get(b"W", b""), entries.get(b"H", b"")
+    if not (width.isdigit() and height.isdigit()):
+        return False
+    needed = (int(width) + 7) // 8 * int(height)
+    return 0 < needed <= end - start and not data[start + needed : end].strip(b"\x00\t\n\x0c\r ")
+
+
+def _read_alike(
+    view: pikepdf.Pdf, objgen: tuple[int, int], images: Sequence[tuple[int, int]]
+) -> bool:
     """_split_alike, for the content of a page or of a form."""
     owner = view.get_object(objgen)
     streams = owner if isinstance(owner, pikepdf.Stream) else owner.get("/Contents")
     if not isinstance(streams, pikepdf.Array):
         streams = [streams]
+    # As _page_content joins them.
     parts = [one.read_bytes() for one in streams if isinstance(one, pikepdf.Stream)]
-    # QPDF puts the end of a line between two streams, PDFium a space, which
-    # ends no comment.
-    if any(b"%" in re.split(rb"[\r\n]", part)[-1] for part in parts[:-1]):
-        return False
-    return _split_alike(b"\n".join(parts))
+    return _split_alike(b" ".join(parts), images)
 
 
 def _is_pattern_space(named: _Named, name: bytes, *places: tuple) -> bool | None:

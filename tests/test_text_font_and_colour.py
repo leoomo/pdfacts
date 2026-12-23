@@ -17,6 +17,7 @@ import pytest
 
 import pdfacts
 from pdfacts import DisplayColour, Name, NameEncoding, TextRules, Unknown, UnknownReason
+from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.backends.qpdf import _QuietView
@@ -493,6 +494,8 @@ PIXEL = b"BI /IM true /W 1 /H 1 /BPC 1 ID \x00\nEI "
         PIXEL,
         b"BI /Width 9 /Height 2 /ImageMask true /D [1 0] /I false ID abcd EI ",
         b"BI /W 3 /H 1 /BPC 8 ID \x01 \r\n EI ",
+        b"BI/IM true/W 1/H 1/D[1 0]\nID \xff\nEI\n",
+        b"BI /W 16 /H 1 ID (% EI ",
     ],
 )
 def test_an_image_whose_size_says_where_it_ends_costs_nothing(image):
@@ -511,8 +514,10 @@ def test_an_image_whose_size_says_where_it_ends_costs_nothing(image):
         b"BI /W 1 /H 1 /CS /G /BPC 8 ID \x00\nEI ",
         b"BI /IM true /W 17 /H 1 ID \x00\nEI ",
         b"BI /IM true /W 1 /H 1 ID \x00a\nEI ",
-        b"BI /IM true /W 1 /H 1 ID \xff\nEI ",
-        b"BI /IM true /W 1 /H 1 ID (\nEI ",
+        b"BI /W 1 /H 1 /D [1 0]ID \x00\nEI ",
+        b"BI /IM true /#57 1 /H 1 ID \x00\nEI ",
+        b"BI /IM true /W " + b"0" * 256 + b"1 /H 1 ID \x00\nEI ",
+        b"BI /F /RL % BI\n/W 1 /H 1 ID \x00\nEI ",
         b"BI /IM true /W 1 /W 9 /H 1 ID \x00\nEI ",
         b"BI /IM true /W 1 /H 1 /K 2 ID \x00\nEI ",
         b"BI /IM true /W 1 /H 1 x /K ID \x00\nEI ",
@@ -537,13 +542,46 @@ def test_a_name_that_draws_nothing_for_qpdf():
     assert reasons(file(b"1 0 0 rg " + TEXT + b"/Y Do", objects=broken)) == {UNREADABLE}
 
 
+def test_an_image_pdfium_ends_before_qpdf_does():
+    """The width is spelled so that the engines read two numbers or keys."""
+    drawn = {7: DRAWN_RED, 8: DRAWN_BLUE}
+    for width in (b"/#57 112", b"/W " + b"0" * 256 + b"112"):
+        content = b"BI " + width + b" /H 1 /IM true ID Z EI /Y Do [ \x01 EI /X Do"
+        assert reasons(file(content, objects=drawn)) == {UNREADABLE}
+    # QPDF drops the byte after ID, which is not white space here.
+    names = {3: resources(b"/XObject << /Y 8 0 R /Y#FF 7 0 R >>"), **drawn}
+    for after in (b"%", b"("):
+        content = b"BI /W 1 /H 1 /D [1 0]ID" + after + b"Z EI /Y\xff Do"
+        assert reasons(file(content, objects=names)) == {UNREADABLE}
+
+
 def test_a_comment_at_the_end_of_one_stream_of_several():
-    """PDFium puts a space between two streams, so the comment goes on."""
+    """Both engines go on with it in the next stream, to the end of its line."""
     objects = {
         21: b"[11 0 R 12 0 R]",
         11: stream(b"1 0 0 rg % red"),
         12: stream(b"0 0 1 rg\n" + TEXT),
     }
-    assert reasons(file(b"", objects=objects)) == {UNREADABLE}
+    assert colours(file(b"", objects=objects)) == [RED]
     objects[11] = stream(b"1 0 0 rg % red\n")
     assert colours(file(b"", objects=objects)) == [BLUE]
+    objects[11] = stream(b"0 1 0 rg (100%) pop")
+    assert colours(file(b"", objects=objects)) == [BLUE]
+
+
+def test_words_and_lines_do_not_look_at_the_content_again(monkeypatch):
+    looked = []
+    real = qpdf_backend._read_alike
+    monkeypatch.setattr(
+        qpdf_backend, "_read_alike", lambda *given: looked.append(given[1]) or real(*given)
+    )
+    objects = {7: stream(PIXEL + TEXT, FORM)}
+    with pdfacts.open(file(PIXEL + TEXT + b"/X Do " * 3, objects=objects)) as document:
+        pdfacts.words(document, 0, rules=TextRules.V2)
+        pdfacts.lines(document, 0, rules=TextRules.V3)
+        assert looked == []
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        pdfacts.glyphs(document, 0, rules=TextRules.V3)
+    # The form's content and the page's, each once.
+    assert looked == [(7, 0), (20, 0)]
+    assert [glyph.fill_colour for glyph in found] == [BLACK] * 4
