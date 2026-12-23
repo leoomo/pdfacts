@@ -9,38 +9,31 @@ reason the page's text is unknown for.
 
 from __future__ import annotations
 
-from decimal import Context, Decimal, localcontext
+from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal
 
 from pdfacts.backends.fonts import INVALID_TEXT, Font
 from pdfacts.backends.protocols import ContentGlyph, Transform
 
 IDENTITY: Transform = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
-# A value the file does not allow, or that pdfacts cannot know, is kept in
-# the state as the (reason, detail) of the Unknown a glyph's alpha becomes.
-# A soft mask makes the alphas of the glyphs drawn under it unknown, not-read.
-_SOFT_MASK: tuple[str, str] = ("not-read", "a soft mask is set")
+# An alpha as the content sets it: a number of ALPHAS, or, for one that is
+# unknown, the (reason, detail) of the Unknown a glyph's becomes.
+type Alpha = Decimal | tuple[str, str]
+
+_SOFT_MASK = ("not-read", "a soft mask is set")
+
+# Alphas are kept and multiplied with 50 digits and rounded to a float when the
+# glyph is made. No positive number the file can write becomes 0 before that.
+ALPHAS = Context(prec=50, Emin=MIN_EMIN, Emax=MAX_EMAX)
 
 
-# Exact multiplication: at most 41 factors go into one product (40 form
-# levels and the text state itself, _FORM_DEPTH in qpdf.py); the context's
-# precision and exponent range hold thousands of digits a factor, so no
-# factor is rounded and none traps on its exponent, whatever its order.
-_ALPHA_CONTEXT = Context(prec=10000, Emin=-(10**12), Emax=10**12)
-
-
-def multiplied(factor, alpha):
-    """`factor` * `alpha`, an exact Decimal or the (reason, detail) pair of
-    an Unknown: an unknown operand's pair is the product, and exact zero
-    times a known positive number is exact zero. Factors are carried as
-    Decimals and rounded to float once, when the glyph is made (the second
-    review of #165)."""
+def _times(factor: Alpha, alpha: Alpha) -> Alpha:
+    """The product; unknown as the first of the two that is."""
     if isinstance(factor, tuple):
         return factor
     if isinstance(alpha, tuple):
         return alpha
-    with localcontext(_ALPHA_CONTEXT):
-        return factor * alpha
+    return ALPHAS.multiply(factor, alpha)
 
 
 class TextUnread(Exception):
@@ -74,16 +67,15 @@ def then(m: Transform, n: Transform) -> Transform:
 class _State:
     """The parts of the graphics state the text depends on.
 
-    `fill_alpha` and `stroke_alpha` are the nonstroking and the stroking
-    alpha a `gs` sets (ISO 32000-1, 8.4.5); `soft_mask` whether one is set;
-    `factor` the alpha of the transparency groups the content is drawn in
-    (11.6.6), 1.0 on the page. An alpha that cannot be known is the
-    (reason, detail) of the Unknown in place of the number.
+    `fill_alpha` and `stroke_alpha` are as gs sets them (ISO 32000-1, 8.4.5);
+    `soft_mask` is the (reason, detail) a soft mask makes both unknown for, or
+    None where none is set. `group_alpha` is the alpha of the transparency groups the
+    content is drawn in (11.6.6), 1 on the page.
     """
 
     __slots__ = ("ctm", "font", "size", "char_spacing", "word_spacing", "scale", "leading")
     __slots__ += ("render_mode", "rise")
-    __slots__ += ("fill_alpha", "stroke_alpha", "soft_mask", "factor")
+    __slots__ += ("fill_alpha", "stroke_alpha", "soft_mask", "group_alpha")
 
     def __init__(self) -> None:
         self.ctm: Transform = IDENTITY
@@ -95,10 +87,10 @@ class _State:
         self.leading = 0.0
         self.render_mode = 0
         self.rise = 0.0
-        self.fill_alpha: Decimal | tuple[str, str] = Decimal(1)
-        self.stroke_alpha: Decimal | tuple[str, str] = Decimal(1)
-        self.soft_mask: bool = False
-        self.factor: Decimal | tuple[str, str] = Decimal(1)
+        self.fill_alpha: Alpha = Decimal(1)
+        self.stroke_alpha: Alpha = Decimal(1)
+        self.soft_mask: tuple[str, str] | None = None
+        self.group_alpha: Alpha = Decimal(1)
 
     def copy(self) -> _State:
         other = _State.__new__(_State)
@@ -134,37 +126,28 @@ class TextMachine:
     def concat(self, matrix: Transform) -> None:
         self._state.ctm = then(matrix, self._state.ctm)
 
-    def begin_form(self, matrix: Transform, group: bool = False, factor=None) -> None:
-        """Do: the state saved, then the form's /Matrix (8.10.1). A form that
-        is a transparency group is drawn with the nonstroking alpha of where
-        it is drawn; its content starts from 1 and no soft mask (11.6.6).
-        `factor` gives the groups' factor where it could not be read."""
+    def begin_form(self, matrix: Transform, group: bool | tuple[str, str] = False) -> None:
+        """Do: the state saved, then the form's /Matrix (8.10.1).
+
+        A form that is a transparency `group` is drawn with the nonstroking
+        alpha, and its content starts from alphas of 1 and no soft mask
+        (11.6.6). `group` is a (reason, detail) where that is unknown.
+        """
         self.save()
         self.concat(matrix)
-        state = self._state
         if group:
-            if factor is None:
-                if state.soft_mask:
-                    state.factor = _SOFT_MASK
-                else:
-                    state.factor = multiplied(state.factor, state.fill_alpha)
-            else:
-                state.factor = factor
-            state.fill_alpha = Decimal(1)
-            state.stroke_alpha = Decimal(1)
-            state.soft_mask = False
+            state = self._state
+            alpha = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
+            state.group_alpha = group if isinstance(group, tuple) else alpha
+            state.fill_alpha = state.stroke_alpha = Decimal(1)
+            state.soft_mask = None
         self._floors.append(len(self._saved))
 
     def alphas_initial(self) -> bool:
-        """Whether the alphas are as they start, alphas of 1 and no soft
-        mask: whether a form is a transparency group cannot then change what
-        its text is painted with, and a group and a plain form give the
-        same."""
-        return (
-            self._state.fill_alpha == 1.0
-            and self._state.stroke_alpha == 1.0
-            and self._state.soft_mask is False
-        )
+        """Whether the alphas are 1 and no soft mask is set, so that a form is
+        drawn alike whether it is a transparency group or not."""
+        state = self._state
+        return state.fill_alpha == 1 and state.stroke_alpha == 1 and state.soft_mask is None
 
     def end_form(self) -> None:
         """The state saved when the form began, whatever the form left."""
@@ -199,18 +182,17 @@ class TextMachine:
         self._state.font = font
         self._state.size = size
 
-    def extgstate(self, fill, stroke, mask) -> None:
-        """gs (ISO 32000-1, 8.4.5): each of `fill` and `stroke` a Decimal or
-        an (reason, detail) pair, None for a /ca or a /CA absent, which
-        leaves the state as it is; `mask` True where a soft mask is read as
-        set, False where the name /None unsets it, None where /SMask is
-        absent or its state was not read, which leaves the mask as it was."""
+    def extgstate(
+        self, fill: Alpha | None, stroke: Alpha | None, soft_mask: bool | tuple[str, str] | None
+    ) -> None:
+        """gs: None leaves what the state holds; `soft_mask` is whether one is
+        set, or a (reason, detail) where that is unknown."""
         if fill is not None:
             self._state.fill_alpha = fill
         if stroke is not None:
             self._state.stroke_alpha = stroke
-        if mask is True or mask is False:
-            self._state.soft_mask = mask
+        if soft_mask is not None:
+            self._state.soft_mask = _SOFT_MASK if soft_mask is True else soft_mask or None
 
     def move(self, tx: float, ty: float) -> None:
         """Td: the start of the next line, offset from the start of this one."""
@@ -234,14 +216,8 @@ class TextMachine:
         if font is None:
             raise TextUnread("invalid-in-file", "the content shows text before Tf sets a font")
         size, scale = state.size, state.scale
-        # The alphas of the text state (8.4.5, 11.6.6): the groups' factor
-        # times the nonstroking and the stroking alpha; a soft mask set
-        # makes them unknown, not-read, until it is unset or restored.
-        if state.soft_mask:
-            fill = stroke = _SOFT_MASK
-        else:
-            fill = multiplied(state.factor, state.fill_alpha)
-            stroke = multiplied(state.factor, state.stroke_alpha)
+        fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
+        stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
         for code in font.codes(data):
             width = font.width(code)
             if width is None:

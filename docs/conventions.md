@@ -236,47 +236,32 @@ list.
 | upright | as for `TextRules.V1` |
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
-| fill alpha, stroke alpha | with `TextRules.V2` and `V3`, the product of the alpha constants the text-showing operator and the groups the glyph is drawn in paint its fill and its stroke with, selected by the render mode (ISO 32000-1, Table 106, 8.4.5), from 0 to 1, in this order: where the render mode is unknown, so are both, with its reason; where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing, None, whatever the state holds; else the value of the state, unknown, `not-read`, while a soft mask is set. They do not evaluate the content of a Type 3 glyph, a pattern, or /AIS, and say nothing about the opacity of the text on the page |
+| fill alpha, stroke alpha | the nonstroking and the stroking alpha constant, times those of the transparency groups the glyph is drawn in, as below; None where the render mode does not fill (1, 3, 5, 7) or not stroke (0, 3, 4, 7), whatever the content sets; unknown as the render mode where that is unknown |
 
-The `gs` of the content sets the alphas the file writes: `/ca` the
-nonstroking, `/CA` the stroking, a number from 0 to 1, saved and restored
-by `q` and `Q`, inherited by a form. A form that is a transparency group
-(`/Group` a dictionary whose `/S` is the name `/Transparency`, ISO
-32000-1, 11.6.6) is drawn with the nonstroking alpha of where it is drawn:
-on entry its alphas start at 1 again, and its glyphs' alphas are that alpha
-times the group's, its strokes' included; any other form inherits all of
-it. A soft mask (`/SMask` other than the name `/None`) makes both alphas
-unknown, `not-read`, until it is unset or restored. A `gs` with operands
-other than one name, naming a dictionary of graphics states the resources
-do not hold, or naming a value that is no dictionary, makes both alphas and
-the soft mask unknown, `invalid-in-file`, until a later `gs` sets them or
-`Q` restores them; so does a `/ca` or a `/CA` that is no number from 0 to
-1, whose bounds are checked on the number as it is written, before it is
-rounded — the `/ca` for the fill alone, the `/CA` for the stroke alone. A
-positive number that the float holds as 0, and a product of positive
-alphas that the float holds as 0, make the side they paint unreadable, on
-the range; a real 0 stays 0. The states and the `/Group` are read in a
-view of QPDF's own, that the text is not read from, so that a warning of
-theirs never costs a page its text: a state that cannot be read gives
-unknown, `unreadable`, for fill, stroke and mask together, and the
-`not-read` of a soft mask is said only where a mask was read. A state
-that failed gives the same under every name that resolves to the same
-object, on whichever page or rule set. What was read — and what failed —
-is kept for the document by object: a view that has warned is closed
-afterwards, and what failed is remembered by the step it failed in (the
-resource holder, the state dictionary, a `/ca`, `/CA` or `/SMask` value,
-or a form's `/Group`), so a holder that failed never marks a state it
-names and a child that failed is the same for every state naming it. A
-document opens at most 8 such views; once they are spent, what was read
-stays, a state still resolves to its object's number through the name
-mapping of a holder already read, and a name whose holder was not read
-before then is `unreadable` with a detail that says so. A positive
-number, or a product of positive numbers, that a float holds as 0 after
-exact multiplication makes the side it paints `unreadable` with a detail
-on the range; a real 0 stays 0, and never overrides an unknown for
-another reason. None of this makes the text of the page unknown,
-and no verdict on whether the text is seen is given: what lies over the
-text is not read.
+The alphas are those the `gs` of the content set: `/ca` and `/CA` of the
+graphics state dictionary, 1 at the start of a page, saved and restored by
+`q` and `Q` (ISO 32000-1, 8.4.5). A form takes them from where it is drawn. A
+form that is a transparency group, whose `/Group` is a dictionary with the
+`/S` `/Transparency`, is drawn with the nonstroking alpha: its content starts
+from alphas of 1 and no soft mask, and that alpha multiplies all of its
+glyphs' alphas, those of strokes too (11.6.6). The numbers are kept and
+multiplied with 50 digits and rounded to a float at the end. They are not the
+opacity of the text on the page: a pattern, `/AIS`, the content of a Type 3
+glyph and what lies over the text are not looked at.
+
+| Content | Alphas |
+| --- | --- |
+| a soft mask is set, `/SMask` other than `/None` | both unknown, `not-read`, until a `gs` or a `Q` takes it away |
+| a `/ca` or a `/CA` that is not written as a number from 0 to 1 | that one unknown, `invalid-in-file`, until a `gs` or a `Q` sets it |
+| a `gs` that takes no name, or whose name stands for no dictionary; a state QPDF warns of | both unknown, `invalid-in-file` for the first two and `unreadable` for the last, and whether a soft mask is set as well: until a `Q`, or a `gs` that sets the alphas and says that there is no mask |
+| a form whose `/Group` QPDF warns of, drawn where the alphas are not 1 or a soft mask is set | both unknown, `unreadable`, in the form |
+| a product above 0 that a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
+
+None of this makes the text of the page unknown: the states and the `/Group`
+are read in a view of the file of their own, whose warnings are not among the
+document's. A view that has warned is closed, and a document opens at most 8.
+What was read stays; a state or a `/Group` that would need a ninth view is
+`unreadable`, and the detail says so.
 
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as

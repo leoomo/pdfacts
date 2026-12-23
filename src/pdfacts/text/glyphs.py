@@ -66,13 +66,12 @@ class Glyph:
     direction and the size are. `upright` is true where the baseline runs left
     to right as the page is shown, within one degree; it is known only where
     the direction is. `render_mode` is 0 to 7 as Tr sets it; 3 and 7 paint
-    nothing. `fill_alpha` and `stroke_alpha` are the products of the alpha
-    constants the text-showing operator and the groups the glyph is drawn in
-    paint its fill and its stroke with, selected by the render mode, from 0
-    to 1; None where the render mode paints nothing with that side; from the
-    `gs` of the content with `TextRules.V2` and `V3`. They do not evaluate
-    the content of a Type 3 glyph, a pattern, or /AIS, and say nothing about
-    the opacity of the text on the page.
+    nothing. `fill_alpha` and `stroke_alpha`, from 0 to 1, are the alpha
+    constants the glyph is filled and stroked with, times those of the
+    transparency groups it is drawn in; None where the render mode does not
+    fill or not stroke. `TextRules.V1` does not read them. They are not the
+    opacity of the text on the page: a pattern, the content of a Type 3 glyph
+    and what lies over the text are not looked at.
     """
 
     ref: GlyphRef
@@ -84,13 +83,6 @@ class Glyph:
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
-    # The products of the alpha constants the text-showing operator and the
-    # groups the glyph is drawn in paint its fill and its stroke with,
-    # selected by the render mode, from 0 to 1; None where the render mode
-    # paints nothing with that side; unknown with the reason the state could
-    # not be read where it cannot be known. They do not evaluate the content
-    # of a Type 3 glyph, a pattern, or /AIS, and say nothing about the
-    # opacity of the text on the page.
     fill_alpha: float | None | Unknown = _ALPHAS_NOT_READ
     stroke_alpha: float | None | Unknown = _ALPHAS_NOT_READ
 
@@ -357,13 +349,10 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
 
 
 def _glyph_alpha(
-    value: Decimal | float | tuple[str, str], mode: int | Unknown, paints: bool
+    value: Decimal | tuple[str, str], mode: int | Unknown, paints: bool
 ) -> float | None | Unknown:
-    """A glyph's alpha from the content's, in this order: where the render
-    mode is unknown, so is the alpha, with its reason; where the render mode
-    paints nothing with the side, None, whatever the state holds; a
-    (reason, detail) pair of the state becomes that Unknown; else the
-    number, rounded to float once here from the exact product."""
+    """A glyph's alpha from the content's. What the render mode says comes
+    first: a side it does not paint has no alpha, whatever the state holds."""
     if isinstance(mode, Unknown):
         return mode
     if not paints:

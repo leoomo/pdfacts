@@ -14,19 +14,11 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
-  the product of the alpha constants the text-showing operator and the
-  groups it is drawn in paint with, selected by the render mode; None where
-  the render mode paints nothing with that side. `TextRules.V1` gives both
-  unknown, `not-read`. They say nothing about the opacity of the text on
-  the page. A Glyph pickled by an earlier version has to be read anew
-  (#165).
-
-### Conventions
-
-- "Glyphs, words and lines": `fill_alpha` and `stroke_alpha` of a glyph,
-  from the `gs` of the content, the transparency groups it is drawn in and
-  its soft masks; `TextRules.V1` does not read them, and no verdict on
-  whether the text is seen is given (#165).
+  the alpha constants of the content's `gs`, times those of the transparency
+  groups the glyph is drawn in; None where the render mode does not paint that
+  side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
+  of the text on the page. A Glyph pickled by an earlier version has to be
+  read anew ("Glyphs, words and lines", #165).
 
 ### Changed
 
