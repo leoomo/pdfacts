@@ -114,10 +114,7 @@ print(pdfacts.engine_info())  # the versions the facts depend on
 ```
 
 `open()` repairs nothing. A damaged file is recovered in a step of its own,
-which writes new bytes. Both engines are native code, and a crafted file can
-end the process that reads them: read files from sources you do not trust in
-a process of their own, and see [SECURITY.md](SECURITY.md) for the known
-vulnerabilities of the pinned engines.
+which writes new bytes:
 
 ```python
 try:
@@ -128,6 +125,11 @@ except pdfacts.DamagedFileError:
     data = recovery.data  # new bytes, new object numbers: keep these
     document = pdfacts.open(data)
 ```
+
+Both engines are native code, and a crafted file can crash the process that
+reads it, or worse. Read files from sources you do not trust in a process of
+their own; [SECURITY.md](SECURITY.md) lists the published vulnerabilities of
+the pinned engines.
 
 ## The facts of a page
 
