@@ -57,18 +57,11 @@ def close_soon(close: Callable[[], None]) -> None:
 
     For finalizers, which must not wait for a lock: the garbage collector may
     run them in any thread, and at exit a daemon thread may hold the lock for
-    ever. The next holder of engine() runs what was handed over. `close` must
-    not raise; a MemoryError it raises surfaces in whichever call runs it.
+    ever. The next holder of engine() runs what was handed over. `close` can be
+    repeated and raises only an interrupt or a MemoryError; these surface in
+    whichever call runs it, and the next holder runs it again.
     """
-    if engine_lock.acquire(blocking=False):
-        try:
-            close()
-        finally:
-            engine_lock.release()
-        return
     _deferred.append(close)
-    # The holder may have let the lock go between the attempt and the append;
-    # then nobody would run the close before the next operation.
     if engine_lock.acquire(blocking=False):
         try:
             _run_deferred()
@@ -78,7 +71,12 @@ def close_soon(close: Callable[[], None]) -> None:
 
 def _run_deferred() -> None:
     while _deferred:
-        _deferred.pop()()
+        close = _deferred.pop()
+        try:
+            close()
+        except BaseException:
+            _deferred.append(close)
+            raise
 
 
 _requested = FontPolicy.EMBEDDED_ONLY

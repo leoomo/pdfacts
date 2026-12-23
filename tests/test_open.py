@@ -673,21 +673,18 @@ def test_close_interrupted_while_the_engine_closes_is_closed_and_finished_later(
     assert len(calls) == 2
 
 
-def test_a_close_handed_over_just_as_the_lock_came_free_is_run_at_once(monkeypatch):
+def test_a_close_is_handed_over_before_the_lock_is_tried(monkeypatch):
+    """Else a holder that lets go between the two would leave it to the next operation."""
+    closes = []
+
     class Lock:
-        """Taken by someone else at the first attempt, free at the second."""
-
-        def __init__(self):
-            self.attempts = 0
-
         def acquire(self, blocking=True):
-            self.attempts += 1
-            return self.attempts > 1
+            assert len(runtime._deferred) == 1
+            return True
 
         def release(self):
-            pass
+            assert closes == ["closed"]
 
-    closes = []
     monkeypatch.setattr(runtime, "engine_lock", Lock())
     runtime.close_soon(lambda: closes.append("closed"))
     assert closes == ["closed"]

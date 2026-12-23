@@ -17,9 +17,12 @@ import types
 
 import pikepdf
 import pypdfium2
+import pypdfium2.raw as pdfium_c
 import pytest
 
 import pdfacts
+from pdfacts.backends.pdfium import PdfiumDocument
+from pdfacts.core import runtime
 from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
 
@@ -116,20 +119,6 @@ def _contains(root, target) -> bool:
     return False
 
 
-def handles(monkeypatch) -> list[str]:
-    """What is closed from here on, in order: PDFium's and QPDF's documents."""
-    closed: list[str] = []
-    for kind, name in ((pypdfium2.PdfDocument, "PDFium"), (pikepdf.Pdf, "QPDF")):
-        real = kind.close
-
-        def close(self, real=real, name=name):
-            closed.append(name)
-            return real(self)
-
-        monkeypatch.setattr(kind, "close", close)
-    return closed
-
-
 def test_the_bytes_live_until_pdfium_has_closed_both_documents(monkeypatch):
     """PDFium reads from the bytes it was given for as long as a document is open."""
     data = bytes(bytearray(PLAIN))
@@ -149,36 +138,137 @@ def test_the_bytes_live_until_pdfium_has_closed_both_documents(monkeypatch):
     assert not _contains(document, data)
 
 
-@pytest.mark.parametrize("kind", [pypdfium2.PdfDocument, pikepdf.Pdf], ids=["PDFium", "QPDF"])
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("e")], ids=repr)
-def test_a_close_that_breaks_off_still_closes_the_rest(kind, error, monkeypatch):
-    """The first of an engine's two documents fails to close. An interrupt goes
-    up, and closing again finishes what it left; an engine's failure is an
-    EngineError, once everything else is closed."""
+ENGINES = pytest.mark.parametrize(
+    "kind", [pypdfium2.PdfDocument, pikepdf.Pdf], ids=["PDFium", "QPDF"]
+)
+
+
+def native_closes(monkeypatch) -> list[bool]:
+    """For each document PDFium frees, whether the engine lock was held."""
+    held: list[bool] = []
+    real = pdfium_c.FPDF_CloseDocument
+
+    def close(raw):
+        held.append(runtime.engine_lock._is_owned())
+        real(raw)
+
+    monkeypatch.setattr(pdfium_c, "FPDF_CloseDocument", close)
+    return held
+
+
+@ENGINES
+@pytest.mark.parametrize("fails", ["before", "after"])
+@pytest.mark.parametrize("which", [0, 1], ids=["first", "second"])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError, RuntimeError])
+def test_one_close_that_fails_leaves_nothing_open(kind, fails, which, error, monkeypatch):
+    """Closing one of an engine's two documents raises, before or after it is
+    closed. The error goes up, PDFium has freed both documents under the lock,
+    and one more close() has let go of the input and the password."""
     data, secret = _make_inputs()
     document = pdfacts.open(data, password=secret)
     document.pages[0].render(1.0)
-    closed = handles(monkeypatch)
-    recorded = kind.close
-    failed: list[object] = []
+    freed = native_closes(monkeypatch)
+    real, seen, failed = kind.close, [], []
 
     def close(self):
-        if not failed:
-            failed.append(self)
-            raise error
-        recorded(self)
+        if not any(self is other for other in seen):
+            seen.append(self)
+        fail = not failed and self is seen[-1] and len(seen) == which + 1
+        if fail:
+            failed.append(error)
+        if fail and fails == "before":
+            raise error("e")
+        real(self)
+        if fail:
+            raise error("e")
 
     monkeypatch.setattr(kind, "close", close)
-    interrupted = isinstance(error, KeyboardInterrupt)
-    with pytest.raises(KeyboardInterrupt if interrupted else pdfacts.EngineError):
+    with pytest.raises(pdfacts.EngineError if error is RuntimeError else error):
         document.close()
     assert document.closed
-    if interrupted:
+    document.close()
+    seen.clear()
+    assert freed == [True, True]
+    assert not _contains(document, data)
+    assert not _contains(document, secret)
+    del document
+    gc.collect()
+    assert freed == [True, True]
+
+
+@ENGINES
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
+def test_an_interrupt_in_closing_is_not_replaced_by_a_later_error(kind, error, monkeypatch):
+    document = pdfacts.open(PLAIN)
+    document.pages[0].render(1.0)
+    real = kind.close
+    errors = [error("first"), RuntimeError("second")]
+
+    def close(self):
+        real(self)
+        if errors:
+            raise errors.pop(0)
+
+    monkeypatch.setattr(kind, "close", close)
+    with pytest.raises(error, match="first") as raised:
         document.close()
-        assert not _contains(document, data)
-        assert not _contains(document, secret)
-        assert closed.count("QPDF" if kind is pikepdf.Pdf else "PDFium") >= 2
-    assert {"PDFium", "QPDF"} <= set(closed)
+    assert raised.value.__notes__ == ["also, while closing: RuntimeError('second')"]
+
+
+def test_what_pdfium_did_not_close_is_closed_under_the_lock_when_the_document_goes(monkeypatch):
+    """Both attempts of close() fail; the document is closed to its caller,
+    and the finalizer tries again."""
+    data = bytes(bytearray(PLAIN))
+    document = pdfacts.open(data)
+    freed = native_closes(monkeypatch)
+    with monkeypatch.context() as patched:
+
+        def close(self):
+            raise RuntimeError("e")
+
+        patched.setattr(pypdfium2.PdfDocument, "close", close)
+        with pytest.raises(pdfacts.EngineError):
+            document.close()
+        document.close()
+    assert document.closed
+    assert freed == []
+    assert _contains(document._pdfium, data)
+    del document
+    gc.collect()
+    assert freed == [True]
+
+
+def test_a_close_handed_over_and_interrupted_is_run_again(monkeypatch):
+    """Another thread is in an engine when a document is dropped, so that the
+    next operation closes it; that one is interrupted before PDFium closes."""
+    document = pdfacts.open(PLAIN)
+    freed = native_closes(monkeypatch)
+    held, dropped = threading.Event(), threading.Event()
+
+    def hold():
+        with runtime.engine():
+            held.set()
+            dropped.wait(timeout=30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(timeout=30)
+    del document
+    gc.collect()
+    dropped.set()
+    thread.join(timeout=30)
+    assert freed == []
+    with monkeypatch.context() as patched:
+
+        def close(self):
+            raise KeyboardInterrupt
+
+        patched.setattr(PdfiumDocument, "close", close)
+        with pytest.raises(KeyboardInterrupt), runtime.engine():
+            pass
+    with runtime.engine():
+        pass
+    assert freed == [True]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no os.fork")

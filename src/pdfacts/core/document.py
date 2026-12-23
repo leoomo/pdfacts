@@ -377,6 +377,8 @@ class Document(_InThisProcess):
         self._last_text: tuple[object, object] | None = None
         self._pages = Pages(self)
         self._closed = False
+        # Whether a close() ran to its end; one that was interrupted did not.
+        self._close_done = False
         # A document dropped without close() is closed under the engine lock,
         # or handed to the next holder of the lock (runtime.close_soon).
         # Otherwise pypdfium2 would close it whenever the garbage collector
@@ -420,15 +422,13 @@ class Document(_InThisProcess):
 
     def close(self) -> None:
         """Release the document. A further call does nothing but finish this one."""
-        if not self._finalizer.alive:
+        if self._close_done:
             return
         with runtime.engine():
-            # Closed for every use from here on, whatever happens below. The
-            # finalizer stays until the engines have closed the document, so
-            # that a close interrupted before that is still finished.
+            # Closed for every use from here on, whatever happens below.
             self._closed = True
             self._last_text = None
-            if not self._finalizer.alive:
+            if self._close_done:
                 return
             failures: list[EngineError] = []
             with _collect(failures):
@@ -436,11 +436,14 @@ class Document(_InThisProcess):
             if self._qpdf is not None:
                 with _collect(failures):
                     _qpdf_call(self._qpdf.close)
-            self._finalizer.detach()
+            self._close_done = True
             if failures:
+                # The finalizer stays: what an engine did not close is tried
+                # again there, under the lock.
                 for other in failures[1:]:
                     failures[0].add_note(f"also: {other}")
                 raise failures[0]
+            self._finalizer.detach()
 
     def __enter__(self) -> Document:
         self._check_open()
@@ -660,6 +663,15 @@ def open(
     """
     started = _clock()
     limits = classified(data, password, limits)
+    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, _clock))
+
+
+def _open(
+    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
+) -> Document:
+    """open() once the input is classified. The document's reads are held to
+    `deadline`, which may be that of an operation the document is a part of;
+    limits.max_bytes and limits.deadline_seconds are not looked at."""
     # A file cut short can end in an earlier revision's cross-reference table,
     # which PDFium then reads without a word; so can one with bytes appended.
     end = data.rfind(END)
@@ -728,7 +740,7 @@ def open(
                     qpdf_unknown=qpdf_unknown,
                     object_count=object_count,
                     notes=[qpdf_unknown.detail] if qpdf_unknown is not None else [],
-                    deadline=_deadline(limits.deadline_seconds, started, _clock),
+                    deadline=deadline,
                     max_render_pixels=limits.max_render_pixels,
                     max_items_per_page=limits.max_items_per_page,
                     max_forms_per_page=limits.max_forms_per_page,

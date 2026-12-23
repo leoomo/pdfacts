@@ -174,8 +174,9 @@ an engine. An `EditSession` belongs to one thread.
 cannot be sent. `spawn` and `forkserver` are the start methods to use. After a
 `fork` the child may open files of its own: the fork waits until no other thread
 is in an engine, so that the child does not find the lock held. A document
-opened before the fork is not to be used in the child, and a signal handler or a
-finalizer, which may run in the middle of an engine call, is not to fork. On
+opened before the fork is not to be used in the child, and nothing that Python
+runs in the middle of an engine call is to fork: a signal handler, a finalizer,
+a method of an object an engine is reading. On
 macOS Python itself warns against `fork`, whose child may crash in a library of
 the system.
 

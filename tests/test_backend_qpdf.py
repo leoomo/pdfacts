@@ -635,7 +635,8 @@ def test_close_closes_the_second_view_when_the_first_fails(monkeypatch):
     document_ = opened(cases.plain_page().data)
     with pytest.raises(EngineFailure):
         document_.close()
-    assert len(closed) == 2
+    first, again, second = closed
+    assert first is again is not second
 
 
 def test_a_failed_open_closes_the_view_already_opened(monkeypatch):

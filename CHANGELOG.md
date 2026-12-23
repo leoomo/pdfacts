@@ -25,6 +25,22 @@ may break callers.
 - A process forked while another thread reads can use pdfacts; before, it could
   hang at its first call. The fork waits for the engine call that is running
   (#205).
+- An edit session runs the code of `recover()` and `decrypt()`, and a damaged
+  encrypted file is rebuilt and then decrypted in two writes, no longer in
+  one; the errors, checks and limits of the two functions therefore hold in
+  a session ("The edit session", #203). Before, a session with both
+  operations returned a damaged file that was not encrypted, rewritten, now
+  `NotEncryptedError`; did not hold `max_objects` against a damaged input;
+  could refuse an intact input because its result was larger than
+  `max_bytes`; could report a missing or wrong password of a damaged file as
+  `EngineError`, now `PasswordRequiredError`; gave `DecryptionFailedError`
+  where QPDF cannot rebuild the file, now `RecoveryFailedError`; and returned a
+  file QPDF warned of while it wrote, now `DecryptionFailedError`, or a rebuilt
+  one with a damaged page, now `DamagedFileError`.
+- `apply()` leaves the session as it was. Before, it added a `Rewrite` to an
+  empty one (#203).
+- `deadline_seconds` of `decrypt()` counts from its start also for the reads
+  that check the result, which had the time a second time (#203).
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
