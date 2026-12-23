@@ -68,7 +68,7 @@ run = partial(gate_corpus.run, m4b)
 # A value of each field of each fact, other than written()'s first fact holds.
 OTHER = {
     "glyphs": {
-        "ref": GlyphRef(page_index=0, glyph_index=99),
+        "ref": GlyphRef(page_index=0, glyph_index=99, rules=TextRules.V1),
         "text": "Z",
         "origin": Point(1.0, 2.0),
         "direction": 1.0,

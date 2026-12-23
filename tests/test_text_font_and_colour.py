@@ -424,3 +424,82 @@ def test_a_glyph_refuses(changes, error):
     (glyph,) = read(file(b"BT /F1 10 Tf (a) Tj ET"))
     with pytest.raises(error):
         dataclasses.replace(glyph, **changes)
+
+
+# --- Contents the engines split differently -------------------------------------------
+
+DRAWN_RED = stream(b"BT /F1 10 Tf 1 0 0 rg (a) Tj ET", FORM)
+DRAWN_BLUE = stream(b"BT /F1 10 Tf 0 0 1 rg (b) Tj ET", FORM)
+TEXT = b"BT /F1 10 Tf (a) Tj ET "
+
+
+@pytest.mark.parametrize(
+    ("raw", "escaped"), [(b"\xff", b"#FF"), (b"\x80", b"#80"), (b"\x0b", b"#0B")]
+)
+def test_a_byte_one_engine_takes_for_white_space_leaves_the_colours_unknown(raw, escaped):
+    names = {
+        3: resources(b"/XObject << /Y 8 0 R /Y%b 7 0 R >>" % escaped),
+        7: DRAWN_RED,
+        8: DRAWN_BLUE,
+    }
+    assert reasons(file(b"/Y%b Do" % raw, objects=names)) == {UNREADABLE}
+    # Written with its number, the byte is a part of the name for both.
+    assert colours(file(b"/Y%b Do" % escaped, objects=names)) == [RED]
+    # In a form too.
+    outer = stream(b"/Y%b Do" % raw, FORM)
+    assert reasons(file(b"/Z Do", objects={
+        3: resources(b"/XObject << /Y 8 0 R /Y%b 7 0 R /Z 11 0 R >>" % escaped),
+        7: DRAWN_RED, 8: DRAWN_BLUE, 11: outer,
+    })) == {UNREADABLE}  # fmt: skip
+
+
+def test_a_colour_space_named_with_such_a_byte():
+    spaces = {3: resources(b"/ColorSpace << /Y /Pattern /Y#FF /DeviceRGB >>")}
+    assert reasons(file(b"/Y\xff cs " + TEXT, objects=spaces)) == {UNREADABLE}
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        rb"(%b) pop",
+        rb"(a(%b)\)\\) pop",
+        b"% (%b\n",
+        b"<< /K (%b) >> pop",
+    ],
+)
+@pytest.mark.parametrize("byte", [b"\x0b", b"\x80", b"\xff"])
+def test_such_a_byte_in_a_string_or_a_comment_costs_nothing(beside, byte):
+    content = beside.replace(b"%b", byte) + b" 1 0 0 rg " + TEXT
+    assert colours(file(content)) == [RED]
+
+
+@pytest.mark.parametrize("before", [b"(a) pop", b"% (\n", b"<41> pop", b"(\\() pop << /K 1 >> pop"])
+def test_such_a_byte_after_a_string_or_a_comment(before):
+    assert reasons(file(before + b" 1 0 0\x0brg " + TEXT)) == {UNREADABLE}
+
+
+def test_an_inline_image_leaves_the_colours_unknown():
+    """Its 13 samples hold an EI at which one engine ends it."""
+    image = b"BI /W 13 /H 1 /BPC 8 /CS /G ID Z EI /X Do %a EI /Y Do\n"
+    assert reasons(file(image, objects={7: DRAWN_RED, 8: DRAWN_BLUE})) == {UNREADABLE}
+
+
+def test_a_name_that_draws_nothing_for_qpdf():
+    """A reference of a generation the object has not is null for QPDF."""
+    broken = {
+        3: resources(b"/XObject << /Y 8 1 R >>"),
+        8: stream(b"/Pattern cs 0 0 1 1 re f", FORM),
+    }
+    assert reasons(file(b"1 0 0 rg " + TEXT + b"/Y Do", objects=broken)) == {UNREADABLE}
+
+
+def test_a_comment_at_the_end_of_one_stream_of_several():
+    """PDFium puts a space between two streams, so the comment goes on."""
+    objects = {
+        21: b"[11 0 R 12 0 R]",
+        11: stream(b"1 0 0 rg % red"),
+        12: stream(b"0 0 1 rg\n" + TEXT),
+    }
+    assert reasons(file(b"", objects=objects)) == {UNREADABLE}
+    objects[11] = stream(b"1 0 0 rg % red\n")
+    assert colours(file(b"", objects=objects)) == [BLUE]

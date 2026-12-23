@@ -19,10 +19,10 @@ from dataclasses import replace
 from pdfacts.backends.protocols import ContentText, TextPaint
 from pdfacts.core.document import Document, FeatureAccess
 from pdfacts.core.errors import EngineError, LimitExceededError
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.glyphs import Glyph, content_glyphs_of, glyphs_of, set_fill_colours
 from pdfacts.text.layout import Line, Word, words_and_lines
-from pdfacts.text.rules import TextRules
 
 __all__ = ["glyphs", "lines", "words"]
 

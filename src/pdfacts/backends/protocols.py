@@ -347,6 +347,18 @@ class SelectedAppearance:
     uses_pattern: bool | None
 
 
+# Values of an annotation that are read apart, so that a warning about one costs
+# nothing else: /Contents and /C as written; the appearance selected, the reason
+# it is undecided, or None; and the object /P refers to, None, or the detail
+# where it is no reference to a dictionary.
+type QuietAnnotation = tuple[
+    Written | None,
+    Written | None,
+    SelectedAppearance | str | None,
+    tuple[int, int] | None | str,
+]
+
+
 @dataclass(frozen=True, slots=True)
 class AnnotationAppearance:
     """One entry of a page's /Annots, with the appearance PDFium would draw for it."""
@@ -571,11 +583,14 @@ class ColoursUsed:
     ContentTextReader.text_uses_pattern."""
 
     # Whether scn or SCN takes a name, or cs or CS takes /Pattern; None where
-    # PDFium may read a name, or a form that is drawn, otherwise than QPDF.
+    # PDFium may read a name, a form that is drawn or an inline image otherwise
+    # than QPDF.
     pattern: bool | None
     # The other names cs and CS take, each once and in content order, with the
     # keys of the resources it is looked up in.
     spaces: tuple[tuple[bytes, tuple, tuple], ...]
+    # The forms that are drawn, each once: object number and generation.
+    forms: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,7 +621,7 @@ class ContentText:
     # order: the index in `glyphs` of its first code, and where it begins, in
     # user space. A string of half a two-byte code shows none.
     shows: tuple[tuple[int, float, float], ...] = ()
-    colours: ColoursUsed = ColoursUsed(False, frozenset())
+    colours: ColoursUsed = ColoursUsed(False, ())
 
 
 class ContentTextReader(Protocol):
@@ -951,6 +966,12 @@ class ObjectReader(Protocol):
 
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """The page's /Annots entries other than widgets, with their own values."""
+        ...
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """These values of one entry of /Annots, or why they are unreadable."""
         ...
 
     def field_tree(self) -> FieldTree | None:
