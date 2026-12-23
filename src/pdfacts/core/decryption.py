@@ -85,7 +85,7 @@ def decrypt(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Decryption:
     """The encrypted file `data`, written anew by QPDF without encryption and
     checked against the input.
@@ -126,8 +126,6 @@ def decrypt(
     The object numbers of the result may differ from those of the input. Its
     /ID keeps the first part of the input's and gets a second made from its
     content. A signature of the input no longer matches the bytes.
-
-    `_clock` is for tests.
     """
     started = _clock()
     limits = classified(data, password, limits)

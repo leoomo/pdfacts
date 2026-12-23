@@ -43,8 +43,6 @@ when max_objects is set and the object count is unknown or
 max_forms_per_page is set and QPDF cannot count, and EngineError
 when an engine fails otherwise. MemoryError passes unchanged.
 
-`_clock` is for tests: the deadline counts from the start of open().
-
 ### Document
 
 ```python
@@ -1453,8 +1451,6 @@ names; if the cut took that too, nothing tells, and the result is
 unencrypted with its strings and streams still encrypted
 (docs/conventions.md, "Damaged files").
 
-`_clock` is for tests.
-
 ### Recovery
 
 ```python
@@ -1520,8 +1516,6 @@ EngineError when an engine fails otherwise.
 The object numbers of the result may differ from those of the input. Its
 /ID keeps the first part of the input's and gets a second made from its
 content. A signature of the input no longer matches the bytes.
-
-`_clock` is for tests.
 
 ### Decryption
 

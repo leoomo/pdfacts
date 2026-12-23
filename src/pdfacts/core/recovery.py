@@ -63,7 +63,7 @@ def recover(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Recovery:
     """The file QPDF rebuilds from `data`, written anew and checked.
 
@@ -122,8 +122,6 @@ def recover(
     names; if the cut took that too, nothing tells, and the result is
     unencrypted with its strings and streams still encrypted
     (docs/conventions.md, "Damaged files").
-
-    `_clock` is for tests.
     """
     started = _clock()
     limits = classified(data, password, limits)

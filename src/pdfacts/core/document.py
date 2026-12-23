@@ -641,7 +641,7 @@ def open(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Document:
     """Open a PDF file from its bytes.
 
@@ -654,8 +654,6 @@ def open(
     when max_objects is set and the object count is unknown or
     max_forms_per_page is set and QPDF cannot count, and EngineError
     when an engine fails otherwise. MemoryError passes unchanged.
-
-    `_clock` is for tests: the deadline counts from the start of open().
     """
     started = _clock()
     limits = classified(data, password, limits)
