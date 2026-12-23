@@ -84,6 +84,8 @@ cd pdfacts
 uv sync        # or: pip install .
 ```
 
+Run Python in that environment, with `uv run python`:
+
 ```python
 import pdfacts
 
@@ -92,7 +94,8 @@ print(pdfacts.engine_info())  # the versions your facts depend on
 
 ## Quick start
 
-Keep the bytes: every fact describes them.
+Keep the bytes: every fact describes them. `form.pdf` is a file of yours; the
+region rendered below has to overlap its first page.
 
 ```python
 from pathlib import Path
@@ -124,6 +127,8 @@ except pdfacts.DamagedFileError:
     print(recovery.page_count, recovery.warnings)  # pages may have been lost
     data = recovery.data  # new bytes, new object numbers: keep these
     document = pdfacts.open(data)
+with document:
+    print(document.page_count)
 ```
 
 Both engines are native code, and a crafted file can crash the process that
@@ -134,7 +139,11 @@ how, and lists what is published about the engines' vulnerabilities.
 
 ## The facts of a page
 
-Each family is one call. The examples below run exactly as written.
+Each family is one call. The examples continue the quick start: `pdfacts` is
+imported, and `data` holds the bytes of a file. They are written for a file in
+which everything they ask for can be read. In any other file a value, a field
+or the whole answer can be `Unknown`; ask `isinstance(value, pdfacts.Unknown)`
+before you use one.
 
 ### Text
 
@@ -174,12 +183,12 @@ it cannot be read — never an invented default.
 
 ### Paths and images
 
-What a page draws, with the colours the content sets:
+What a page draws, a path with its colour as displayed:
 
 ```python
 with pdfacts.open(data) as document:
     for path in pdfacts.paths(document, 0):
-        print(path.stroke, path.line_width, len(path.subpaths))
+        print(path.stroke_colour, path.line_width, len(path.subpaths))
 
     for image in pdfacts.images(document, 0):
         print(image.pixel_width, image.pixel_height, image.corners)
@@ -224,18 +233,18 @@ keep.
 An encrypted file, written anew without its encryption:
 
 ```python
-plain = pdfacts.decrypt(data)  # verified before it is returned
-print(plain.page_count)
+plain = pdfacts.decrypt(data)  # with password="..." where the file asks for one
+print(plain.page_count)  # the result was checked before it was returned
 data = plain.data  # new bytes, no encryption: keep these
 ```
 
 ### The edit session
 
-Several operations, one verified write:
+Operations on a file, applied in one verified write. Here it is one, a rewrite:
 
 ```python
-session = pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply()
-print(session.page_count, len(session.data))  # written anew, then checked
+edited = pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply()
+print(edited.page_count, len(edited.data))  # written anew, then checked
 ```
 
 `Decrypt()` beside `Rewrite()` rebuilds a damaged encrypted file and then
