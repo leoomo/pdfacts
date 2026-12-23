@@ -95,7 +95,7 @@ print(pdfacts.engine_info())  # the versions your facts depend on
 ## Quick start
 
 Keep the bytes: every fact describes them. `form.pdf` is a file of yours; the
-region rendered below has to touch its first page.
+region rendered below has to overlap its first page.
 
 ```python
 from pathlib import Path

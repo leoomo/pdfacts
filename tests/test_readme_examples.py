@@ -182,7 +182,7 @@ def test_every_block_has_its_test():
 def test_the_block_on_the_installation(capsys):
     run(block_with(INSTALLATION))
     shown = capsys.readouterr().out
-    assert shown.startswith("EngineInfo(")
+    assert shown.startswith("EngineInfo(") and shown.count("\n") == 1
     for package in ("pdfacts", "pypdfium2", "pikepdf"):
         assert f"{package}='{metadata.version(package)}'" in shown
 
