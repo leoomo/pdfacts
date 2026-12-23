@@ -275,6 +275,20 @@ class TextMachine:
         size, scale = state.size, state.scale
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
+        spacing = after_space = state.char_spacing
+        if not font.two_bytes:
+            after_space += state.word_spacing
+        # Along a string the matrices change in their translation alone, so the rest
+        # of `rendering` is worked out once. What multiplies by 0 stays: where a
+        # matrix is not finite, neither is the place of the glyph.
+        a, b, c, d, e, f = self._matrix
+        rise = state.rise
+        rendering = then(then((size * scale, 0.0, 0.0, size, 0.0, rise), self._matrix), state.ctm)[
+            :4
+        ]
+        a2, b2, c2, d2, e2, f2 = state.ctm
+        rise_x, rise_y = 0.0 * a + rise * c, 0.0 * b + rise * d
+        glyphs, cap = self.glyphs, self._cap
         for code in font.codes(data):
             width = font.width(code)
             if width is None:
@@ -283,14 +297,12 @@ class TextMachine:
                 )
             text = font.text(code)
             invalid = text is INVALID_TEXT
-            rendering = then(
-                then((size * scale, 0.0, 0.0, size, 0.0, state.rise), self._matrix), state.ctm
-            )
-            self.glyphs.append(
+            x, y = rise_x + e, rise_y + f
+            glyphs.append(
                 ContentGlyph(
                     text=None if invalid else text,  # type: ignore[arg-type]
                     text_invalid=invalid,
-                    matrix=rendering,
+                    matrix=(*rendering, x * a2 + y * c2 + e2, x * b2 + y * d2 + f2),
                     width=width,
                     ascent=font.ascent,
                     descent=font.descent,
@@ -300,12 +312,12 @@ class TextMachine:
                     stroke_alpha=stroke,
                 )
             )
-            if self._cap is not None and len(self.glyphs) > self._cap:
+            if cap is not None and len(glyphs) > cap:
                 raise TooMany()
-            spacing = state.char_spacing
-            if code == 32 and not font.two_bytes:
-                spacing += state.word_spacing
-            self._advance((width * size + spacing) * scale)
+            advance = (width * size + (after_space if code == 32 else spacing)) * scale
+            e += advance * a
+            f += advance * b
+        self._matrix = (a, b, c, d, e, f)
 
     def adjust(self, amount: float) -> None:
         """A number of TJ: thousandths of a unit of text space, against the
