@@ -127,32 +127,33 @@ def decrypt(
     started = _clock()
     limits = classified(data, password, limits)
     deadline = _deadline(limits.deadline_seconds, started, _clock)
-    return _decrypted(data, password, limits, deadline)
+    with open(data, password=password, limits=limits) as source:
+        return _decrypted(source, data, password, limits, deadline)
 
 
 def _decrypted(
-    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
+    source: Document,
+    data: bytes,
+    password: str | None,
+    limits: Limits,
+    deadline: Callable[[], None],
 ) -> Decryption:
-    """decrypt()'s write and its whole check, shared with the edit session:
-    the input is opened under `limits` and checked as decrypt() checks it,
-    the file is written anew without encryption, and the result is verified
-    against the input under all the limits but max_bytes, which holds the
-    input."""
-    with open(data, password=password, limits=limits) as source:
-        _check_encrypted(source)
-        # The runtime started in open().
-        with runtime.engine():
-            try:
-                written = qpdf.rewrite_decrypted(data, password)
-            except EngineFailure as failure:
-                raise _decryption_error(failure) from failure
-        deadline()
-        if written.warnings:
-            raise DecryptionFailedError(
-                detail=f"QPDF reported while it decrypted the file: {'; '.join(written.warnings)}"
-            )
-        _verify(source, written.data, dataclasses.replace(limits, max_bytes=None), deadline)
-        return Decryption(data=written.data, page_count=source.page_count)
+    """decrypt() from the opened input on, shared with the edit session:
+    `source` is `data` opened. max_bytes does not hold the result."""
+    _check_encrypted(source)
+    # The runtime started in open().
+    with runtime.engine():
+        try:
+            written = qpdf.rewrite_decrypted(data, password)
+        except EngineFailure as failure:
+            raise _decryption_error(failure) from failure
+    deadline()
+    if written.warnings:
+        raise DecryptionFailedError(
+            detail=f"QPDF reported while it decrypted the file: {'; '.join(written.warnings)}"
+        )
+    _verify(source, written.data, dataclasses.replace(limits, max_bytes=None), deadline)
+    return Decryption(data=written.data, page_count=source.page_count)
 
 
 def _check_encrypted(source: Document) -> None:

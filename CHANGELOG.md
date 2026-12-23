@@ -20,11 +20,12 @@ may break callers.
   encrypted file is rebuilt and then decrypted in two writes, no longer in
   one; the errors, checks and limits of the two functions therefore hold in
   a session ("The edit session", #203). Before, a session with both
-  operations returned a damaged file without encryption rewritten, now
-  `NotEncryptedError`; did not hold `max_pages` and `max_objects` against a
-  rebuilt file; held `max_bytes` against the result; reported a wrong
-  password as `EngineError`, now `PasswordRequiredError`; and returned a file
-  QPDF warned of while it wrote, now `DecryptionFailedError`.
+  operations returned a damaged file that was not encrypted, rewritten, now
+  `NotEncryptedError`; did not hold `max_objects` against a damaged input;
+  could refuse an intact input because its result was larger than
+  `max_bytes`; could report a missing or wrong password of a damaged file as
+  `EngineError`, now `PasswordRequiredError`; and returned a file QPDF warned
+  of while it wrote, now `DecryptionFailedError`.
 - `apply()` leaves the session as it was. Before, it added a `Rewrite` to an
   empty one (#203).
 

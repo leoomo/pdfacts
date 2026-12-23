@@ -1060,23 +1060,26 @@ functions, with their checks, errors and limits. An empty session is one
 `Rewrite`. Neither the order of the operations nor naming one twice changes
 the result.
 
-A `Decrypt` alone refuses a damaged file (`DamagedFileError`), as decrypt()
-does. With a `Rewrite` beside it a file that `open()` refuses as damaged is
-rebuilt first, as recover() rebuilds it, and what was rebuilt is decrypted
-and checked as decrypt() checks any input. What QPDF reported while it
-rebuilt is returned as the result's warnings, for pages may be lost there. A
-rebuilt file that is not encrypted is `NotEncryptedError`. A file that
-`open()` accepts and one page of which is damaged is not rebuilt: the page's
-`DamagedFileError` stands.
+A session with a `Decrypt` is decrypt(), a `Rewrite` beside it or not: an
+input that is not encrypted is `NotEncryptedError`. The `Rewrite` counts where
+`open()` refuses the input as damaged. Without it that is the session's
+`DamagedFileError`; with it the input is rebuilt first, as recover() rebuilds
+it, and what was rebuilt is opened, decrypted and checked as decrypt() does
+with any input. What QPDF reported while it rebuilt is returned as the
+result's warnings, for pages may be lost there; where the decryption fails
+afterwards, it is a note on the error. A file that `open()` accepts is not
+rebuilt, also where a page of it is damaged: the page's `DamagedFileError`
+stands.
 
 The result of a session with a `Decrypt` is not encrypted; one with
 `Rewrite` alone keeps the input's encryption. The same input gives the same
 bytes again, except where the result is encrypted.
 
-`max_bytes` holds the input, not what is rebuilt from it or written;
-`max_pages` and `max_objects` hold the result; `deadline_seconds` counts from
-the start of `apply()`. `apply()` leaves the session as it was: it can be
-applied again, and an operation added later counts from then on.
+`max_bytes` holds the input, not what is rebuilt from it or written.
+`deadline_seconds` counts from the start of `apply()`, over all steps. The
+other limits hold as in recover() and decrypt(), for a rebuilt file as for any
+input. `apply()` leaves the session as it was: it can be applied again, and an
+operation added later counts from then on.
 
 ## Decryption
 

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, classified, open
-from pdfacts.core.errors import DamagedFileError
+from pdfacts.core.errors import DamagedFileError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _recovered
 
@@ -52,7 +52,7 @@ class EditSession:
         self._operations: list[Rewrite | Decrypt] = []
 
     def add(self, operation: Rewrite | Decrypt) -> EditSession:
-        """One more operation, applied after those given before it."""
+        """One more operation; the order in which they are added changes nothing."""
         if not isinstance(operation, (Rewrite, Decrypt)):
             raise TypeError(
                 f"an operation is a Rewrite or a Decrypt, not {type(operation).__name__}"
@@ -70,9 +70,8 @@ class EditSession:
 
         Raises what recover() raises for a `Rewrite` and what decrypt()
         raises for a `Decrypt`. A file that failed a check is not returned.
-        max_bytes holds the input, max_pages and max_objects the result, and
-        deadline_seconds counts from the start of apply(). The session stays
-        as it is and can be applied again.
+        max_bytes holds the input, and deadline_seconds counts from the start
+        of apply(). The session stays as it is and can be applied again.
         """
         operations = tuple(self._operations) or (Rewrite(),)
         started = _clock()
@@ -86,35 +85,34 @@ class EditSession:
                 page_count=rewritten.page_count,
                 warnings=rewritten.warnings,
             )
-        rebuilding = any(isinstance(operation, Rewrite) for operation in operations)
-        warnings: tuple[str, ...] = ()
+        data, warnings = self._data, ()
+        source = None
         try:
-            decrypted = _decrypted(self._data, self._password, limits, deadline)
+            source = open(data, password=self._password, limits=limits)
         except DamagedFileError:
-            if not rebuilding or _input_opens(self._data, self._password, limits):
+            if Rewrite() not in operations:
                 raise
-            rebuilt = _recovered(self._data, self._password, limits, deadline)
-            warnings = rebuilt.warnings
-            # The rebuilt bytes are not the input: max_bytes holds the input.
-            decrypted = _decrypted(
-                rebuilt.data,
-                self._password,
-                dataclasses.replace(limits, max_bytes=None),
-                deadline,
-            )
+        if source is None:
+            deadline()
+            rebuilt = _recovered(data, self._password, limits, deadline)
+            data, warnings = rebuilt.data, rebuilt.warnings
+            # max_bytes holds the input. The deadline is apply()'s own: one
+            # that starts here would give the rebuilt file its time again.
+            beyond = dataclasses.replace(limits, max_bytes=None, deadline_seconds=None)
+            source = open(data, password=self._password, limits=beyond)
+        with source:
+            try:
+                if data is not self._data:
+                    deadline()
+                decrypted = _decrypted(source, data, self._password, limits, deadline)
+            except PdfactsError as error:
+                if warnings:
+                    error.add_note(
+                        f"QPDF reported while it rebuilt the file: {'; '.join(warnings)}"
+                    )
+                raise
         deadline()
         return Edited(data=decrypted.data, page_count=decrypted.page_count, warnings=warnings)
-
-
-def _input_opens(data: bytes, password: str | None, limits: Limits) -> bool:
-    """Whether open() accepts the input itself, as opposed to a page of it:
-    DamagedFileError from a page of a file open() accepted is the page's,
-    not the input's, and is never rebuilt on the session's own account."""
-    try:
-        with open(data, password=password, limits=limits):
-            return True
-    except DamagedFileError:
-        return False
 
 
 @dataclass(frozen=True, slots=True)
