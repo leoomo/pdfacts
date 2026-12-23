@@ -74,6 +74,11 @@ may break callers.
   are unknown, `invalid-in-file`, and leave the other values of the annotation
   known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
   not listed (#201).
+- `glyphs()`, `words()` and `lines()` with the default rules no longer raise
+  `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
+  and does not say that it generated it; the character is left out, as those it
+  calls generated are. Any other character of no text object that it does not
+  call generated is still an error (#210).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
 
 ## 0.3.0 (2026-12-23)
