@@ -314,14 +314,16 @@ class TextMachine:
         """A number of TJ: thousandths of a unit of text space, against the
         writing direction. The unit is the size, which a gs may have left
         unknown with the font: then so is the place of the text after it. The
-        font of a gs is read when text is shown at that place."""
+        font of a gs is read when text is shown at that place; at size 0 no
+        number moves it."""
         if not amount:
             return
         font = self._state.font
         if self._state.font_unknown is not None:
             self._matrix_unknown = self._state.font_unknown
-        elif font is not None and not isinstance(font, Font):
-            self._matrix_fonts.append(font)
+        elif font is not None and not isinstance(font, Font) and self._state.size:
+            if self._matrix_fonts[-1:] != [font]:
+                self._matrix_fonts.append(font)
         self._advance(-amount / 1000 * self._state.size * self._state.scale)
 
     def _advance(self, tx: float) -> None:
