@@ -1,45 +1,47 @@
-"""The general-corpus gate: what pdfacts gives for files beyond official
-German forms.
+"""The general-corpus gate: what pdfacts gives beyond official German forms.
 
-Every file of bench/corpus/general.csv is read in a process of its own, with
-a wall time limit (--seconds, 60 by default) and a memory limit (--memory,
-MiB, 2048 by default). At most four children run at once. The child uses the
-public interface only: open(), geometry, glyphs, words and lines with each of
-TextRules.V1, V2 and V3, widgets, fields, annotations, paths, images and
-inspect(). The receipt holds per file and per function the pages known, the
-pages unknown by reason and detail, the count, the time and a digest, and
-per file the pages whose facts are unknown as a whole, the child's peak
-resident size and its wall time. It holds no text of a document; an unknown
-value's detail, though, names what the file keeps unreadable, and that can
-be a name of the file's own -- a CMap's, such as /Identity-V, or a font's.
+Each selected row of bench/corpus/general.csv (manifest.csv columns plus
+`pages` and `expect`, beside `password` and `licence`) is read in a process of
+its own, at most four children at once, through pdfacts' public interface:
+open(), geometry, glyphs, words and lines with TextRules.V1, V2 and V3,
+widgets, annotations, paths, images, fields and inspect(). A published
+password in `password` is given to open(). The receipt holds per function
+the pages unknown by reason and detail, the count, the errors by page, the
+time and a digest, and per file the page count, warning count and SHA-256
+of the bytes the child read — never any text of a document. (An unknown
+value's detail can name a font or a CMap of the file; that is a name, not
+text.)
 
-A password that the source publishes stands in the manifest's password
-column and is given to open(); for a file with none, PasswordRequiredError
-is the expected result. A PdfactsError is recorded under errors with its
-type, whatever the file. A crash of the child, a limit reached, or an
-exception that is no PdfactsError is a finding; the gate exits 1 when there
-is one. The gate never asks for a wrong page index, so an IndexError it sees
-is such an exception.
+The time limit ends a child that hangs; it does not measure speed. It is
+120 s plus 3 s per page (from the manifest's `pages`, known before the child
+starts), the same on every platform. With 60 s + 1 s per page on three
+platforms, the emulated Linux x86_64 container — 2.1 times slower at the
+median and 3.4 at most than macOS — stopped children that were still at work
+in tagged-nist-sp800-57.pdf (231 s; 92.8 s on macOS) and
+tex-1207.7214v2.pdf (98 s; 38.2 s on macOS), both inside lines-v3 and
+words-v3.
 
-The wall limit of one child is --seconds plus WALL_SECONDS_PER_PAGE for
-every page of the file, the count the child reports as soon as it has
-opened it; no file is given a limit of its own. The child notes every
-function it finishes in a progress file, so that a child the parent stops
-says which function it was in.
+One child per file: Popen, then os.wait4 (WNOHANG) in a short loop to the
+deadline, then kill and os.wait4 to reap. Peak resident size comes from
+wait4's ru_maxrss for every child, however fast (bytes on macOS, KiB on
+Linux; kept in KiB). Linux children set RLIMIT_AS; on macOS nothing stops a
+child before its end or its deadline, so a peak above the memory limit is a
+finding even after a normal end — and so is ending after the deadline.
+Before each step the child writes `STEP <name>` to stderr, so the last one
+names what a stopped or crashed child was in.
 
-The memory limit is enforced two ways. The child sets RLIMIT_AS, which Linux
-enforces. macOS does not enforce it reliably, so the parent measures each
-child's resident size from the outside -- the peak on Linux, `ps` polled
-twice a second on macOS -- and kills a child past the limit; the peak is
-reported either way, in KiB.
-
-Run from the repository root:
+A report is exactly one complete entry or one error; anything else, a
+missing key among them, is a finding. The child reports the SHA-256 of the
+bytes it read; the parent compares it with the manifest. A finding is a
+crash, a limit reached, an error other than `expect`, `expect` that does not
+come, a page count that is not the manifest's, or a SHA-256 mismatch. Every
+future's result is collected, every selected row gets exactly one outcome,
+and an empty selection is refused with status 2 and no receipt.
 
     uv run python bench/gates/general.py --commit SHA --out PATH [--only ID ...]
-        [--corpus DIR] [--seconds S] [--memory MIB]
+        [--corpus DIR] [--manifest CSV] [--seconds S] [--seconds-per-page P] [--memory MIB]
 
-Exit status 0 when no file produced a finding, 1 when one did, 2 when the
-run was refused and no receipt was written.
+Exit status 0 with no findings, 1 with findings, 2 when refused.
 """
 
 from __future__ import annotations
@@ -51,10 +53,10 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -70,320 +72,168 @@ from pdfacts.core.engines import engine_info
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 
 from digest import Digest  # noqa: E402
-from gates.m4a import commit_argument  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "bench" / "corpus" / "general.csv"
-
 RULES = (TextRules.V1, TextRules.V2, TextRules.V3)
-PAGE_FACTS = ("widgets", "annotations", "paths", "images")
-# At most this many children read at once.
 AT_ONCE = 4
-# Seconds between two measurements of a child's resident size.
-RSS_POLL_SECONDS = 0.5
-# The wall limit of one child is --seconds plus this many seconds for every
-# page of the file, the page count the child reports once it has opened the
-# file. No file is given a limit of its own.
-WALL_SECONDS_PER_PAGE = 1.0
-# The order the child reads in, so that the parent can name the function a
-# stopped child was in from the functions it finished.
-FUNCTION_ORDER = (
-    "open",
-    "geometry",
-    "glyphs-v1",
-    "words-v1",
-    "lines-v1",
-    "glyphs-v2",
-    "words-v2",
-    "lines-v2",
-    "glyphs-v3",
-    "words-v3",
-    "lines-v3",
-    "widgets",
-    "annotations",
-    "paths",
-    "images",
-    "fields",
-    "inspect",
-)
+LOOP_SECONDS = 0.05
+DEFAULT_SECONDS = 120.0
+DEFAULT_SECONDS_PER_PAGE = 3.0
+DEFAULT_MEMORY_MIB = 2048
 
-# The field names of every fact type, remembered once: dataclasses.fields
-# asked per value made the digest slower than the reading it digests.
-_FIELDS_BY_TYPE: dict[type, tuple[str, ...]] = {}
+TEXT_FUNCTIONS = tuple(f"{k}-{r.value}" for r in RULES for k in ("glyphs", "words", "lines"))
+PAGE_FUNCTIONS = ("geometry", *TEXT_FUNCTIONS, "widgets", "annotations", "paths", "images")
+ALL_FUNCTIONS = (*PAGE_FUNCTIONS, "fields", "inspect")
+
+# --- the digest -----------------------------------------------------------
+
+_FIELDS: dict[type, tuple[str, ...]] = {}
 
 
-def _field_names(value: object) -> tuple[str, ...]:
-    kind = type(value)
-    names = _FIELDS_BY_TYPE.get(kind)
+def _field_names(kind: type, value: object) -> tuple[str, ...]:
+    names = _FIELDS.get(kind)
     if names is None:
-        names = tuple(field.name for field in dataclasses.fields(value))
-        _FIELDS_BY_TYPE[kind] = names
+        names = tuple(f.name for f in dataclasses.fields(value))  # type: ignore[arg-type]
+        _FIELDS[kind] = names
     return names
 
 
-def _put_str(digest: Digest, value: str) -> None:
-    """A string into the digest: hex when it holds the separator, the
-    digest's own encoding otherwise (a string of a fact's text may hold
-    anything, the separator included)."""
-    if "\n" in value:
-        digest.update(value.encode("utf-8", "surrogatepass").hex())
-    else:
-        digest.update(value)
+def _hex(text: str) -> str:
+    return text.encode("utf-8", "surrogatepass").hex()
 
 
-def _put_dataclass(digest: Digest, value: object) -> None:
-    digest.update(type(value).__name__)
-    for name in _field_names(value):
-        _put(digest, getattr(value, name))
+def _qualname(value: object) -> str:
+    cls = type(value)
+    return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def _put_sequence(digest: Digest, value: tuple | list) -> None:
-    digest.update(type(value).__name__)
-    for item in value:
-        _put(digest, item)
-
-
-def _put_dict(digest: Digest, value: dict) -> None:
-    digest.update("dict")
-    for key in sorted(value, key=str):
-        _put(digest, key)
-        _put(digest, value[key])
-
-
-def _put_unknown(digest: Digest, value: Unknown) -> None:
-    digest.update(f"unknown {value.reason.value} {value.detail}")
-
-
-def _put_enum(digest: Digest, value: Enum) -> None:
-    digest.update(f"{type(value).__name__} {value.value}")
-
-
-# One exact type, one way to digest it: an int stays an int, a float a
-# float, in the digest's own encoding; a bool and none are spelled, for no
-# int reads back as a bool.
-_PUT_EXACT: dict[type, object] = {
-    type(None): lambda digest, value: digest.update("none"),
-    bool: lambda digest, value: digest.update(f"bool {value}"),
-    int: lambda digest, value: digest.update(value),
-    float: lambda digest, value: digest.update(value),
-    str: _put_str,
-    bytes: lambda digest, value: digest.update("bytes " + value.hex()),
-    Unknown: _put_unknown,
-}
-
-
-def _put(digest: Digest, value: object) -> None:
-    """A fact's value into the digest, its type told from its Python kind."""
-    put = _PUT_EXACT.get(type(value))
-    if put is not None:
-        put(digest, value)
-    elif isinstance(value, Enum):
-        _put_enum(digest, value)
-    elif isinstance(value, (tuple, list)):
-        _put_sequence(digest, value)
-    elif isinstance(value, dict):
-        _put_dict(digest, value)
-    elif isinstance(value, Unknown):
-        _put_unknown(digest, value)
-    else:
-        # Point, Rect, Glyph, Word, Line, Widget, Field, Annotation, Path,
-        # Image, Inspection: a dataclass of plain values, or a subclass of
-        # one of the exact types above.
-        _put_dataclass(digest, value)
-
-
-class _Reader:
-    """Digests one kind of fact, counting the values unknown by reason."""
-
-    def __init__(self) -> None:
-        self.digest = Digest()
-        self.unknown: Counter[str] = Counter()
-
-    def put(self, value: object) -> None:
-        if isinstance(value, Unknown):
-            self.unknown[f"{value.reason.value} {value.detail}"] += 1
-        _put(self.digest, value)
-
-
-def _timed(entry: dict, key: str, read) -> object:
-    """One function's reading, into the entry flat, the way the gates before
-    this one write theirs: the digest under the function's own name, the
-    time, the counts and the unknowns under names that begin with it. A
-    PdfactsError of the function alone is recorded in its keys; a function
-    that gave no facts digests to the empty string, so that compare.py can
-    compare the entries of receipts."""
-    started = time.perf_counter()
-    try:
-        value = read()
-    except pdfacts.PdfactsError as error:
-        entry[key] = ""
-        entry[f"{key}_seconds"] = round(time.perf_counter() - started, 3)
-        entry[f"{key}_error"] = type(error).__name__
-        return None
-    entry[key] = ""
-    entry[f"{key}_seconds"] = round(time.perf_counter() - started, 3)
-    if isinstance(value, dict):
-        for name, fact in value.items():
-            if name == "digest":
-                entry[key] = fact
-            else:
-                entry[f"{key}_{name}"] = fact
-    return value
-
-
-def _page_facts(document, call) -> dict:
-    """One page-function's facts over every page, read by index so that a
-    damaged page does not stop the pages after it."""
-    reader = _Reader()
-    facts: dict = {"pages_known": 0, "pages_unknown": {}, "unknown_pages": [], "count": 0}
-    page_errors: Counter[str] = Counter()
-    for index in range(document.page_count):
-        try:
-            page = document.pages[index]
-        except pdfacts.PdfactsError as error:
-            page_errors[type(error).__name__] += 1
-            continue
-        value = call(document, page.index)
-        if isinstance(value, Unknown):
-            key = f"{value.reason.value} {value.detail}"
-            facts["pages_unknown"][key] = facts["pages_unknown"].get(key, 0) + 1
-            facts["unknown_pages"].append(index)
-            continue
-        facts["pages_known"] += 1
-        facts["count"] += len(value)
-        reader.digest.update(len(value))
-        for fact in value:
-            reader.put(fact)
-    facts["digest"] = reader.digest.hexdigest()
-    if reader.unknown:
-        facts["unknown"] = dict(reader.unknown)
-    if page_errors:
-        facts["page_errors"] = dict(page_errors)
-    return facts
-
-
-def _geometry(document) -> dict:
-    """The geometry of every page: visible box, rotation, user unit."""
-    reader = _Reader()
-    facts: dict = {"pages_known": 0, "pages_unknown": {}, "unknown_pages": []}
-    page_errors: Counter[str] = Counter()
-    for index in range(document.page_count):
-        try:
-            geometry = document.pages[index].geometry
-        except pdfacts.PdfactsError as error:
-            page_errors[type(error).__name__] += 1
-            continue
-        facts["pages_known"] += 1
-        user_unit = geometry.user_unit
-        if isinstance(user_unit, Unknown):
-            reader.unknown[f"{user_unit.reason.value} {user_unit.detail}"] += 1
-            facts["unknown_pages"].append(index)
-            user_unit = user_unit.reason.value
-        box = geometry.visible_box
-        reader.digest.update(
-            geometry.index, box.x0, box.y0, box.x1, box.y1, geometry.rotation, user_unit
-        )
-    facts["digest"] = reader.digest.hexdigest()
-    if reader.unknown:
-        facts["unknown"] = dict(reader.unknown)
-    if page_errors:
-        facts["page_errors"] = dict(page_errors)
-    return facts
-
-
-def _document_facts(document, call) -> dict:
-    """fields(): the terminal fields of the document, a digest of each."""
-    reader = _Reader()
-    value = call(document)
+def _tokens(value: object) -> list[int | float | str]:
+    """One value as tokens for bench/digest.py, unambiguously: a type token
+    on every value, the length of every container and string, strings
+    always hex-escaped, qualified dataclass and enum names, field names
+    once per type. A value of an unknown type raises TypeError."""
+    if value is None:
+        return ["none"]
     if isinstance(value, Unknown):
-        return {"unknown": {f"{value.reason.value} {value.detail}": 1}, "digest": ""}
-    reader.digest.update(len(value))
-    for fact in value:
-        reader.put(fact)
-    facts = {"count": len(value), "digest": reader.digest.hexdigest()}
-    if reader.unknown:
-        facts["unknown"] = dict(reader.unknown)
-    return facts
+        return ["unknown", value.reason.value, _hex(value.detail)]
+    if isinstance(value, Enum):
+        return ["enum", _qualname(value), value.name, *_tokens(value.value)]
+    kind = type(value)
+    if kind is bool:
+        return ["bool", int(value)]
+    if kind is int:
+        return ["int", value]
+    if kind is float:
+        return ["float", value]
+    if kind is str:
+        return ["str", len(value), _hex(value)]
+    if kind is bytes:
+        return ["bytes", len(value), value.hex()]
+    if kind in (tuple, list):
+        out: list[int | float | str] = ["tuple" if kind is tuple else "list", len(value)]
+        for item in value:
+            out.extend(_tokens(item))
+        return out
+    if kind is dict:
+        out = ["dict", len(value)]
+        for key in sorted(value, key=_tokens):
+            out.extend(_tokens(key))
+            out.extend(_tokens(value[key]))
+        return out
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        names = _field_names(kind, value)
+        out = ["dataclass", _qualname(value), len(names), *names]
+        for name in names:
+            out.extend(_tokens(getattr(value, name)))
+        return out
+    raise TypeError(f"the digest walk does not know {type(value).__name__}")
 
 
-def _inspect(document) -> dict:
-    """inspect(): every value of the report, the unknowns counted."""
-    reader = _Reader()
-    reader.put(pdfacts.inspect(document))
-    facts = {"digest": reader.digest.hexdigest()}
-    if reader.unknown:
-        facts["unknown"] = dict(reader.unknown)
-    return facts
+def digest_of(value: object) -> str:
+    """The digest of one value by the walk, for tests and checks."""
+    digest = Digest()
+    digest.update(*_tokens(value))
+    return digest.hexdigest()
 
 
-def read_document(data: bytes, password: str | None, progress=None) -> dict:
-    """The receipt entry of one file: every function of the public interface,
-    the time each took, and one digest of each kind of fact.
+# --- reading in the child -------------------------------------------------
 
-    A PdfactsError of open() is raised: it is the whole file's error.
-    `progress`, when given, is called with the name of every function once it
-    has finished (the page count rides with the first), so that a process
-    that is stopped says where it was.
 
-    A `PdfactsError` of one page function is recorded under names that begin
-    with the function's. `pages_unknown` holds, sorted, every page whose
-    facts some page-level function left unknown.
-    """
-    entry: dict = {}
-    unknown_pages: set[int] = set()
-    started = time.perf_counter()
+def _function_facts(per_page: bool, document, call) -> dict:
+    """One loop over pages (per_page true) or one run for the document:
+    each gives facts, an Unknown or a PdfactsError; the unit's key and kind
+    of outcome enter the digest and a unit's error does not end the loop."""
+    units = range(document.page_count) if per_page else ("document",)
+    digest, count, unknown, errors = Digest(), 0, Counter(), {}
+    for unit in units:
+        try:
+            value = call(document, unit) if per_page else call(document)
+        except pdfacts.PdfactsError as error:
+            kind = type(error).__name__
+            errors.setdefault(kind, []).append(unit)
+            digest.update(unit, "error", kind)
+            continue
+        if isinstance(value, Unknown):
+            unknown[f"{value.reason.value} {value.detail}"] += 1
+            digest.update(unit, "unknown", *_tokens(value))
+            continue
+        items = value if isinstance(value, tuple) else (value,)
+        count += len(items)
+        digest.update(unit, "facts", len(items))
+        for item in items:
+            digest.update(*_tokens(item))
+    return {
+        "digest": digest.hexdigest(),
+        "count": count,
+        "unknown": dict(unknown),
+        "errors": errors,
+    }
+
+
+def _unit_call(name: str):
+    """(call, per_page) for one function name of ALL_FUNCTIONS."""
+    if name == "geometry":
+        return lambda doc, i: doc.pages[i].geometry, True
+    if name in ("widgets", "annotations", "paths", "images", "fields", "inspect"):
+        return getattr(pdfacts, name), name not in ("fields", "inspect")
+    kind, rule = name.rsplit("-", 1)
+    fn = getattr(pdfacts, kind)
+    rules = TextRules(rule)
+    return lambda doc, i: fn(doc, i, rules=rules), True
+
+
+def read_document(data: bytes, password: str | None, step) -> dict:
+    step("open")
+    t0 = time.perf_counter()
     document = pdfacts.open(data, password=password)
-    entry["open_seconds"] = round(time.perf_counter() - started, 3)
-    entry["page_count"] = document.page_count
+    entry: dict = {
+        "page_count": document.page_count,
+        "open_seconds": round(time.perf_counter() - t0, 3),
+    }
     try:
         entry["warnings"] = len(document.warnings)
     except pdfacts.PdfactsError:
-        pass
-
-    def step(key: str, read):
-        value = _timed(entry, key, read)
-        if progress is not None:
-            progress(key)
-        unknown_pages.update(entry.get(f"{key}_unknown_pages", []))
-        return value
-
-    if progress is not None:
-        progress("open", document.page_count)
+        entry["warnings"] = -1
     with document:
-        step("geometry", lambda: _geometry(document))
-        for rules in RULES:
-            for name in ("glyphs", "words", "lines"):
-                call = getattr(pdfacts, name)
-                step(
-                    f"{name}-{rules.value}",
-                    lambda call=call, rules=rules: _page_facts(
-                        document, lambda d, i: call(d, i, rules=rules)
-                    ),
-                )
-        for name in PAGE_FACTS:
-            step(name, lambda name=name: _page_facts(document, getattr(pdfacts, name)))
-        step("fields", lambda: _document_facts(document, pdfacts.fields))
-        step("inspect", lambda: _inspect(document))
-    entry["pages_unknown"] = sorted(unknown_pages)
+        functions = {}
+        for name in ALL_FUNCTIONS:
+            step(name)
+            call, per_page = _unit_call(name)
+            t0 = time.perf_counter()
+            facts = _function_facts(per_page, document, call)
+            facts["seconds"] = round(time.perf_counter() - t0, 3)
+            functions[name] = facts
+        entry["functions"] = functions
     return entry
 
 
-# --- the child process ------------------------------------------------------
-
-
 def child_main(argv: list[str]) -> int:
-    """One file read in one process; the report goes to the file --out names.
-
-    The child writes a report and exits 0 whatever it read; an exit other
-    than 0 is a crash. MemoryError stays uncaught, as everywhere.
-    """
     parser = argparse.ArgumentParser(description="read one file of the general corpus")
     parser.add_argument("--file", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--password", default="")
-    parser.add_argument(
-        "--memory", type=int, default=0, help="MiB, RLIMIT_AS where Linux enforces it"
-    )
+    parser.add_argument("--memory", type=int, default=0, help="MiB for RLIMIT_AS on Linux")
     arguments = parser.parse_args(argv)
     if arguments.memory and sys.platform.startswith("linux"):
         import resource
@@ -391,44 +241,68 @@ def child_main(argv: list[str]) -> int:
         limit = arguments.memory * 2**20
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     data = arguments.file.read_bytes()
-    progress = _progress_writer(arguments.out.with_name(arguments.out.stem + ".progress"))
+    sha = hashlib.sha256(data).hexdigest()
+
+    def step(name: str) -> None:
+        sys.stderr.write(f"STEP {name}\n")
+        sys.stderr.flush()
+
     try:
         runtime.start()
-        report = {"entry": read_document(data, arguments.password or None, progress)}
+        report = {"entry": read_document(data, arguments.password or None, step), "sha256": sha}
     except MemoryError:
         raise
     except pdfacts.PdfactsError as error:
-        report = {"error": {"type": type(error).__name__, "pdfacts": True}}
-    except Exception as error:  # noqa: BLE001 - what the run found
+        report = {"error": type(error).__name__, "pdfacts": True, "sha256": sha}
+    except Exception as error:  # noqa: BLE001 - recorded as no PdfactsError
         import traceback
 
         traceback.print_exc()
-        report = {"error": {"type": type(error).__name__, "pdfacts": False}}
+        report = {"error": type(error).__name__, "pdfacts": False, "sha256": sha}
     arguments.out.write_text(json.dumps(report), encoding="utf-8")
     return 0
 
 
-def _progress_writer(path: Path):
-    """A callback that notes every finished function in `path`, atomically,
-    so that the parent can read it while the child runs."""
-    state: dict = {"finished": [], "page_count": None}
-
-    def progress(done: str, page_count: int | None = None) -> None:
-        state["finished"].append(done)
-        if page_count is not None:
-            state["page_count"] = page_count
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(state), encoding="utf-8")
-        os.replace(tmp, path)
-
-    return progress
+# --- the parent process ---------------------------------------------------
 
 
-# --- the parent process -----------------------------------------------------
+def _valid_report(report: object) -> bool:
+    """Exactly one complete entry or one error, every key present."""
+    if not isinstance(report, dict):
+        return False
+    sha = report.get("sha256")
+    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None:
+        return False
+    if "error" in report:
+        return (
+            set(report) == {"error", "pdfacts", "sha256"}
+            and isinstance(report["error"], str)
+            and bool(report["error"])
+            and isinstance(report["pdfacts"], bool)
+        )
+    if set(report) != {"entry", "sha256"} or not isinstance(report["entry"], dict):
+        return False
+    entry = report["entry"]
+    if not {"page_count", "warnings", "functions", "open_seconds"} <= set(entry):
+        return False
+    if type(entry["page_count"]) is not int or type(entry["warnings"]) is not int:
+        return False
+    functions = entry["functions"]
+    if not isinstance(functions, dict) or set(functions) != set(ALL_FUNCTIONS):
+        return False
+    for facts in functions.values():
+        if not isinstance(facts, dict):
+            return False
+        if not {"digest", "count", "unknown", "errors", "seconds"} <= set(facts):
+            return False
+        if not isinstance(facts["digest"], str) or type(facts["count"]) is not int:
+            return False
+        if not isinstance(facts["unknown"], dict) or not isinstance(facts["errors"], dict):
+            return False
+    return True
 
 
-def child_argv(path: Path, password: str, out: Path, memory: int) -> list[str]:
-    """The command of one child process."""
+def child_command(row: dict, path: Path, out: Path, memory: int) -> list[str]:
     return [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -438,203 +312,133 @@ def child_argv(path: Path, password: str, out: Path, memory: int) -> list[str]:
         "--out",
         str(out),
         "--password",
-        password,
+        row.get("password") or "",
         "--memory",
         str(memory),
     ]
 
 
-def _resident_kb(pid: int, peak: bool) -> int:
-    """A child's resident size in KiB; on Linux, the peak it reached."""
-    status = Path(f"/proc/{pid}/status")
-    if status.exists():
-        wanted = "VmHWM" if peak else "VmRSS"
-        for line in status.read_text().splitlines():
-            if line.startswith(wanted):
-                return int(line.split()[1])
-        return 0
-    if sys.platform == "darwin":
-        out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True)
-        if out.returncode == 0 and out.stdout.strip():
-            return int(out.stdout.strip().splitlines()[-1])
-    return 0
-
-
-def _in_progress(progress_path: Path) -> tuple[list[str], int | None]:
-    """What the child has finished and its page count, from its progress
-    file; nothing when the child has written none yet."""
-    try:
-        state = json.loads(progress_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return [], None
-    return state.get("finished", []), state.get("page_count")
-
-
-def measure(
-    path: Path,
-    password: str,
-    out: Path,
-    error_log: Path,
-    progress_path: Path,
-    seconds: float,
-    memory: int,
-) -> tuple[str | None, dict | None, int, int, float, str | None]:
-    """One child process: the finding, the report it wrote, its exit status,
-    its peak resident size in KiB, its wall time, and the function it was in
-    when it ended.
-
-    The finding is None when the child wrote a report; otherwise "time
-    limit", "memory limit" or "crashed". The wall limit is `seconds` plus
-    `WALL_SECONDS_PER_PAGE` for every page, once the child has opened the
-    file and reported its page count. The child's stderr stays in
-    `error_log` for the run's report.
-    """
-    started = time.perf_counter()
-    with open(error_log, "wb") as errors:
+def run_child(row: dict, path: Path, work: Path, memory: int, limit_seconds: float) -> dict:
+    """One child: Popen, os.wait4(WNOHANG) loop to the deadline, then kill
+    and os.wait4. Peak resident size from wait4's ru_maxrss."""
+    out, err_path = work / f"{row['id']}.json", work / f"{row['id']}.err"
+    out.unlink(missing_ok=True)
+    with open(err_path, "wb") as err:
         process = subprocess.Popen(
-            child_argv(path, password, out, memory),
-            stdout=subprocess.DEVNULL,
-            stderr=errors,
+            child_command(row, path, out, memory), stdout=subprocess.DEVNULL, stderr=err
         )
-    peak_kb = 0
-    finding: str | None = None
-    in_function: str | None = None
-    deadline = seconds
-    while True:
-        try:
-            process.wait(timeout=RSS_POLL_SECONDS)
-            break
-        except subprocess.TimeoutExpired:
-            peak_kb = max(peak_kb, _resident_kb(process.pid, peak=True))
-            finished, page_count = _in_progress(progress_path)
-            if finished:
-                in_function = (
-                    FUNCTION_ORDER[len(finished)] if len(finished) < len(FUNCTION_ORDER) else None
-                )
-            if page_count:
-                deadline = seconds + WALL_SECONDS_PER_PAGE * page_count
-            elapsed = time.perf_counter() - started
-            if elapsed > deadline:
-                finding = "time limit"
-            elif memory and peak_kb > memory * 1024:
-                finding = "memory limit"
-            if finding is not None:
-                process.kill()
-                process.wait()
+        started = time.monotonic()
+        deadline = started + limit_seconds
+        killed_for_time = False
+        while True:
+            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+            if pid == process.pid:
                 break
-    wall = time.perf_counter() - started
-    if process.returncode != 0 and finding is None:
-        finding = "crashed"
-    report: dict | None = None
-    if finding is None and out.exists():
+            if time.monotonic() >= deadline:
+                killed_for_time = True
+                process.kill()
+                _, status, usage = os.wait4(process.pid, 0)
+                break
+            time.sleep(LOOP_SECONDS)
+    wall = time.monotonic() - started
+    process.returncode = os.waitstatus_to_exitcode(status)
+    peak_kib = usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
+    stderr_text = err_path.read_text(encoding="utf-8", errors="replace")
+    steps = [line[5:] for line in stderr_text.splitlines() if line.startswith("STEP ")]
+    tail = [
+        line for line in stderr_text.splitlines() if line.strip() and not line.startswith("STEP ")
+    ]
+    report = None
+    if not killed_for_time and out.exists():
         try:
             report = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             report = None
-    return finding, report, process.returncode, peak_kb, wall, in_function
+    return {
+        "exit": process.returncode,
+        "wall": wall,
+        "peak_kib": peak_kib,
+        "killed_for_time": killed_for_time,
+        "last_step": steps[-1] if steps else "before the first step",
+        "tail": "; ".join(tail[-3:])[:300],
+        "report": report,
+    }
 
 
-def _run(
-    rows: list[dict], corpus: Path, work: Path, seconds: float, memory: int
-) -> tuple[dict, dict, dict]:
-    """Every file through a child of its own; files, errors and findings."""
-    files: dict[str, dict] = {}
-    errors: dict[str, str] = {}
-    findings: dict[str, str] = {}
-    lock = threading.Lock()
+def judge(row: dict, result: dict, memory_mib: int, limit_seconds: float) -> tuple[str, object]:
+    """One row's single outcome: ("file", entry) or ("finding", reason)."""
+    reasons: list[str] = []
+    if result["killed_for_time"] or result["wall"] > limit_seconds:
+        reasons.append(
+            f"time limit ({result['wall']:.1f} s against {limit_seconds:.0f} s,"
+            f" last step {result['last_step']})"
+        )
+    memory_kib = memory_mib * 1024
+    if result["peak_kib"] > memory_kib:
+        reasons.append(f"memory limit (peak {result['peak_kib']} KiB above {memory_kib} KiB)")
+    if result["exit"] != 0 and not result["killed_for_time"]:
+        reasons.append(
+            f"crashed (exit {result['exit']}, last step {result['last_step']}): {result['tail']}"
+        )
+    report = result["report"]
+    if not reasons and not _valid_report(report):
+        reasons.append(f"incomplete or malformed report (last step {result['last_step']})")
+    if reasons:
+        return "finding", "; ".join(reasons)
 
-    def one(row: dict) -> None:
-        name = row["file"]
-        try:
-            finding, report, code, peak_kib, wall, in_function = measure(
-                corpus / name,
-                row.get("password") or "",
-                work / f"{row['id']}.json",
-                work / f"{row['id']}.err",
-                work / f"{row['id']}.progress",
-                seconds,
-                memory,
+    sha, expect = report["sha256"], (row.get("expect") or "").strip()
+    if sha != row["sha256"]:
+        reasons.append(f"SHA-256 {sha} is not the manifest's {row['sha256']}")
+    if "error" in report:
+        kind = report["error"]
+        if not report["pdfacts"]:
+            reasons.append(
+                f"{kind}: an exception that is no PdfactsError (last step {result['last_step']})"
             )
-        except Exception as error:  # noqa: BLE001 - recorded, never silent
-            import traceback
-
-            traceback.print_exc()
-            with lock:
-                errors[name] = f"gate: {type(error).__name__}"
-                findings[name] = "gate error"
-            return
-        where = f", in {in_function}" if in_function else ""
-        with lock:
-            if finding is not None:
-                if finding == "memory limit":
-                    errors[name] = f"memory limit (peak {peak_kib} KiB{where})"
-                elif finding == "time limit":
-                    errors[name] = f"time limit ({wall:.1f} s{where})"
-                else:
-                    errors[name] = f"crashed (exit {code}{where})"
-                findings[name] = finding
-                print(f"finding {name} {finding}{where}", flush=True)
-                tail = (
-                    (work / f"{row['id']}.err")
-                    .read_text(encoding="utf-8", errors="replace")
-                    .strip()
-                    .splitlines()[-4:]
-                )
-                if tail:
-                    print("\n".join(f"  {line}" for line in tail), file=sys.stderr, flush=True)
-                return
-            if report is None:
-                errors[name] = f"crashed (exit {code}, no report{where})"
-                findings[name] = "crashed"
-                print(f"finding {name} crashed, no report", flush=True)
-                return
-            if "error" in report:
-                kind = report["error"]
-                errors[name] = kind["type"]
-                if not kind["pdfacts"]:
-                    findings[name] = "not a PdfactsError"
-                    print(f"finding {name} {kind['type']} (no PdfactsError)", flush=True)
-                else:
-                    print(f"error {name} {kind['type']}", flush=True)
-                return
-            entry = report["entry"]
-            entry["peak_rss_kib"] = peak_kib
-            entry["wall_seconds"] = round(wall, 2)
-            files[name] = entry
-            unknown_pages = sum(
-                sum(v.values())
-                for k, v in entry.items()
-                if k.endswith("_pages_unknown") and isinstance(v, dict)
-            )
-            print(
-                f"ok {name} {entry['page_count']} pages, {unknown_pages} page facts unknown",
-                flush=True,
-            )
-
-    with ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
-        for row in rows:
-            pool.submit(one, row)
-    return files, errors, findings
+        elif not expect:
+            reasons.append(f"unexpected error {kind} where the file is expected to open")
+        elif kind != expect:
+            reasons.append(f"error {kind} where {expect} is expected")
+        if not reasons:
+            return "file", {"error": kind}
+    else:
+        if expect:
+            reasons.append(f"the file opened where {expect} is expected")
+        pages = report["entry"]["page_count"]
+        if pages != int(row["pages"]):
+            reasons.append(f"page count {pages} is not the manifest's {row['pages']}")
+    if reasons:
+        return "finding", "; ".join(reasons)
+    return "file", report["entry"]
 
 
 def exit_status(receipt: dict) -> int:
-    """1 when a child crashed, hit a limit, or raised no PdfactsError."""
     return 1 if receipt["findings"] else 0
 
 
+def commit_argument(value: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", value) is None:
+        raise argparse.ArgumentTypeError(f"40 lowercase hex digits expected, not {value!r}")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="The general-corpus gate: what pdfacts gives beyond official German forms."
-    )
-    parser.add_argument("--commit", required=True, type=commit_argument, metavar="SHA")
-    parser.add_argument("--out", required=True, type=Path, help="the receipt to write")
-    parser.add_argument("--only", nargs="+", default=[], metavar="ID", help="manifest ids")
-    parser.add_argument("--corpus", type=Path, default=ROOT / "bench" / "corpus" / "general")
-    parser.add_argument("--seconds", type=float, default=60.0, help="a child's wall time limit")
-    parser.add_argument("--memory", type=int, default=2048, help="a child's memory limit, MiB")
+    parser = argparse.ArgumentParser(description="The general-corpus gate.")
+    for flags, kw in (
+        (("--commit",), dict(required=True, type=commit_argument, metavar="SHA")),
+        (("--out",), dict(required=True, type=Path)),
+        (("--only",), dict(nargs="+", default=[], metavar="ID")),
+        (("--corpus",), dict(type=Path, default=ROOT / "bench" / "corpus" / "general")),
+        (("--manifest",), dict(type=Path, default=None)),
+        (("--seconds",), dict(type=float, default=DEFAULT_SECONDS)),
+        (("--seconds-per-page",), dict(type=float, default=DEFAULT_SECONDS_PER_PAGE)),
+        (("--memory",), dict(type=int, default=DEFAULT_MEMORY_MIB, help="MiB")),
+    ):
+        parser.add_argument(*flags, **kw)
     arguments = parser.parse_args(argv)
 
-    with MANIFEST.open(encoding="utf-8", newline="") as handle:
+    manifest = arguments.manifest if arguments.manifest is not None else MANIFEST
+    with manifest.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     if arguments.only:
         known = {row["id"] for row in rows}
@@ -642,18 +446,16 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             print(", ".join(unknown) + ": not in the manifest", file=sys.stderr)
             return 2
-        wanted = set(arguments.only)
-        rows = [row for row in rows if row["id"] in wanted]
-
+        rows = [row for row in rows if row["id"] in set(arguments.only)]
+    if not rows:
+        print("no files selected", file=sys.stderr)
+        return 2
     for row in rows:
-        path = arguments.corpus / row["file"]
         try:
-            data = path.read_bytes()
-        except OSError as error:
-            print(f"{row['file']}: cannot be read: {error}", file=sys.stderr)
-            return 2
-        if hashlib.sha256(data).hexdigest() != row["sha256"]:
-            print(f"{row['file']}: the SHA-256 is not {row['sha256']}", file=sys.stderr)
+            pages = int(row["pages"])
+            assert pages >= 0
+        except (KeyError, TypeError, ValueError, AssertionError):
+            print(f"{row.get('id')}: pages must be a non-negative integer", file=sys.stderr)
             return 2
 
     runtime.start()
@@ -662,12 +464,37 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="pdfacts-general-") as work:
-        files, errors, findings = _run(
-            rows, arguments.corpus, Path(work), arguments.seconds, arguments.memory
-        )
+    files, errors, findings = {}, {}, {}
+    with tempfile.TemporaryDirectory(prefix="pdfacts-general-") as work_name:
+        work = Path(work_name)
+
+        def one(row: dict):
+            name, path = row["file"], arguments.corpus / row["file"]
+            if not path.is_file():
+                return name, "finding", f"corpus file {name} is missing"
+            limit = arguments.seconds + arguments.seconds_per_page * int(row["pages"])
+            kind, payload = judge(
+                row, run_child(row, path, work, arguments.memory, limit), arguments.memory, limit
+            )
+            return name, kind, payload
+
+        with ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
+            futures = [pool.submit(one, row) for row in rows]
+        for row, future in zip(rows, futures, strict=True):
+            name = row["file"]
+            try:
+                _, kind, payload = future.result()
+            except Exception as error:  # noqa: BLE001 - every row gets an outcome
+                kind, payload = "finding", f"gate error: {type(error).__name__}: {error}"
+            if kind == "file":
+                files[name] = payload
+            else:
+                errors[name] = findings[name] = str(payload)
+                print(f"finding {name}: {payload}", flush=True)
     seconds = round(time.perf_counter() - started, 1)
 
+    selected = {row["file"] for row in rows}
+    assert set(files) | set(errors) == selected and not (set(files) & set(errors))
     receipt = {
         "gate": "general",
         "environment": {
@@ -681,17 +508,19 @@ def main(argv: list[str] | None = None) -> int:
         "errors": errors,
         "findings": findings,
         "files": files,
-        "limits": {"seconds": arguments.seconds, "memory_mib": arguments.memory},
+        "limits": {
+            "seconds": arguments.seconds,
+            "seconds_per_page": arguments.seconds_per_page,
+            "memory_mib": arguments.memory,
+        },
         "partial": bool(arguments.only),
         "seconds": seconds,
     }
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-
-    pages = sum(entry["page_count"] for entry in files.values())
     print(
-        f"{len(rows)} files: {len(files)} read, {len(errors)} errors, "
-        f"{len(findings)} findings, {pages} pages, {seconds} s; receipt {arguments.out}"
+        f"{len(rows)} files: {len(files)} as expected, {len(errors)} findings,"
+        f" {seconds} s; receipt {arguments.out}"
     )
     return exit_status(receipt)
 

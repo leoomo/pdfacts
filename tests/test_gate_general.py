@@ -1,13 +1,14 @@
-"""The general-corpus gate: what one file's reading records, and when the
-parent calls it a finding.
+"""The general-corpus gate: what one file's reading records, the digest's
+unambiguity, and when a finding is recorded.
 
-The gate (bench/gates/general.py) reads every file in a process of its own
-with a time and a memory limit. Files are built with the byte-level builder;
-the numbers expected are what was written. The three behaviours the gate
-must catch -- a child that crashes, one that runs too long, and an exception
-that is no PdfactsError -- are driven through the real parent over a stand-in
-child, and the running-too-long case through the real child over a file
-whose form draws itself, which the engine does not finish reading.
+The gate (bench/gates/general.py) reads each file in a process of its own
+with a time and a memory limit. Every file here is built with the byte-level
+builder (or encrypted by the synthetic encryptor from construction
+parameters); expected numbers come from what was written (AGENTS.md, rule 2).
+Faults of the child (a crash, a child that hangs, an exception that is no
+PdfactsError, an incomplete report, a peak above the memory limit after a
+normal end) are driven through the real gate over constructed files by a
+dispatch wrapper standing in for the child command.
 """
 
 from __future__ import annotations
@@ -15,13 +16,15 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import re
 import sys
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from types import SimpleNamespace
+
+import pytest
 
 import pdfacts
-from pdfacts import Rect, Unknown, UnknownReason
+from pdfacts import Unknown, UnknownReason
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench" / "gates"))
@@ -32,163 +35,107 @@ from synthetic.builder import build, stream  # noqa: E402
 from synthetic.cases import TEXT_DESCRIPTOR, TEXT_FONT  # noqa: E402
 from synthetic.encryption import encrypt  # noqa: E402
 
-# One page of 400 x 300 with the text "hello world" at one text object: two
-# words of one line, the numbers taken from how the file is written.
-LINK = (
-    b"<< /Type /Annot /Subtype /Link /Rect [10 20 110 40] /F 4 /Contents (a note)"
-    b" /C [0.5 0.5 0.5] /AP << /N 8 0 R >> >>"
-)
+# One page of 400 x 300 with the codes "(SECRET-PHRASE-42)": 17 codes, one
+# word of 17 characters, one line.
+CONTENT_TEXT = "SECRET-PHRASE-42"
+CODES = len(CONTENT_TEXT)
 
 
-def page_file(annots: bytes, objects=None) -> bytes:
-    return build(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
-            3: stream(b"BT /F1 10 Tf 100 200 Td (hello world) Tj ET"),
-            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 3 0 R"
-            b" /Resources << /Font << /F1 5 0 R >> >>" + annots,
-            5: TEXT_FONT + b" >>",
-            6: TEXT_DESCRIPTOR,
-            **(objects or {}),
-        },
-        1,
-    )
-
-
-ANNOTATED = page_file(b" /Annots [7 0 R] >>", {7: LINK, 8: stream(b"q Q")})
-PLAIN = page_file(b" >>")
-# /MediaBox a name: the engines read the box differently.
-BAD_BOX = page_file(b" /MediaBox left >>")
-# A crop box with no area: reading the page raises DamagedFileError.
-FLAT_BOX = page_file(b" /MediaBox [0 0 400 300] /CropBox [10 10 10 60]")
-# A form that draws itself twice: the engine does not finish reading it.
-HANGING = build(
-    {
+def page_file(*contents: bytes) -> bytes:
+    """A file with one page per content string, each showing CONTENT_TEXT at
+    size 10 in Helvetica, plus that page's own content stream."""
+    objects: dict[int, bytes] = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
-        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
-        3: stream(b"q /Im0 Do Q"),
-        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 3 0 R"
-        b" /Resources << /XObject << /Im0 5 0 R >> >> >>",
-        5: stream(
-            b"q /Im0 Do Q /Im0 Do Q",
-            b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
-            b" /Resources << /XObject << /Im0 5 0 R >> >>",
-        ),
-    },
-    1,
-)
-DAMAGED = b"%PDF-1.7\nnothing"
-PROTECTED = encrypt(PLAIN, user="p", owner="o")
-FUNCTIONS = general.FUNCTION_ORDER[1:]  # open names no facts of its own
+        2: b"<< /Type /Pages /Kids ["
+        + b" ".join(b"%d 0 R" % (10 + 2 * i) for i in range(len(contents)))
+        + f"] /Count {len(contents)} >>".encode(),
+        5: TEXT_FONT + b" >>",
+        6: TEXT_DESCRIPTOR,
+    }
+    for i, content in enumerate(contents):
+        page_number, stream_number = 10 + 2 * i, 11 + 2 * i
+        objects[page_number] = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents %d 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> >> >>" % stream_number
+        )
+        objects[stream_number] = stream(content)
+    return build(objects, 1)
 
 
-def test_1_the_entry_of_a_file():
-    entry = general.read_document(ANNOTATED, None)
-    assert entry["page_count"] == 1
-    assert entry["warnings"] == 0
-    assert entry["open_seconds"] >= 0
-    assert set(FUNCTIONS) <= set(entry)
-    for name in FUNCTIONS:
-        assert re.fullmatch(r"[0-9a-f]{64}", entry[name]), name
-        assert entry[f"{name}_seconds"] >= 0
-    assert entry["fields_count"] == 0
-    assert entry["annotations_count"] == 1
-    assert entry["glyphs-v1_count"] == 11  # the two words of one line
-    assert entry["words-v1_count"] == 2
-    assert entry["words-v3_count"] == 2  # every glyph upright: V3 as V2
-    written = json.dumps(entry)
-    assert "hello" not in written  # no text of a document
+CONTENT_STREAM = b"BT /F1 10 Tf 40 200 Td (" + CONTENT_TEXT.encode() + b") Tj ET"
+PLAIN = page_file(CONTENT_STREAM)
+# A page whose crop box is flat for QPDF but ignored by PDFium — kept for
+# in-process entry checks; DamagedFileError on open is tested with `DAMAGED`.
+DAMAGED = PLAIN + b"\x01\x02\x03 non-white bytes after the end"
+PROTECTED = encrypt(PLAIN, user="u", owner="o")
+TWO_PAGES = page_file(CONTENT_STREAM, CONTENT_STREAM)
+
+COLUMNS = [
+    "id",
+    "category",
+    "title",
+    "file",
+    "bytes",
+    "sha256",
+    "source_url",
+    "source_state",
+    "source_checked",
+    "licence",
+    "licence_url",
+    "password",
+    "pages",
+    "expect",
+]
 
 
-def test_2_a_password_is_given_to_open():
-    entry = general.read_document(PROTECTED, "p")
-    assert entry["page_count"] == 1
+class Spec:
+    def __init__(
+        self,
+        name: str,
+        data: bytes,
+        pages: int = 1,
+        expect: str = "",
+        password: str = "",
+        listed_sha: str | None = None,
+    ) -> None:
+        self.name, self.data, self.pages, self.expect, self.password = (
+            name,
+            data,
+            pages,
+            expect,
+            password,
+        )
+        self.listed_sha = listed_sha or (
+            hashlib.sha256(data).hexdigest() if data is not None else "0" * 64
+        )
 
 
-def test_3_a_page_whose_box_the_engines_read_differently():
-    entry = general.read_document(BAD_BOX, None)
-    # A name is no media box: the value is unknown, by its reason and detail.
-    assert entry["geometry_pages_unknown"] == {}
-    assert sum(entry["geometry_unknown"].values()) == 1
-    assert "engines-disagree" in next(iter(entry["geometry_unknown"]))
-    assert entry["pages_unknown"] == [0]  # the page whose user unit is unknown
-
-
-def test_3b_a_page_that_cannot_be_read():
-    """A page whose reading raises stops that page alone: the error is
-    counted, the function carries on."""
-
-    class BrokenPages:
-        def __len__(self) -> int:
-            return 2
-
-        def __getitem__(self, index: int):
-            if index == 0:
-                raise pdfacts.DamagedFileError(detail="a test damage")
-            return SimpleNamespace(
-                index=index,
-                geometry=SimpleNamespace(
-                    index=index, visible_box=Rect(0, 0, 400, 300), rotation=0, user_unit=1.0
-                ),
-            )
-
-    document = SimpleNamespace(page_count=2, pages=BrokenPages())
-    facts = general._page_facts(document, lambda d, i: ())
-    assert facts["page_errors"] == {"DamagedFileError": 1}
-    assert facts["pages_known"] == 1
-    assert general._geometry(document)["page_errors"] == {"DamagedFileError": 1}
-    assert general._geometry(document)["pages_known"] == 1
-
-
-def test_3c_a_page_whose_count_the_engines_differ_on():
-    entry = general.read_document(FLAT_BOX, None)
-    # A crop box with no area: QPDF finds no page where PDFium finds one.
-    reason = "engines-disagree PDFium counts 1 pages, QPDF 0"
-    assert entry["paths_pages_unknown"] == {reason: 1}
-    assert entry["glyphs-v1_pages_known"] == 1  # PDFium's text is read all the same
-
-
-def corpus(tmp_path, monkeypatch, files: dict[str, bytes], passwords=None) -> Path:
-    """`files` in a folder, and a general.csv that lists them, ids 01, 02, ...;
-    `passwords` gives the password column of a file."""
+def corpus(tmp_path, monkeypatch, specs: list[Spec]) -> Path:
     folder = tmp_path / "corpus"
     folder.mkdir()
     manifest = tmp_path / "general.csv"
     with manifest.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(
-            [
-                "id",
-                "category",
-                "title",
-                "file",
-                "bytes",
-                "sha256",
-                "source_url",
-                "source_state",
-                "source_checked",
-                "licence",
-                "licence_url",
-                "password",
-            ]
-        )
-        for number, (name, data) in enumerate(files.items(), 1):
-            (folder / name).write_bytes(data)
+        writer.writerow(COLUMNS)
+        for number, s in enumerate(specs, 1):
+            if s.data is not None:
+                (folder / s.name).write_bytes(s.data)
             writer.writerow(
                 [
                     f"{number:02d}",
                     "test",
-                    name,
-                    name,
-                    str(len(data)),
-                    hashlib.sha256(data).hexdigest(),
-                    "https://forms.example/" + name,
+                    s.name,
+                    s.name,
+                    str(len(s.data) if s.data is not None else 0),
+                    s.listed_sha,
+                    f"https://forms.example/{s.name}",
                     "verified",
                     "2026-12-23",
                     "a test licence",
                     "https://forms.example/licence",
-                    (passwords or {}).get(name, ""),
+                    s.password,
+                    str(s.pages),
+                    s.expect,
                 ]
             )
     monkeypatch.setattr(general, "MANIFEST", manifest)
@@ -196,197 +143,422 @@ def corpus(tmp_path, monkeypatch, files: dict[str, bytes], passwords=None) -> Pa
 
 
 def run(folder: Path, out: Path, *more: str) -> int:
-    return general.main(["--commit", "0" * 40, "--out", str(out), "--corpus", str(folder), *more])
+    return general.main(
+        [
+            "--commit",
+            "0" * 40,
+            "--out",
+            str(out),
+            "--corpus",
+            str(folder),
+            *more,
+        ]
+    )
 
 
-def the_receipt(out: Path) -> dict:
+def receipt_of(out: Path) -> dict:
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_5_the_run_of_a_corpus(tmp_path, monkeypatch, capsys):
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": ANNOTATED, "b.pdf": PLAIN})
+# --- the digest ------------------------------------------------------------
+
+
+class Colour(Enum):
+    RED = 1
+
+
+class Shape(Enum):
+    CIRCLE = 1
+
+
+@dataclass(frozen=True)
+class BoxA:
+    left: int
+
+
+@dataclass(frozen=True)
+class BoxB:
+    left: int
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (("ab", "c"), ("a", "bc")),
+        (("a\nb",), ("a", "b")),
+        (("a\x00b",), ("a", "b")),
+        (["a", "b"], ("a", "b")),
+        ({"a": "bc"}, {"ab": "c"}),
+        ({"a": 1}, {"a": 1, "b": 1}),
+        ((1, 2), (1.0, 2.0)),
+        ((1, 0), (True, False)),
+        (None, "none"),
+        (b"ab", "ab"),
+        (b"", ""),
+        ((), ""),
+        ([], ()),
+        ({}, []),
+        (Colour.RED, Shape.CIRCLE),
+        (Colour.RED, 1),
+        (BoxA(1), BoxB(1)),
+        (BoxA(1), (1,)),
+        (Unknown(UnknownReason.UNREADABLE, "a b"), Unknown(UnknownReason.UNREADABLE, "ab")),
+        (Unknown(UnknownReason.NOT_READ, "x"), "unknown not-read x"),
+    ],
+    ids=[
+        "two strings against one joined string",
+        "newline inside string against split",
+        "NUL inside string against separator",
+        "list against tuple",
+        "key/value boundary moved",
+        "one-key dict against two-key dict",
+        "int against float",
+        "int against bool",
+        "none against 'none'",
+        "bytes against str",
+        "empty bytes against empty str",
+        "empty tuple against empty str",
+        "empty list against empty tuple",
+        "empty dict against empty list",
+        "two enums with the same value",
+        "enum against its value",
+        "two dataclasses with same field and value",
+        "dataclass against tuple of its field",
+        "unknown details differing in one space",
+        "unknown against its string spelling",
+    ],
+)
+def test_1_the_digest_walk_is_unambiguous(one, other):
+    assert general.digest_of(one) != general.digest_of(other)
+
+
+def test_1b_the_digest_walk_is_deterministic_and_refuses_unknown_types():
+    assert general.digest_of({"a": [1, 2], "b": 3}) == general.digest_of({"b": 3, "a": [1, 2]})
+    # -0.0 and 0.0 are one float in bench/digest.py's own encoding (value + 0.0).
+    assert general.digest_of(-0.0) == general.digest_of(0.0)
+
+    class Strange:
+        pass
+
+    for unknown_value in (Strange(), {1, 2}, object()):
+        with pytest.raises(TypeError):
+            general.digest_of(unknown_value)
+
+
+# --- what one document gives -----------------------------------------------
+
+
+def test_2_a_constructed_file_is_read_with_every_function_and_no_text(tmp_path, monkeypatch):
+    folder = corpus(tmp_path, monkeypatch, [Spec("a.pdf", PLAIN, pages=1)])
     out = tmp_path / "receipt.json"
     assert run(folder, out) == 0
-    printed = capsys.readouterr().out
-    assert "ok a.pdf 1 pages, 0 page facts unknown" in printed
-    receipt = the_receipt(out)
-    assert receipt["gate"] == "general"
-    assert receipt["partial"] is False
-    assert receipt["errors"] == {}
-    assert receipt["findings"] == {}
-    assert sorted(receipt["files"]) == ["a.pdf", "b.pdf"]
-    assert receipt["environment"]["engine_info"]["font_policy"] == "embedded-only"
-    assert receipt["limits"] == {"seconds": 60.0, "memory_mib": 2048}
+    raw = out.read_text(encoding="utf-8")
+    assert CONTENT_TEXT not in raw  # no text of the document in the receipt
+    receipt = json.loads(raw)
+    assert receipt["gate"] == "general" and receipt["partial"] is False
+    assert receipt["errors"] == {} and receipt["findings"] == {}
+    entry = receipt["files"]["a.pdf"]
+    assert entry["page_count"] == 1 and entry["warnings"] == 0
+    fns = entry["functions"]
+    assert fns["glyphs-v2"]["count"] == CODES
+    assert fns["words-v2"]["count"] == 1
+    assert fns["lines-v2"]["count"] == 1
+    assert fns["words-v3"]["count"] == 1  # upright text: V3 groups as V2
+    assert fns["fields"]["count"] == 0
+    assert fns["glyphs-v2"]["unknown"] == {}
+    assert fns["glyphs-v2"]["errors"] == {}
 
 
-def test_6_a_password_error_is_no_finding(tmp_path, monkeypatch):
-    """A file protected with a user password and none published:
-    PasswordRequiredError is the expected result, recorded, and the run
-    still passes."""
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PROTECTED})
-    out = tmp_path / "receipt.json"
-    assert run(folder, out) == 0
-    receipt = the_receipt(out)
-    assert receipt["errors"] == {"a.pdf": "PasswordRequiredError"}
-    assert receipt["findings"] == {}
+def test_2b_the_page_loop_gives_facts_unknown_and_error_in_one_function():
+    """One function over three pages: facts on 0, Unknown on 1, PdfactsError on
+    2 — the error does not end the function, every unit enters the digest."""
+    answers = [
+        (b"a", b"b"),
+        Unknown(UnknownReason.NOT_READ, "the CMap is not read"),
+        None,
+    ]
+
+    class Doc:
+        page_count = 3
+
+    def call(document, index):
+        if index == 2:
+            raise pdfacts.LimitExceededError(limit="max_items_per_page", allowed=1, found=2)
+        return answers[index]
+
+    facts = general._function_facts(True, Doc(), call)
+    assert facts["count"] == 2
+    assert facts["unknown"] == {"not-read the CMap is not read": 1}
+    assert facts["errors"] == {"LimitExceededError": [2]}
+    other = general._function_facts(True, Doc(), lambda d, i: ())
+    assert facts["digest"] != other["digest"]  # index and kind enter the digest
 
 
-def test_7_a_published_password_is_used(tmp_path, monkeypatch):
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PROTECTED}, passwords={"a.pdf": "p"})
-    out = tmp_path / "receipt.json"
-    assert run(folder, out) == 0
-    receipt = the_receipt(out)
-    assert receipt["errors"] == {}
-    assert receipt["files"]["a.pdf"]["page_count"] == 1
-
-
-def test_8_an_open_refused(tmp_path, monkeypatch):
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": DAMAGED})
-    out = tmp_path / "receipt.json"
-    assert run(folder, out) == 0
-    receipt = the_receipt(out)
-    assert receipt["errors"] == {"a.pdf": "DamagedFileError"}
-
-
-def test_9_a_foreign_exception_is_a_finding(tmp_path, monkeypatch, capfd):
-    """A child that raises what is no PdfactsError: the child reports it, and
-    the parent records it as a finding."""
-    file = tmp_path / "one.pdf"
-    file.write_bytes(PLAIN)
+def test_2c_the_real_child_report_is_complete(tmp_path):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(PLAIN)
     out = tmp_path / "child.json"
-
-    def explode(data, password, **rest):
-        raise RuntimeError("something broke")
-
-    monkeypatch.setattr(pdfacts, "glyphs", explode)
-    assert general.child_main(["--file", str(file), "--out", str(out)]) == 0
+    assert general.child_main(["--file", str(path), "--out", str(out)]) == 0
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert report == {"error": {"type": "RuntimeError", "pdfacts": False}}
-    assert "RuntimeError" in capfd.readouterr().err
+    assert general._valid_report(report) is True
+    assert report["sha256"] == hashlib.sha256(PLAIN).hexdigest()
 
-    script = tmp_path / "foreign.py"
-    script.write_text(
-        "import json, sys\n"
-        "open(sys.argv[1], 'w').write("
-        "json.dumps({'error': {'type': 'RuntimeError', 'pdfacts': False}}))\n",
-        encoding="utf-8",
+
+# --- expectations, passwords, hashes, page counts ----------------------------
+
+
+def test_3_expected_errors_pass_and_unexpected_errors_are_findings(tmp_path, monkeypatch):
+    folder = corpus(
+        tmp_path,
+        monkeypatch,
+        [
+            Spec("damaged-expected.pdf", DAMAGED, expect="DamagedFileError"),
+            Spec("locked-expected.pdf", PROTECTED, expect="PasswordRequiredError"),
+            Spec("intact-but-expected-error.pdf", PLAIN, expect="DamagedFileError"),
+            Spec("wrong-error-expected.pdf", PROTECTED, expect="DamagedFileError"),
+            Spec("unexpected-damage.pdf", DAMAGED, expect=""),
+        ],
     )
-    monkeypatch.setattr(general, "child_argv", _child_from(str(script)))
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN})
-    receipt_out = tmp_path / "receipt.json"
-    assert run(folder, receipt_out) == 1
-    receipt = the_receipt(receipt_out)
-    assert receipt["errors"] == {"a.pdf": "RuntimeError"}
-    assert receipt["findings"] == {"a.pdf": "not a PdfactsError"}
-
-
-def _child_from(script: str):
-    """A stand-in child: its command replaces the real one."""
-
-    def command(path: Path, password: str, out: Path, memory: int) -> list[str]:
-        return [sys.executable, "-I", script, str(out), str(path)]
-
-    return command
-
-
-CRASHING = "import sys\nsys.exit(9)\n"
-HANGING_CHILD = "import time\ntime.sleep(30)\n"
-
-
-def test_10_a_child_that_crashes(tmp_path, monkeypatch):
-    script = tmp_path / "crash.py"
-    script.write_text(CRASHING, encoding="utf-8")
-    monkeypatch.setattr(general, "child_argv", _child_from(str(script)))
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN})
     out = tmp_path / "receipt.json"
     assert run(folder, out) == 1
-    receipt = the_receipt(out)
-    assert receipt["errors"] == {"a.pdf": "crashed (exit 9)"}
-    assert receipt["findings"] == {"a.pdf": "crashed"}
+    receipt = receipt_of(out)
+    assert receipt["files"]["damaged-expected.pdf"] == {"error": "DamagedFileError"}
+    assert receipt["files"]["locked-expected.pdf"] == {"error": "PasswordRequiredError"}
+    for name in (
+        "intact-but-expected-error.pdf",
+        "wrong-error-expected.pdf",
+        "unexpected-damage.pdf",
+    ):
+        assert name in receipt["errors"] and name not in receipt["files"]
+        assert name in receipt["findings"]
+    assert "DamagedFileError" in receipt["errors"]["intact-but-expected-error.pdf"]
+    assert "PasswordRequiredError" in receipt["errors"]["wrong-error-expected.pdf"]
 
 
-def test_11_a_child_that_runs_too_long(tmp_path, monkeypatch):
-    """The real child over the file whose form draws itself: it reads no
-    further and is killed at the wall time limit."""
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": HANGING})
+def test_4_the_password_column_is_given_to_open(tmp_path, monkeypatch):
+    folder = corpus(tmp_path, monkeypatch, [Spec("p.pdf", PROTECTED, pages=1, password="u")])
     out = tmp_path / "receipt.json"
-    assert run(folder, out, "--seconds", "3") == 1
-    receipt = the_receipt(out)
-    assert receipt["errors"]["a.pdf"].startswith("time limit (")
-    assert receipt["findings"] == {"a.pdf": "time limit"}
+    assert run(folder, out) == 0
+    assert receipt_of(out)["files"]["p.pdf"]["page_count"] == 1
 
 
-def test_12_a_child_over_the_memory_limit(tmp_path, monkeypatch):
-    """A child whose resident size passes the limit is killed: a finding."""
-    script = tmp_path / "grow.py"
-    script.write_text(
-        "import json, sys, time\n"
-        "ballast = bytearray(400 * 1024 * 1024)\n"
-        "time.sleep(0.2)\n"
-        "open(sys.argv[1], 'w').write(json.dumps({'entry': {'page_count': 1}}))\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
+def test_5_a_wrong_sha_or_wrong_page_count_is_a_finding(tmp_path, monkeypatch):
+    folder = corpus(
+        tmp_path,
+        monkeypatch,
+        [
+            Spec("sha.pdf", PLAIN, pages=1, listed_sha="0" * 64),
+            Spec("pages.pdf", PLAIN, pages=2),
+            Spec("missing.pdf", None, pages=1),  # never written to the corpus folder
+        ],
     )
-    monkeypatch.setattr(general, "child_argv", _child_from(str(script)))
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN})
-    out = tmp_path / "receipt.json"
-    assert run(folder, out, "--memory", "200") == 1
-    receipt = the_receipt(out)
-    assert receipt["errors"]["a.pdf"].startswith("memory limit (peak ")
-    assert receipt["findings"] == {"a.pdf": "memory limit"}
-
-
-def test_13_a_child_that_writes_no_report(tmp_path, monkeypatch):
-    """The child exited 0 but wrote nothing: no report, a crash."""
-    script = tmp_path / "silent.py"
-    script.write_text("import sys\n", encoding="utf-8")
-    monkeypatch.setattr(general, "child_argv", _child_from(str(script)))
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN})
     out = tmp_path / "receipt.json"
     assert run(folder, out) == 1
-    assert the_receipt(out)["findings"] == {"a.pdf": "crashed"}
+    receipt = receipt_of(out)
+    assert receipt["files"] == {}
+    assert "SHA-256" in receipt["errors"]["sha.pdf"]
+    assert "page count" in receipt["errors"]["pages.pdf"]
+    assert "missing" in receipt["errors"]["missing.pdf"]
+    assert len(receipt["errors"]) == 3
 
 
-def test_14_only_the_files_named(tmp_path, monkeypatch):
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN, "b.pdf": ANNOTATED})
+# --- faults of the child, driven through real subprocesses -------------------
+
+# A stand-in child dispatcher. For the ordinary files it runs the real
+# general.child_main; for the files named after their fault it performs the
+# fault on a constructed file of that name.
+DISPATCH_WRAPPER = r"""
+import hashlib, os, sys, time
+sys.path.insert(0, %(gates)s)
+import general
+import pdfacts
+
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1]
+
+target = os.path.basename(opt("--file"))
+if target == "crash.pdf":
+    sys.stderr.write("STEP widgets\n")
+    sys.stderr.flush()
+    os._exit(9)
+if target == "hang.pdf":
+    sys.stderr.write("STEP words-v2\n")
+    sys.stderr.flush()
+    time.sleep(30)
+if target == "foreign.pdf":
+    def explode(data, password=None, rules=None):
+        raise ValueError("foreign bug")
+    pdfacts.glyphs = explode
+if target == "foreign-open.pdf":
+    def explode_open(data, password=None, limits=None):
+        raise IndexError("wrong index")
+    pdfacts.open = explode_open
+if target == "empty-report.pdf":
+    open(opt("--out"), "w").write("{}")
+    os._exit(0)
+if target == "half-entry.pdf":
+    sha = hashlib.sha256(open(opt("--file"), "rb").read()).hexdigest()
+    import json
+    open(opt("--out"), "w").write(json.dumps({"entry": {"page_count": 1}, "sha256": sha}))
+    os._exit(0)
+if target == "broken-json.pdf":
+    open(opt("--out"), "w").write("{not json")
+    os._exit(0)
+if target == "ballast.pdf":
+    global _BALLAST
+    _BALLAST = bytearray(300 * 1024 * 1024)
+    for i in range(0, len(_BALLAST), 4096):
+        _BALLAST[i] = 1
+    rc = general.child_main(args)
+    os._exit(rc)
+sys.exit(general.child_main(args))
+"""
+
+
+def use_dispatch(monkeypatch, tmp_path):
+    script = tmp_path / "dispatch.py"
+    script.write_text(
+        DISPATCH_WRAPPER % {"gates": repr(str(ROOT / "bench" / "gates"))}, encoding="utf-8"
+    )
+
+    def command(row, path, out, memory):
+        return [
+            sys.executable,
+            "-I",
+            str(script),
+            "--file",
+            str(path),
+            "--out",
+            str(out),
+            "--password",
+            row.get("password") or "",
+            "--memory",
+            str(memory),
+        ]
+
+    monkeypatch.setattr(general, "child_command", command)
+
+
+def test_6_a_child_that_crashes(tmp_path, monkeypatch):
+    use_dispatch(monkeypatch, tmp_path)
+    folder = corpus(tmp_path, monkeypatch, [Spec("crash.pdf", PLAIN, pages=1)])
     out = tmp_path / "receipt.json"
-    assert run(folder, out, "--only", "02") == 0
-    receipt = the_receipt(out)
-    assert sorted(receipt["files"]) == ["b.pdf"]
-    assert receipt["partial"] is True
+    assert run(folder, out, "--seconds", "10") == 1
+    receipt = receipt_of(out)
+    message = receipt["errors"]["crash.pdf"]
+    assert "crashed" in message and "widgets" in message  # the last step it named
 
 
-def test_15_a_run_refused(tmp_path, monkeypatch):
-    folder = corpus(tmp_path, monkeypatch, {"a.pdf": PLAIN}, passwords={"a.pdf": "p"})
-    # The file's bytes are not the ones listed: the run is refused.
-    (folder / "a.pdf").write_bytes(b"other")
+def test_7_a_child_that_runs_too_long(tmp_path, monkeypatch):
+    use_dispatch(monkeypatch, tmp_path)
+    folder = corpus(tmp_path, monkeypatch, [Spec("hang.pdf", PLAIN, pages=1)])
     out = tmp_path / "receipt.json"
-    assert run(folder, out) == 2
-    assert not out.exists()
-    # An id not listed is refused as well.
+    assert run(folder, out, "--seconds", "0.5", "--seconds-per-page", "0") == 1
+    message = receipt_of(out)["errors"]["hang.pdf"]
+    assert "time limit" in message and "words-v2" in message
+
+
+def test_8_an_exception_that_is_no_pdfacts_error(tmp_path, monkeypatch):
+    use_dispatch(monkeypatch, tmp_path)
+    folder = corpus(
+        tmp_path,
+        monkeypatch,
+        [
+            Spec("foreign.pdf", PLAIN, pages=1),
+            Spec("foreign-open.pdf", PLAIN, pages=1),
+        ],
+    )
+    out = tmp_path / "receipt.json"
+    assert run(folder, out) == 1
+    errors = receipt_of(out)["errors"]
+    assert "ValueError" in errors["foreign.pdf"] and "no PdfactsError" in errors["foreign.pdf"]
+    assert "IndexError" in errors["foreign-open.pdf"]
+
+
+def test_9_incomplete_and_malformed_reports_are_findings(tmp_path, monkeypatch):
+    use_dispatch(monkeypatch, tmp_path)
+    folder = corpus(
+        tmp_path,
+        monkeypatch,
+        [
+            Spec("empty-report.pdf", PLAIN, pages=1),
+            Spec("half-entry.pdf", PLAIN, pages=1),
+            Spec("broken-json.pdf", PLAIN, pages=1),
+        ],
+    )
+    out = tmp_path / "receipt.json"
+    assert run(folder, out) == 1
+    receipt = receipt_of(out)
+    assert receipt["files"] == {}
+    for name in ("empty-report.pdf", "half-entry.pdf", "broken-json.pdf"):
+        assert "incomplete or malformed report" in receipt["errors"][name]
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin",) and not sys.platform.startswith("linux"),
+    reason="needs POSIX wait4",
+)
+def test_10_a_peak_above_memory_after_a_normal_end_is_a_finding(tmp_path, monkeypatch):
+    use_dispatch(monkeypatch, tmp_path)
+    folder = corpus(tmp_path, monkeypatch, [Spec("ballast.pdf", PLAIN, pages=1)])
+    out = tmp_path / "receipt.json"
+    assert run(folder, out, "--memory", "180") == 1
+    message = receipt_of(out)["errors"]["ballast.pdf"]
+    assert "memory limit" in message
+
+
+def test_11_every_selected_row_gets_one_outcome_and_all_futures_are_collected(
+    tmp_path, monkeypatch
+):
+    use_dispatch(monkeypatch, tmp_path)
+    names = ["a-good.pdf", "crash.pdf", "hang.pdf", "foreign.pdf", "empty-report.pdf"]
+    specs = [Spec(n, PLAIN, pages=1) for n in names]
+    folder = corpus(tmp_path, monkeypatch, specs)
+    out = tmp_path / "receipt.json"
+    assert run(folder, out, "--seconds", "0.5", "--seconds-per-page", "0") == 1
+    receipt = receipt_of(out)
+    assert sorted(receipt["files"]) == ["a-good.pdf"]
+    assert sorted(receipt["errors"]) == sorted(names[1:])
+    assert set(receipt["files"]) | set(receipt["errors"]) == set(names)
+    assert not (set(receipt["files"]) & set(receipt["errors"]))
+
+
+def test_12_a_child_that_ends_after_its_deadline_is_a_finding():
+    """Unit case on judge(): a child that finished by itself after the limit,
+    with a valid report, is still a time finding."""
+    entry = {
+        "page_count": 1,
+        "warnings": 0,
+        "open_seconds": 0.1,
+        "functions": {
+            name: {"digest": "1" * 64, "count": 0, "unknown": {}, "errors": {}, "seconds": 0.1}
+            for name in general.ALL_FUNCTIONS
+        },
+    }
+    report = {"entry": entry, "sha256": hashlib.sha256(PLAIN).hexdigest()}
+    result = {
+        "exit": 0,
+        "wall": 5.0,
+        "peak_kib": 10,
+        "killed_for_time": False,
+        "last_step": "inspect",
+        "tail": "",
+        "report": report,
+    }
+    kind, reason = general.judge(
+        {"sha256": hashlib.sha256(PLAIN).hexdigest(), "pages": "1", "expect": ""}, result, 2048, 2.0
+    )
+    assert kind == "finding" and "time limit" in reason
+
+
+def test_13_only_and_empty_selections_are_refused(tmp_path, monkeypatch):
+    folder = corpus(tmp_path, monkeypatch, [Spec("a.pdf", PLAIN, pages=1)])
+    out = tmp_path / "receipt.json"
     assert run(folder, out, "--only", "99") == 2
-
-
-def test_16_the_digest_tells_facts_apart():
-    """Two pages that differ in one value differ in their digests."""
-    first = general.read_document(ANNOTATED, None)
-    second = general.read_document(PLAIN, None)
-    assert first["annotations"] != second["annotations"]
-    assert first["glyphs-v2"] == second["glyphs-v2"]
-
-    # A function that raised digests to the empty string.
-    def refused():
-        raise pdfacts.ClosedError()
-
-    slot: dict = {}
-    assert general._timed(slot, "fields", refused) is None
-    assert slot["fields"] == ""
-    assert slot["fields_error"] == "ClosedError"
-    assert slot["fields_seconds"] >= 0
-    # An unknown value is digested by its reason and its detail.
-    reader = general._Reader()
-    reader.put(Unknown(UnknownReason.INVALID, "a"))
-    other = general._Reader()
-    other.put(Unknown(UnknownReason.INVALID, "b"))
-    assert reader.digest.hexdigest() != other.digest.hexdigest()
-    assert reader.unknown == {"invalid-in-file a": 1}
+    assert not out.exists()
+    # A manifest with no rows selects nothing: refused with no receipt.
+    empty_manifest = tmp_path / "empty.csv"
+    empty_manifest.write_text(",".join(COLUMNS) + "\n", encoding="utf-8")
+    assert run(folder, out, "--manifest", str(empty_manifest)) == 2
+    assert not out.exists()

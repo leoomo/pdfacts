@@ -1,15 +1,13 @@
 """Run a gate on three platforms and write one receipt per platform.
 
-The gate is one compare.py knows, m1, m4a, m4b, m5a, m5b or general:
-bench/gates/<gate>.py. The dependency group "bench" is installed for each,
-the libraries a gate compares with; the library's own tests run without it
-(tools/checks.py). The host (macOS) runs in a fresh copy of the working
-tree, Linux arm64 and Linux x86_64 in the containers of tools/checks.py,
-over the same snapshot of the tree. The corpus is not part of the snapshot:
-each run places it with bench/corpus/fetch.py --from, from a read-only
-source, checking every hash; the general gate reads bench/corpus/general.csv
-and its files are placed into bench/corpus/general/ the same way. The
-receipts name the commit and go to bench/out/. Standard library only.
+The gate is one compare.py knows, m1, m4a, m4b, m5a or m5b: bench/gates/<gate>.py. The
+dependency group "bench" is installed for each, the libraries a gate compares
+with; the library's own tests run without it (tools/checks.py). The host
+(macOS) runs in a fresh copy of the working tree, Linux arm64 and Linux
+x86_64 in the containers of tools/checks.py, over the same snapshot of the
+tree. The corpus is not part of the snapshot: each run places it with
+bench/corpus/fetch.py --from, from a read-only source, checking every hash.
+The receipts name the commit and go to bench/out/. Standard library only.
 
     python3 bench/gates/run.py GATE
 
@@ -49,18 +47,6 @@ from checks import (  # noqa: E402
 
 OUT = ROOT / "bench" / "out"
 CORPUS = ROOT / "bench" / "corpus" / "files"
-GENERAL_CORPUS = ROOT / "bench" / "corpus" / "general"
-GENERAL_MANIFEST = "bench/corpus/general.csv"
-
-
-def corpus_folder(gate: str) -> Path:
-    """The folder whose files the gate reads."""
-    return GENERAL_CORPUS if gate == "general" else CORPUS
-
-
-def manifest_arguments(gate: str) -> list[str]:
-    """fetch.py's --manifest for the gate's corpus, absent for manifest.csv."""
-    return ["--manifest", GENERAL_MANIFEST] if gate == "general" else []
 
 
 def host_receipt(gate: str) -> str:
@@ -71,14 +57,9 @@ def container_receipt(gate: str, architecture: str) -> str:
     return f"{gate}-linux-{architecture}.json"
 
 
-def verify_corpus(gate: str) -> bool:
+def verify_corpus() -> bool:
     result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "bench" / "corpus" / "fetch.py"),
-            "--verify-only",
-            *manifest_arguments(gate),
-        ],
+        [sys.executable, str(ROOT / "bench" / "corpus" / "fetch.py"), "--verify-only"],
         cwd=ROOT,
     )
     return result.returncode == 0
@@ -96,8 +77,7 @@ def container_command(
             f"uv=={UV_VERSION}",
             "cd /work",
             "uv sync --locked --group bench",
-            "uv run --locked python bench/corpus/fetch.py --verify-only --from /corpus"
-            + (f" --manifest {GENERAL_MANIFEST}" if gate == "general" else ""),
+            "uv run --locked python bench/corpus/fetch.py --verify-only --from /corpus",
             f"uv run --locked --group bench python bench/gates/{gate}.py --commit "
             f"{commit} --out /out/{container_receipt(gate, architecture)}",
         ]
@@ -150,7 +130,6 @@ def run_host(snapshot: bytes, gate: str, *, commit: str, corpus: Path, out: Path
                 "--verify-only",
                 "--from",
                 str(corpus),
-                *manifest_arguments(gate),
             ],
             [
                 "uv",
@@ -185,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for change in state.changes:
             print(change, flush=True)
         return 2
-    if not verify_corpus(gate):
+    if not verify_corpus():
         print(
             "the corpus is incomplete; run bench/corpus/fetch.py first",
             file=sys.stderr,
@@ -195,12 +174,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     snapshot = tree_archive(ROOT)
     OUT.mkdir(parents=True, exist_ok=True)
     commit = state.commit
-    corpus = corpus_folder(gate)
     runs: list[tuple[str, Path, Callable[[], int]]] = [
         (
             "the host",
             OUT / host_receipt(gate),
-            partial(run_host, snapshot, gate, commit=commit, corpus=corpus, out=OUT),
+            partial(run_host, snapshot, gate, commit=commit, corpus=CORPUS, out=OUT),
         ),
         *[
             (
@@ -212,7 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     gate,
                     architecture,
                     commit=commit,
-                    corpus=corpus,
+                    corpus=CORPUS,
                     out=OUT,
                 ),
             )
