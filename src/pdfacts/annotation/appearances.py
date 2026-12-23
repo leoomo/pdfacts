@@ -20,9 +20,6 @@ from pdfacts.core.values import Unknown, UnknownReason
 __all__ = ["AppearanceKind", "AppearanceStream", "appearances"]
 
 
-_UNREADABLE = UnknownReason.UNREADABLE
-
-
 class AppearanceKind(StrEnum):
     """Which /AP entry a stream is written under: /N, /R or /D."""
 
@@ -59,10 +56,8 @@ class AppearanceStream:
             )
         if self.state is not None and not isinstance(self.state, Name):
             raise TypeError(f"state must be a Name or None, not {type(self.state).__name__}")
-        if self.ref is not None and not isinstance(self.ref, (ObjectRef, Unknown)):
-            raise TypeError(
-                f"ref must be an ObjectRef, None or Unknown, not {type(self.ref).__name__}"
-            )
+        if self.ref is not None and not isinstance(self.ref, ObjectRef):
+            raise TypeError(f"ref must be an ObjectRef or None, not {type(self.ref).__name__}")
         if self.bbox is not None and not isinstance(self.bbox, (Rect, Unknown)):
             raise TypeError(f"bbox must be a Rect, None or Unknown, not {type(self.bbox).__name__}")
         if self.matrix is not None and not isinstance(self.matrix, (Matrix, Unknown)):
@@ -73,23 +68,41 @@ class AppearanceStream:
             raise TypeError(f"data must be bytes or Unknown, not {type(self.data).__name__}")
 
 
+def _data_of(row: AppearanceStreamRow) -> bytes | Unknown:
+    """The stream's bytes, or its Unknown from the row's reason and detail."""
+    if row.data is not None:
+        return row.data
+    if row.reason is not None:
+        return Unknown(UnknownReason(row.reason), row.detail)
+    raise ValueError("an AppearanceStreamRow has neither data nor a reason")
+
+
 def _row_facts(
     rows: tuple[AppearanceStreamRow, ...], page_index: int
 ) -> tuple[AppearanceStream, ...]:
-    """The public rows, decoding a shared state name or stream's facts once."""
+    """The public rows; shared names and stream facts are made once per call."""
     names: dict[bytes, Name] = {}
+    kinds: dict[bytes, str] = {}
+    refs: dict[int, AnnotationRef] = {}
     parts: dict[
         tuple[int, int], tuple[Rect | None | Unknown, Matrix | None | Unknown, bytes | Unknown]
     ] = {}
     out: list[AppearanceStream] = []
     for row in rows:
-        annotation = AnnotationRef(
-            page_index=page_index,
-            annotation_index=row.annotation.index,
-            kind=decode_name(row.annotation.subtype).text,
-            object_number=row.annotation.object_number,
-            generation=row.annotation.generation,
-        )
+        entry = row.annotation
+        annotation = refs.get(entry.index)
+        if annotation is None:
+            subtype = entry.subtype
+            kind_text = kinds.get(subtype)
+            if kind_text is None:
+                kind_text = kinds[subtype] = decode_name(subtype).text
+            annotation = refs[entry.index] = AnnotationRef(
+                page_index=page_index,
+                annotation_index=entry.index,
+                kind=kind_text,
+                object_number=entry.object_number,
+                generation=entry.generation,
+            )
         if row.state is None:
             state = None
         else:
@@ -100,14 +113,7 @@ def _row_facts(
         part = parts.get(key) if key is not None else None
         if part is None:
             box, matrix = _box_and_matrix(row.bbox, row.matrix)
-            data: bytes | Unknown = (
-                Unknown(UnknownReason(row.reason), row.detail)
-                if row.reason is not None and row.detail is not None
-                else row.data
-                if isinstance(row.data, bytes)
-                else Unknown(_UNREADABLE, "not read")
-            )
-            part = (box, matrix, data)
+            part = (box, matrix, _data_of(row))
             if key is not None:
                 parts[key] = part
         box, matrix, data = part

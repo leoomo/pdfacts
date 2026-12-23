@@ -617,7 +617,7 @@ class QpdfDocument:
             with _translated():
                 groups = quiet.read(
                     "plan",
-                    lambda view: _plan_groups(view, page_objgen),
+                    lambda view: _plan_step(view, page_objgen),
                     warned_apart=True,
                 )
             check_items(sum(len(entries) for _entry, entries in groups))
@@ -4319,135 +4319,143 @@ def _dict_entries(d: pikepdf.Dictionary) -> Iterator[tuple[bytes, object]]:
         yield name_bytes, value
 
 
-def _plan_states(
-    view: pikepdf.Pdf,
-    st: pikepdf.Dictionary,
-    kind: str,
-    prior_msgs: tuple[str, ...],
-    close_flag: list[bool],
-) -> tuple:
-    """The plan entries of one states dictionary, sorted by state bytes.
+class _ApPlanner:
+    """Plans /AP entries of one page, once per shared object and name.
 
-    A warning of the states dictionary gives one unreadable entry for `kind`;
-    a warning of one of its streams is left to the stream's own step (and
-    closes the plan's view via `close_flag`). Cached per states dictionary.
+    Holds the plan view, the per-object caches and `warned`, set when a
+    warning about a stream says to close the plan's view so that stream is
+    found again in its own step.
     """
-    pairs = sorted(_dict_entries(st), key=lambda item: item[0])
-    msgs = list(prior_msgs) + [str(m) for m in view.get_warnings()]
-    stream_objgens = {
-        _objgen(v) for _b, v in pairs if isinstance(v, pikepdf.Stream) and v.is_indirect
-    }
-    other_warn = stream_warn = False
-    for message in msgs:
-        found = _WARN_OBJECT.search(message)
-        if found and (int(found.group(1)), int(found.group(2))) in stream_objgens:
-            stream_warn = True
-        else:
-            other_warn = True
-    if other_warn:
-        return ((kind, None, None, "unreadable", _AP_WARNED),)
-    if stream_warn:
-        close_flag[0] = True
-    out = []
-    for state_bytes, value in pairs:
-        if value is None:
-            continue
-        if isinstance(value, pikepdf.Stream) and value.is_indirect:
-            out.append((kind, state_bytes, _objgen(value), None, None))
-        else:
-            out.append((kind, state_bytes, None, "invalid-in-file", _AP_STATE))
-    return tuple(out)
 
+    def __init__(self, view: pikepdf.Pdf) -> None:
+        self._view = view
+        self._ap_cache: dict[tuple[int, int], tuple] = {}
+        self._state_cache: dict[tuple[int, int], tuple] = {}
+        self._subtype_cache: dict[tuple[int, int], object] = {}
+        self.warned = False
 
-def _plan_ap(
-    view: pikepdf.Pdf,
-    ap: object,
-    state_cache: dict,
-    close_flag: list[bool],
-    prior_msgs: tuple[str, ...] = (),
-) -> tuple:
-    """The cached plan entries of one /AP: N, R, D, then state bytes order.
+    def subtype_entry(self, value: object) -> bytes | str | None:
+        """A /Subtype name entry, cached per /Subtype object."""
+        return _name_entry(value, "/Subtype")
 
-    `prior_msgs` are the warnings QPDF gave while resolving /AP itself, kept
-    in the cached plan so that every annotation sharing /AP gets them too.
-    """
-    if not isinstance(ap, pikepdf.Dictionary) or isinstance(ap, pikepdf.Stream):
-        view.get_warnings()
-        return ((None, None, None, "invalid-in-file", _AP_NO_DICT),)
-    if prior_msgs or view.get_warnings():
-        return ((None, None, None, "unreadable", _AP_WARNED),)
-    out: list[tuple] = []
-    for key, kind in (("/N", "N"), ("/R", "R"), ("/D", "D")):
-        value = ap.get(key)
-        msgs = tuple(str(m) for m in view.get_warnings())
-        if value is None:
-            continue
-        if isinstance(value, pikepdf.Stream):
-            if msgs:
-                # Warning about the stream itself: found again in its own step.
-                close_flag[0] = True
-            if value.is_indirect:
-                out.append((kind, None, _objgen(value), None, None))
+    def plan(self, page_objgen: tuple[int, int]) -> tuple:
+        """(entry, cached /AP plan entries) pairs, with no rows expanded."""
+        annots = self._view.get_object(page_objgen).get("/Annots")
+        groups: list[tuple[AnnotationEntry, tuple]] = []
+        if isinstance(annots, pikepdf.Array):
+            for position, item in enumerate(annots):
+                dictionary = isinstance(item, pikepdf.Dictionary)
+                objgen = item.objgen if dictionary and item.is_indirect else None
+                sub = item.get("/Subtype") if dictionary else None
+                sub_entry = (
+                    _read_once(sub, self._subtype_cache, self.subtype_entry) if dictionary else None
+                )
+                entry = AnnotationEntry(
+                    position,
+                    int(objgen[0]) if objgen else None,
+                    int(objgen[1]) if objgen else None,
+                    dictionary,
+                    sub_entry,
+                )
+                item_msgs = tuple(str(m) for m in self._view.get_warnings())
+                ap = item.get("/AP") if dictionary and not item_msgs else None
+                ap_msgs = tuple(str(m) for m in self._view.get_warnings())
+                if not dictionary or not isinstance(sub_entry, bytes) or not sub_entry:
+                    continue
+                if item_msgs or (ap is None and ap_msgs):
+                    groups.append((entry, ((None, None, None, "unreadable", _AP_WARNED),)))
+                elif ap is None:
+                    groups.append((entry, ()))
+                else:
+                    entries = _read_once(
+                        ap,
+                        self._ap_cache,
+                        lambda raw, prior=ap_msgs: self.plan_ap(raw, prior),
+                    )
+                    groups.append((entry, entries))
+        self.warned = self.warned or bool(self._view.get_warnings())
+        return tuple(groups)
+
+    def plan_ap(self, ap: object, prior_msgs: tuple[str, ...] = ()) -> tuple:
+        """Plan entries of one /AP in N, R, D, state byte order (cached)."""
+        view = self._view
+        if not isinstance(ap, pikepdf.Dictionary) or isinstance(ap, pikepdf.Stream):
+            view.get_warnings()
+            return ((None, None, None, "invalid-in-file", _AP_NO_DICT),)
+        if prior_msgs or view.get_warnings():
+            return ((None, None, None, "unreadable", _AP_WARNED),)
+        out: list[tuple] = []
+        for key, kind in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+            value = ap.get(key)
+            msgs = tuple(str(m) for m in view.get_warnings())
+            if value is None:
+                continue
+            if isinstance(value, pikepdf.Stream):
+                if msgs:
+                    self.warned = True
+                if value.is_indirect:
+                    out.append((kind, None, _objgen(value), None, None))
+                else:
+                    out.append((kind, None, None, "invalid-in-file", _AP_KIND))
+            elif isinstance(value, pikepdf.Dictionary):
+                out.extend(
+                    _read_once(
+                        value,
+                        self._state_cache,
+                        lambda _v, st=value, k=kind, prior=msgs: self.plan_states(st, k, prior),
+                    )
+                )
+            elif msgs:
+                out.append((kind, None, None, "unreadable", _AP_WARNED))
             else:
                 out.append((kind, None, None, "invalid-in-file", _AP_KIND))
-        elif isinstance(value, pikepdf.Dictionary):
-            out.extend(
-                _read_once(
-                    value,
-                    state_cache,
-                    lambda _v, st=value, k=kind, prior=msgs: _plan_states(
-                        view, st, k, prior, close_flag
-                    ),
-                )
-            )
-        elif msgs:
-            out.append((kind, None, None, "unreadable", _AP_WARNED))
-        else:
-            out.append((kind, None, None, "invalid-in-file", _AP_KIND))
-    return tuple(out)
+        return tuple(out)
 
-
-def _plan_groups(view: pikepdf.Pdf, page_objgen: tuple[int, int]) -> tuple[tuple, bool]:
-    """(entry, cached /AP plan entries) pairs for the plan step (warned_apart)."""
-    annots = view.get_object(page_objgen).get("/Annots")
-    groups: list[tuple[AnnotationEntry, tuple]] = []
-    ap_cache: dict = {}
-    state_cache: dict = {}
-    close_flag = [False]
-    if isinstance(annots, pikepdf.Array):
-        for position, item in enumerate(annots):
-            entry = _annotation_entry(position, item)
-            item_msgs = tuple(str(m) for m in view.get_warnings())
-            ap = item.get("/AP") if entry.dictionary and not item_msgs else None
-            ap_msgs = tuple(str(m) for m in view.get_warnings())
-            if not entry.dictionary or not isinstance(entry.subtype, bytes) or not entry.subtype:
-                continue
-            if item_msgs or (ap is None and ap_msgs):
-                groups.append((entry, ((None, None, None, "unreadable", _AP_WARNED),)))
-            elif ap is None:
-                groups.append((entry, ()))
+    def plan_states(self, st: pikepdf.Dictionary, kind: str, prior_msgs: tuple[str, ...]) -> tuple:
+        """Plan entries of one states dictionary in state byte order (cached)."""
+        pairs = sorted(_dict_entries(st), key=lambda item: item[0])
+        msgs = list(prior_msgs) + [str(m) for m in self._view.get_warnings()]
+        stream_objgens = {
+            _objgen(v) for _b, v in pairs if isinstance(v, pikepdf.Stream) and v.is_indirect
+        }
+        other_warn = stream_warn = False
+        for message in msgs:
+            found = _WARN_OBJECT.search(message)
+            if found and (int(found.group(1)), int(found.group(2))) in stream_objgens:
+                stream_warn = True
             else:
-                entries = _read_once(
-                    ap,
-                    ap_cache,
-                    lambda raw, prior=ap_msgs: _plan_ap(view, raw, state_cache, close_flag, prior),
-                )
-                groups.append((entry, entries))
-    warned = close_flag[0] or bool(view.get_warnings())
-    return tuple(groups), warned
+                other_warn = True
+        if other_warn:
+            return ((kind, None, None, "unreadable", _AP_WARNED),)
+        if stream_warn:
+            self.warned = True
+        out = []
+        for state_bytes, value in pairs:
+            if value is None:
+                continue
+            if isinstance(value, pikepdf.Stream) and value.is_indirect:
+                out.append((kind, state_bytes, _objgen(value), None, None))
+            else:
+                out.append((kind, state_bytes, None, "invalid-in-file", _AP_STATE))
+        return tuple(out)
+
+
+def _plan_step(view: pikepdf.Pdf, page_objgen: tuple[int, int]) -> tuple[tuple, bool]:
+    planner = _ApPlanner(view)
+    return planner.plan(page_objgen), planner.warned
 
 
 def _appearance_stream_step(
     view: pikepdf.Pdf,
     objgen: tuple[int, int],
     bound: int,
-    filters: dict,
+    filters: _Filters,
+    kept: _Kept,
 ) -> tuple:
     """One quiet stream step: plain (bbox, matrix, data, reason, detail)."""
     target = view.get_object(objgen)
     if not isinstance(target, pikepdf.Stream):
         return (_AP_WARNED, _AP_WARNED, None, "unreadable", _AP_WARNED)
-    kept = _Kept()
     b = target.get("/BBox")
     m = target.get("/Matrix")
     bbox_w = None if b is None else _written(b, 0, kept)
@@ -4477,13 +4485,15 @@ def _planned_stream_rows(
                         matrix=None,
                         data=None,
                         reason=reason,
-                        detail=detail,
+                        detail=detail or "",
                     )
                 )
                 continue
             part = quiet.read(
                 objgen,
-                lambda view, o=objgen, bound=left: _appearance_stream_step(view, o, bound, filters),
+                lambda view, o=objgen, bound=left: _appearance_stream_step(
+                    view, o, bound, filters, quiet.converted
+                ),
             )
             if part is _SPENT:
                 bbox = matrix = _AP_SPENT
@@ -4506,7 +4516,7 @@ def _planned_stream_rows(
                     matrix=matrix,
                     data=data,
                     reason=reason,
-                    detail=detail,
+                    detail=detail or "",
                 )
             )
     return tuple(rows)

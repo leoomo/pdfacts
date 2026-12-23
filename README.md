@@ -215,9 +215,15 @@ with pdfacts.open(data) as document:
         print(annotation.ref.kind, annotation.rect, annotation.contents)
 ```
 
-`pdfacts.appearances(document, page_index, max_bytes)` gives the streams
-each annotation's `/AP` names (widgets included), under one byte bound
-shared by the call.
+Appearance streams each `/AP` names, widgets included, under a byte bound:
+
+```python
+with pdfacts.open(data) as document:
+    streams = pdfacts.appearances(document, 0, max_bytes=100_000)
+    if isinstance(streams, tuple):
+        for item in streams:
+            print(item.kind.value, item.state.text, item.data)
+```
 
 ### Inspection
 

@@ -898,13 +898,13 @@ def test_duplicate_n_key_in_ap_unreadable_not_stream_shared_and_not(monkeypatch)
     # /AP item, and /AP is planned once.
     objects[20] = b"<< /N 5 0 R /N 6 0 R >>"
     calls = []
-    real_plan_ap = vars(qpdf_backend).get("_plan_ap")
+    real_plan_ap = qpdf_backend._ApPlanner.plan_ap
 
-    def spy(*args, **kwargs):
+    def spy(self_obj, *args, **kwargs):
         calls.append(1)
-        return real_plan_ap(*args, **kwargs)
+        return real_plan_ap(self_obj, *args, **kwargs)
 
-    monkeypatch.setattr(qpdf_backend, "_plan_ap", spy)
+    monkeypatch.setattr(qpdf_backend._ApPlanner, "plan_ap", spy)
     data2 = page_file(
         b"10 0 R 11 0 R",
         {
@@ -956,13 +956,13 @@ def test_states_dict_warning_kind_unreadable_shared_and_not(monkeypatch):
     from pdfacts.backends import qpdf as qpdf_backend
 
     calls = []
-    real_plan_states = vars(qpdf_backend).get("_plan_states")
+    real_plan_states = qpdf_backend._ApPlanner.plan_states
 
-    def spy(*args, **kwargs):
+    def spy(self_obj, *args, **kwargs):
         calls.append(1)
-        return real_plan_states(*args, **kwargs) if real_plan_states is not None else ()
+        return real_plan_states(self_obj, *args, **kwargs)
 
-    monkeypatch.setattr(qpdf_backend, "_plan_states", spy, raising=False)
+    monkeypatch.setattr(qpdf_backend._ApPlanner, "plan_states", spy)
     data2 = page_file(
         b"10 0 R 11 0 R",
         {
@@ -1038,3 +1038,123 @@ def test_limit_checked_before_expanding_shared_states(monkeypatch):
             pdfacts.appearances(document, 0, 100)
     assert raised.value.allowed == 20 and raised.value.found == 35
     assert calls == [] and row_calls == []
+
+
+@pytest.mark.parametrize("entry", [b"/BBox", b"/Matrix"])
+def test_shared_box_or_matrix_object_converted_once_across_streams(monkeypatch, entry):
+    """Forty distinct streams share one /BBox (or /Matrix) array object of 5000 numbers."""
+    array_obj = b"[" + b"0 " * 5000 + b"]"
+    objects = {45: array_obj}
+    nums = []
+    for i in range(40):
+        s_num = 300 + i
+        w_num = 60 + i
+        nums.append(b"%d 0 R" % w_num)
+        entry_part = b"/BBox 45 0 R" if entry == b"/BBox" else b"/Matrix 45 0 R"
+        objects[s_num] = stream(b"", entry_part)
+        widgets_entry = (
+            b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N %d 0 R >> >>" % s_num
+        )
+        objects[w_num] = widgets_entry
+    data = page_file(b" ".join(nums), objects)
+    lengths = []
+    real = qpdf_backend._converted
+
+    def converted(value, depth, kept):
+        found = real(value, depth, kept)
+        if found.kind == "array":
+            lengths.append(len(found.data))
+        return found
+
+    monkeypatch.setattr(qpdf_backend, "_converted", converted)
+    found = appearances_of(data)
+    assert not isinstance(found, Unknown) and len(found) == 40
+    assert all(isinstance(s.bbox if entry == b"/BBox" else s.matrix, Unknown) for s in found)
+    assert lengths.count(5000) == 1
+
+
+def test_shared_subtype_and_state_names_decoded_once(monkeypatch):
+    from pdfacts.annotation import appearances as ap_module
+
+    sub_long = b"/" + b"LongSharedSubtypeNameForManyWidgets" * 4
+    sub_bytes = sub_long[1:]
+    n = 300
+    objects = {
+        50: sub_long,
+        20: stream(b"shared appearance"),
+        60: b"<< /N << /Yes 20 0 R /Off 20 0 R >> >>",
+    }
+    nums = []
+    for i in range(n):
+        wnum = 100 + i
+        nums.append(b"%d 0 R" % wnum)
+        objects[wnum] = b"<< /Type /Annot /Subtype 50 0 R /Rect [0 0 10 10] /AP 60 0 R >>"
+    data = page_file(b" ".join(nums), objects)
+    decode_calls = []
+    subtype_calls = []
+    real_decode = ap_module.decode_name
+    real_subtype_entry = qpdf_backend._ApPlanner.subtype_entry
+
+    def decode_spy(value):
+        decode_calls.append(value)
+        return real_decode(value)
+
+    def subtype_spy(self_obj, value):
+        subtype_calls.append(value)
+        return real_subtype_entry(self_obj, value)
+
+    monkeypatch.setattr(ap_module, "decode_name", decode_spy)
+    monkeypatch.setattr(qpdf_backend._ApPlanner, "subtype_entry", subtype_spy)
+    found = appearances_of(data)
+    assert not isinstance(found, Unknown) and len(found) == 2 * n
+    # One distinct /Subtype text and two distinct state names -> 3 decode_name calls.
+    assert len(decode_calls) == 3, len(decode_calls)
+    assert len(subtype_calls) == 1, len(subtype_calls)
+    assert found[0].state is found[2].state
+    assert found[0].annotation.kind == sub_bytes.decode("utf-8")
+
+
+def test_ref_post_init_refuses_unknown():
+    ref_obj = pdfacts.AnnotationRef(
+        page_index=0, annotation_index=0, kind="Widget", object_number=5, generation=0
+    )
+    with pytest.raises(TypeError, match="ref must be an ObjectRef or None"):
+        pdfacts.AppearanceStream(
+            annotation=ref_obj,
+            kind=pdfacts.AppearanceKind.NORMAL,
+            state=None,
+            ref=Unknown(UNREADABLE, "why"),
+            bbox=None,
+            matrix=None,
+            data=b"",
+        )
+
+
+def test_small_file_many_shared_ap_rows_limit_raises_fast_without_rows(monkeypatch):
+    # 100 annotations share one /AP with 100 states -> 10,000 items by counting.
+    states = " ".join(f"/S{i:03d} {200 + i} 0 R" for i in range(100)).encode()
+    objects = {20: b"<< /N << " + states + b" >> >>"}
+    for i in range(100):
+        objects[200 + i] = stream(b"")
+    for i in range(100):
+        objects[100 + i] = b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP 20 0 R >>"
+    listed = b" ".join(b"%d 0 R" % (100 + i) for i in range(100))
+    data = page_file(listed, objects)
+    assert len(data) < 200_000, len(data)
+
+    row_calls = []
+    real_rows = qpdf_backend._planned_stream_rows
+
+    def row_spy(*args, **kwargs):
+        row_calls.append(1)
+        return real_rows(*args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_planned_stream_rows", row_spy)
+    t0 = time.monotonic()
+    with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=500)) as document:
+        with pytest.raises(pdfacts.LimitExceededError) as raised:
+            pdfacts.appearances(document, 0, 1_000_000)
+    elapsed = time.monotonic() - t0
+    assert raised.value.found == 10_000 and raised.value.allowed == 500
+    assert row_calls == []
+    assert elapsed < 1.0, elapsed

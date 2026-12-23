@@ -156,6 +156,10 @@ READING = [
     ("limits = pdfacts.Limits(", lambda: "0\n"),
     ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
     (
+        "pdfacts.appearances(document, 0, max_bytes=100_000)",
+        lambda: printed(("N", "Off", b""), ("N", "Yes", b"")),
+    ),
+    (
         "pdfacts.scripts(document, max_bytes=100_000)",
         lambda: printed((0, None, "app.alert(1)")),
     ),

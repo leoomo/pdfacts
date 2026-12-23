@@ -673,19 +673,49 @@ Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 active content lists it); the `/Parent` of a Popup beyond its object
 reference; writing any annotation.
 
-`pdfacts.appearances(document, page_index, max_bytes)` gives the streams
-each `/AP` names, widgets included, in `/Annots`, N, R, D and state byte
-order, and is unknown where `annotations()` is for the page as a whole.
+`pdfacts.appearances(document, page_index, max_bytes)` gives every
+appearance stream that the `/AP` of an annotation of the page names,
+including those of widgets, as a tuple of `AppearanceStream` items. Items
+follow the order of `/Annots`. Within one annotation they follow the normal
+entry `/N`, then the rollover entry `/R`, then the down entry `/D`. Within a
+states dictionary they follow the state names in byte order of their names.
+Where `annotations()` is unknown for the page as a whole, `appearances()`
+gives the same unknown.
 
-- `AppearanceStream` has `annotation`, `kind` (`AppearanceKind`, None if `/AP`
-  is no dictionary), `state` (`Name` or None), `ref` (`ObjectRef` or None),
-  `bbox` and `matrix` (as `AnnotationAppearance`) and `data`.
-- `max_bytes` and the streams and filters read are as for `scripts()`, over
-  all data of the call together; length and digest follow from `data`. No
-  `/AP` gives none; null is absent; an invalid entry gives one `invalid-in-file`.
-- `max_items_per_page` bounds the items before data is read. Read in a quiet
-  view of its own, QPDF warnings give `unreadable` for the `/AP`, kind or stream
-  they belong to (also when the views are spent), and cost no other fact.
+- `annotation` identifies the annotation by its place in `/Annots` and its
+  object, with `kind` of its `/Subtype` decoded as "Text strings and names"
+  gives text.
+- `kind` says whether the stream is the normal, rollover or down appearance
+  (`AppearanceKind`). It is None where the `/AP` itself is no dictionary or
+  cannot be read as one, because QPDF warned on it.
+- `state` is the state's `Name` where the stream is an entry of a states
+  dictionary. It is None where the stream stands directly under `/N`, `/R`
+  or `/D` or where no stream is named.
+- `ref` is the `ObjectRef` of the stream. It is None where no stream is
+  named by the item.
+- `bbox` and `matrix` are the stream's `/BBox` and `/Matrix` by the rules of
+  `AnnotationAppearance`, and are None where no stream is named.
+- `data` is the stream's bytes read under the bound, or an `Unknown`. Length
+  and SHA-256 follow from `data` itself.
+- `max_bytes` bounds all stream data read in one call together, and it is
+  read by the same stream and filter rules as `scripts()`. A stream that
+  several items name is read, held and counted once. One that does not fit
+  what is left, or has another filter, a predictor or `/F`, is unknown,
+  `not-read`, and later streams are still read where they fit. Damaged or
+  truncated Flate data is unknown, `unreadable`.
+- An annotation without `/AP` gives no items, and null counts as absent. An
+  `/AP` that is no dictionary, an entry under `/N`, `/R` or `/D` that is
+  neither a stream nor a states dictionary, or a state value that is no
+  stream gives one item with `data` unknown, `invalid-in-file`. Where QPDF
+  warns on an `/AP` or on a states dictionary, that `/AP` or that kind gives
+  one item with `data` unknown, `unreadable`. A stream QPDF warns on gives
+  `unreadable` for every item naming it, and a stream not yet read when the
+  eight quiet views are spent is `unreadable` too. These warnings stay in
+  that quiet view and cost no other fact of the page.
+- `max_items_per_page` bounds the number of items before any row is built,
+  and without that limit a small file that names one `/AP` many times can
+  ask for an unbounded number of rows.
+
 
 ## Forms
 
