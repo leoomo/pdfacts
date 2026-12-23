@@ -121,25 +121,40 @@ class TextMachine:
     def concat(self, matrix: Transform) -> None:
         self._state.ctm = then(matrix, self._state.ctm)
 
-    def begin_form(self, matrix: Transform, group: bool = False) -> None:
+    def begin_form(self, matrix: Transform, group: bool = False, factor=None) -> None:
         """Do: the state saved, then the form's /Matrix (8.10.1). A form that
         is a transparency group is drawn with the nonstroking alpha of where
-        it is drawn; its content starts from 1 and no soft mask (11.6.6)."""
+        it is drawn; its content starts from 1 and no soft mask (11.6.6).
+        `factor` gives the groups' factor where it could not be read."""
         self.save()
         self.concat(matrix)
         state = self._state
         if group:
-            mask = state.soft_mask
-            if isinstance(mask, tuple):
-                state.factor = mask
-            elif mask:
-                state.factor = _SOFT_MASK
+            if factor is None:
+                mask = state.soft_mask
+                if isinstance(mask, tuple):
+                    state.factor = mask
+                elif mask:
+                    state.factor = _SOFT_MASK
+                else:
+                    state.factor = multiplied(state.factor, state.fill_alpha)
             else:
-                state.factor = multiplied(state.factor, state.fill_alpha)
+                state.factor = factor
             state.fill_alpha = 1.0
             state.stroke_alpha = 1.0
             state.soft_mask = False
         self._floors.append(len(self._saved))
+
+    def alphas_initial(self) -> bool:
+        """Whether the alphas are as they start, alphas of 1 and no soft
+        mask: whether a form is a transparency group cannot then change what
+        its text is painted with, and a group and a plain form give the
+        same."""
+        return (
+            self._state.fill_alpha == 1.0
+            and self._state.stroke_alpha == 1.0
+            and self._state.soft_mask is False
+        )
 
     def end_form(self) -> None:
         """The state saved when the form began, whatever the form left."""

@@ -236,7 +236,7 @@ list.
 | upright | as for `TextRules.V1` |
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
-| fill alpha, stroke alpha | how opaque the fill and the stroke paint the glyph, from 0 to 1: the alpha of the groups the content is drawn in, times the nonstroking and the stroking alpha of the text state (the paragraph below), in this order: where the render mode is unknown, so are both, with its reason; where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing, None, whatever the state holds; else the value of the state, unknown with its reason while a soft mask is set. They do not say whether the text is seen |
+| fill alpha, stroke alpha | with `TextRules.V2` and `V3`, the product of the alpha constants the text-showing operator and the groups the glyph is drawn in paint its fill and its stroke with, selected by the render mode (ISO 32000-1, Table 106, 8.4.5), from 0 to 1, in this order: where the render mode is unknown, so are both, with its reason; where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing, None, whatever the state holds; else the value of the state, unknown, `not-read`, while a soft mask is set. They do not evaluate the content of a Type 3 glyph, a pattern, or /AIS, and say nothing about the opacity of the text on the page |
 
 The `gs` of the content sets the alphas the file writes: `/ca` the
 nonstroking, `/CA` the stroking, a number from 0 to 1, saved and restored
@@ -251,9 +251,17 @@ other than one name, naming a dictionary of graphics states the resources
 do not hold, or naming a value that is no dictionary, makes both alphas and
 the soft mask unknown, `invalid-in-file`, until a later `gs` sets them or
 `Q` restores them; so does a `/ca` or a `/CA` that is no number from 0 to
-1, for the alpha it would set. None of this makes the text of the page
-unknown, and no verdict on whether the text is seen is given: what lies
-over the text is not read.
+1, whose bounds are checked on the number as it is written, before it is
+rounded. The states and the `/Group` are read in a view of QPDF's own,
+that the text is not read from, so that a warning of theirs never costs a
+page its text: a read that leaves the view with a warning, as an object
+that does not parse does, gives unknown, `unreadable`, for the alphas and
+the mask it would set, and for the alphas of the text in a form whose
+`/Group` was read so; the view is closed and the next read opens a new one,
+so that a read gives the same on whichever page it falls. A document opens
+at most 8 such views; after that, what is not read yet is unread. None of this makes the text of the page unknown,
+and no verdict on whether the text is seen is given: what lies over the
+text is not read.
 
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as

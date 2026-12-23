@@ -15,9 +15,13 @@ import pytest
 
 import pdfacts
 from pdfacts import Glyph, GlyphRef, Point, Quad, TextRules, Unknown, UnknownReason
+from pdfacts.backends.qpdf import _QuietView
+
+# The views a document opens for the reads beside the text, at most.
+_QUIET_BOUND = _QuietView.BOUND
 
 sys.path.insert(0, str(Path(__file__).parent))
-from synthetic.builder import build, stream  # noqa: E402
+from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
 
 HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 PLAIN_FORM = b"/Type /XObject /Subtype /Form"
@@ -25,6 +29,10 @@ GROUP_FORM = b"/Type /XObject /Subtype /Form /Group << /S /Transparency >>"
 GSM = b"/Type /ExtGState /SMask << /S /Luminosity /G 9 0 R >>"
 SMASK_GROUP = stream(b"", b"/Type /XObject /Subtype /Form /Group << /S /Transparency >>")
 SOFT_MASK = Unknown(UnknownReason.NOT_READ, "a soft mask is set")
+_STATE_UNREAD_DETAIL = "QPDF warns while a state of graphics state is read"
+_GROUP_UNREAD_DETAIL = "QPDF warns while the /Group of the form is read"
+STATE_UNREAD = Unknown(UnknownReason.UNREADABLE, _STATE_UNREAD_DETAIL)
+GROUP_UNREAD = Unknown(UnknownReason.UNREADABLE, _GROUP_UNREAD_DETAIL)
 
 
 def page(
@@ -90,6 +98,8 @@ def test_the_issue_example_a_fill_alpha_of_0_through_gs():
         (1, (None, 0.25)),
         (2, (0.5, 0.25)),
         (3, (None, None)),
+        (4, (0.5, None)),
+        (6, (0.5, 0.25)),
         (7, (None, None)),
     ],
 )
@@ -452,3 +462,485 @@ def test_the_alphas_are_free_where_the_render_mode_is_unknown():
 def test_a_glyph_refuses(changes, error):
     with pytest.raises(error):
         glyph(**changes)
+
+
+# --- the reads for the alphas never cost a page its text (the review) ----
+
+
+def two_page(
+    first: bytes,
+    second: bytes,
+    objects: dict[int, bytes] | None = None,
+    *,
+    annots: bool = False,
+    content: bytes = b"q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q",
+    swap: bool = False,
+) -> bytes:
+    """A file of two pages, each showing one letter after its /G gs: (A) on
+    the first page, (B) on the second; `first` and `second` are the entries
+    of their /ExtGState. With `swap`, the second page is the document's
+    first."""
+    annots_first = b" /Annots [9 0 R]" if annots else b""
+    kids = b"[6 0 R 3 0 R]" if swap else b"[3 0 R 6 0 R]"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids " + kids + b" /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << "
+            + first
+            + b" >> >>"
+            + annots_first
+            + b" >>",
+            4: stream(content),
+            5: HELVETICA,
+            6: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 8 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << " + second + b" >> >> >>",
+            8: stream(b"q /H gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q"),
+            **(objects or {}),
+        },
+        1,
+    )
+
+
+def glyphs_at(data: bytes, index: int, rules=TextRules.V2):
+    """The glyphs, the words and the lines of one page."""
+    with pdfacts.open(data) as document:
+        return (
+            pdfacts.glyphs(document, index, rules=rules),
+            pdfacts.words(document, index, rules=rules),
+            pdfacts.lines(document, index, rules=rules),
+        )
+
+
+def test_a_state_the_view_warns_of_does_not_cost_a_page_its_text():
+    """A duplicated key in an indirect state, and a direct state on the
+    other page, in both orders: the glyphs, words and lines of both pages
+    stay known, the alphas the state would set are unreadable, and the
+    document warns of nothing."""
+    broken = two_page(b"/G 7 0 R", b"/H << /ca 0.8 >>", {7: b"<< /LW 1 /LW 1 >>"})
+    for index, letter, known in ((0, "A", None), (1, "B", 0.8)):
+        glyphs, words, lines = glyphs_at(broken, index)
+        assert not isinstance(glyphs, Unknown), index
+        assert [g.text for g in glyphs] == [letter]
+        if known is None:
+            assert alphas(glyphs[0]) == (STATE_UNREAD, None)
+        else:
+            assert alphas(glyphs[0]) == (known, None)
+        assert [w.text for w in words] == [letter]
+        assert [line.text for line in lines] == [letter]
+    swapped = two_page(b"/G << /ca 0.8 >>", b"/H 7 0 R", {7: b"<< /LW 1 /LW 1 >>"})
+    glyphs, words, lines = glyphs_at(swapped, 0)
+    assert [g.text for g in glyphs] == ["A"]
+    assert alphas(glyphs[0]) == (0.8, None)
+    assert [w.text for w in words] == ["A"]
+    assert [line.text for line in lines] == ["A"]
+    glyphs, words, lines = glyphs_at(swapped, 1)
+    assert [g.text for g in glyphs] == ["B"]
+    assert alphas(glyphs[0]) == (STATE_UNREAD, None)
+    assert [w.text for w in words] == ["B"]
+    assert [line.text for line in lines] == ["B"]
+    with pdfacts.open(broken) as document:
+        assert document.warnings == ()
+    # The control without the fault: the state is read, and gives what it
+    # writes.
+    sound = two_page(b"/G 7 0 R", b"/H << /ca 0.8 >>", {7: b"<< /LW 1 >>"})
+    glyphs, words, lines = glyphs_at(sound, 0)
+    assert [g.text for g in glyphs] == ["A"]
+    assert alphas(glyphs[0]) == (1.0, None)
+    glyphs, words, lines = glyphs_at(sound, 1)
+    assert [g.text for g in glyphs] == ["B"]
+    assert alphas(glyphs[0]) == (0.8, None)
+    with pdfacts.open(sound) as document:
+        assert document.warnings == ()
+
+
+def test_a_group_the_view_warns_of_does_not_cost_a_page_its_text():
+    """A duplicated key in an indirect /Group: the text of the form has
+    alphas unknown, unreadable, the page's own text stays known, and the
+    document warns of nothing."""
+    data = page(
+        b"q /GS0 gs /F1 Do Q BT /F1 11 Tf 72 700 Td (P) Tj ET",
+        extgstate=b"/GS0 6 0 R",
+        xobjects=b"/F1 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            8: stream(
+                b"BT /F1 11 Tf 10 10 Td (F) Tj ET",
+                b"/Type /XObject /Subtype /Form /Group 7 0 R",
+            ),
+            7: b"<< /S /Transparency /S /Transparency >>",
+        },
+    )
+    found = v2(data)
+    assert [g.text for g in found] == ["F", "P"]
+    assert found[0].fill_alpha == GROUP_UNREAD
+    assert found[0].stroke_alpha is None  # Tr 0 strokes nothing
+    assert found[1].fill_alpha == 1.0  # P follows the Q
+    glyphs, words, lines = glyphs_at(data, 0)
+    assert [w.text for w in words] == ["F", "P"]
+    assert [line.text for line in lines] == ["F", "P"]
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+    # The control without the fault: the group is read, and takes the
+    # nonstroking alpha of where it is drawn.
+    sound = page(
+        b"q /GS0 gs /F1 Do Q BT /F1 11 Tf 72 700 Td (P) Tj ET",
+        extgstate=b"/GS0 6 0 R",
+        xobjects=b"/F1 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            8: stream(
+                b"BT /F1 11 Tf 10 10 Td (F) Tj ET",
+                b"/Type /XObject /Subtype /Form /Group 7 0 R",
+            ),
+            7: b"<< /S /Transparency >>",
+        },
+    )
+    found = v2(sound)
+    assert [g.text for g in found] == ["F", "P"]
+    assert found[0].fill_alpha == 0.5
+    assert found[1].fill_alpha == 1.0
+    with pdfacts.open(sound) as document:
+        assert document.warnings == ()
+
+
+def test_a_state_in_an_object_stream_beside_a_sound_one():
+    """A faulty state in an object stream: the whole stream is decoded for
+    each of its states, so the sound state beside it is unread as well, the
+    text stays known, and the document warns of nothing."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 9 0 R >>"
+            b" /ExtGState << /H 5 0 R /G 6 0 R >> >> >>",
+            4: stream(
+                b"q /G gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q /H gs BT /F1 11 Tf 72 700 Td (A) Tj ET"
+            ),
+            9: HELVETICA,
+        },
+        [(5, b"<< /ca 0.5 >>"), (6, b"<< /LW 1 /LW 1 >>")],
+        {5: 0, 6: 1},
+        1,
+    )
+    found = v2(data)
+    assert [g.text for g in found] == ["B", "A"]
+    # The stream decodes whole: both reads meet the faulty entry.
+    assert alphas(found[0]) == (STATE_UNREAD, None)
+    assert alphas(found[1]) == (STATE_UNREAD, None)
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+
+
+def test_the_other_readers_are_unchanged_by_reading_the_text():
+    """paths(), images() and annotations() of a document whose state the
+    view warns of are what they are without the text read."""
+    data = two_page(
+        b"/G 7 0 R",
+        b"/G << /ca 0.8 >>",
+        {
+            7: b"<< /LW 1 /LW 1 >>",
+            9: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /P 3 0 R >>",
+        },
+        annots=True,
+        content=b"0.5 g 20 20 60 30 re f q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q",
+    )
+    with pdfacts.open(data) as document:
+        before = readers_of(document)
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        after = readers_of(document)
+    assert not isinstance(glyphs, Unknown)
+    assert [g.text for g in glyphs] == ["A"]
+    assert before == after
+    with pdfacts.open(data) as document:
+        assert before == readers_of(document)
+
+
+def readers_of(document):
+    """The paths, the images and the annotations of both pages."""
+    return tuple(
+        reader(document, index)
+        for reader in (pdfacts.paths, pdfacts.images, pdfacts.annotations)
+        for index in (0, 1)
+    )
+
+
+# --- the faults the review found, each with its test ---------------------
+
+
+def test_a_state_that_is_a_stream_is_invalid():
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 7 0 R",
+        objects={7: b"<< /Length 0 >>\nstream\n\nendstream"},
+    )
+    (glyph,) = v2(data)
+    assert glyph.text == "A"
+    why = Unknown(
+        UnknownReason.INVALID, "the gs names no dictionary of graphics state the resources hold"
+    )
+    assert alphas(glyph) == (why, None)
+
+
+@pytest.mark.parametrize(
+    ("entry", "detail", "wanted"),
+    [
+        (
+            b"/ca 1.0000000000000001",
+            "the /ca of the graphics state is not a number from 0 to 1",
+            (
+                Unknown(
+                    UnknownReason.INVALID,
+                    "the /ca of the graphics state is not a number from 0 to 1",
+                ),
+                None,
+            ),
+        ),
+        (
+            b"/CA 1.0000000000000001",
+            "the /CA of the graphics state is not a number from 0 to 1",
+            None,
+        ),
+    ],
+)
+def test_the_bounds_are_checked_as_written(entry, detail, wanted):
+    mode = 0 if entry.startswith(b"/ca") else 2
+    data = page(
+        b"/G gs BT /F1 11 Tf %d Tr 72 770 Td (A) Tj ET" % mode,
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState " + entry + b" >>"},
+    )
+    (glyph,) = v2(data)
+    why = Unknown(UnknownReason.INVALID, detail)
+    if wanted is None:
+        wanted = (1.0, why)  # 2 Tr fills and strokes
+    assert alphas(glyph) == wanted
+
+
+def test_an_smask_of_another_kind_is_a_soft_mask():
+    data = page(
+        b"q /GS gs BT /F1 11 Tf 2 Tr 72 770 Td (A) Tj ET Q",
+        extgstate=b"/GS 6 0 R",
+        objects={6: b"<< /Type /ExtGState /SMask /Bogus >>"},
+    )
+    (glyph,) = v2(data)
+    assert glyph.text == "A"
+    assert alphas(glyph) == (SOFT_MASK, SOFT_MASK)
+
+
+# --- more of what the review asks for ---------------------------------------------------
+
+
+def test_a_non_unit_factor_in_the_inner_of_two_groups():
+    """A group drawn in a group: the inner factor is the outer's."""
+    data = page(
+        b"q /GS0 gs /G1 Do Q",
+        extgstate=b"/GS0 6 0 R",
+        xobjects=b"/G1 8 0 R /G2 9 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            8: stream(b"/G2 Do", GROUP_FORM),
+            9: stream(b"BT /F1 11 Tf 10 10 Td (N) Tj ET", GROUP_FORM),
+        },
+    )
+    (glyph,) = v2(data)
+    assert glyph.fill_alpha == 0.5
+    assert glyph.stroke_alpha is None  # Tr 0 strokes nothing
+
+
+def test_plain_and_group_forms_mixed():
+    """A plain form drawn under an alpha, a group drawn in it, and a plain
+    form drawn in the group: the factor is inherited over both kinds."""
+    data = page(
+        b"q /GS0 gs /F Do Q",
+        extgstate=b"/GS0 6 0 R",
+        xobjects=b"/F 8 0 R /G 9 0 R /P 10 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            8: stream(b"/G Do BT /F1 11 Tf 10 50 Td (F) Tj ET", PLAIN_FORM),
+            9: stream(b"/P Do BT /F1 11 Tf 10 20 Td (G) Tj ET", GROUP_FORM),
+            10: stream(b"BT /F1 11 Tf 10 10 Td (P) Tj ET", PLAIN_FORM),
+        },
+    )
+    found = v2(data)
+    # The content order: F draws G before its own text, and G draws P.
+    assert [(g.text, g.fill_alpha) for g in found] == [("P", 0.5), ("G", 0.5), ("F", 0.5)]
+
+
+def test_states_of_the_same_name_in_two_resources():
+    """A page and a form that both name /GSa: each takes its own."""
+    data = page(
+        b"q /GSa gs BT /F1 11 Tf 72 770 Td (A) Tj ET /F Do Q BT /F1 11 Tf 72 700 Td (D) Tj ET",
+        extgstate=b"/GSa 6 0 R",
+        xobjects=b"/F 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0 >>",
+            8: stream(
+                b"/GSa gs BT /F1 11 Tf 10 10 Td (F) Tj ET",
+                PLAIN_FORM + b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /GSa 7 0 R >> >>",
+            ),
+            7: b"<< /Type /ExtGState /ca 0.5 >>",
+        },
+    )
+    found = v2(data)
+    assert [(g.text, g.fill_alpha) for g in found] == [("A", 0.0), ("F", 0.5), ("D", 1.0)]
+
+
+def test_a_bad_stroke_alpha_alone_under_tr_2():
+    data = page(
+        b"/G gs BT /F1 11 Tf 2 Tr 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /CA 2 >>"},
+    )
+    (glyph,) = v2(data)
+    assert alphas(glyph) == (
+        1.0,
+        Unknown(UnknownReason.INVALID, "the /CA of the graphics state is not a number from 0 to 1"),
+    )
+
+
+def test_an_invalid_render_mode_makes_the_alphas_unknown_with_its_reason():
+    data = page(b"BT /F1 11 Tf 9 Tr 72 770 Td (A) Tj ET")
+    (glyph,) = v2(data)
+    why = Unknown(UnknownReason.INVALID, "Tr sets a render mode ISO 32000-1 does not allow")
+    assert glyph.render_mode == why
+    assert alphas(glyph) == (why, why)
+
+
+def test_v3_gives_the_alphas_of_v2():
+    data = page(
+        b"q /GS0 gs /G1 Do Q BT /F1 11 Tf 72 700 Td (P) Tj ET",
+        extgstate=b"/GS0 6 0 R",
+        xobjects=b"/G1 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0.5 >>",
+            8: stream(b"BT /F1 11 Tf 10 10 Td (G) Tj ET", GROUP_FORM),
+        },
+    )
+    with pdfacts.open(data) as document:
+        v2_glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        v3_glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V3)
+    assert [(g.text, g.fill_alpha, g.stroke_alpha) for g in v2_glyphs] == [
+        ("G", 0.5, None),
+        ("P", 1.0, None),
+    ]
+    assert [(g.text, g.fill_alpha, g.stroke_alpha) for g in v3_glyphs] == [
+        ("G", 0.5, None),
+        ("P", 1.0, None),
+    ]
+
+
+def test_the_words_and_lines_of_the_layout_test_literally():
+    """The words and lines a gs'd page gives, by the numbers the content
+    writes; the control is a balanced stream that draws the same."""
+    text = b"q /GS0 gs BT /F1 11 Tf 72 770 Td (AB CD) Tj ET Q BT /F1 11 Tf 72 700 Td (EF GH) Tj ET"
+    control = b"q BT /F1 11 Tf 72 770 Td (AB CD) Tj ET Q BT /F1 11 Tf 72 700 Td (EF GH) Tj ET"
+    masked = page(text, extgstate=b"/GS0 6 0 R", objects={6: b"<< /Type /ExtGState /ca 0 >>"})
+    # Helvetica.afm, in thousandths of the size of 11: A 667, B 667,
+    # C 722, D 722, E 667, F 611, G 722, H 778, the space 278. Across,
+    # 718 and -207 scaled to span one em.
+    low = round(-207 / 925 * 11, 6)
+    high = round(718 / 925 * 11, 6)
+    boxes = {
+        "AB": (72.0, round(72 + 1334 * 11 / 1000, 6)),
+        "CD": (round(72 + 1612 * 11 / 1000, 6), round(72 + 3056 * 11 / 1000, 6)),
+        "EF": (72.0, round(72 + 1278 * 11 / 1000, 6)),
+        "GH": (round(72 + 1556 * 11 / 1000, 6), round(72 + 3056 * 11 / 1000, 6)),
+    }
+
+    def check(document):
+        words = pdfacts.words(document, 0, rules=TextRules.V2)
+        lines = pdfacts.lines(document, 0, rules=TextRules.V2)
+        assert [w.text for w in words] == ["AB", "CD", "EF", "GH"]
+        assert [line.text for line in lines] == ["AB CD", "EF GH"]
+        for word in words:
+            x0, x1 = boxes[word.text]
+            assert (round(word.box.x0, 6), round(word.box.x1, 6)) == (x0, x1), word.text
+            base = 770 if word.text in ("AB", "CD") else 700
+            assert (round(word.box.y0, 6), round(word.box.y1, 6)) == (
+                round(base + low, 6),
+                round(base + high, 6),
+            ), word.text
+        assert [(round(line.box.x0, 6), round(line.box.x1, 6)) for line in lines] == [
+            (72.0, boxes["CD"][1]),
+            (72.0, boxes["GH"][1]),
+        ]
+        return words, lines
+
+    with pdfacts.open(masked) as document:
+        with_gs = check(document)
+    with pdfacts.open(page(control)) as document:
+        without = check(document)
+    assert with_gs == without
+
+
+# --- the view that is not the text reader's (the correction) --------------
+
+
+def test_two_states_that_share_one_broken_object():
+    """The /ca of two states on two pages is one indirect reference to an
+    object with a key twice: both are unread, in both orders of the pages,
+    and the text and the warnings are what a document without the fault
+    gives."""
+    first = b"/G << /ca 7 0 R >>"
+    second = b"/H << /ca 7 0 R >>"
+    broken = b"<< /LW 1 /LW 1 >>"
+    for swap, letters in ((False, ("A", "B")), (True, ("B", "A"))):
+        data = two_page(first, second, {7: broken}, swap=swap)
+        for index, letter in enumerate(letters):
+            glyphs, words, lines = glyphs_at(data, index)
+            assert not isinstance(glyphs, Unknown), (swap, index)
+            assert [g.text for g in glyphs] == [letter]
+            assert alphas(glyphs[0]) == (STATE_UNREAD, None)
+            assert [w.text for w in words] == [letter]
+            assert [line.text for line in lines] == [letter]
+        with pdfacts.open(data) as document:
+            assert document.warnings == ()
+
+
+def test_more_broken_states_than_the_bound():
+    """Ten states, each naming its own broken object: the text is there,
+    every alpha is unread, and eight views were opened, the bound."""
+    entries = b" ".join(b"/G%d %d 0 R" % (i, 10 + i) for i in range(10))
+    content = b" ".join(
+        b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
+        for i in range(10)
+    )
+    objects = {10 + i: b"<< /ca %d 0 R >>" % (20 + i) for i in range(10)}
+    objects.update({20 + i: b"<< /LW 1 /LW 1 >>" for i in range(10)})
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << " + entries + b" >> >> >>",
+            4: stream(content),
+            5: HELVETICA,
+            **objects,
+        },
+        1,
+    )
+    with pdfacts.open(data) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert not isinstance(glyphs, Unknown)
+        assert [g.text for g in glyphs] == [chr(ord("A") + i) for i in range(10)]
+        assert all(g.fill_alpha == STATE_UNREAD for g in glyphs)
+        with document._access() as access:
+            assert access._qpdf._quiet_view.openings == _QUIET_BOUND
+        assert document.warnings == ()
+
+
+def test_the_document_closes_with_the_view_open_and_without_it():
+    open_data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 >>"},
+    )
+    with pdfacts.open(open_data) as document:
+        (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert glyph.fill_alpha == 0.5  # the view is open here
+    # Leaving the with closes the document with the view open.
+    with pdfacts.open(page(b"BT /F1 11 Tf 72 770 Td (A) Tj ET")) as document:
+        pdfacts.glyphs(document, 0, rules=TextRules.V2)  # the view never opens

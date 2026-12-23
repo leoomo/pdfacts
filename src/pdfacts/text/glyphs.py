@@ -65,10 +65,13 @@ class Glyph:
     direction and the size are. `upright` is true where the baseline runs left
     to right as the page is shown, within one degree; it is known only where
     the direction is. `render_mode` is 0 to 7 as Tr sets it; 3 and 7 paint
-    nothing. `fill_alpha` and `stroke_alpha` are how opaque the fill and the
-    stroke paint the glyph, from 0 to 1, None where the render mode paints
-    nothing with that side; from the `gs` of the content with `TextRules.V2`
-    and `V3`. They do not say whether the text is seen.
+    nothing. `fill_alpha` and `stroke_alpha` are the products of the alpha
+    constants the text-showing operator and the groups the glyph is drawn in
+    paint its fill and its stroke with, selected by the render mode, from 0
+    to 1; None where the render mode paints nothing with that side; from the
+    `gs` of the content with `TextRules.V2` and `V3`. They do not evaluate
+    the content of a Type 3 glyph, a pattern, or /AIS, and say nothing about
+    the opacity of the text on the page.
     """
 
     ref: GlyphRef
@@ -80,10 +83,13 @@ class Glyph:
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
-    # How opaque the fill and the stroke paint the glyph, from 0 to 1, None
-    # where the render mode paints nothing with that side; unknown with the
-    # reason the state could not be read where it cannot be known. They do
-    # not say whether the text is seen.
+    # The products of the alpha constants the text-showing operator and the
+    # groups the glyph is drawn in paint its fill and its stroke with,
+    # selected by the render mode, from 0 to 1; None where the render mode
+    # paints nothing with that side; unknown with the reason the state could
+    # not be read where it cannot be known. They do not evaluate the content
+    # of a Type 3 glyph, a pattern, or /AIS, and say nothing about the
+    # opacity of the text on the page.
     fill_alpha: float | None | Unknown = _ALPHAS_NOT_READ
     stroke_alpha: float | None | Unknown = _ALPHAS_NOT_READ
 

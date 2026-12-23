@@ -361,9 +361,11 @@ class QpdfDocument:
         # (page_content_text) and dropped at close(), so that the fonts held
         # are those of one page, not those of the document (_PageFonts).
         self._fonts: dict[tuple[int, int], Font] = {}
-        # The input, for the view of structure().
+        # The input, for the view that is not the text reader's (_QuietView).
         self._data = data
         self._password = password
+        # One for the document, opened at the first read, closed with it.
+        self._quiet_view = _QuietView(data, password)
         self._closed = False
 
     @classmethod
@@ -884,7 +886,7 @@ class QpdfDocument:
             misread = self._misread()
             machine = TextMachine(cap)
             fonts = _PageFonts(self._fonts, self._heard)
-            states: dict = {}
+            alphas = _Alphas(self, objgen)
             try:
                 # pikepdf repeats some of QPDF's warnings about the content as
                 # Python warnings; QPDF's queue, read below, holds them too.
@@ -892,7 +894,7 @@ class QpdfDocument:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     try:
-                        _read_text(joined._page_content(page), top, 0, machine, fonts, states, ())
+                        _read_text(joined._page_content(page), top, 0, machine, fonts, alphas, ())
                     except TooMany:
                         return ContentText(tuple(machine.glyphs[:cap]), True, None)
                     except TextUnread as unread:
@@ -1029,8 +1031,11 @@ class QpdfDocument:
                 with _translated():
                     self._unwalked.close()
             finally:
-                for source in self._sources:
-                    source.close()
+                try:
+                    self._quiet_view.close()
+                finally:
+                    for source in self._sources:
+                        source.close()
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -2384,59 +2389,218 @@ _GS_MISSING = (
 )
 _GS_CA = ("invalid-in-file", "the /ca of the graphics state is not a number from 0 to 1")
 _GS_CA_STROKE = ("invalid-in-file", "the /CA of the graphics state is not a number from 0 to 1")
-_GS_SMASK = (
-    "invalid-in-file",
-    "the /SMask of the graphics state is neither the name /None nor a dictionary",
-)
+# What a state gives where the view it is read in warns (the review of
+# #165): unknown, unreadable, for the alphas and the mask it would set.
+_STATE_UNREAD = ("unreadable", "QPDF warns while a state of graphics state is read")
+_GROUP_UNREAD = "QPDF warns while the /Group of the form is read"
 
 
-def _extgstate(operands, context: _Context, states: dict) -> tuple:
-    """The gs `operands` name: for the fill, for the stroke and for the soft
-    mask, the value it sets — a float, True, False — or the (reason, detail)
-    of the Unknown where the file does not allow what it writes; None for a
-    key absent, which leaves the state as it is. A gs with operands other
-    than one name, a name the resources do not hold, or a value that is no
-    dictionary makes all three unknown, invalid-in-file. An ExtGState is
-    read once per page and resources."""
-    if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
-        return _GS_OPERANDS, _GS_OPERANDS, _GS_OPERANDS
-    name = operands[0]
-    found, holder = context.lookup("/ExtGState", name)
-    dictionary = _dict_of(found)
-    if dictionary is None:
-        return _GS_MISSING, _GS_MISSING, _GS_MISSING
-    # The key of an indirect dictionary is its object number and generation,
-    # two ints; that of a direct one, the key of the resources that hold it
-    # and its name, as for a font (_font).
-    key = dictionary.objgen if dictionary.is_indirect else (holder, bytes(name))
-    values = states.get(key)
-    if values is None:
-        values = _extgstate_values(dictionary)
-        states[key] = values
-    return values
+def _alpha(value: object) -> float | None:
+    """A number from 0 to 1, as a float; None for anything else. The bounds
+    are checked on the number as it is written, before it is rounded (the
+    review of #165): 1.0000000000000001 is no number from 0 to 1, whatever
+    the float of it is."""
+    if isinstance(value, bool) or not isinstance(value, int | Decimal):
+        return None
+    if not Decimal(0) <= value <= Decimal(1):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
-def _extgstate_values(dictionary) -> tuple:
+def _alpha_values(state) -> tuple:
     """The /ca, the /CA and the /SMask of a dictionary of graphics state, as
-    it is written; None where a key is absent."""
+    it is written; None where a key is absent. Anything present where
+    /SMask is written, other than the name /None, is a soft mask (the
+    decision on the issue), malformed or not."""
     fill = stroke = mask = None
-    ca = dictionary.get("/ca")
+    ca = state.get("/ca")
     if ca is not None:
-        number = _number(ca)
-        fill = number if number is not None and 0.0 <= number <= 1.0 else _GS_CA
-    ca = dictionary.get("/CA")
+        number = _alpha(ca)
+        fill = number if number is not None else _GS_CA
+    ca = state.get("/CA")
     if ca is not None:
-        number = _number(ca)
-        stroke = number if number is not None and 0.0 <= number <= 1.0 else _GS_CA_STROKE
-    smask = dictionary.get("/SMask")
+        number = _alpha(ca)
+        stroke = number if number is not None else _GS_CA_STROKE
+    smask = state.get("/SMask")
     if smask is not None:
-        if isinstance(smask, pikepdf.Name) and bytes(smask) == b"/None":
-            mask = False
-        elif isinstance(smask, pikepdf.Dictionary):
-            mask = True
-        else:
-            mask = _GS_SMASK
+        mask = not (isinstance(smask, pikepdf.Name) and bytes(smask) == b"/None")
     return fill, stroke, mask
+
+
+# What read() gives where the key is unread: not a value of any fact.
+_UNREAD = object()
+
+
+class _QuietView:
+    """A view of the file that is not the one the text is read from, for the
+    objects a fact reads beside it: the states of graphics state and a
+    form's /Group now, the /P of an annotation and a widget's contents
+    later.
+
+    Reading an object can make QPDF warn, and a warning in the view the text
+    is read from makes the page's text unreadable (page_content_text). A
+    read here happens in a view that has warned of nothing yet:
+    read(key, function) calls `function` with the view and gives back what
+    it gives, plain values only, never an object of pikepdf. If the view
+    warns after the read, or the read raises an error of the engine, the key
+    is remembered as unread, the view is closed, and the next read opens a
+    new one. So no answer depends on what was read earlier, on whichever
+    page or for whichever fact, and a key remembered as unread is not read
+    again.
+
+    A constructed file can hold any number of broken objects, so a document
+    opens at most BOUND views: after that, what is not read yet is unread.
+    Only the errors of the engine count as unread; a mistake of ours
+    raises, and MemoryError passes."""
+
+    BOUND = 8
+
+    def __init__(self, data: bytes, password: str | None) -> None:
+        self._data = data
+        self._password = password
+        self._sources: list[_Input] = []
+        self._view: pikepdf.Pdf | None = None
+        # The views opened so far, and the keys remembered as unread.
+        self.openings = 0
+        self._unread: set[object] = set()
+        self._no_more = False
+
+    def read(self, key, function):
+        """What `function(view)` gives, the view having warned of nothing;
+        _UNREAD where the key is unread."""
+        if self._no_more or key in self._unread:
+            return _UNREAD
+        if self._view is None:
+            if self.openings >= _QuietView.BOUND:
+                self._no_more = True
+                return _UNREAD
+            sources: list[_Input] = []
+            try:
+                with _translated():
+                    self._view = _opened(
+                        self._data,
+                        self._password,
+                        sources,
+                        attempt_recovery=False,
+                        inherit_page_attributes=False,
+                    )
+            except MemoryError:
+                raise
+            except EngineFailure:
+                for source in sources:
+                    source.close()
+                self._no_more = True
+                return _UNREAD
+            self._sources += sources
+            self.openings += 1
+        try:
+            value = function(self._view)
+        except MemoryError:
+            raise
+        except (pikepdf.PasswordError, pikepdf.PdfError):
+            self._unread.add(key)
+            self._close()
+            return _UNREAD
+        if self._view.get_warnings():
+            self._unread.add(key)
+            self._close()
+            return _UNREAD
+        return value
+
+    def _close(self) -> None:
+        """The view has warned or failed: it is closed, and the next read
+        opens a new one."""
+        view, self._view = self._view, None
+        try:
+            with _translated():
+                view.close()
+        finally:
+            for source in self._sources:
+                source.close()
+            self._sources = []
+
+    def close(self) -> None:
+        """Close the view, whatever it has warned of."""
+        if self._view is not None:
+            self._close()
+
+
+class _Alphas:
+    """The states a gs names, and the /Group of a form the text is drawn in
+    (issue #165). They are read through the document's view that is not the
+    text reader's (_QuietView), never through the views the text is read
+    from: reading an object for them can make QPDF warn, and a warning there
+    makes the page's text unreadable. What a read gives does not depend on
+    what was read earlier, on whichever page; the values of clean reads are
+    kept per page."""
+
+    def __init__(self, document: QpdfDocument, page_objgen: tuple[int, int]) -> None:
+        self._document = document
+        self._page_objgen = page_objgen
+        # The values of this page's clean reads, by the state's name at its
+        # chain of forms, and by the form.
+        self._states: dict[object, tuple] = {}
+        self._groups: dict[tuple[int, int], object] = {}
+
+    def state(self, operands, entered: tuple) -> tuple:
+        """What the gs `operands` name sets: for the fill, for the stroke
+        and for the soft mask, a float, True, False, or the (reason, detail)
+        of the Unknown; None for a key absent, which leaves the state as it
+        is. A gs with operands other than one name, a name the resources do
+        not hold, or a value that is no dictionary, a stream included, makes
+        all three unknown, invalid-in-file. A state is read once per page."""
+        if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
+            return _GS_OPERANDS, _GS_OPERANDS, _GS_OPERANDS
+        key = ("state", entered, bytes(operands[0]))
+        values = self._states.get(key)
+        if values is None:
+            result = self._document._quiet_view.read(
+                key, lambda view: _state_values(view, self._page_objgen, entered, operands[0])
+            )
+            values = (_STATE_UNREAD, _STATE_UNREAD, _STATE_UNREAD) if result is _UNREAD else result
+            self._states[key] = values
+        return values
+
+    def group(self, objgen: tuple[int, int]) -> str | bool:
+        """Whether the form `objgen` is a transparency group; _GROUP_UNREAD
+        where the read gives none."""
+        group = self._groups.get(objgen)
+        if group is None:
+            result = self._document._quiet_view.read(
+                ("group", objgen), lambda view: _is_group(view, objgen)
+            )
+            group = _GROUP_UNREAD if result is _UNREAD else result
+            self._groups[objgen] = group
+        return group
+
+
+def _state_values(view, page_objgen, entered, name) -> tuple:
+    """The values the state `name` at `entered` sets, as the view reads
+    them, plain values only. All three are _GS_MISSING where the resources
+    hold no dictionary of graphics state there, a stream included (the
+    review of #165)."""
+    resources = _inherited(view.get_object(page_objgen), "/Resources")
+    context = _Context(resources, ("page",), resources, ("page",))
+    for objgen in entered:
+        own = _dict_of(view.get_object(objgen).get("/Resources"))
+        if own is not None:
+            context = _Context(own, ("own", objgen), context.fallback, context.fallback_key)
+    found, _ = context.lookup("/ExtGState", name)
+    if not isinstance(found, pikepdf.Dictionary):
+        return _GS_MISSING, _GS_MISSING, _GS_MISSING
+    return _alpha_values(found)
+
+
+def _is_group(view, objgen) -> bool:
+    """Whether the form `objgen` is a transparency group, as the view reads
+    it: /Group a dictionary whose /S is the name /Transparency."""
+    found = view.get_object(objgen).get("/Group")
+    return (
+        isinstance(found, pikepdf.Dictionary)
+        and isinstance(found.get("/S"), pikepdf.Name)
+        and bytes(found.get("/S")) == b"/Transparency"
+    )
 
 
 def _operands(op: str, operands) -> list:
@@ -2491,7 +2655,7 @@ def _read_text(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
-    states: dict,
+    alphas: _Alphas,
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
@@ -2501,8 +2665,9 @@ def _read_text(
         op = str(instruction.operator)
         if op == "gs":
             # Outside the strict rule of the text operators: the alphas are
-            # never worth the text of the page (issue #165).
-            machine.extgstate(*_extgstate(instruction.operands, context, states))
+            # never worth the text of the page (issue #165). Read in the
+            # view of their own, never here.
+            machine.extgstate(*alphas.state(instruction.operands, entered))
             continue
         if op not in _TEXT_OPERATORS:
             continue
@@ -2554,7 +2719,7 @@ def _read_text(
                 else:
                     machine.adjust(item)
         elif op == "Do":
-            _draw_form(values[0], context, depth, machine, fonts, states, entered)
+            _draw_form(values[0], context, depth, machine, fonts, alphas, entered)
 
 
 def _draw_form(
@@ -2563,7 +2728,7 @@ def _draw_form(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
-    states: dict,
+    alphas: _Alphas,
     entered: tuple,
 ) -> None:
     """Do: a form's text, where it is drawn; any other XObject has none."""
@@ -2583,15 +2748,20 @@ def _draw_form(
         values = [None]
     if any(value is None for value in values):
         raise TextUnread("invalid-in-file", "a form whose /Matrix is not six numbers")
-    group = drawn.get("/Group")
-    machine.begin_form(
-        tuple(values),
-        isinstance(group, pikepdf.Dictionary)
-        and isinstance(group.get("/S"), pikepdf.Name)
-        and bytes(group.get("/S")) == b"/Transparency",
-    )
+    # Whether the form is a transparency group matters only where the
+    # alphas are not as they start; the /Group is read in the view of the
+    # alphas, never here.
+    group: bool | str = False
+    if not machine.alphas_initial():
+        group = alphas.group(drawn.objgen)
+    if isinstance(group, str):
+        machine.begin_form(tuple(values), True, ("unreadable", group))
+    elif group:
+        machine.begin_form(tuple(values), True)
+    else:
+        machine.begin_form(tuple(values))
     _read_text(
-        drawn, context.drawing(drawn), depth + 1, machine, fonts, states, (*entered, drawn.objgen)
+        drawn, context.drawing(drawn), depth + 1, machine, fonts, alphas, (*entered, drawn.objgen)
     )
     machine.end_form()
 
