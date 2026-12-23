@@ -80,42 +80,23 @@ HANGING = build(
 )
 DAMAGED = b"%PDF-1.7\nnothing"
 PROTECTED = encrypt(PLAIN, user="p", owner="o")
-FUNCTIONS = {
-    "open",
-    "geometry",
-    "glyphs-v1",
-    "words-v1",
-    "lines-v1",
-    "glyphs-v2",
-    "words-v2",
-    "lines-v2",
-    "glyphs-v3",
-    "words-v3",
-    "lines-v3",
-    "widgets",
-    "annotations",
-    "paths",
-    "images",
-    "fields",
-    "inspect",
-}
+FUNCTIONS = general.FUNCTION_ORDER[1:]  # open names no facts of its own
 
 
 def test_1_the_entry_of_a_file():
     entry = general.read_document(ANNOTATED, None)
     assert entry["page_count"] == 1
-    assert entry["open"]["page_count"] == 1
-    assert entry["open"]["warnings"] == 0
-    assert FUNCTIONS <= set(entry)
-    for name in FUNCTIONS - {"open"}:
-        assert "digest" in entry[name], name
-        assert re.fullmatch(r"[0-9a-f]{64}", entry[name]["digest"])
-        assert entry[name]["seconds"] >= 0
-    assert entry["fields"]["count"] == 0
-    assert entry["annotations"]["count"] == 1
-    assert entry["glyphs-v1"]["count"] == 11  # the two words of one line
-    assert entry["words-v1"]["count"] == 2
-    assert entry["words-v3"]["count"] == 2  # every glyph upright: V3 as V2
+    assert entry["warnings"] == 0
+    assert entry["open_seconds"] >= 0
+    assert set(FUNCTIONS) <= set(entry)
+    for name in FUNCTIONS:
+        assert re.fullmatch(r"[0-9a-f]{64}", entry[name]), name
+        assert entry[f"{name}_seconds"] >= 0
+    assert entry["fields_count"] == 0
+    assert entry["annotations_count"] == 1
+    assert entry["glyphs-v1_count"] == 11  # the two words of one line
+    assert entry["words-v1_count"] == 2
+    assert entry["words-v3_count"] == 2  # every glyph upright: V3 as V2
     written = json.dumps(entry)
     assert "hello" not in written  # no text of a document
 
@@ -128,9 +109,10 @@ def test_2_a_password_is_given_to_open():
 def test_3_a_page_whose_box_the_engines_read_differently():
     entry = general.read_document(BAD_BOX, None)
     # A name is no media box: the value is unknown, by its reason and detail.
-    assert entry["geometry"]["pages_unknown"] == {}
-    assert sum(entry["geometry"]["unknown"].values()) == 1
-    assert "engines-disagree" in next(iter(entry["geometry"]["unknown"]))
+    assert entry["geometry_pages_unknown"] == {}
+    assert sum(entry["geometry_unknown"].values()) == 1
+    assert "engines-disagree" in next(iter(entry["geometry_unknown"]))
+    assert entry["pages_unknown"] == [0]  # the page whose user unit is unknown
 
 
 def test_3b_a_page_that_cannot_be_read():
@@ -163,8 +145,8 @@ def test_3c_a_page_whose_count_the_engines_differ_on():
     entry = general.read_document(FLAT_BOX, None)
     # A crop box with no area: QPDF finds no page where PDFium finds one.
     reason = "engines-disagree PDFium counts 1 pages, QPDF 0"
-    assert entry["paths"]["pages_unknown"] == {reason: 1}
-    assert entry["glyphs-v1"]["pages_known"] == 1  # PDFium's text is read all the same
+    assert entry["paths_pages_unknown"] == {reason: 1}
+    assert entry["glyphs-v1_pages_known"] == 1  # PDFium's text is read all the same
 
 
 def corpus(tmp_path, monkeypatch, files: dict[str, bytes], passwords=None) -> Path:
@@ -389,8 +371,18 @@ def test_16_the_digest_tells_facts_apart():
     """Two pages that differ in one value differ in their digests."""
     first = general.read_document(ANNOTATED, None)
     second = general.read_document(PLAIN, None)
-    assert first["annotations"]["digest"] != second["annotations"]["digest"]
-    assert first["glyphs-v2"]["digest"] == second["glyphs-v2"]["digest"]
+    assert first["annotations"] != second["annotations"]
+    assert first["glyphs-v2"] == second["glyphs-v2"]
+
+    # A function that raised digests to the empty string.
+    def refused():
+        raise pdfacts.ClosedError()
+
+    slot: dict = {}
+    assert general._timed(slot, "fields", refused) is None
+    assert slot["fields"] == ""
+    assert slot["fields_error"] == "ClosedError"
+    assert slot["fields_seconds"] >= 0
     # An unknown value is digested by its reason and its detail.
     reader = general._Reader()
     reader.put(Unknown(UnknownReason.INVALID, "a"))

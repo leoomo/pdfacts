@@ -8,8 +8,10 @@ public interface only: open(), geometry, glyphs, words and lines with each of
 TextRules.V1, V2 and V3, widgets, fields, annotations, paths, images and
 inspect(). The receipt holds per file and per function the pages known, the
 pages unknown by reason and detail, the count, the time and a digest, and
-per file the child's peak resident size and wall time; it holds no text of
-a document.
+per file the pages whose facts are unknown as a whole, the child's peak
+resident size and its wall time. It holds no text of a document; an unknown
+value's detail, though, names what the file keeps unreadable, and that can
+be a name of the file's own -- a CMap's, such as /Identity-V, or a font's.
 
 A password that the source publishes stands in the manifest's password
 column and is given to open(); for a file with none, PasswordRequiredError
@@ -18,6 +20,12 @@ type, whatever the file. A crash of the child, a limit reached, or an
 exception that is no PdfactsError is a finding; the gate exits 1 when there
 is one. The gate never asks for a wrong page index, so an IndexError it sees
 is such an exception.
+
+The wall limit of one child is --seconds plus WALL_SECONDS_PER_PAGE for
+every page of the file, the count the child reports as soon as it has
+opened it; no file is given a limit of its own. The child notes every
+function it finishes in a progress file, so that a child the parent stops
+says which function it was in.
 
 The memory limit is enforced two ways. The child sets RLIMIT_AS, which Linux
 enforces. macOS does not enforce it reliably, so the parent measures each
@@ -41,6 +49,7 @@ import csv
 import dataclasses
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -50,6 +59,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 
 import pdfacts
@@ -71,42 +81,115 @@ PAGE_FACTS = ("widgets", "annotations", "paths", "images")
 AT_ONCE = 4
 # Seconds between two measurements of a child's resident size.
 RSS_POLL_SECONDS = 0.5
+# The wall limit of one child is --seconds plus this many seconds for every
+# page of the file, the page count the child reports once it has opened the
+# file. No file is given a limit of its own.
+WALL_SECONDS_PER_PAGE = 1.0
+# The order the child reads in, so that the parent can name the function a
+# stopped child was in from the functions it finished.
+FUNCTION_ORDER = (
+    "open",
+    "geometry",
+    "glyphs-v1",
+    "words-v1",
+    "lines-v1",
+    "glyphs-v2",
+    "words-v2",
+    "lines-v2",
+    "glyphs-v3",
+    "words-v3",
+    "lines-v3",
+    "widgets",
+    "annotations",
+    "paths",
+    "images",
+    "fields",
+    "inspect",
+)
+
+# The field names of every fact type, remembered once: dataclasses.fields
+# asked per value made the digest slower than the reading it digests.
+_FIELDS_BY_TYPE: dict[type, tuple[str, ...]] = {}
+
+
+def _field_names(value: object) -> tuple[str, ...]:
+    kind = type(value)
+    names = _FIELDS_BY_TYPE.get(kind)
+    if names is None:
+        names = tuple(field.name for field in dataclasses.fields(value))
+        _FIELDS_BY_TYPE[kind] = names
+    return names
+
+
+def _put_str(digest: Digest, value: str) -> None:
+    """A string into the digest: hex when it holds the separator, the
+    digest's own encoding otherwise (a string of a fact's text may hold
+    anything, the separator included)."""
+    if "\n" in value:
+        digest.update(value.encode("utf-8", "surrogatepass").hex())
+    else:
+        digest.update(value)
+
+
+def _put_dataclass(digest: Digest, value: object) -> None:
+    digest.update(type(value).__name__)
+    for name in _field_names(value):
+        _put(digest, getattr(value, name))
+
+
+def _put_sequence(digest: Digest, value: tuple | list) -> None:
+    digest.update(type(value).__name__)
+    for item in value:
+        _put(digest, item)
+
+
+def _put_dict(digest: Digest, value: dict) -> None:
+    digest.update("dict")
+    for key in sorted(value, key=str):
+        _put(digest, key)
+        _put(digest, value[key])
+
+
+def _put_unknown(digest: Digest, value: Unknown) -> None:
+    digest.update(f"unknown {value.reason.value} {value.detail}")
+
+
+def _put_enum(digest: Digest, value: Enum) -> None:
+    digest.update(f"{type(value).__name__} {value.value}")
+
+
+# One exact type, one way to digest it: an int stays an int, a float a
+# float, in the digest's own encoding; a bool and none are spelled, for no
+# int reads back as a bool.
+_PUT_EXACT: dict[type, object] = {
+    type(None): lambda digest, value: digest.update("none"),
+    bool: lambda digest, value: digest.update(f"bool {value}"),
+    int: lambda digest, value: digest.update(value),
+    float: lambda digest, value: digest.update(value),
+    str: _put_str,
+    bytes: lambda digest, value: digest.update("bytes " + value.hex()),
+    Unknown: _put_unknown,
+}
 
 
 def _put(digest: Digest, value: object) -> None:
     """A fact's value into the digest, its type told from its Python kind."""
-    if value is None:
-        digest.update("none")
-    elif isinstance(value, Unknown):
-        digest.update(f"unknown {value.reason.value} {value.detail}")
-    elif isinstance(value, bool):
-        digest.update(f"bool {value}")
-    elif isinstance(value, int):
-        digest.update(f"int {value}")
-    elif isinstance(value, float):
-        digest.update(f"float {value!r}")
-    elif isinstance(value, str):
-        # Hex, not the bytes: a digest takes int, float or str, and the text
-        # of a PDF string may hold the separator.
-        digest.update(value.encode("utf-8", "surrogatepass").hex())
-    elif isinstance(value, bytes):
-        # The exact bytes of a name ("Text strings and names").
-        digest.update("bytes " + value.hex())
+    put = _PUT_EXACT.get(type(value))
+    if put is not None:
+        put(digest, value)
+    elif isinstance(value, Enum):
+        _put_enum(digest, value)
     elif isinstance(value, (tuple, list)):
-        digest.update(type(value).__name__)
-        for item in value:
-            _put(digest, item)
+        _put_sequence(digest, value)
     elif isinstance(value, dict):
-        digest.update("dict")
-        for key in sorted(value, key=str):
-            _put(digest, key)
-            _put(digest, value[key])
+        _put_dict(digest, value)
+    elif isinstance(value, Unknown):
+        _put_unknown(digest, value)
     else:
         # Point, Rect, Glyph, Word, Line, Widget, Field, Annotation, Path,
-        # Image, Inspection: a dataclass of plain values.
-        digest.update(type(value).__name__)
-        for field in dataclasses.fields(value):  # type: ignore[type-info]
-            _put(digest, getattr(value, field.name))
+        # Image, Inspection: a dataclass of plain values, or a subclass of
+        # one of the exact types above.
+        _put_dataclass(digest, value)
 
 
 class _Reader:
@@ -123,21 +206,28 @@ class _Reader:
 
 
 def _timed(entry: dict, key: str, read) -> object:
-    """One function's reading, with the time it took; a PdfactsError of the
-    function alone is recorded in its own entry. The facts read are merged
-    into the entry."""
+    """One function's reading, into the entry flat, the way the gates before
+    this one write theirs: the digest under the function's own name, the
+    time, the counts and the unknowns under names that begin with it. A
+    PdfactsError of the function alone is recorded in its keys; a function
+    that gave no facts digests to the empty string, so that compare.py can
+    compare the entries of receipts."""
     started = time.perf_counter()
     try:
         value = read()
     except pdfacts.PdfactsError as error:
-        entry[key] = {
-            "seconds": round(time.perf_counter() - started, 3),
-            "error": type(error).__name__,
-        }
+        entry[key] = ""
+        entry[f"{key}_seconds"] = round(time.perf_counter() - started, 3)
+        entry[f"{key}_error"] = type(error).__name__
         return None
-    entry[key] = {"seconds": round(time.perf_counter() - started, 3)}
+    entry[key] = ""
+    entry[f"{key}_seconds"] = round(time.perf_counter() - started, 3)
     if isinstance(value, dict):
-        entry[key].update(value)
+        for name, fact in value.items():
+            if name == "digest":
+                entry[key] = fact
+            else:
+                entry[f"{key}_{name}"] = fact
     return value
 
 
@@ -145,18 +235,19 @@ def _page_facts(document, call) -> dict:
     """One page-function's facts over every page, read by index so that a
     damaged page does not stop the pages after it."""
     reader = _Reader()
-    facts: dict = {"pages_known": 0, "pages_unknown": {}, "page_errors": {}, "count": 0}
+    facts: dict = {"pages_known": 0, "pages_unknown": {}, "unknown_pages": [], "count": 0}
+    page_errors: Counter[str] = Counter()
     for index in range(document.page_count):
         try:
             page = document.pages[index]
         except pdfacts.PdfactsError as error:
-            name = type(error).__name__
-            facts["page_errors"][name] = facts["page_errors"].get(name, 0) + 1
+            page_errors[type(error).__name__] += 1
             continue
         value = call(document, page.index)
         if isinstance(value, Unknown):
             key = f"{value.reason.value} {value.detail}"
             facts["pages_unknown"][key] = facts["pages_unknown"].get(key, 0) + 1
+            facts["unknown_pages"].append(index)
             continue
         facts["pages_known"] += 1
         facts["count"] += len(value)
@@ -166,26 +257,27 @@ def _page_facts(document, call) -> dict:
     facts["digest"] = reader.digest.hexdigest()
     if reader.unknown:
         facts["unknown"] = dict(reader.unknown)
-    if not facts["page_errors"]:
-        del facts["page_errors"]
+    if page_errors:
+        facts["page_errors"] = dict(page_errors)
     return facts
 
 
 def _geometry(document) -> dict:
     """The geometry of every page: visible box, rotation, user unit."""
     reader = _Reader()
-    facts: dict = {"pages_known": 0, "pages_unknown": {}, "page_errors": {}}
+    facts: dict = {"pages_known": 0, "pages_unknown": {}, "unknown_pages": []}
+    page_errors: Counter[str] = Counter()
     for index in range(document.page_count):
         try:
             geometry = document.pages[index].geometry
         except pdfacts.PdfactsError as error:
-            name = type(error).__name__
-            facts["page_errors"][name] = facts["page_errors"].get(name, 0) + 1
+            page_errors[type(error).__name__] += 1
             continue
         facts["pages_known"] += 1
         user_unit = geometry.user_unit
         if isinstance(user_unit, Unknown):
             reader.unknown[f"{user_unit.reason.value} {user_unit.detail}"] += 1
+            facts["unknown_pages"].append(index)
             user_unit = user_unit.reason.value
         box = geometry.visible_box
         reader.digest.update(
@@ -194,8 +286,8 @@ def _geometry(document) -> dict:
     facts["digest"] = reader.digest.hexdigest()
     if reader.unknown:
         facts["unknown"] = dict(reader.unknown)
-    if not facts["page_errors"]:
-        del facts["page_errors"]
+    if page_errors:
+        facts["page_errors"] = dict(page_errors)
     return facts
 
 
@@ -204,7 +296,7 @@ def _document_facts(document, call) -> dict:
     reader = _Reader()
     value = call(document)
     if isinstance(value, Unknown):
-        return {"unknown": {f"{value.reason.value} {value.detail}": 1}}
+        return {"unknown": {f"{value.reason.value} {value.detail}": 1}, "digest": ""}
     reader.digest.update(len(value))
     for fact in value:
         reader.put(fact)
@@ -224,44 +316,55 @@ def _inspect(document) -> dict:
     return facts
 
 
-def read_document(data: bytes, password: str | None) -> dict:
+def read_document(data: bytes, password: str | None, progress=None) -> dict:
     """The receipt entry of one file: every function of the public interface,
     the time each took, and one digest of each kind of fact.
 
     A PdfactsError of open() is raised: it is the whole file's error.
+    `progress`, when given, is called with the name of every function once it
+    has finished (the page count rides with the first), so that a process
+    that is stopped says where it was.
+
+    A `PdfactsError` of one page function is recorded under names that begin
+    with the function's. `pages_unknown` holds, sorted, every page whose
+    facts some page-level function left unknown.
     """
     entry: dict = {}
+    unknown_pages: set[int] = set()
     started = time.perf_counter()
     document = pdfacts.open(data, password=password)
-    entry["open"] = {
-        "seconds": round(time.perf_counter() - started, 3),
-        "page_count": document.page_count,
-    }
+    entry["open_seconds"] = round(time.perf_counter() - started, 3)
+    entry["page_count"] = document.page_count
     try:
-        entry["open"]["warnings"] = len(document.warnings)
+        entry["warnings"] = len(document.warnings)
     except pdfacts.PdfactsError:
         pass
+
+    def step(key: str, read):
+        value = _timed(entry, key, read)
+        if progress is not None:
+            progress(key)
+        unknown_pages.update(entry.get(f"{key}_unknown_pages", []))
+        return value
+
+    if progress is not None:
+        progress("open", document.page_count)
     with document:
-        _timed(entry, "geometry", lambda: _geometry(document))
+        step("geometry", lambda: _geometry(document))
         for rules in RULES:
             for name in ("glyphs", "words", "lines"):
                 call = getattr(pdfacts, name)
-                _timed(
-                    entry,
+                step(
                     f"{name}-{rules.value}",
                     lambda call=call, rules=rules: _page_facts(
                         document, lambda d, i: call(d, i, rules=rules)
                     ),
                 )
         for name in PAGE_FACTS:
-            _timed(
-                entry,
-                name,
-                lambda name=name: _page_facts(document, getattr(pdfacts, name)),
-            )
-        _timed(entry, "fields", lambda: _document_facts(document, pdfacts.fields))
-        _timed(entry, "inspect", lambda: _inspect(document))
-    entry["page_count"] = entry["open"]["page_count"]
+            step(name, lambda name=name: _page_facts(document, getattr(pdfacts, name)))
+        step("fields", lambda: _document_facts(document, pdfacts.fields))
+        step("inspect", lambda: _inspect(document))
+    entry["pages_unknown"] = sorted(unknown_pages)
     return entry
 
 
@@ -288,9 +391,10 @@ def child_main(argv: list[str]) -> int:
         limit = arguments.memory * 2**20
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     data = arguments.file.read_bytes()
+    progress = _progress_writer(arguments.out.with_name(arguments.out.stem + ".progress"))
     try:
         runtime.start()
-        report = {"entry": read_document(data, arguments.password or None)}
+        report = {"entry": read_document(data, arguments.password or None, progress)}
     except MemoryError:
         raise
     except pdfacts.PdfactsError as error:
@@ -302,6 +406,22 @@ def child_main(argv: list[str]) -> int:
         report = {"error": {"type": type(error).__name__, "pdfacts": False}}
     arguments.out.write_text(json.dumps(report), encoding="utf-8")
     return 0
+
+
+def _progress_writer(path: Path):
+    """A callback that notes every finished function in `path`, atomically,
+    so that the parent can read it while the child runs."""
+    state: dict = {"finished": [], "page_count": None}
+
+    def progress(done: str, page_count: int | None = None) -> None:
+        state["finished"].append(done)
+        if page_count is not None:
+            state["page_count"] = page_count
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, path)
+
+    return progress
 
 
 # --- the parent process -----------------------------------------------------
@@ -340,14 +460,33 @@ def _resident_kb(pid: int, peak: bool) -> int:
     return 0
 
 
+def _in_progress(progress_path: Path) -> tuple[list[str], int | None]:
+    """What the child has finished and its page count, from its progress
+    file; nothing when the child has written none yet."""
+    try:
+        state = json.loads(progress_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return [], None
+    return state.get("finished", []), state.get("page_count")
+
+
 def measure(
-    path: Path, password: str, out: Path, error_log: Path, seconds: float, memory: int
-) -> tuple[str | None, dict | None, int, int, float]:
+    path: Path,
+    password: str,
+    out: Path,
+    error_log: Path,
+    progress_path: Path,
+    seconds: float,
+    memory: int,
+) -> tuple[str | None, dict | None, int, int, float, str | None]:
     """One child process: the finding, the report it wrote, its exit status,
-    its peak resident size in KiB, and its wall time.
+    its peak resident size in KiB, its wall time, and the function it was in
+    when it ended.
 
     The finding is None when the child wrote a report; otherwise "time
-    limit", "memory limit" or "crashed". The child's stderr stays in
+    limit", "memory limit" or "crashed". The wall limit is `seconds` plus
+    `WALL_SECONDS_PER_PAGE` for every page, once the child has opened the
+    file and reported its page count. The child's stderr stays in
     `error_log` for the run's report.
     """
     started = time.perf_counter()
@@ -359,13 +498,23 @@ def measure(
         )
     peak_kb = 0
     finding: str | None = None
+    in_function: str | None = None
+    deadline = seconds
     while True:
         try:
             process.wait(timeout=RSS_POLL_SECONDS)
             break
         except subprocess.TimeoutExpired:
             peak_kb = max(peak_kb, _resident_kb(process.pid, peak=True))
-            if time.perf_counter() - started > seconds:
+            finished, page_count = _in_progress(progress_path)
+            if finished:
+                in_function = (
+                    FUNCTION_ORDER[len(finished)] if len(finished) < len(FUNCTION_ORDER) else None
+                )
+            if page_count:
+                deadline = seconds + WALL_SECONDS_PER_PAGE * page_count
+            elapsed = time.perf_counter() - started
+            if elapsed > deadline:
                 finding = "time limit"
             elif memory and peak_kb > memory * 1024:
                 finding = "memory limit"
@@ -382,7 +531,7 @@ def measure(
             report = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             report = None
-    return finding, report, process.returncode, peak_kb, wall
+    return finding, report, process.returncode, peak_kb, wall, in_function
 
 
 def _run(
@@ -397,11 +546,12 @@ def _run(
     def one(row: dict) -> None:
         name = row["file"]
         try:
-            finding, report, code, peak_kib, wall = measure(
+            finding, report, code, peak_kib, wall, in_function = measure(
                 corpus / name,
                 row.get("password") or "",
                 work / f"{row['id']}.json",
                 work / f"{row['id']}.err",
+                work / f"{row['id']}.progress",
                 seconds,
                 memory,
             )
@@ -413,16 +563,17 @@ def _run(
                 errors[name] = f"gate: {type(error).__name__}"
                 findings[name] = "gate error"
             return
+        where = f", in {in_function}" if in_function else ""
         with lock:
             if finding is not None:
                 if finding == "memory limit":
-                    errors[name] = f"memory limit (peak {peak_kib} KiB)"
+                    errors[name] = f"memory limit (peak {peak_kib} KiB{where})"
                 elif finding == "time limit":
-                    errors[name] = f"time limit ({wall:.1f} s)"
+                    errors[name] = f"time limit ({wall:.1f} s{where})"
                 else:
-                    errors[name] = f"crashed (exit {code})"
+                    errors[name] = f"crashed (exit {code}{where})"
                 findings[name] = finding
-                print(f"finding {name} {finding}", flush=True)
+                print(f"finding {name} {finding}{where}", flush=True)
                 tail = (
                     (work / f"{row['id']}.err")
                     .read_text(encoding="utf-8", errors="replace")
@@ -433,7 +584,7 @@ def _run(
                     print("\n".join(f"  {line}" for line in tail), file=sys.stderr, flush=True)
                 return
             if report is None:
-                errors[name] = f"crashed (exit {code}, no report)"
+                errors[name] = f"crashed (exit {code}, no report{where})"
                 findings[name] = "crashed"
                 print(f"finding {name} crashed, no report", flush=True)
                 return
@@ -451,9 +602,9 @@ def _run(
             entry["wall_seconds"] = round(wall, 2)
             files[name] = entry
             unknown_pages = sum(
-                sum(f.get("pages_unknown", {}).values())
-                for f in entry.values()
-                if isinstance(f, dict) and "pages_unknown" in f
+                sum(v.values())
+                for k, v in entry.items()
+                if k.endswith("_pages_unknown") and isinstance(v, dict)
             )
             print(
                 f"ok {name} {entry['page_count']} pages, {unknown_pages} page facts unknown",
