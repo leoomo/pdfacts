@@ -10,7 +10,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from pdfacts.backends.protocols import AnnotationView, FieldEntry, FieldTree, WidgetEntry, Written
+from pdfacts.annotation import reader as annotation_reader
+from pdfacts.backends.protocols import (
+    AnnotationView,
+    FieldEntry,
+    FieldTree,
+    QuietAnnotation,
+    WidgetEntry,
+    Written,
+)
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import Rect
@@ -190,10 +198,21 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
     return tuple(fields)
 
 
-def _widget(entry: WidgetEntry, page_index: int, nodes: _NodeTable) -> Widget:
-    """D4 and D5: one widget's facts from QPDF's plain data, unchecked."""
+def _widget(
+    entry: WidgetEntry,
+    page_index: int,
+    nodes: _NodeTable,
+    quiet: QuietAnnotation | str,
+    made: dict[tuple, tuple],
+) -> Widget:
+    """D4 and D5: one widget's facts from QPDF's plain data, unchecked.
+
+    `quiet` holds the values read apart, or why they are unreadable; `made` is
+    that of annotation_reader._quiet_facts.
+    """
     field, export_value = _field_of(entry, nodes)
     values = entry.entries
+    contents, colour, appearance, written_page = annotation_reader._quiet_facts(quiet, made)
     return Widget(
         ref=AnnotationRef(
             page_index=page_index,
@@ -204,6 +223,10 @@ def _widget(entry: WidgetEntry, page_index: int, nodes: _NodeTable) -> Widget:
         ),
         rect=_rect(values.get(b"Rect")),
         annotation_flags=_flags(values.get(b"F")),
+        contents=contents,
+        colour=colour,
+        appearance=appearance,
+        written_page=written_page,
         field=field,
         states=_states(entry),
         state=_state(values.get(b"AS")),
@@ -646,6 +669,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
         views = access.annotation_views(page_index)
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
+        made: dict[tuple, tuple] = {}
         for k, view in enumerate(views):
             entry = annotations.entries[k] if k < len(annotations.entries) else None
             ours = entry is not None and entry.subtype == b"Widget"
@@ -656,7 +680,13 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 if detail is not None:
                     out.append(_disagreed(k, page_index, detail))
                 else:
-                    out.append(_widget(widget_entry, page_index, nodes))
+                    quiet = access.annotation_quiet(
+                        page_index,
+                        widget_entry.annotation.index,
+                        annotation_reader._objgen_of(widget_entry.annotation),
+                        page_only=False,
+                    )
+                    out.append(_widget(widget_entry, page_index, nodes, quiet, made))
             elif ours or theirs:
                 side = "QPDF" if ours else "PDFium"
                 out.append(_disagreed(k, page_index, f"only {side} sees a widget here"))
@@ -778,6 +808,10 @@ def _disagreed(annotation_index: int, page_index: int, detail: str) -> Widget:
         ),
         rect=unknown,
         annotation_flags=unknown,
+        contents=unknown,
+        colour=unknown,
+        appearance=unknown,
+        written_page=unknown,
         field=unknown,
         states=unknown,
         state=unknown,

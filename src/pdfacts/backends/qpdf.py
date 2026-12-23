@@ -53,6 +53,7 @@ from pdfacts.backends.protocols import (
     PageContents,
     PageObject,
     Painted,
+    QuietAnnotation,
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
@@ -370,6 +371,9 @@ class QpdfDocument:
         self._password = password
         # One for the document, opened at the first read, closed with it.
         self._quiet_view = _QuietView(data, password)
+        # One more for the annotations, so that neither spends the views of the
+        # other. A name QPDF warns of and keeps is no reason to doubt a value.
+        self._annotation_view = _QuietView(data, password, _loses_a_value)
         self._closed = False
 
     @classmethod
@@ -470,10 +474,7 @@ class QpdfDocument:
         """misread(), a stray # in a name apart: QPDF keeps such a name as it is
         written, and its bytes say what it is (_name_bytes)."""
         self._check_open()
-        return any(
-            not _countable(message) and not _KEPT_NAME.search(message)
-            for message in self.warnings()
-        )
+        return any(_loses_a_value(message) for message in self.warnings())
 
     def decrypted_otherwise(self) -> tuple[DecryptedOtherwise, ...]:
         """The objects the document refers to that QPDF and PDFium decrypt
@@ -567,6 +568,38 @@ class QpdfDocument:
                         _other_annotation(item, entry, top, self._kept, self._compressed())
                     )
             return tuple(found)
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """The values of QuietAnnotation for the entry at `position` of the page's
+        /Annots, whose object is `objgen`, None for one written in the array; or
+        why it is unreadable. With `page_only` only /P is read, and the others
+        are None.
+
+        A step of the annotations' view, which is known by where the annotation
+        is written: every listing of it shares the answer.
+        """
+        self._check_open()
+        page = self._annotated_page(index)
+        with _translated():
+            if objgen is not None:
+                place = ("object", objgen)
+            else:
+                annots = self._unwalked.get_object(page).get("/Annots")
+                shared = isinstance(annots, pikepdf.Array) and annots.is_indirect
+                place = ("array", annots.objgen, position) if shared else ("page", page, position)
+            found = self._annotation_view.read(
+                (page_only, *place),
+                lambda view: _quiet_annotation(
+                    _entry_at(view, place), page_only, self._annotation_view.converted
+                ),
+            )
+        if found is _UNREAD:
+            return _ANNOT_QUIET_UNREAD
+        if found is _SPENT:
+            return _ANNOT_QUIET_SPENT
+        return found
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -1034,10 +1067,17 @@ class QpdfDocument:
         self._closed = True
         try:
             with _translated():
-                close_each(self._walked, self._unwalked, self._quiet_view, *self._sources)
+                close_each(
+                    self._walked,
+                    self._unwalked,
+                    self._quiet_view,
+                    self._annotation_view,
+                    *self._sources,
+                )
         finally:
             self._fonts.clear()
             self._quiet_view.forget()
+            self._annotation_view.forget()
             self._data = b""
             self._password = None
             # An interrupt can come before one was tried: a further call closes it.
@@ -1616,6 +1656,8 @@ class _Kept:
         self.mk: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.bs: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.widgets: dict[tuple[int, int], WidgetEntry] = {}
+        # The normal appearances, without their content (_quiet_annotation).
+        self.appearances: dict[tuple[int, int], SelectedAppearance] = {}
         self.tree: FieldTree | None = None
         self.tree_walked = False
 
@@ -2067,6 +2109,11 @@ def _countable(message: str) -> bool:
     return _MISREAD.search(message) is None
 
 
+def _loses_a_value(message: str) -> bool:
+    """Whether QPDF mis-read an object so that a value of it may be lost."""
+    return not _countable(message) and _KEPT_NAME.search(message) is None
+
+
 class _CannotCount(Exception):
     """Raised where the two engines read an object differently, or an operator
     of a content stream takes a name without bytes (_content_name), so
@@ -2369,6 +2416,14 @@ _GROUP_SPENT = (
     "the /Group was not read: the document has opened the views"
     " it allows for the reads beside the text",
 )
+# Why the values annotation_quiet reads are unreadable, and why a /P is
+# invalid-in-file.
+_ANNOT_QUIET_UNREAD = "QPDF warns while the entries of the annotation are read"
+_ANNOT_QUIET_SPENT = (
+    "the entries of the annotation were not read: the document has opened"
+    " the views it allows for the annotations"
+)
+_ANNOT_P_DETAIL = "the /P of the annotation is not a reference to a dictionary"
 
 # What _QuietView.read gives for a step that failed, and for one that was not
 # begun because the views are spent: never a value of a fact.
@@ -2381,7 +2436,8 @@ _IN_PLACE = object()
 
 class _QuietView:
     """A view of the file for the facts read beside the text: the states of
-    graphics state and a form's /Group.
+    graphics state and a form's /Group; and, in a second one, values of the
+    annotations.
 
     Reading an object can make QPDF warn, and a warning in the view the text
     is read from makes the page's text unknown (page_content_text). So these
@@ -2400,9 +2456,18 @@ class _QuietView:
 
     BOUND = 8
 
-    def __init__(self, data: bytes, password: str | None) -> None:
+    def __init__(
+        self,
+        data: bytes,
+        password: str | None,
+        counts: Callable[[str], bool] = lambda text: True,
+    ) -> None:
         self._data = data
         self._password = password
+        # Whether a warning is one, by its text.
+        self._counts = counts
+        # Plain data converted from the view that is open, for its steps to share.
+        self.converted = _Kept()
         # The view the next step reads: one whose last step ended without a
         # warning, never one a step is reading. And all that was opened and is
         # not closed yet, each view before its input: what an interrupt kept
@@ -2430,7 +2495,7 @@ class _QuietView:
             value = function(view)
             if warned_apart:
                 value, warned = value
-            elif warned := bool(view.get_warnings()):
+            elif warned := any(self._counts(str(text)) for text in view.get_warnings()):
                 value = _UNREAD
         except (pikepdf.PasswordError, pikepdf.PdfError):
             value, warned = _UNREAD, True
@@ -2447,6 +2512,7 @@ class _QuietView:
 
     def _open(self) -> pikepdf.Pdf:
         self.openings += 1
+        self.converted = _Kept()
         before = len(self._unclosed)
         view = _opened(
             self._data,
@@ -2474,6 +2540,7 @@ class _QuietView:
         self._data = b""
         self._password = None
         self._kept = {}
+        self.converted = _Kept()
 
 
 class _Alphas:
@@ -3103,6 +3170,46 @@ def _selected_appearance(annot: pikepdf.Dictionary) -> pikepdf.Stream | str | No
         return wanted
     chosen = states.get(wanted)
     return chosen if isinstance(chosen, pikepdf.Stream) else None
+
+
+def _entry_at(view: pikepdf.Pdf, place: tuple) -> object:
+    """The entry of an /Annots that annotation_quiet places."""
+    if place[0] == "object":
+        return view.get_object(place[1])
+    kind, objgen, position = place
+    holder = view.get_object(objgen)
+    return (holder if kind == "array" else holder.get("/Annots"))[position]
+
+
+def _quiet_annotation(item: object, page_only: bool, kept: _Kept) -> QuietAnnotation | object:
+    """The values of annotation_quiet; _UNREAD where the entry is no dictionary."""
+    if not isinstance(item, pikepdf.Dictionary):
+        return _UNREAD
+    page = item.get("/P")
+    if page is not None:
+        named = isinstance(page, pikepdf.Dictionary) and page.is_indirect
+        page = page.objgen if named else _ANNOT_P_DETAIL
+    if page_only:
+        return None, None, None, page
+
+    def written(owner: pikepdf.Object, key: str) -> Written | None:
+        value = owner.get(key)
+        return None if value is None else _written(value, 0, kept)
+
+    appearance = _selected_appearance(item)
+    if isinstance(appearance, pikepdf.Stream):
+        stream, objgen = appearance, appearance.objgen
+        if objgen not in kept.appearances:
+            kept.appearances[objgen] = SelectedAppearance(
+                object_number=objgen[0],
+                generation=objgen[1],
+                data=None,
+                bbox=written(stream, "/BBox"),
+                matrix=written(stream, "/Matrix"),
+                uses_pattern=None,
+            )
+        appearance = kept.appearances[objgen]
+    return written(item, "/Contents"), written(item, "/C"), appearance, page
 
 
 def _other_annotation(
