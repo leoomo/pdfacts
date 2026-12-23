@@ -85,7 +85,8 @@ class Field:
     def written_name(self) -> str | Unknown:
         """The non-empty partial names joined with '.', also where one of
         them holds a period; the Unknown of `partial_names` where that is
-        unknown. It equals `name` where `name` is known."""
+        unknown. In a Field pdfacts returns, it equals `name` where `name`
+        is known."""
         if isinstance(self.partial_names, Unknown):
             return self.partial_names
         return ".".join(part for part in self.partial_names if part)
