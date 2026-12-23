@@ -10,6 +10,8 @@ license = "MIT"
 dependencies = [
     "pypdfium2==5.13.0",
     "pikepdf==10.14.0",
+    # Enforce the minimum for pikepdf's image dependency outside uv.lock too.
+    "pillow>=13.0.0",
 ]
 classifiers = [
     "Development Status :: 1 - Planning",
@@ -22,7 +24,7 @@ classifiers = [
 bench = [
     "cryptography==50.0.2",
     "pymupdf==1.28.2",
-    "pypdf==6.19.0",
+    "pypdf==7.4.2",
 ]
 dev = [
     "numpy==2.5.3",

@@ -7,9 +7,9 @@ Anyone who distributes a product or image containing them has to carry their
 notices.
 
 License identifiers are taken from the metadata and license files of the
-wheels named here (macOS arm64, read on 2026-09-27). Other platforms ship the
-same projects but may vendor different system libraries; check the wheel you
-actually deploy. This file is an inventory, not legal advice.
+wheels named here (macOS arm64, read on 2026-09-27 for the original versions
+and on 2026-12-23 for Pillow). Other platforms ship the same projects but
+may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
 
 ## Bundled data
 
@@ -30,7 +30,7 @@ states what was extracted.
 | PDFium | 153.0.7999.0 (pdfium-binaries build, without V8 and XFA) | see the wheel's `pdfium.txt` | engine |
 | pikepdf | 10.14.0 | MPL-2.0 | binding to QPDF |
 | QPDF | 12.4.1 | Apache-2.0 | engine |
-| Pillow | 12.3.0 | MIT-CMU | dependency of pikepdf |
+| Pillow | 13.0.0 | MIT-CMU | dependency of pikepdf, also required by pdfacts at this minimum version |
 | lxml | 6.1.3 | BSD-3-Clause | dependency of pikepdf |
 | packaging | 26.3 | Apache-2.0 or BSD-2-Clause | dependency of pikepdf |
 
@@ -76,11 +76,12 @@ The dependency group `bench` installs these for the gates in `bench/gates/`;
 `bench/gates/run.py` installs the group. They are not dependencies of the
 package and are not part of any distributed package. The library, its tests
 and the tools never import them. Licenses are read from the wheels' metadata
-and license files (macOS arm64, read on 2026-10-05).
+and license files (macOS arm64, read on 2026-10-05 for the original
+versions and on 2026-12-23 for pypdf).
 
 | Component | Version | License | Role |
 | --- | --- | --- | --- |
-| pypdf | 6.19.0 | BSD-3-Clause | a third-party reader and writer in the M5a gate |
+| pypdf | 7.4.2 | BSD-3-Clause | a third-party reader and writer in the M5a gate |
 | cryptography | 50.0.2 | Apache-2.0 or BSD-3-Clause | AES for pypdf |
 | cffi | 2.1.1 | MIT-0 | dependency of cryptography, not on PyPy |
 | pycparser | 3.0 | BSD-3-Clause | dependency of cffi, not on PyPy |
