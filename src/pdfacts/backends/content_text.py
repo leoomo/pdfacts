@@ -80,12 +80,14 @@ class _State:
     `fill_alpha` and `stroke_alpha` are as gs sets them (ISO 32000-1, 8.4.5);
     `soft_mask` is the (reason, detail) a soft mask makes both unknown for, or
     None where none is set. `group_alpha` is the alpha of the transparency groups the
-    content is drawn in (11.6.6), 1 on the page.
+    content is drawn in (11.6.6), 1 on the page. `font` is None before one is
+    set, and where a gs left it unknown: `font_unknown` is the (reason, detail).
     """
 
     __slots__ = ("ctm", "font", "size", "char_spacing", "word_spacing", "scale", "leading")
     __slots__ += ("render_mode", "rise")
     __slots__ += ("fill_alpha", "stroke_alpha", "soft_mask", "group_alpha")
+    __slots__ += ("font_unknown",)
 
     def __init__(self) -> None:
         self.ctm: Transform = IDENTITY
@@ -101,12 +103,17 @@ class _State:
         self.stroke_alpha: Alpha = Decimal(1)
         self.soft_mask: tuple[str, str] | None = None
         self.group_alpha: Alpha = Decimal(1)
+        self.font_unknown: tuple[str, str] | None = None
 
     def copy(self) -> _State:
         other = _State.__new__(_State)
         for name in _State.__slots__:
             setattr(other, name, getattr(self, name))
         return other
+
+
+# Text shown before any font is set.
+_NO_FONT = ("invalid-in-file", "the content shows text before Tf sets a font")
 
 
 class TextMachine:
@@ -191,6 +198,13 @@ class TextMachine:
     def font(self, font: Font, size: float) -> None:
         self._state.font = font
         self._state.size = size
+        self._state.font_unknown = None
+
+    def font_unknown(self, unknown: tuple[str, str]) -> None:
+        """gs with a font that is not known: text before the next font is not
+        read, and the font set before is not used for it."""
+        self._state.font = None
+        self._state.font_unknown = unknown
 
     def extgstate(
         self, fill: Alpha | None, stroke: Alpha | None, soft_mask: bool | tuple[str, str] | None
@@ -224,7 +238,7 @@ class TextMachine:
         state = self._state
         font = state.font
         if font is None:
-            raise TextUnread("invalid-in-file", "the content shows text before Tf sets a font")
+            raise TextUnread(*(state.font_unknown or _NO_FONT))
         size, scale = state.size, state.scale
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
@@ -262,7 +276,10 @@ class TextMachine:
 
     def adjust(self, amount: float) -> None:
         """A number of TJ: thousandths of a unit of text space, against the
-        writing direction."""
+        writing direction. The unit is the size, which a gs may have left
+        unknown with the font."""
+        if self._state.font_unknown is not None:
+            raise TextUnread(*self._state.font_unknown)
         self._advance(-amount / 1000 * self._state.size * self._state.scale)
 
     def _advance(self, tx: float) -> None:
