@@ -1167,7 +1167,7 @@ def test_a_warning_from_the_field_tree_is_caught(monkeypatch):
 
 
 def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
-    """Two pages: the deadline passed while the result's first page is read,
+    """Two pages: the deadline passed while the input's first page is read,
     nothing more is read."""
     now = [0.0]
     read = []
@@ -1186,7 +1186,7 @@ def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
             _clock=lambda: now[0],
         )
     assert raised.value.limit == "deadline_seconds"
-    assert read == [0, 0]
+    assert read == [0]  # those of the result are not begun
 
 
 def test_max_items_per_page_holds_the_entries_qpdf_reads(monkeypatch):

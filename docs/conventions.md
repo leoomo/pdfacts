@@ -1056,29 +1056,34 @@ it rebuild the table, and the file counts as damaged.
 
 ## The edit session
 
-`EditSession(data, password=None)` collects operations and `apply()` writes
-the file with all of them applied in one step, reopening the result and
-checking every operation against its expected outcome
-(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay
-as they are: each is one operation applied alone, and what they do is
-expressible here beside them — `Rewrite` is recover()'s write and check,
-`Decrypt` is decrypt()'s. A `Decrypt` alone refuses what decrypt() refuses
-— an input that is not encrypted (`NotEncryptedError`), a password that
-does not open it, a damaged file (`DamagedFileError`) — reading the input
-through `open()` before anything is written. A damaged encrypted file, which
-neither function can handle alone (decrypt() refuses the damage, recover()
-keeps the encryption), is rebuilt and decrypted in one write when a
-`Rewrite` stands beside the `Decrypt`; the result is then checked on its
-own — it opens, PDFium reads it as not encrypted, it has `/Size`, no
-warning, and as many pages as QPDF wrote for it — for against the damaged
-input no engine can compare pages. The result of any session with a
-`Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
-input's encryption, written anew (and an encrypted write is never the same
-twice, as recover()'s is). The order of the operations in one session does
-not change the written file. The errors are the operations' own, in their
-order; `max_bytes` holds the input, `max_pages` and `max_objects` the
-result, and `deadline_seconds` counts from the start of `apply()`. An empty
-session writes the file anew as it is, checked as `Rewrite` checks it.
+`EditSession(data, password=None)` collects operations and `apply()` applies
+them to the input in one step and checks the written file
+(`docs/architecture.md`, rules 3 and 4). `Rewrite` is what `recover()` does
+and `Decrypt` what `decrypt()` does: the session runs the code of those
+functions, with their checks, errors and limits. An empty session is one
+`Rewrite`. Neither the order of the operations nor naming one twice changes
+the result.
+
+A session with a `Decrypt` is decrypt(), a `Rewrite` beside it or not: an
+input that is not encrypted is `NotEncryptedError`. The `Rewrite` counts where
+`open()` refuses the input as damaged. Without it that is the session's
+`DamagedFileError`; with it the input is rebuilt first, as recover() rebuilds
+it, and what was rebuilt is opened, decrypted and checked as decrypt() does
+with any input. What QPDF reported while it rebuilt is returned as the
+result's warnings, for pages may be lost there; where the decryption fails
+afterwards, it is a note on the error. A file that `open()` accepts is not
+rebuilt, also where a page of it is damaged: the page's `DamagedFileError`
+stands.
+
+The result of a session with a `Decrypt` is not encrypted; one with
+`Rewrite` alone keeps the input's encryption. The same input gives the same
+bytes again, except where the result is encrypted.
+
+`max_bytes` holds the input, not what is rebuilt from it or written.
+`deadline_seconds` counts from the start of `apply()`, over all steps. The
+other limits hold as in recover() and decrypt(), for a rebuilt file as for any
+input. `apply()` leaves the session as it was: it can be applied again, and an
+operation added later counts from then on.
 
 ## Decryption
 

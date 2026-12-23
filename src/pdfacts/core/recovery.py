@@ -126,7 +126,20 @@ def recover(
     started = _clock()
     limits = classified(data, password, limits)
     deadline = _deadline(limits.deadline_seconds, started, _clock)
-    # The runtime starts in open(), before PDFium sees the result.
+    rewritten = _recovered(data, password, limits, deadline)
+    return Recovery(
+        data=rewritten.data, page_count=rewritten.page_count, warnings=rewritten.warnings
+    )
+
+
+def _recovered(
+    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
+) -> RecoveredBytes:
+    """recover()'s write and its checks, shared with the session's `Rewrite`:
+    QPDF rebuilds the file (the runtime starts before PDFium sees the
+    result), the result is held to max_pages and max_objects, and the
+    deadline is the caller's, checked once the file is rebuilt and once the
+    result is checked."""
     with runtime.engine():
         try:
             rewritten = qpdf.rewrite_recovered(data, password)
@@ -143,9 +156,7 @@ def recover(
         raise LimitExceededError(
             limit="max_objects", allowed=limits.max_objects, found=object_count
         )
-    return Recovery(
-        data=rewritten.data, page_count=rewritten.page_count, warnings=rewritten.warnings
-    )
+    return rewritten
 
 
 def _verified(rewritten: RecoveredBytes, password: str | None) -> int:

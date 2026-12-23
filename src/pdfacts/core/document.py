@@ -649,6 +649,15 @@ def open(
     """
     started = _clock()
     limits = classified(data, password, limits)
+    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, _clock))
+
+
+def _open(
+    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
+) -> Document:
+    """open() once the input is classified. The document's reads are held to
+    `deadline`, which may be that of an operation the document is a part of;
+    limits.max_bytes and limits.deadline_seconds are not looked at."""
     # A file cut short can end in an earlier revision's cross-reference table,
     # which PDFium then reads without a word; so can one with bytes appended.
     end = data.rfind(END)
@@ -717,7 +726,7 @@ def open(
                     qpdf_unknown=qpdf_unknown,
                     object_count=object_count,
                     notes=[qpdf_unknown.detail] if qpdf_unknown is not None else [],
-                    deadline=_deadline(limits.deadline_seconds, started, _clock),
+                    deadline=deadline,
                     max_render_pixels=limits.max_render_pixels,
                     max_items_per_page=limits.max_items_per_page,
                     max_forms_per_page=limits.max_forms_per_page,
