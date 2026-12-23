@@ -31,12 +31,12 @@ use `TextRules.V1`.
 - `annotations(document, page_index)`: the annotations of a page other than
   widgets, with their `/Rect`, `/F`, `/Contents`, `/C` colour and the
   appearance their `/AP` selects, as the convention "Annotations" states.
-  The types `Annotation` gains `contents`, `colour` and `appearance`
-  (fields with defaults; `Widget` unchanged in what it fills), the new
-  `AnnotationAppearance`, and the capability `ANNOTATIONS`. `DeviceColour`
-  moved from `pdfacts.forms.model` to `pdfacts.core.geometry`; the name
-  `pdfacts.DeviceColour` and `pdfacts.forms.model.DeviceColour` are as
-  before.
+  `Annotation` gains `contents`, `colour` and `appearance` (fields with
+  defaults; `Widget` unchanged in what it fills). The type
+  `AnnotationAppearance` and the capability `ANNOTATIONS` are new.
+  `DeviceColour` moved from `pdfacts.forms.model` to
+  `pdfacts.core.geometry`; the names `pdfacts.DeviceColour` and
+  `pdfacts.forms.model.DeviceColour` are as before.
 
 ### Changed
 
