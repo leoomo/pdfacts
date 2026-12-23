@@ -237,7 +237,7 @@ not counted.
 | text drawn again where PDFium leaves it out | 49 text objects that paint, in 1 file, none of them over invisible text. Characters left out of a text object that keeps others are not counted: PDFium gives no count of a text object's characters |
 | not given: words and lines of text that is not upright | 2522 glyphs in 37 files |
 | not given: text in annotation appearances | 48 annotations in 19 files |
-| right-to-left text: the glyphs are PDFium's characters, each run read right to left; the pen then steps back a glyph at a time, so a run comes out as words and lines of one letter each. Where PDFium puts a space of its own between two runs, that space is no glyph, and a space the file draws there is given no more — V2 gives the drawn one (`tests/test_backend_pdfium_text.py`, `tests/test_text_reader.py`, the constructed runs, #210) | the five rtl files of the general corpus, 12 pages, read on every page with the default rules (#210) |
+| right-to-left text: each run's glyphs are read right to left, so a run's words and lines are one letter each; PDFium's own space between runs is no glyph and a space drawn there is lost (V2 gives it) | constructed runs in `tests/test_backend_pdfium_text.py` and `tests/test_text_reader.py` (AGENTS.md, rule 2); five rtl files, 12 pages, all read with the default rules (#210) |
 
 What makes the gaps was measured with the scripts of #76 (third comment).
 With every `Tw` set to 0, 579 of the 656 new lines after white space,

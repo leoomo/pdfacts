@@ -9,12 +9,11 @@ issue #210, last comment): with the runs drawn apart, the own space of the
 Arabic text is one of no text object and not said generated — the
 characters the fix of #210 leaves out.
 
-The table holds each run's start, the leftmost drawn origin, and its codes;
-every expected value follows from it (AGENTS.md, rule 2): the letters are
-the codes through the /ToUnicode map, V1 reads each run right to left and
-the runs in content order, V2 keeps the drawn order, and the origin of the
-code drawn `i`-th in a run is its start plus `i` times 36 (the sizes are
-1 with the matrix at 36).
+One table, RUNS, holds for each run its start and its codes; expected values
+follow from it (AGENTS.md, rule 2): the letters are the codes through
+TO_UNICODE, the runs stay in content order, a run is read right to left by
+V1, and the origin of the code drawn `i`-th in a run is its start plus `i`
+times 36 (font size 1 and matrix scale 36, so 36 pt to a code).
 """
 
 from __future__ import annotations
@@ -44,7 +43,6 @@ RUNS = {
     ],
 }
 
-_HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 _TYPE0 = (
     b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Rtl /Encoding /Identity-H"
     b" /DescendantFonts [8 0 R] /ToUnicode 9 0 R >>"
@@ -97,16 +95,6 @@ def v2_texts(variant: str) -> list[int]:
         out.extend(TO_UNICODE[code] for code in codes)
         if index + 1 < len(runs) and variant == "drawn":
             out.append(0x20)
-    return out
-
-
-def own_space_origins(variant: str) -> list[float]:
-    """Where PDFium puts its own spaces: right of each run's right end,
-    between the runs."""
-    out = []
-    for index, (start, codes) in enumerate(RUNS[variant]):
-        if index + 1 < len(RUNS[variant]):
-            out.append(start + len(codes) * 36.0 + 1.0)
     return out
 
 
