@@ -84,14 +84,18 @@ class AnnotationRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FieldRef:
-    """Which field: its object in the file, or its place where it has none."""
+    """Which field: its object in the file, or its place where it has none.
+
+    Where the object number or the path is unknown, the reference tells no
+    field from another: two such references are equal by their reasons alone.
+    """
 
     # None for a field written directly into /Fields, a /Kids or an /Annots.
     object_number: int | None | Unknown
     generation: int | None | Unknown
     # The way to a field without an object number: its index in /Fields, then
-    # one index for each /Kids. Unknown for one a widget holds directly, for
-    # nothing tells where the field tree has it. None for every other field.
+    # one index for each /Kids. Unknown for one a widget holds directly, whose
+    # place is not looked for. None for every other field.
     path: tuple[int, ...] | None | Unknown
 
     def __post_init__(self) -> None:
@@ -154,8 +158,8 @@ class GlyphRef:
     """Which glyph: its page and its place in the content order of the page's glyphs.
 
     `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
-    read the same ones. V3 reads the glyphs of V2, so theirs are the same
-    references and say V2; V3 never stands here.
+    read the same ones. V3 reads the codes of V2 in the same order, so its
+    glyphs have the same references, which say V2; V3 never stands here.
     """
 
     page_index: int  # from 0

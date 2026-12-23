@@ -590,17 +590,24 @@ A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
 `recover()`, `decrypt()` or an `EditSession` give are another file, with
 references of its own.
 
-Every reader gives an annotation the same `AnnotationRef`; its `kind` is the
-`/Subtype` as text, decoded as every name is ("Text strings and names").
+The `kind` of an `AnnotationRef` is the `/Subtype` as text, decoded for every
+reader as names are ("Text strings and names"). So an annotation has equal
+references in `annotations()` or `widgets()` and in `paths()` and `images()`,
+but where a check above fails: `widgets()` then withholds the object number,
+which is unknown there alone.
 
 A field written directly into `/Fields` or a `/Kids` has no object number. Its
 `FieldRef.path` tells it from others: its index in `/Fields`, then one index
-for each `/Kids` on the way. Where a widget itself holds such a field, nothing
-tells where the field tree has it, and `path` is unknown, `unreadable`. A field
-with an object number has no `path`.
+for each `/Kids` on the way. Where a widget itself holds such a field, its
+place in the field tree is not looked for, and `path` is unknown, `not-read`. A
+field with an object number has no `path`.
+
+A reference with an unknown part tells no object from another: two of them are
+equal where their reasons are, whatever they stand for.
 
 A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
-`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same.
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
+codes in the same order.
 
 ## Annotations
 
