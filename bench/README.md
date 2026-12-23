@@ -273,12 +273,20 @@ resident size and wall time; it holds no text of a document.
 A `PdfactsError` is recorded under `errors` with its type, whatever the
 file. A crash of the child, a limit reached, or an exception that is no
 `PdfactsError` is a finding, recorded under `findings`; the gate exits 1
-when there is one, 2 when the run was refused. The memory limit is enforced
-two ways: the child sets `RLIMIT_AS`, which Linux enforces; macOS does not
-enforce it reliably, so the parent measures each child's resident size from
-the outside — the peak on Linux, `ps` polled twice a second on macOS — and
-kills a child past the limit. `compare.py` does not compare the receipts of
-this gate yet; a recorded run is in `docs/capabilities.md`.
+when there is one, 2 when the run was refused. The wall limit of one child
+is `--seconds` plus one second for every page of the file, the count the
+child reports as soon as it has opened it; no file is given a limit of its
+own. The child notes every function it finishes in a progress file, so that
+a child the parent stops says which function it was in. The memory limit is
+enforced two ways: the child sets `RLIMIT_AS`, which Linux enforces; macOS
+does not enforce it reliably, so the parent measures each child's resident
+size from the outside — the peak on Linux, `ps` polled twice a second on
+macOS — and kills a child past the limit. The receipt holds no text of a
+document; an unknown value's detail, though, names what the file keeps
+unreadable, and that can be a name of the file's own — a CMap's or a
+font's. `run.py` runs this gate on the three platforms like the others, and
+`compare.py` compares its receipts, one column per function; a recorded run
+is in `docs/capabilities.md`.
 
 ## Comparison with other libraries
 

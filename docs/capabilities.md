@@ -589,8 +589,8 @@ Seven files gave a whole-file error and one file a finding:
 | --- | --- |
 | `test-pr6531-1.pdf`, `test-pr6531-2.pdf`, `test-issue3371.pdf` (pdf.js) | `PasswordRequiredError`; no password is published for them, so this is the expected result |
 | `test-scan-bad.pdf`, `test-xref-missing.pdf` (pdf.js) | `DamagedFileError`; the files are damaged by design |
-| `test-encrypted-attachment.pdf` (pdf.js) | `DamagedFileError`, though the file is encrypted and ends with `%%EOF`: an encrypted file that `open()` refuses as damaged rather than as asking for a password |
-| `tagged-nist-sp800-57.pdf` | the finding: the child was killed at the 60-second wall limit, and no function had finished; NIST SP 800-57 Rev. 5 has 168 pages of dense tables |
+| `test-encrypted-attachment.pdf` (pdf.js) | `DamagedFileError`, and rightly: its `startxref` names the offset 2242, where no cross-reference section begins — an entry of one sits there — so QPDF finds no cross-reference section ("xref not found") and PDFium reads the file only by rebuilding its table |
+| `tagged-nist-sp800-57.pdf` | the recorded run's only finding: the child was killed at the 60-second wall limit, with no function finished. That cost was the gate's own digesting, not pdfacts' reading: with the digest made cheap, the file — 171 pages — is read whole in 67.6 s on its own (measured at the commit that made the digest cheap), within the wall limit the gate now sets, which grows with the page count |
 
 No child crashed, none passed the memory limit (the largest peak was
 194 MiB, for the USGS map sheet), and no exception that is no `PdfactsError`
@@ -600,22 +600,23 @@ while V2 reads the codes through `/ToUnicode` and groups 4,701 words.
 
 ### The pages whose V2 text is unknown
 
-5 of the 914 pages (0.5%) have text that is unknown as a whole:
+20 of the 914 pages (2.2%) have text that is unknown as a whole. For every
+one of the three text functions of V2 — glyphs, words, lines — the same 20
+pages are unknown: 16 of them the whole presentation deck
+`slides-ntrs-19940019140.pdf`, 4 of them the CJK files below.
 
 | Pages | Reason and detail | Where |
 | --- | --- | --- |
+| 16 | `unreadable`; for glyphs, "QPDF warns while it reads the content", for words and lines, "QPDF warns that it mis-read an object of the file" | `slides-ntrs-19940019140.pdf`, every page: one stream dictionary of the file writes `/Length` twice (#195), QPDF warns as it reads, and pdfacts leaves the text unknown rather than give a half-read page |
 | 2 | `not-read`, "pdfacts does not read the CMap /Identity-V" | vertical writing, the pdf.js CJK test files |
 | 1 | `not-read`, "…/UniJIS-UCS2-H" | a Japanese font with a non-Identity-H encoding |
 | 1 | `not-read`, "…/UniJIS-UTF16-V" | vertical writing |
-| 1 | `unreadable`, "QPDF warns while it reads the content" | every page of the OASIS-CC presentation deck (16 pages) carries this warning; in V2's glyphs it is this one page's, in words and lines the mis-read object warning of the same file |
 
-Counted per page and function together, the six text functions of V2 and V3
-give 60 unknown page facts: 32 "QPDF warns that it mis-read an object of the
-file", 16 "QPDF warns while it reads the content", 6 `/Identity-V`, 3
-`/UniJIS-UCS2-H` and 3 `/UniJIS-UTF16-V`. All of them are the two CJK cases
-above and one slide deck; the forms, the TeX papers, the Arabic and the
-Greek and Cyrillic files, the scans and the tagged reports give every page's
-text.
+Counted per page and function, the three text functions of V2 give 60
+unknown page facts together: 48 of the deck (16 pages × glyphs, words,
+lines) and 12 of the CJK files (6 + 3 + 3); the three of V3 give 60 alike.
+The forms, the TeX papers, the Arabic and the Greek and Cyrillic files, the
+scans and the tagged reports give every page's text.
 
 ### Notes on the categories
 
