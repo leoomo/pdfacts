@@ -20,6 +20,7 @@ from types import TracebackType
 
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import (
+    ActionScript,
     ActiveContent,
     AnnotationAppearance,
     AnnotationView,
@@ -359,6 +360,10 @@ class FeatureAccess:
     def active_content(self) -> ActiveContent:
         """QPDF's actions and the entries that name them, XFA, embedded files."""
         return _qpdf_call(self._qpdf_ready().active_content)
+
+    def action_scripts(self, max_bytes: int) -> tuple[ActionScript, ...]:
+        """QPDF's JavaScript scripts read under max_bytes, as plain rows."""
+        return _qpdf_call(lambda: self._qpdf_ready().action_scripts(max_bytes))
 
     def _close(self) -> None:
         self._closed = True

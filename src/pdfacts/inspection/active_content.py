@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pdfacts.backends import protocols
+from pdfacts.core.made import made
 from pdfacts.core.refs import ObjectRef, _is_int
-from pdfacts.core.strings import Name, decode_name
+from pdfacts.core.strings import Name, decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 
 
@@ -48,12 +49,26 @@ class Action:
     # The actions its /Next names, as an index into ActiveContent.sequences;
     # None where /Next names none.
     next: int | None
+    # The /Fields and the /Flags of an action of kind ResetForm or SubmitForm,
+    # as written: a string for each string, the ObjectRef for each reference;
+    # an integer. None where absent, and for every other kind.
+    fields: tuple[str | ObjectRef, ...] | None | Unknown = None
+    flags: int | None | Unknown = None
 
     def __post_init__(self) -> None:
         if not (self.kind is None or isinstance(self.kind, (Name, Unknown))):
             raise TypeError(f"kind must be a Name, None or Unknown, not {type(self.kind).__name__}")
         _check_ref("ref", self.ref)
         _check_index("next", self.next, optional=True)
+        if not (self.fields is None or isinstance(self.fields, Unknown)) and not (
+            isinstance(self.fields, tuple)
+            and all(isinstance(entry, (str, ObjectRef)) for entry in self.fields)
+        ):
+            raise TypeError("fields must be a tuple of str and ObjectRef, None or Unknown")
+        if not (self.flags is None or isinstance(self.flags, Unknown) or _is_int(self.flags)):
+            raise TypeError(
+                f"flags must be an int, None or Unknown, not {type(self.flags).__name__}"
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -217,11 +232,26 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 kinds[written] = _kind(written)
             return kinds[written]
 
+        # And each /Fields, by the tuple the backend gives for one array.
+        listed: dict[int, tuple[str | ObjectRef, ...] | None | Unknown] = {}
+
+        def fields_of(
+            written: tuple[bytes | tuple[int, int], ...] | str | None,
+        ) -> tuple[str | ObjectRef, ...] | None | Unknown:
+            if id(written) not in listed:
+                listed[id(written)] = _fields(written, ref_of)
+            return listed[id(written)]
+
+        # Made without the constructor's check, which would go through a
+        # /Fields again for every action that shares it.
         actions = tuple(
-            Action(
+            made(
+                Action,
                 kind=kind_of(one.kind),
                 ref=ref_of(one.written_in),
                 next=one.next,
+                fields=fields_of(one.fields),
+                flags=_flags(one.flags),
             )
             for one in found.actions
         )
@@ -286,6 +316,27 @@ def _kind(written: bytes | str | None) -> Name | None | Unknown:
     if isinstance(written, str):
         return Unknown(UnknownReason.INVALID, written)
     return None if written is None else decode_name(written)
+
+
+def _fields(
+    written: tuple[bytes | tuple[int, int], ...] | str | None,
+    ref_of: Callable[[tuple[int, int]], ObjectRef],
+) -> tuple[str | ObjectRef, ...] | None | Unknown:
+    if written is None:
+        return None
+    if isinstance(written, str):
+        return Unknown(UnknownReason.INVALID, written)
+    return tuple(
+        decode_text_string(item) if isinstance(item, bytes) else ref_of(item) for item in written
+    )
+
+
+def _flags(written: int | str | None) -> int | None | Unknown:
+    if written is None:
+        return None
+    if isinstance(written, str):
+        return Unknown(UnknownReason.INVALID, written)
+    return written
 
 
 def _xfa(

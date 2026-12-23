@@ -13,6 +13,10 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
+  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
+  max_bytes)`: the script of each `JavaScript` action, all together no longer
+  than `max_bytes` ("Inspection", #191).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
   the alpha constants of the content's `gs`, times those of the transparency
   groups the glyph is drawn in; None where the render mode does not paint that
