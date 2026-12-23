@@ -6,6 +6,8 @@ Every file is built here by code from its parameters.
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import importlib.metadata
 import io
 import pathlib
@@ -22,6 +24,7 @@ import pytest
 import pdfacts
 from pdfacts import Limits, TextRules, Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
+from pdfacts.backends.content_text import ContentGlyph
 from synthetic.builder import build, stream
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -542,6 +545,68 @@ def test_the_warnings_are_those_of_the_whole_content(content, limits, rules):
             with pytest.raises(pdfacts.LimitExceededError):
                 pdfacts.glyphs(document, 0, rules=rules)
         assert any("EOF while reading token" in str(text) for text in document.warnings)
+
+
+@pytest.mark.parametrize("depth", [10, 400])
+def test_operands_that_lie_deep_in_one_another_cost_no_text(depth):
+    nested = b"/Span << /K " + b"[" * depth + b"1" + b"]" * depth + b" >> BDC "
+    with pdfacts.open(page_file(nested + T + b"EMC")) as document:
+        for rules in (TextRules.V2, TextRules.V3):
+            glyphs = pdfacts.glyphs(document, 0, rules=rules)
+            assert [glyph.text for glyph in glyphs] == ["a"]
+
+
+@pytest.mark.parametrize("ending", [b"R] ", b"] "])
+def test_an_operand_is_looked_into_once_for_each_operator(monkeypatch, ending):
+    looked = []
+    real = qpdf_backend._operands_groupable
+    monkeypatch.setattr(
+        qpdf_backend, "_operands_groupable", lambda operands: looked.append(1) or real(operands)
+    )
+    qpdf = pikepdf.open(io.BytesIO(page_file(b"[1 0 " + ending + b"[1] " * 100 + b"/X Do")))
+    qpdf_backend._parse_content(
+        qpdf.pages[0].Contents, lambda *found: None, qpdf_backend._PARSE_OPS_MAP
+    )
+    # 94 leave: a broken one is known from the first look, a sound one is gone.
+    assert len(looked) == (1 if b"R" in ending else 95)
+
+
+@pytest.mark.parametrize(
+    ("ending", "limits"),
+    [(b"1 Td", None), (b"", Limits(max_items_per_page=50))],
+    ids=["the text is invalid", "too many glyphs"],
+)
+def test_a_page_that_fails_leaves_nothing_behind(ending, limits):
+    """Not until Python looks for cycles, either."""
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            with pdfacts.open(page_file(T * 100 + ending), limits=limits) as document:
+                with contextlib.suppress(pdfacts.LimitExceededError):
+                    pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert not [one for one in gc.get_objects() if isinstance(one, ContentGlyph)]
+    finally:
+        gc.enable()
+
+
+def test_a_reading_that_fails_after_its_reader_leaves_nothing_behind():
+    """The broken operand ends the count, the operand at the end the reading."""
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                with pdfacts.open(
+                    drawing(b"[1 0 R] /X Do 1"), limits=Limits(max_forms_per_page=4)
+                ) as document:
+                    with contextlib.suppress(pdfacts.LimitUncheckedError):
+                        document.pages[0]
+        left = [one for one in gc.get_objects() if type(one) is qpdf_backend._ContentParser]
+        assert not left
+    finally:
+        gc.enable()
 
 
 def test_an_image_without_its_bi_costs_no_text():
