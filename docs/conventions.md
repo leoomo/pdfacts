@@ -580,13 +580,23 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | Value | Rule |
 | --- | --- |
 | rect | `/Rect` as QPDF reads it, four numbers, in user space; unknown, `invalid-in-file`, where absent or not four numbers. PDFium is not asked: it gives zeros for a `/Rect` it cannot use, as for a widget's |
-| annotation_flags | `/F` as written, an integer; unknown, `invalid-in-file`, where absent or not an integer |
+| annotation_flags | `/F` as written, an integer from 0 to 2^32 - 1; unknown, `invalid-in-file`, where absent, not an integer, or outside 32 bits |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
-| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
-| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in and its `/BBox` and `/Matrix` as numbers; None where `/AP` selects none; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
+| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
 
-Where every value from QPDF is unknown ("Object identity"), the
-annotations of the page are that unknown, as the widgets are.
+Where QPDF has warned, once the page is read, that it mis-read an object of
+the file (its warning names an object and an offset, as for `glyphs()`), the
+annotations of the page are unknown as a whole, `unreadable`: a value QPDF
+gave up on can look absent, and a list whose entries were lost cannot be
+told from a whole one (#201). That holds for the whole document from the
+warning on, wherever the object lies: a content stream that writes `/Length`
+twice, read by `glyphs()` with V2 or V3 for another page, makes the annotations
+unknown that were known before it. A name with a stray `#` is no such object: it
+is kept, and is a name without bytes ("Text strings and names"). A reference
+to an object the file does not have is null and so stays absent, and QPDF's
+warnings are kept with the document's. Where every value from QPDF is unknown ("Object identity"),
+the annotations of the page are that unknown, as the widgets are.
 
 Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 `/InkList`, `/Vertices`); the action of a Link's `/A` (the inspection's
@@ -642,8 +652,10 @@ the widget's own dictionary is compared: values inherited from a parent
 field, `/Opt` and the appearance streams are not. Where
 the check fails, every fact of the widget is unknown with the reason
 `engines-disagree`, and the detail names the attribute that differs; where a
-widget appears on one side only, the same unknown says so. Where neither the
-rectangle nor the own `/T` could be compared, nothing identifies the widget
+widget appears on one side only, the same unknown says so. Where QPDF has
+warned that it mis-read an object of the file, the widgets of the page are
+unknown as a whole, `unreadable`, as its other annotations are
+("Annotations", #201). Where neither the rectangle nor the own `/T` could be compared, nothing identifies the widget
 and the check fails. PDFium holds rectangles as 32-bit floats, so corners are
 compared within 0.001 plus a millionth of the larger magnitude, and its flag
 field is signed, so an integer `/F` is compared as written, modulo 2^32, and
