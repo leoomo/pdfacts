@@ -104,8 +104,19 @@ class _State:
 
     def copy(self) -> _State:
         other = _State.__new__(_State)
-        for name in _State.__slots__:
-            setattr(other, name, getattr(self, name))
+        other.ctm = self.ctm
+        other.font = self.font
+        other.size = self.size
+        other.char_spacing = self.char_spacing
+        other.word_spacing = self.word_spacing
+        other.scale = self.scale
+        other.leading = self.leading
+        other.render_mode = self.render_mode
+        other.rise = self.rise
+        other.fill_alpha = self.fill_alpha
+        other.stroke_alpha = self.stroke_alpha
+        other.soft_mask = self.soft_mask
+        other.group_alpha = self.group_alpha
         return other
 
 
