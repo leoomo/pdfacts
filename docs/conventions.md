@@ -609,23 +609,12 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
 | appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
-| written_page | the object `/P` names, as the file writes it: an `ObjectRef` of the object named where `/P` is a reference to a dictionary — the page that lists the annotation, another page, or an object that is no page of the document, all alike; None where `/P` is absent, `null` or refers to no object (a reference to no object is null, ISO 32000-1 7.3.10); unknown, `invalid-in-file`, where `/P` is anything but a reference to a dictionary (a number, a name, a string, a boolean, an array, a direct dictionary, a reference to a stream); unknown, `unreadable` where QPDF warns in the quiet step that reads `/P` or the quiet views are spent. Nothing compares `/P` with the page whose `/Annots` lists the annotation (`ref.page_index` is that page's index, `PageRef.object_number` its object) |
+| written page | the object `/P` refers to, as written: an `ObjectRef` where it is a dictionary, whether or not it is the page that lists the annotation, or a page at all; None where `/P` is absent, null or refers to no object; unknown, `invalid-in-file`, where it is anything else; unknown, `unreadable`, as below. The page that lists the annotation is `ref.page_index` |
 
-`written_page` is read in a separate QPDF view of the document (the quiet
-view described under "Fields and widgets"), one step per annotation with
-plain values as the result, keyed by the annotation's object number and
-generation — by the page's object and the position in `/Annots` for an
-annotation written directly into `/Annots` — so `widgets()`, `annotations()`
-and repeated listings of the same annotation share its answer. When QPDF
-warns at all during that step, `written_page` is `unreadable` with the
-step's detail, and for a widget all four quiet facts are `unreadable`
-("Fields and widgets"); for an annotation other than a widget only
-`written_page` comes from the step and its `contents`, `colour` and
-`appearance` stay what the reading above gives. A warning QPDF gives in that
-quiet view never reaches the main QPDF view, so it does not make the page's
-annotations unknown as a whole and is not among `Document.warnings`. Where
-the step would need more than the quiet view's eight views, `written_page`
-is `unreadable` with a detail that says the views are spent.
+`/P` is read in the view of the file that the states of a `gs` are read in
+("Glyphs, words and lines"), so that a warning about it makes this value alone
+`unreadable`, and is not among the document's. The view's bound holds here too:
+a value that would need a ninth view is `unreadable`, and the detail says so.
 
 Where QPDF has warned, once the page is read, that it mis-read an object of
 the file (its warning names an object and an offset, as for `glyphs()`), the
@@ -709,24 +698,11 @@ itself is not checked; the object-stream check of `open()` secures what
 PDFium cannot see, and the cross-reference remains a known gap (see "Object
 identity").
 
-A widget's `contents`, `colour`, `appearance` and `written_page` are read as
-written, by the same reader functions, rules and `Unknown` details as
-"Annotations" (`contents`, `colour` and `appearance` from the same three
-functions `annotations()` uses; `appearance` selected by the same
-appearance selection and `written_page` as in the table there), and are not
-compared with PDFium. They are not read from the main QPDF view: all four
-are read in one step per annotation of the document's quiet QPDF view
-("Glyphs, words and lines", the view for the reads beside the text), which
-gives plain values only and keeps its warnings to itself. A step in which
-QPDF warns at all — also where only one of the four entries names the object
-it warns about — gives `unreadable` for all four of that widget's facts, and
-for them only: the widget's other facts and the facts of the page and of its
-other widgets stay what they were, and `Document.warnings` is unchanged. A
-step that finds the quiet view's eight views already spent gives
-`unreadable` with the detail that says so (a different detail from a
-step that warned). Where the widget's check against PDFium fails, all four
-are the widget's own `Unknown` (`engines-disagree`) like every other fact of
-it, and its quiet step is not run.
+The contents, the colour, the appearance and the written page of a widget
+follow the table of "Annotations". They are not compared with PDFium, and all
+four are read as `/P` is there: where QPDF warns of one of them, or no view is
+left, these four are `unreadable` for that widget, and nothing else is. Where
+the check of the widget fails, they are unknown as its other values are.
 
 The terminal field of a widget is its own dictionary when it has `/T` or no
 `/Parent`, else its `/Parent`. Inheritance of `/FT`, `/Ff`, `/V`, `/DV` and

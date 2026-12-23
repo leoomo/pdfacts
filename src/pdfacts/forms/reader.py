@@ -9,19 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pdfacts.annotation.reader import (
-    _appearance as _annotation_appearance,
-)
-from pdfacts.annotation.reader import (
-    _colour as _annotation_colour,
-)
-from pdfacts.annotation.reader import (
-    _contents as _annotation_contents,
-)
-from pdfacts.annotation.reader import (
-    _objgen_of,
-    _written_page,
-)
+from pdfacts.annotation import reader as annotation_reader
 from pdfacts.backends.protocols import (
     AnnotationView,
     FieldEntry,
@@ -199,10 +187,10 @@ def _widget(
         unknown_quiet = Unknown(_UNREADABLE, quiet)
         contents = colour = appearance = written_page = unknown_quiet
     else:
-        contents = _annotation_contents(quiet[0])
-        colour = _annotation_colour(quiet[1])
-        appearance = _annotation_appearance(quiet[2])
-        written_page = _written_page(quiet[3])
+        contents = annotation_reader._contents(quiet[0])
+        colour = annotation_reader._colour(quiet[1])
+        appearance = annotation_reader._appearance(quiet[2])
+        written_page = annotation_reader._written_page(quiet[3])
     return Widget(
         ref=AnnotationRef(
             page_index=page_index,
@@ -660,7 +648,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                     quiet = access.annotation_quiet(
                         page_index,
                         widget_entry.annotation.index,
-                        _objgen_of(widget_entry.annotation),
+                        annotation_reader._objgen_of(widget_entry.annotation),
                     )
                     out.append(_widget(widget_entry, page_index, nodes, quiet))
             elif ours or theirs:

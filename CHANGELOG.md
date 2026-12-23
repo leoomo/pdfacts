@@ -19,11 +19,8 @@ may break callers.
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
   of the text on the page. A Glyph pickled by an earlier version has to be
   read anew ("Glyphs, words and lines", #165).
-- `written_page` of `Annotation`, and so of `Widget`: the object `/P` names,
-  an `ObjectRef` where `/P` is a reference to a dictionary (whether or not
-  the object is a page), None where `/P` is absent, null or refers to no
-  object, and unknown, `invalid-in-file` where it is anything but a reference
-  to a dictionary. It is not compared with the page that lists the annotation
+- `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
+  as written. It is not compared with the page that lists the annotation
   ("Annotations", #190).
 
 ### Changed
@@ -104,13 +101,9 @@ may break callers.
   calls generated are. Any other character of no text object that it does not
   call generated is still an error (#210).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
-- `widgets()` gives `contents`, `colour` and `appearance` as `annotations()`
-  does, by the same reader functions, rules and `Unknown` details, instead
-  of `None` on every widget. They are read as written and not compared with
-  PDFium, in the quiet QPDF view so that a QPDF warning on them makes only
-  them unknown (`unreadable`); on a widget whose check against PDFium fails
-  they are the widget's own `Unknown` (`engines-disagree`), like its other
-  facts ("Fields and widgets", #202).
+- `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
+  the rules of `annotations()`. Before, they were None for every widget, also
+  where the file has them ("Fields and widgets", #202).
 
 ## 0.3.0 (2026-12-23)
 
