@@ -723,7 +723,7 @@ def test_more_than_eight_warning_steps_spend_the_views():
         spent_unread = Unknown(
             UNREADABLE,
             "the entries of the annotation were not read: the document has opened"
-            " the views it allows for the reads beside the text",
+            " the views it allows for the annotations",
         )
         for w in first_eight:
             assert (w.contents, w.colour, w.appearance, w.written_page) == (
@@ -759,3 +759,97 @@ def test_more_than_eight_warning_steps_spend_the_views():
         assert isinstance(g2, tuple) and g2
         assert doc.pages[1].geometry is not None
         assert list(doc.warnings) == warn_open
+
+
+def test_a_direct_annotation_that_pages_share_is_read_once():
+    """Nine pages with one indirect /Annots, whose entry names a broken /P."""
+    pages = range(40, 49)
+    objects = {
+        **furniture(),
+        2: b"<< /Type /Pages /Kids [%s] /Count 9 >>" % b" ".join(b"%d 0 R" % n for n in pages),
+        30: b"[null << /Subtype /Link /Rect [10 10 20 20] /P 31 0 R >>]",
+        31: DUP_KEY_DICT,
+        32: stream(b"BT /F1 10 Tf /G gs (A) Tj ET"),
+    }
+    for number in pages:
+        objects[number] = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots 30 0 R /Contents 32 0 R"
+            b" /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+            b" /ExtGState << /G << /ca 0.5 >> >> >> >>"
+        )
+    unread = Unknown(UNREADABLE, "QPDF warns while the entries of the annotation are read")
+    with pdfacts.open(build(objects, 1)) as doc:
+        for index in range(9):
+            (link,) = pdfacts.annotations(doc, index)
+            assert link.written_page == unread
+        with doc._access() as access:
+            assert access._qpdf._annotation_view.openings == 1
+
+
+def test_the_annotations_spend_no_view_of_the_text():
+    objects = {
+        **furniture(),
+        4: page_dict(4, b""),
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 32 0 R /Annots [%s]"
+        b" /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+        b" /ExtGState << /G << /ca 0.5 >> >> >> >>"
+        % b" ".join(b"<< /Subtype /Link /Rect [0 0 9 9] /P %d 0 R >>" % n for n in range(60, 70)),
+        32: stream(b"BT /F1 10 Tf /G gs (A) Tj ET"),
+        **{n: DUP_KEY_DICT for n in range(60, 70)},
+    }
+    with pdfacts.open(build(objects, 1)) as doc:
+        links = pdfacts.annotations(doc, 0)
+        assert len(links) == 10
+        assert all(link.written_page.reason is UNREADABLE for link in links)
+        (glyph,) = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V2)
+        assert glyph.fill_alpha == 0.5
+
+
+@pytest.mark.parametrize("extra", [b"/Bad /foo#", b"/Foo#g (x)"])
+def test_a_name_qpdf_keeps_costs_no_value(extra):
+    """A stray # is warned of, and the name is kept."""
+    widget = b"/Contents (note) /C [1 0 0] " + extra
+    widgets, links = read_both(two_pages(widget_extra=widget, link_extra=extra))
+    assert widgets[0].contents == "note"
+    assert widgets[0].colour == DeviceColour((1.0, 0.0, 0.0))
+    for annotation in (widgets[0], links[0]):
+        assert not isinstance(annotation.written_page, Unknown)
+
+
+def test_a_shared_array_is_converted_once(monkeypatch):
+    """Forty widgets whose /C is one array of 5000 numbers."""
+    objects = {**furniture(), 4: page_dict(4, b""), 33: b"[" + b"0 " * 5000 + b"]"}
+    for n in range(40, 80):
+        objects[n] = (
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w%d) /Rect [0 0 9 9] /C 33 0 R >>" % n
+        )
+    objects[3] = page_dict(3, b" ".join(b"%d 0 R" % n for n in range(40, 80)))
+    lengths = []
+    real = qpdf_backend._converted
+
+    def converted(value, depth, kept):
+        found = real(value, depth, kept)
+        if found.kind == "array":
+            lengths.append(len(found.data))
+        return found
+
+    monkeypatch.setattr(qpdf_backend, "_converted", converted)
+    with pdfacts.open(build(objects, 1)) as doc:
+        widgets = pdfacts.widgets(doc, 0)
+    assert len(widgets) == 40
+    assert all(widget.colour.reason is UnknownReason.INVALID for widget in widgets)
+    assert lengths.count(5000) == 1
+
+
+def test_nothing_but_the_page_is_read_apart_for_a_link(monkeypatch):
+    seen = []
+    real = qpdf_backend._quiet_annotation
+
+    def quiet_annotation(*arguments):
+        seen.append(real(*arguments))
+        return seen[-1]
+
+    monkeypatch.setattr(qpdf_backend, "_quiet_annotation", quiet_annotation)
+    _, links = read_both(two_pages(link_extra=b"/Contents (note) /C [1 0 0]", link_p=b"/P 4 0 R"))
+    assert links[0].contents == "note"
+    assert (None, None, None, (4, 0)) in seen

@@ -80,6 +80,7 @@ def widgets_of(data: bytes):
                     (entry.annotation.object_number, entry.annotation.generation)
                     if entry.annotation.object_number is not None
                     else None,
+                    page_only=False,
                 ),
             )
             for entry in document.annotations(0).widgets

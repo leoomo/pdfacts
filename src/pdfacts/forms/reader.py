@@ -178,8 +178,7 @@ def _widget(
 ) -> Widget:
     """D4 and D5: one widget's facts from QPDF's plain data, unchecked.
 
-    `quiet` is the widget's four quiet facts from annotation_quiet(), or the
-    detail str (unreadable) where their step warned or found no view left.
+    `quiet` holds the values read apart, or why they are unreadable.
     """
     field, export_value = _field_of(entry, nodes)
     values = entry.entries
@@ -649,6 +648,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                         page_index,
                         widget_entry.annotation.index,
                         annotation_reader._objgen_of(widget_entry.annotation),
+                        page_only=False,
                     )
                     out.append(_widget(widget_entry, page_index, nodes, quiet))
             elif ours or theirs:

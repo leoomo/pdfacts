@@ -347,9 +347,10 @@ class SelectedAppearance:
     uses_pattern: bool | None
 
 
-# One annotation's four quiet facts as plain data: /Contents and /C as Written,
-# the appearance selected (or the str reason it is undecided, or None), and /P
-# as (number, generation), None, or the detail str where it is no dictionary ref.
+# Values of an annotation that are read apart, so that a warning about one costs
+# nothing else: /Contents and /C as written; the appearance selected, the reason
+# it is undecided, or None; and the object /P refers to, None, or the detail
+# where it is no reference to a dictionary.
 type QuietAnnotation = tuple[
     Written | None,
     Written | None,
@@ -930,9 +931,9 @@ class ObjectReader(Protocol):
         ...
 
     def annotation_quiet(
-        self, index: int, position: int, objgen: tuple[int, int] | None
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
     ) -> QuietAnnotation | str:
-        """One /Annots entry's four facts read in the quiet view, or a detail."""
+        """These values of one entry of /Annots, or why they are unreadable."""
         ...
 
     def field_tree(self) -> FieldTree | None:

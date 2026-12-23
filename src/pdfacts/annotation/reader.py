@@ -66,7 +66,10 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
             )
         quiet = [
             access.annotation_quiet(
-                page_index, entry.annotation.index, _objgen_of(entry.annotation)
+                page_index,
+                entry.annotation.index,
+                _objgen_of(entry.annotation),
+                page_only=True,
             )
             for entry in found
         ]
@@ -84,11 +87,8 @@ def _objgen_of(entry: AnnotationEntry) -> tuple[int, int] | None:
 
 
 def _annotation(entry, page_index: int, quiet: QuietAnnotation | str) -> Annotation:
-    """One annotation's facts from QPDF's plain data, unchecked.
-
-    /Contents, /C and the appearance stay from the main view as before; /P
-    comes from the quiet step (`quiet`, or its unreadable detail str).
-    """
+    """One annotation's facts from QPDF's plain data, unchecked. Of `quiet`
+    only /P is taken, or why it is unreadable."""
     values = entry.entries
     appearance = _appearance(entry.appearance)
     return Annotation(
@@ -111,8 +111,7 @@ def _annotation(entry, page_index: int, quiet: QuietAnnotation | str) -> Annotat
 
 
 def _written_page(value: tuple[int, int] | str | None) -> ObjectRef | None | Unknown:
-    """The fact for the `/P` part of a quiet step's result: an ObjectRef, None
-    or unknown, invalid-in-file, with the detail the step gives."""
+    """The fact for the /P of a QuietAnnotation."""
     if value is None:
         return None
     if isinstance(value, str):

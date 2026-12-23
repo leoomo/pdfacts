@@ -284,10 +284,15 @@ class FeatureAccess:
         return _qpdf_call(lambda: self._qpdf_ready().annotations_other(index))
 
     def annotation_quiet(
-        self, index: int, position: int, objgen: tuple[int, int] | None
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
     ) -> QuietAnnotation | str:
-        """One /Annots entry's four quiet facts, or the detail of why unknown."""
-        return _qpdf_call(lambda: self._qpdf_ready().annotation_quiet(index, position, objgen))
+        """The values of QuietAnnotation for one entry of /Annots, or why they
+        are unreadable."""
+        return _qpdf_call(
+            lambda: self._qpdf_ready().annotation_quiet(
+                index, position, objgen, page_only=page_only
+            )
+        )
 
     def field_tree(self) -> FieldTree | None:
         """QPDF's field tree from /AcroForm /Fields; None without /AcroForm."""
