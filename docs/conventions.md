@@ -283,6 +283,22 @@ among the document's. A view that has warned is closed, and a document opens at 
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
+A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
+an array of a reference to a font dictionary and a number (ISO 32000-1, Table
+58). That font is read where text is shown with it. Where a `gs` leaves unknown
+which font is set, the font before it is not used: the text of the page is
+unknown if a code is shown before a `Tf`, another `gs` or a `Q` sets a font, or
+shown at a place a number of a `TJ` moved by that unknown size. That is so for
+a `/Font` of any other form and for a `gs` with a name among operands it does
+not take, or with more than seven, `invalid-in-file`, and for a state that is
+`unreadable` as above. A soft mask that is `unreadable` does not cost the font of
+its state. Another `gs` without a name, or whose name stands for no dictionary,
+sets no font. Text at a
+place a number of a `TJ` moved while the font of a `gs` was set is known only
+where pdfacts reads that font too, for it may write vertically.
+`TextRules.V1` has the size of such a `/Font` and the widths of the font set
+before it, for PDFium reads the size alone (measured, PDFium 161.0.8216.0).
+
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
 follows. A `/Descent` above 0 is read as its negation; one of 0 is kept. An
@@ -309,7 +325,7 @@ The text of the page is unknown as a whole:
 | Reason | Where |
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
-| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
+| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
 | `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
