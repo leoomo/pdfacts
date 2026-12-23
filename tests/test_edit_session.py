@@ -374,3 +374,27 @@ def test_a_failed_apply_leaves_the_session_as_it_was():
     session.add(Decrypt())
     with pytest.raises(pdfacts.DamagedFileError):
         session.apply()
+
+
+def test_a_repeated_operation_is_the_one_operation():
+    """`Rewrite` named twice writes the file as `Rewrite` once does."""
+    once = EditSession(PLAIN).add(Rewrite()).apply()
+    twice = EditSession(PLAIN).add(Rewrite()).add(Rewrite()).apply()
+    assert twice.data == once.data
+
+
+def test_decrypt_with_rewrite_on_an_intact_input_is_decrypt():
+    data = encrypted(PLAIN)
+    found = EditSession(data).add(Rewrite()).add(Decrypt()).apply()
+    expected = decrypt(data)
+    assert found.data == expected.data
+    assert found.page_count == expected.page_count
+
+
+def test_not_encrypted_is_refused_with_rewrite_beside_the_decrypt():
+    """`Decrypt` with `Rewrite` on an unencrypted input is refused before
+    anything is written, as `Decrypt` alone is."""
+    with pytest.raises(pdfacts.NotEncryptedError):
+        EditSession(PLAIN).add(Rewrite()).add(Decrypt()).apply()
+    with pytest.raises(pdfacts.NotEncryptedError):
+        EditSession(PLAIN).add(Decrypt()).add(Rewrite()).apply()

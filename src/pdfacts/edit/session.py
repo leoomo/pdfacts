@@ -95,7 +95,7 @@ class EditSession:
         and after each operation's check. An empty session writes the file
         anew as it is, checked as `Rewrite` checks it.
         """
-        operations = self._operations or [Rewrite()]
+        operations = tuple(self._operations) or (Rewrite(),)
         started = _clock()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, _clock)
@@ -128,15 +128,15 @@ class EditSession:
 
         if decrypting:
             if damaged is not None and failure.kind is FailureKind.PASSWORD:
-                # The input is damaged and QPDF rebuilds it before it
-                # decrypts: the password fails while it rebuilds, as it
-                # fails for `Rewrite` alone — the same error, with the same
-                # attribute.
+                # QPDF rebuilds a damaged input before it decrypts it, and
+                # fails on the password there, as for `Rewrite` alone.
                 return PasswordRequiredError(password_was_given=self._password is not None)
             return _decryption_error(failure)
         return _recovery_error(failure, self._password)
 
-    def _check_decrypt_input(self, operations: list) -> DamagedFileError | None:
+    def _check_decrypt_input(
+        self, operations: tuple[Rewrite | Decrypt, ...]
+    ) -> DamagedFileError | None:
         """The Decrypt operation's reading of its input, as decrypt() reads
         it: a password that does not open it and a file that is not
         encrypted are refused here, before anything is written. A damaged
@@ -186,9 +186,7 @@ class EditSession:
             )
 
     def _check_written_alone(self, written, limits: Limits, deadline: Callable[[], None]) -> None:
-        # The result is opened under the limits that hold it — max_pages and
-        # max_objects, not max_bytes, which holds the input, and not
-        # deadline_seconds, whose deadline the session counts and passes on.
+        # The result's limits: no max_bytes, which holds the input.
         result = open(
             written.data,
             limits=dataclasses.replace(limits, max_bytes=None, deadline_seconds=None),

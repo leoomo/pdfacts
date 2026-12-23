@@ -16,20 +16,19 @@ may break callers.
 
 ### Fixed
 
-- `EditSession.apply()` with a `Decrypt` and a `Rewrite` on a damaged
-  encrypted file held the result to the limits that the result itself is
-  under: `max_objects` and `max_pages` are checked against the written file
-  there as for an intact input, and the check opens it without
-  `max_bytes`, which holds the input, so that a result larger than its
-  input is not refused for its size ("The edit session", #203).
+- The written file of a damaged encrypted input, with a `Decrypt` and a
+  `Rewrite` in one session, was not held to `max_objects` and `max_pages`;
+  it is now, as an intact input's is ("The edit session", #203).
+- The check of an intact input's result opened it with the caller's
+  `max_bytes`, which holds the input only: a result larger than its input
+  could be refused for its size. The check opens it without `max_bytes`
+  now (#203).
 - A password that does not open a damaged encrypted input, with a `Decrypt`
   and a `Rewrite` in one session, is `PasswordRequiredError` with
   `password_was_given`, as for a `Rewrite` alone, not `EngineError`
   (#203).
 - `apply()` works on a snapshot of the operations and leaves the session as
-  it was: an empty session no longer gains a `Rewrite` by being applied,
-  also where the apply failed, so that an operation added afterwards keeps
-  its meaning (#203).
+  it was, so that an operation added afterwards keeps its meaning (#203).
 
 ## 0.3.0 (2026-12-23)
 
