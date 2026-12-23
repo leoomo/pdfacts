@@ -39,6 +39,20 @@ def page(content: bytes, properties: bytes = b"", to_unicode: bytes = b"") -> by
     )
 
 
+def to_unicode(text: str) -> bytes:
+    """A CMap that maps the code of A to `text`."""
+    return (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def"
+        b" /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar"
+        b" <41> <" + text.encode("utf-16-be").hex().encode() + b"> endbfchar endcmap end end"
+    )
+
+
+def glyphs(data: bytes, rules: TextRules) -> list[str]:
+    with pdfacts.open(data) as document:
+        return [glyph.text for glyph in pdfacts.glyphs(document, 0, rules=rules)]
+
+
 def words(data: bytes, rules: TextRules) -> list[str]:
     with pdfacts.open(data) as document:
         return [word.text for word in pdfacts.words(document, 0, rules=rules)]
@@ -57,12 +71,25 @@ def test_v1_has_the_replacement_of_actual_text_and_v2_the_text_shown(replacement
     assert words(data, TextRules.V2) == ["A", "shown", "B"]
 
 
-def test_v1_has_nothing_of_the_text_a_white_space_replaces():
+@pytest.mark.parametrize(
+    ("replacement", "given"),
+    [(" ", [" "]), ("\t", []), ("\U0001f600", []), ("x\ty", ["x", " ", "y"])],
+    ids=["a space", "a tab", "beyond U+FFFF", "a tab between letters"],
+)
+def test_v1_has_what_pdfium_makes_of_the_replacement(replacement, given):
+    text = (b"\xfe\xff" + replacement.encode("utf-16-be")).hex().encode()
     data = page(
-        b"BT /F1 10 Tf 100 700 Td (A ) Tj /Span << /ActualText ( ) >> BDC (shown) Tj EMC ( B) Tj ET"
+        b"BT /F1 10 Tf 100 700 Td /Span << /ActualText <" + text + b"> >> BDC (shown) Tj EMC ET"
     )
-    assert words(data, TextRules.V1) == ["A", "B"]
-    assert words(data, TextRules.V2) == ["A", "shown", "B"]
+    assert glyphs(data, TextRules.V1) == given
+    assert glyphs(data, TextRules.V2) == list("shown")
+
+
+@pytest.mark.parametrize("shown", [b"(a   b) Tj", b"(a ) Tj (  b) Tj"])
+def test_v1_has_one_glyph_for_spaces_one_after_another(shown):
+    data = page(b"BT /F1 10 Tf 100 700 Td " + shown + b" ET")
+    assert glyphs(data, TextRules.V1) == ["a", " ", "b"]
+    assert glyphs(data, TextRules.V2) == ["a", " ", " ", " ", "b"]
 
 
 def test_an_empty_replacement_replaces_nothing():
@@ -73,20 +100,31 @@ def test_an_empty_replacement_replaces_nothing():
     assert words(data, TextRules.V2) == ["A", "shown", "B"]
 
 
-def test_v1_leaves_out_a_space_set_apart_and_joins_the_words_around_it():
-    """The space starts 0.3 of the size after the r, and the 4 moves back by
-    0.45: from the r to the 4 it is 0.3 + 0.278 - 0.45 = 0.128, less than 0.15."""
-    data = page(b"BT /F1 10 Tf 100 700 Td [(r) -300 ( ) 450 (4)] TJ ET")
-    assert words(data, TextRules.V1) == ["r4"]
+@pytest.mark.parametrize(
+    ("apart", "back", "left_out"),
+    [(300, 450, True), (150, 300, True), (120, 270, False)],
+)
+def test_v1_leaves_out_a_space_set_apart_and_joins_the_words_around_it(apart, back, left_out):
+    """From the r to the 4 it is 0.128 of the size each time, less than the 0.15
+    that ends a word: apart + 278, the width of the space, - back."""
+    assert apart + 278 - back == 128
+    data = page(b"BT /F1 10 Tf 100 700 Td [(r) %d ( ) %d (4)] TJ ET" % (-apart, back))
+    assert glyphs(data, TextRules.V1) == (["r", "4"] if left_out else ["r", " ", "4"])
+    assert words(data, TextRules.V1) == (["r4"] if left_out else ["r", "4"])
+    assert glyphs(data, TextRules.V2) == ["r", " ", "4"]
     assert words(data, TextRules.V2) == ["r", "4"]
+
+
+@pytest.mark.parametrize("ligature", ["\u0133", "\ufb13"])
+def test_v1_keeps_some_ligatures(ligature):
+    data = page(b"BT /F1 10 Tf 100 700 Td (A) Tj ET", to_unicode=to_unicode(ligature))
+    assert glyphs(data, TextRules.V1) == glyphs(data, TextRules.V2) == [ligature]
 
 
 def test_v1_spells_a_ligature_out_and_v2_has_the_character_of_the_font():
     data = page(
         b"BT /F1 10 Tf 100 700 Td (ArstB) Tj ET",
-        to_unicode=b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap"
-        b" /CMapName /X def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange"
-        b" 1 beginbfchar <41> <FB01> endbfchar endcmap end end",
+        to_unicode=to_unicode("\ufb01"),
     )
     assert words(data, TextRules.V1) == ["firstB"]
     assert words(data, TextRules.V2) == ["\ufb01rstB"]
