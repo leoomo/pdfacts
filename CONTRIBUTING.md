@@ -61,7 +61,8 @@ Publishing needs the maintainer's go-ahead for that version. The steps:
 1. Every gate in `bench/gates/` that the changes since the last release can
    touch has passed on the three platforms, and the comparison of a caller has
    been run again outside this repository. An engine upgrade touches them all.
-2. A pull request sets `version` in `pyproject.toml`, renames "Unreleased" in
+2. A pull request sets `version` in `pyproject.toml`, brings `uv.lock` in line with
+   `uv lock`, where nothing but that version may change, renames "Unreleased" in
    [CHANGELOG.md](CHANGELOG.md) to the version and its date, says there what a
    caller has to change, and records the gates in
    [docs/capabilities.md](docs/capabilities.md). It is merged like any other.
@@ -69,8 +70,9 @@ Publishing needs the maintainer's go-ahead for that version. The steps:
    built from a clean checkout of the tag with `uv build`.
 4. The GitHub release holds that section of the changelog, both files and their
    SHA-256.
-5. The release is installed from what was published into an empty environment,
-   and the quick start of the README is run with it.
+5. The published files are downloaded, their SHA-256 compared, and the wheel
+   installed into an empty environment outside the checkout, where the quick start
+   of the README is run with it.
 
 What a version number promises is rule 7 of
 [docs/architecture.md](docs/architecture.md).

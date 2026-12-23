@@ -12,6 +12,12 @@ closes five vulnerabilities a crafted file could reach ([SECURITY.md](SECURITY.m
 Calls to `glyphs()`, `words()` and `lines()` still use `TextRules.V1`. What a
 caller of 0.2.0 has to change is marked **Breaking**.
 
+**Facts that 0.2.0 pickled have to be read anew from the PDF.** Several types have
+new fields. Loading an old pickle need not fail: a `Widget` comes back with its
+`Field` in `contents`, and a `FieldRef`, a `GlyphRef` or an `Action` without its new
+field. A pickle was never meant to be read by another version (rule 7 of
+`docs/architecture.md`).
+
 ### Added
 
 - `TextRules`, with `V1` (M4a's rules) and `V2`, and `rules` of `glyphs()`:
@@ -23,14 +29,13 @@ caller of 0.2.0 has to change is marked **Breaking**.
   a word's text keeping U+0002 as it is.
 - `TextRules.V3`, and `rules` of `glyphs()`, `words()` and `lines()`: with
   it the rotated glyphs take part in the words and lines, each line holding
-  one direction; its glyphs are V2's. V1 and V2 are unchanged (decision of
-  the maintainer, 2026-10-09, #137).
+  one direction; its glyphs are V2's (decision of the maintainer, 2026-10-09,
+  #137).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
   the alpha constants of the content's `gs`, times those of the transparency
   groups the glyph is drawn in; None where the render mode does not paint that
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
-  of the text on the page. A Glyph pickled by an earlier version has to be
-  read anew ("Glyphs, words and lines", #165).
+  of the text on the page ("Glyphs, words and lines", #165).
 - `EditSession(data, password=None)`, its operations `Rewrite` and
   `Decrypt`, and the `Edited` result: operations collected and applied by the
   code of `recover()` and `decrypt()`, with their errors, checks and limits, as
@@ -51,9 +56,11 @@ caller of 0.2.0 has to change is marked **Breaking**.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 - `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
-  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
-  max_bytes)`: the script of each `JavaScript` action, all together no longer
-  than `max_bytes` ("Inspection", #191).
+  `ResetForm` or `SubmitForm` action as written ("Inspection", #191).
+- `scripts(document, max_bytes)` and its type `Script`: the script of each
+  `JavaScript` action. `max_bytes` bounds the bytes of all of them together, after
+  their streams are decoded and before they are made text; one that several
+  actions share counts once ("Inspection", #191).
 
 ### Changed
 
@@ -63,7 +70,9 @@ caller of 0.2.0 has to change is marked **Breaking**.
 - **Breaking.** `FieldRef` has `path`, the indices from `/Fields` through each
   `/Kids`, for a field that has no object number, and None for any other;
   unknown for one that a widget holds directly. Before, two such fields had
-  equal references. The constructor requires it (#204).
+  equal references. So the reference of such a field in `fields()` is no longer
+  equal to the one its widget gives; for a field with an object number it is.
+  The constructor requires `path` (#204).
 - **Breaking.** `Annotation`, `Recovery`, `Decryption` and `EngineInfo` refuse
   values that cannot be facts, as the other constructors do. The fields of
   `EngineInfo` are given by name only (#206).
@@ -73,9 +82,13 @@ caller of 0.2.0 has to change is marked **Breaking**.
   `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError` (before,
   `copy` returned a second handle on the same document and `pickle` failed with
   a `ValueError` from `ctypes`) (#205).
+- **Breaking.** `Matrix.apply()`, `apply_rect()` and `then()` take a `Point`, a
+  `Rect` and a `Matrix` and raise `TypeError` for anything else. Before, an object
+  with the same attributes would do, and any other raised `AttributeError` (#206).
 - **Breaking.** Installing pdfacts requires Pillow 13.0.0 or later.
-- `widgets()` is unknown, `unreadable`, where QPDF warns that it mis-read an
-  object of the file. Before, a value it gave up was taken for absent (#201).
+- `widgets()` is unknown, `unreadable`, where QPDF warned that it mis-read an
+  object of the file, which can be one of another page ("Annotations"). Before, a
+  value it gave up was taken for absent (#201).
 - pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
   five vulnerabilities a crafted file could reach through pdfacts, one critical
   ([SECURITY.md](SECURITY.md)): among them, `inspect()` and `recover()` no longer
@@ -98,7 +111,9 @@ caller of 0.2.0 has to change is marked **Breaking**.
   the nearest float, no longer as 0 ("Damaged files"); and an image in a
   pattern colour space, which no image may have, is `unreadable` in its
   colour space and bits per pixel, where the colour space was
-  `invalid-in-file` and the bits per pixel a number ("Paths and images").
+  `invalid-in-file` and the bits per pixel a number ("Paths and images"). Pages
+  look a little different: at a scale of 0.6, 99 of 836 pages differ, in at most
+  0.4% of their pixels.
 - `paths()` and `images()` give those of an annotation as `unreadable` where a
   number and not a name selects the state of its appearance (`/AS 1`, or `/V` in
   its place). Before, an integer was taken for the name of a state, which was
@@ -106,8 +121,8 @@ caller of 0.2.0 has to change is marked **Breaking**.
   32 bits (#199).
 - The new build reads some `/F` beyond 32 bits otherwise, so whether the
   engines agree on one can change. With `/F 4294967296`, for example,
-  `widgets()` and `paths()` give `engines-disagree` for all facts of the
-  annotation, where only its flags were `invalid-in-file` (#199).
+  `widgets()`, `paths()` and `images()` give what they read of the annotation as
+  `engines-disagree`, where only its flags were `invalid-in-file` (#199).
 - The count of `max_forms_per_page` and the search for pattern colours no longer
   take memory for each operator of a page's content, only for the different names
   it uses (#212).
@@ -117,18 +132,18 @@ caller of 0.2.0 has to change is marked **Breaking**.
   something else than the text a page shows: a replacement from `/ActualText`,
   spaces left out, a ligature spelled out. `TextRules.V2` has the text as
   shown. No rule changes (#211).
-- `close()` also lets go of the input's bytes and of the password. A close that
-  was interrupted, or in which one engine failed, still closes the rest (#205).
+- `close()` also lets go of the input's bytes and of the password. A close in
+  which one engine failed still closes the rest, and one that was interrupted is
+  finished by the next call of `close()` (#205).
 - A document dropped without `close()` is closed by the next call that asks an
   engine after the garbage collector found it; before, by the garbage collector
   itself where no other thread was in an engine (#205).
-- A process forked while another thread reads can use pdfacts; before, it could
-  hang at its first call. The fork waits for the engine call that is running
-  (#205).
+- A process forked while another thread reads can open documents of its own;
+  before, it could hang at its first call. The fork waits for the engine call that
+  is running. A document opened before the fork is not for the child, and on macOS
+  `spawn` or `forkserver` is still the way (`docs/architecture.md`, #205).
 - `deadline_seconds` of `decrypt()` counts from its start also for the reads
   that check the result, which had the time a second time (#203).
-- `Matrix.apply()`, `apply_rect()` and `then()` raise `TypeError` for an
-  argument of another type, before `AttributeError` (#206).
 - What a caller may rely on from version 1.0 on, and what a minor version may
   change, is written out in rule 7 of `docs/architecture.md` (#206).
 - The package is licensed under MIT, and the repository is public; the
@@ -153,12 +168,12 @@ caller of 0.2.0 has to change is marked **Breaking**.
 
 - "Glyphs, words and lines": the glyphs of `TextRules.V2`, their values, and
   where the text of a page is unknown with them; its words and lines, and
-  that a page is read once for one rule set. "Word and line boxes": the line
+  that the page read last is kept for its rule set. "Word and line boxes": the line
   boxes of `TextRules.V2`. "Glyph boxes", "Text" and "Fonts" say what
   differs for them. Decisions of the maintainer, 2026-10-06 and 2026-10-07.
 - "Glyphs, words and lines": the glyph boxes of `TextRules.V2` for fonts whose
   ascent and descent come from a font descriptor, Type 1, MMType1 and TrueType
-  fonts and the descendants of Type 0 fonts, changed: a `/Descent` above 0 is
+  fonts and the descendants of Type 0 fonts: a `/Descent` above 0 is
   read as its negation, an `/Ascent` at or below 0 is the top of the
   descriptor's `/FontBBox`, and where the box has no top above 0 the box is
   unknown, `invalid-in-file`. Decision of the maintainer, 2026-10-07 (#121).
