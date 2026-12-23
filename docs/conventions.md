@@ -264,9 +264,9 @@ of an object that an `/ExtGState` names and warns of it, a name the dictionary
 lacks cannot be told from it and is `unreadable`. QPDF reads an object stream as
 a whole: a state that lies in one with a broken object is `unreadable` as well.
 
-None of this makes the text of the page unknown: the states and the `/Group`
-are read in a view of the file of their own, whose warnings are not among the
-document's. A view that has warned is closed, and a document opens at most 8.
+An alpha that is unknown leaves the text of the page known: the states and the
+`/Group` are read in a view of the file of their own, whose warnings are not
+among the document's. A view that has warned is closed, and a document opens at most 8.
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
