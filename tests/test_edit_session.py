@@ -228,8 +228,8 @@ def without_trailer(data: bytes) -> bytes:
 
 def wider_result() -> bytes:
     """An encrypted input whose decrypted result is larger than it: QPDF
-    compresses the thirty streams of one byte the catalog names, and what it
-    writes for each is longer."""
+    compresses the 29 streams of one byte the catalog names, and what it writes
+    for each is longer."""
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R /Extra ["
         + b" ".join(b"%d 0 R" % n for n in range(4, 34))
