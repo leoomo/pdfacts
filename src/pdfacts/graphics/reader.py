@@ -26,10 +26,11 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
-from pdfacts.core.geometry import Matrix, Point, Quad, Rect
+from pdfacts.core.geometry import Matrix, Point, Quad
 from pdfacts.core.refs import AnnotationRef, GraphicRef
 from pdfacts.core.strings import decode_name
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.core.written import flags_of, matrix_of, rect_of
 from pdfacts.graphics.images import ColourSpace, Image
 from pdfacts.graphics.paths import (
     Dash,
@@ -303,11 +304,7 @@ def _check(
 
 
 def _flags(written: Written | None) -> int | Unknown:
-    if written is None:
-        return 0
-    if written.kind == "integer" and 0 <= written.data <= 2**32 - 1:
-        return written.data
-    return Unknown(_INVALID, "the /F of the annotation is not a 32-bit integer")
+    return flags_of(written, absent=0, detail="the /F of the annotation is not a 32-bit integer")
 
 
 def _placement(entry: AnnotationAppearance, selected: SelectedAppearance) -> Transform | Unknown:
@@ -315,19 +312,30 @@ def _placement(entry: AnnotationAppearance, selected: SelectedAppearance) -> Tra
 
     Its /Matrix, then its /BBox, transformed, scaled and moved onto /Rect.
     """
-    rect = _rect(entry.rect)
-    if rect is None:
-        return Unknown(_INVALID, "the /Rect of the annotation is not four numbers")
-    bbox = _rect(selected.bbox)
-    if bbox is None:
-        return Unknown(_INVALID, "the /BBox of the appearance is not four numbers")
+    rect = rect_of(
+        entry.rect,
+        absent="the /Rect of the annotation is not four numbers",
+        detail="the /Rect of the annotation is not four numbers",
+    )
+    if isinstance(rect, Unknown):
+        return rect
+    bbox = rect_of(
+        selected.bbox,
+        absent="the /BBox of the appearance is not four numbers",
+        detail="the /BBox of the appearance is not four numbers",
+    )
+    if isinstance(bbox, Unknown):
+        return bbox
     if selected.matrix is None:
         matrix = Matrix(1, 0, 0, 1, 0, 0)
     else:
-        numbers = _numbers(selected.matrix, 6)
-        if numbers is None:
-            return Unknown(_INVALID, "the /Matrix of the appearance is not six numbers")
-        matrix = Matrix(*numbers)
+        matrix = matrix_of(
+            selected.matrix,
+            absent="the /Matrix of the appearance is not six numbers",
+            detail="the /Matrix of the appearance is not six numbers",
+        )
+        if isinstance(matrix, Unknown):
+            return matrix
     try:
         box = matrix.apply_rect(bbox)
         if box.width == 0 or box.height == 0:
@@ -338,24 +346,6 @@ def _placement(entry: AnnotationAppearance, selected: SelectedAppearance) -> Tra
         # Matrix and Rect refuse what is not finite.
         return Unknown(_INVALID, "the placement of the appearance is not finite in user space")
     return (onto.a, onto.b, onto.c, onto.d, onto.e, onto.f)
-
-
-def _rect(written: Written | None) -> Rect | None:
-    numbers = _numbers(written, 4)
-    if numbers is None:
-        return None
-    try:
-        return Rect(*numbers)
-    except ValueError:
-        return None
-
-
-def _numbers(written: Written | None, count: int) -> list[float] | None:
-    if written is None or written.kind != "array" or len(written.data) != count:
-        return None
-    if not all(item.kind in ("integer", "real") for item in written.data):
-        return None
-    return [float(item.data) for item in written.data]
 
 
 # Why a side of a path is unknown where a pattern colour is set in its
