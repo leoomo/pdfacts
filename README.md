@@ -302,10 +302,13 @@ limits = pdfacts.Limits(
     deadline_seconds=180,
 )
 with pdfacts.open(data, limits=limits) as document:
-    print(len(document.pages))
+    for page in document.pages:
+        print(page.index)
 ```
 
-A file that goes beyond one raises `LimitExceededError`. The values are
+A file that goes beyond one raises `LimitExceededError`, when it is opened or
+when the page that goes beyond is read. A page whose forms cannot be counted
+raises `LimitUncheckedError`. The values are
 well above what the project's two corpora need; "Limits" in
 [docs/conventions.md](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
 has the numbers.

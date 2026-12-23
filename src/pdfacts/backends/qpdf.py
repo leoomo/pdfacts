@@ -2216,10 +2216,8 @@ class _Context:
 
 _OPERATOR = pikepdf.ObjectType.operator
 _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
-# No operator a content reader looks at takes more than six operands (cm,
-# Tm, c). The parser keeps the last seven — one more — and counts them all,
-# so an operator with more is always known to have too many and no more
-# operands than that are held (#212).
+# No operator a content reader looks at takes more than six operands (cm, Tm,
+# c), so one with more than the parser keeps is known to have too many (#212).
 _MAX_OPERANDS = 7
 # How many names a context keeps the objects of.
 _KEPT_NAMES = 4096
@@ -2235,28 +2233,38 @@ class _ContentParser(pikepdf.StreamParser):
     the length of a stream.
 
     `read(op, operands, count)` is called for each operator: its name, the last
-    7 of its operands, and how many it has. For an inline image it is called
-    once, with None for the name; what lies between BI and EI is not given
-    otherwise. `ops_map` names the operators the reader wants, None for all;
-    with `strict`, one it does not want still has to be UTF-8. Once `read`
-    returns true it is not called again; QPDF reads on, so that its warnings
-    are those of the whole stream.
+    _MAX_OPERANDS of its operands, and how many it has; an earlier operand that
+    holds an operator takes the place of the first of them, so that the reader
+    meets it. For an inline image it is called once, with None for the name.
 
-    `bad_inline` is set where an EI comes before the ID of its BI: an image
-    without data. Operands that no operator follows at the end of the stream
-    give the UserWarning pikepdf's own reader gives.
+    `ops_map` names the operators the reader wants, None for all. The others
+    are passed over with their operands, those in the header of an inline image
+    are like any, and an image is not reported: where the engines may take a BI
+    otherwise, what follows it is still seen. With `strict` the others are
+    looked at too, for an operand that holds an operator, and a header is
+    passed over.
+
+    `fault` says what is wrong with the content: such an operand, an operator
+    that is not UTF-8, or an EI before the ID of its BI.
+
+    Once `read` returns true or raises it is not called again; QPDF reads on,
+    so that its warnings are those of the whole stream, and `raised` holds
+    what was raised. Operands that no operator follows at the end of the
+    stream give the UserWarning pikepdf's own reader gives.
     """
 
     __slots__ = (
         "_read",
         "_ops_map",
         "_strict",
+        "_headers",
         "_operands",
         "_count",
         "_has_operands",
         "_inline",
         "_stopped",
-        "bad_inline",
+        "fault",
+        "raised",
     )
 
     def __init__(self, read, ops_map=None, *, strict: bool = False) -> None:
@@ -2264,18 +2272,17 @@ class _ContentParser(pikepdf.StreamParser):
         self._read = read
         self._ops_map = ops_map
         self._strict = strict
+        self._headers = ops_map is None or strict
         self._operands: list = []
         self._count = 0
-        # Whether any item sits on the operand stack after the last
-        # operator: an operator clears the stack, so operands remain at EOF
-        # iff the last token since the last operator was no operator.
-        # Header and broken tokens count as well, as in the grouped reader.
+        # Whether an item has come since the last operator.
         self._has_operands = False
         # 0 outside an inline image; 1 in its header after BI; 2 after ID,
         # waiting for the image itself; 3 after the image, waiting for EI.
         self._inline = 0
         self._stopped = False
-        self.bad_inline = False
+        self.fault: str | None = None
+        self.raised: Exception | None = None
 
     def handle_object(self, item, offset, length) -> None:
         is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
@@ -2284,68 +2291,78 @@ class _ContentParser(pikepdf.StreamParser):
             return
         if is_operator:
             op = bytes(item)
-            inline = self._inline
-            if inline:
-                if inline == 1:
+            if self._inline:
+                if self._inline == 1:
                     if op == b"EI":
-                        self.bad_inline = True
+                        self.fault = "an inline image's EI before its ID and image data"
                         self._inline = 0
                     elif op == b"ID":
                         self._inline = 2
-                elif inline == 3 and op == b"EI":
+                elif self._inline == 3 and op == b"EI":
                     self._inline = 0
                 return
-            if op == b"BI":
-                self._operands = []
-                self._count = 0
+            operands, count = self._operands, self._count
+            if count:
+                self._operands, self._count = [], 0
+            if op == b"BI" and self._headers:
                 self._inline = 1
                 return
-            ops_map = self._ops_map
-            if ops_map is not None:
-                name = ops_map.get(op)
-                if name is None:
-                    if self._strict and not op.isascii():
-                        op.decode()
-                    self._operands = []
-                    self._count = 0
+            name = None if self._ops_map is None else self._ops_map.get(op)
+            if name is None and self._headers:
+                try:
+                    name = op.decode()
+                except UnicodeDecodeError:
+                    self.fault = "an operator that is not UTF-8"
                     return
-            else:
-                name = op.decode()
-            operands, self._operands = self._operands, []
-            count = self._count
-            self._count = 0
-            if self._read(name, operands, count):
-                self._stopped = True
+                if self._strict:
+                    if count and not _operands_groupable(operands):
+                        self.fault = "an operand that holds an operator"
+                    return
+            if name is not None:
+                self._give(name, operands, count)
             return
-        inline = self._inline
-        if inline:
-            if inline == 2 and type(item) is pikepdf.Object and item._type_code == _INLINE_IMAGE:
+        if self._inline:
+            if (
+                self._inline == 2
+                and type(item) is pikepdf.Object
+                and item._type_code == _INLINE_IMAGE
+            ):
                 self._inline = 3
-                if self._read(None, [], 0):
-                    self._stopped = True
+                self._give(None, [], 0)
             return
         self._count += 1
         operands = self._operands
         operands.append(item)
         if len(operands) > _MAX_OPERANDS:
-            operands.pop(0)
+            del operands[0 if _groupable_operand(operands[0]) else 1]
+
+    def _give(self, name: str | None, operands: list, count: int) -> None:
+        try:
+            if self._read(name, operands, count):
+                self._stopped = True
+        except MemoryError:
+            raise
+        except Exception as error:
+            self._stopped = True
+            self.raised = error
 
     def handle_eof(self) -> None:
         if self._has_operands:
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
 
-def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> bool:
-    """Read `owner` on `_ContentParser` and return whether an inline image's
-    `EI` came before its `ID`. A reader's callback returning true stops
-    reporting further instructions to it, not QPDF's read of the stream."""
+def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
+    """Read `owner` to its end with _ContentParser, then raise what `read`
+    raised, if it did. Gives the parser's `fault`."""
     parser = _ContentParser(read, ops_map, strict=strict)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
     # guards this.
     pikepdf.Object._parse_stream(owner, parser)
-    return parser.bad_inline
+    if parser.raised is not None:
+        raise parser.raised
+    return parser.fault
 
 
 class _ParsedStreams:
@@ -2933,6 +2950,8 @@ def _read_text(
         if op == "gs":
             # Outside the strict rule of the text operators: the alphas are
             # never worth the text of the page (issue #165).
+            if not _operands_groupable(operands):
+                raise TextUnread("invalid-in-file", "an operand that holds an operator")
             machine.extgstate(*alphas.state(operands, context))
             return
         if op == "q" and count == 0:
@@ -2987,8 +3006,8 @@ def _read_text(
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, alphas, entered)
 
-    if _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
-        raise TextUnread("invalid-in-file", "an inline image's EI before its ID and image data")
+    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
+        raise TextUnread("invalid-in-file", fault)
 
 
 def _draw_form(
@@ -3655,11 +3674,7 @@ def _groupable_operand(value) -> bool:
         return _operands_groupable(value)
     if kind == pikepdf.ObjectType.dictionary:
         return _operands_groupable(value.as_dict().values())
-    return kind not in (
-        pikepdf.ObjectType.operator,
-        pikepdf.ObjectType.inlineimage,
-        pikepdf.ObjectType.stream,
-    )
+    return kind not in (_OPERATOR, pikepdf.ObjectType.stream)
 
 
 def _operands_groupable(operands) -> bool:
@@ -3670,10 +3685,8 @@ def _well_formed(op: str, operands, count: int | None = None) -> bool:
     """Whether `operands` are what PDFium takes for `op`, among the operators
     _paint reads: elsewhere it can read the content otherwise than QPDF
     (measured in review, C1). True for the other operators. `count` is how
-    many operands `op` has where `operands` holds only the last 7 of them."""
+    many operands `op` has where `operands` holds only some (_ContentParser)."""
     total = len(operands) if count is None else count
-    if total > _MAX_OPERANDS:
-        return False
     if op in _BARE:
         return total == 0
     if op in _COUNTS:
@@ -3816,8 +3829,8 @@ def _paint(
                 if len(out) > cap:
                     raise _CannotCount("QPDF reads more paths than PDFium makes")
 
-    if _parse_content(owner, read):
-        raise _CannotCount("an inline image's EI before its ID and image data")
+    if fault := _parse_content(owner, read):
+        raise _CannotCount(fault)
 
 
 def _drawn_from(path: Painted, fill: Components | None, stroke: Components | None) -> Painted:

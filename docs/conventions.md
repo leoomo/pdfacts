@@ -1448,8 +1448,8 @@ their `TextRules.V2` text is unknown, `unreadable`.
 What the limits do not hold:
 
 - What a stream decodes to. The operators of a content are read one after
-  another and take no memory each, but one array is held as a whole: an array of
-  8 MiB takes about 1 GiB (measured).
+  another and take no memory each, but the different names they use do, and one
+  array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
 - The number of operators in a content, and so the time it takes to read.
 - An object stream is decoded before `max_objects` is checked, a page's content
   before `max_forms_per_page` is.
