@@ -255,7 +255,7 @@ glyph and what lies over the text are not looked at.
 | a `/ca` or a `/CA` that is not written as a number from 0 to 1 | that one unknown, `invalid-in-file`, until a `gs` or a `Q` sets it |
 | a `gs` that takes no name, or whose name stands for no dictionary; a state QPDF warns of | both unknown, `invalid-in-file` for the first two and `unreadable` for the last, and whether a soft mask is set as well: until a `Q`, or a `gs` that sets the alphas and says that there is no mask |
 | a form whose `/Group` QPDF warns of, drawn where the alphas are not 1 or a soft mask is set | both unknown, `unreadable`, in the form |
-| a product above 0 and below 1e-300, near what a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
+| a product, of 50 digits, above 0 and below 1e-300, near what a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
 
 A form without `/Resources` takes the states where it is drawn. One whose
 `/Resources` have no `/ExtGState` takes the page's; one whose `/ExtGState` lacks
