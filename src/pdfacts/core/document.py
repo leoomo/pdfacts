@@ -247,6 +247,11 @@ class FeatureAccess:
         """Whether QPDF has warned that it mis-read an object."""
         return _qpdf_call(self._qpdf_ready().misread)
 
+    def lost_a_value(self) -> bool:
+        """Whether QPDF has warned of an object it mis-read, a name with a stray
+        # apart, which it keeps."""
+        return _qpdf_call(self._qpdf_ready().lost_a_value)
+
     def encryption_entries(self) -> EncryptionEntries:
         """The encryption dictionary as QPDF reads it, where it reads one."""
         return _qpdf_call(self._qpdf_ready().encryption_entries)
