@@ -8,6 +8,7 @@ of D8, over the plain data of P1; and the public entry points `widgets()` and
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from pdfacts.backends.protocols import AnnotationView, FieldEntry, FieldTree, WidgetEntry, Written
 from pdfacts.core.document import Document
@@ -62,12 +63,30 @@ class _NodeTable:
     terminal: tuple[bool, ...]  # per node index: a terminal field
     invalid: tuple[bool, ...]  # per node index: a structurally invalid field
     by_object: dict[tuple[int, int], int]  # object number and generation -> index
+    places: tuple[int, ...]  # per node index: its index in /Fields or its parent's /Kids
+
+    def path(self, index: int) -> tuple[int, ...]:
+        """The indices from /Fields through each /Kids to the node."""
+        path = [self.places[index]]
+        while (parent := self.tree.nodes[index].parent) is not None:
+            index = parent
+            path.append(self.places[index])
+        return tuple(reversed(path))
+
+
+class _KidsSummary(NamedTuple):
+    """What _nodes asks of the entries of one /Fields or /Kids array."""
+
+    fields: bool  # one is a field
+    others: bool  # one is a dictionary and no field
+    none: bool  # one is no dictionary
+    misplaced: bool  # one names another /Parent, or is reached twice
 
 
 def _nodes(tree: FieldTree | None) -> _NodeTable:
     """The table of D7, computed once per call of widgets() and fields()."""
     if tree is None:
-        return _NodeTable(None, (), (), (), {})
+        return _NodeTable(None, (), (), (), {}, ())
     count = len(tree.nodes)
     fields = [False] * count
     for index in tree.roots:
@@ -76,39 +95,43 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
     for index, node in enumerate(tree.nodes):
         if b"T" in node.entry.entries or node.entry.kids:
             fields[index] = True
-    kid_nodes: list[tuple[int, ...]] = []
-    for node in tree.nodes:
-        if node.kids is None:
-            kid_nodes.append(())
-        else:
-            kid_nodes.append(tuple(kid for kid in node.kids if kid is not None))
+    # Many nodes can hold one tuple of kids, an array the file names again and
+    # again; it is looked at once.
+    places = [0] * count
+    summaries: dict[int, _KidsSummary] = {}
+    for kids in (tree.roots, *(node.kids for node in tree.nodes)):
+        if kids is None or id(kids) in summaries:
+            continue
+        summaries[id(kids)] = _KidsSummary(
+            fields=any(kid is not None and fields[kid] for kid in kids),
+            others=any(kid is not None and not fields[kid] for kid in kids),
+            none=any(kid is None for kid in kids),
+            misplaced=any(
+                kid is not None
+                and (not tree.nodes[kid].parent_matches or tree.nodes[kid].reached_twice)
+                for kid in kids
+            ),
+        )
+        # From the last to the first: of two entries for one node the first counts.
+        for place in reversed(range(len(kids))):
+            if (kid := kids[place]) is not None:
+                parent = tree.nodes[kid].parent
+                if (tree.roots if parent is None else tree.nodes[parent].kids) is kids:
+                    places[kid] = place
     terminal = [False] * count
-    for index in range(count):
-        if fields[index]:
-            terminal[index] = not any(fields[kid] for kid in kid_nodes[index])
-            if tree.nodes[index].kids is None:
-                terminal[index] = False
     invalid = [False] * count
     by_object: dict[tuple[int, int], int] = {}
     for index, node in enumerate(tree.nodes):
         if node.entry.object_number is not None:
             by_object[(node.entry.object_number, node.entry.generation)] = index
-    # The rules that look at a node's kids, then the ancestors, each once.
-    for index, node in enumerate(tree.nodes):
         if not fields[index]:
             continue
-        bad = node.reached_twice or not node.parent_matches
+        invalid[index] = node.reached_twice or not node.parent_matches
         if node.kids is not None:
-            mix = any(fields[kid] for kid in kid_nodes[index]) and any(
-                not fields[kid] for kid in kid_nodes[index]
-            )
-            none_kid = any(kid is None for kid in node.kids)
-            terminal_bad = terminal[index] and any(
-                not tree.nodes[kid].parent_matches or tree.nodes[kid].reached_twice
-                for kid in kid_nodes[index]
-            )
-            bad = bad or mix or none_kid or terminal_bad
-        invalid[index] = bad
+            kids = summaries[id(node.kids)]
+            terminal[index] = not kids.fields
+            if (kids.fields and kids.others) or kids.none or (terminal[index] and kids.misplaced):
+                invalid[index] = True
     # A node is invalid also when one of its ancestors is.
     for index in range(count):
         if not fields[index] or invalid[index]:
@@ -119,7 +142,9 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
                 invalid[index] = True
                 break
             parent = tree.nodes[parent].parent
-    return _NodeTable(tree, tuple(fields), tuple(terminal), tuple(invalid), by_object)
+    return _NodeTable(
+        tree, tuple(fields), tuple(terminal), tuple(invalid), by_object, tuple(places)
+    )
 
 
 def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
@@ -142,7 +167,7 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             chain.append(tree.nodes[parent].entry)
             parent = tree.nodes[parent].parent
         entry = node.entry
-        ref = _field_ref(entry)
+        ref = _field_ref(entry, nodes, index)
         facts = _field_facts(chain)
         if nodes.invalid[index]:
             facts = {name: _invalid("the field tree is not valid here") for name in facts}
@@ -214,7 +239,7 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
         unknown = _invalid("the /Parent of the widget does not list it")
         return unknown, unknown
 
-    ref = _field_ref(head)
+    ref = _field_ref(head, nodes, node_index)
     facts = _field_facts(field_chain)
     if node_index is not None and nodes.invalid[node_index]:
         for name in (
@@ -263,10 +288,22 @@ def _link_holds(
     return True
 
 
-def _field_ref(entry: FieldEntry) -> FieldRef:
+def _field_ref(entry: FieldEntry, nodes: _NodeTable, node_index: int | None) -> FieldRef:
+    path: tuple[int, ...] | None | Unknown = None
+    if entry.object_number is None:
+        path = (
+            nodes.path(node_index)
+            if node_index is not None
+            else Unknown(
+                _NOT_READ,
+                "the field is written directly in the widget; its place in the field tree "
+                "is not looked for",
+            )
+        )
     return FieldRef(
         object_number=entry.object_number,
         generation=entry.generation,
+        path=path,
     )
 
 

@@ -22,6 +22,16 @@ may break callers.
 
 ### Changed
 
+- `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
+  `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
+  glyphs, and gave one reference before. The constructor requires it (#204).
+- `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
+  field that has no object number, and None for any other; unknown for one that
+  a widget holds directly. Before, two such fields had equal references. The
+  constructor requires it (#204).
+- `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
+  names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
+  an annotation had another reference than in `paths()` and `images()` (#204).
 - `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
   and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
   of tuples of numbers. Its fields are given by name only (#201).

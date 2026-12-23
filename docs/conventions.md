@@ -585,6 +585,31 @@ refuses, as QPDF reads it, without a note.
 Reason: a wrong object number is worse than none. A later change to the file
 would address the wrong object.
 
+A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
+`GlyphRef`) is valid for exactly the bytes it was read from. The bytes
+`recover()`, `decrypt()` or an `EditSession` give are another file, with
+references of its own.
+
+The `kind` of an `AnnotationRef` is the `/Subtype` as text, decoded for every
+reader as names are ("Text strings and names"). So an annotation has equal
+references in `annotations()` or `widgets()` and in `paths()` and `images()`,
+but where a check above fails: `widgets()` then withholds the object number,
+which is unknown there alone.
+
+A field written directly into `/Fields` or a `/Kids` has no object number. Its
+`FieldRef.path` tells it from others: its index in `/Fields`, then one index
+for each `/Kids` on the way. Where a widget itself holds such a field, its
+place in the field tree is not looked for, and `path` is unknown, `not-read`. A
+field with an object number has no `path`.
+
+References are equal where all their fields are, the detail of an `Unknown`
+among them. Where a part is unknown, two equal references need not stand for
+the same object.
+
+A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
+codes in the same order.
+
 ## Annotations
 
 `annotations(document, page_index)` gives the annotations of a page other
@@ -717,8 +742,8 @@ is structurally invalid, every fact of the field but its reference and
 `in_form` is unknown. `in_form` is true when the terminal field is a node of
 the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
-number. A `Field` returned by `fields()` equals the `field` of every widget
-of it whose check passed.
+number. A `Field` returned by `fields()` that has an object number equals the
+`field` of every widget of it whose check passed.
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
