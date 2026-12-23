@@ -2774,10 +2774,16 @@ class _States:
         found = self._found(operands[0], context)
         if found is None:
             return (_GS_MISSING,) * 3, None
+        if found is not _UNREAD and found is not _SPENT:
+            key, state = found
+            # The object alone first, so that a broken one costs one view.
+            whole = self._quiet.read(
+                ("whole", *key), lambda view: isinstance(state(view), pikepdf.Dictionary)
+            )
+            found = whole if whole is _UNREAD or whole is _SPENT else found
         if found is _UNREAD or found is _SPENT:
             unknown = _STATE_UNREAD if found is _UNREAD else _STATE_SPENT
             return (unknown,) * 3, unknown
-        key, state = found
         # Two steps, so that a warning about a soft mask costs no font. The
         # font first: the other step may close the view.
         font = self._quiet.read(("font", *key), lambda view: _state_font(state(view)))
