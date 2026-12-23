@@ -23,10 +23,9 @@ may break callers.
 - `close()` lets go of the document's references to the input bytes and
   password, as well as closing the engines' handles; it promises no erasing
   of memory (#205).
-- `fork()` now runs with the engine lock held over the fork, so a process
-  forked while other threads are reading gets a child whose engine lock is
-  free and whose engines are at rest, instead of a child that hangs in
-  engine calls (#205).
+- A process forked while another thread reads can use pdfacts; before, it
+  could hang at its first call. The fork waits for the engine call that is
+  running (#205).
 
 ## 0.3.0 (2026-12-23)
 

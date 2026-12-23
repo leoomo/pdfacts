@@ -76,14 +76,18 @@ OBJECT_STREAMS = (
 )
 
 
-def _not_copyable(kind: str, operation: str) -> TypeError:
-    return TypeError(
-        f"cannot {operation} '{kind}' object: it wraps open engine handles; "
-        "open the bytes where they are needed"
-    )
+class _InThisProcess:
+    """What holds open engine handles: neither copied nor pickled."""
+
+    def __reduce_ex__(self, protocol):
+        # copy.copy(), copy.deepcopy() and pickle all come here.
+        raise TypeError(
+            f"a {type(self).__name__} can be neither copied nor pickled; "
+            "open the bytes where they are needed"
+        )
 
 
-class Page:
+class Page(_InThisProcess):
     """One page of a Document: its geometry and its reference.
 
     Both were read when the page was first asked for. They are plain data and
@@ -96,15 +100,6 @@ class Page:
         self._document = document
         self._geometry = geometry
         self._ref = ref
-
-    def __copy__(self):
-        raise _not_copyable("Page", "copy")
-
-    def __deepcopy__(self, memo):
-        raise _not_copyable("Page", "deepcopy")
-
-    def __reduce_ex__(self, protocol):
-        raise _not_copyable("Page", "pickle")
 
     @property
     def index(self) -> int:
@@ -186,7 +181,7 @@ class Page:
         return Rect(x0, y0, x1, y1)
 
 
-class Pages:
+class Pages(_InThisProcess):
     """The pages of a Document: len(), an index from 0, iteration.
 
     No slices and no negative index. A page is read when it is first asked
@@ -197,15 +192,6 @@ class Pages:
 
     def __init__(self, document: Document) -> None:
         self._document = document
-
-    def __copy__(self):
-        raise _not_copyable("Pages", "copy")
-
-    def __deepcopy__(self, memo):
-        raise _not_copyable("Pages", "deepcopy")
-
-    def __reduce_ex__(self, protocol):
-        raise _not_copyable("Pages", "pickle")
 
     def __len__(self) -> int:
         return self._document.page_count
@@ -362,7 +348,7 @@ class FeatureAccess:
         self._closed = True
 
 
-class Document:
+class Document(_InThisProcess):
     """An open PDF document; open() makes one.
 
     Closing it releases the engines' handles. Afterwards every member except
@@ -399,15 +385,6 @@ class Document:
         self._finalizer = weakref.finalize(
             self, runtime.close_soon, _quiet_close(opened.pdfium, opened.qpdf)
         )
-
-    def __copy__(self):
-        raise _not_copyable("Document", "copy")
-
-    def __deepcopy__(self, memo):
-        raise _not_copyable("Document", "deepcopy")
-
-    def __reduce_ex__(self, protocol):
-        raise _not_copyable("Document", "pickle")
 
     @property
     def page_count(self) -> int:

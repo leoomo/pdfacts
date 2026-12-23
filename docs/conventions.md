@@ -929,8 +929,7 @@ What each entry raises (measured, 2026-10-06):
 
 A `Document`, a `Page` and a `Pages` are not copied and not pickled:
 `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
-would share the engine handles and go on claiming `closed` is False after
-the original was closed.
+would share the engines' handles with the original.
 
 `close()` lets go of the document's references to the input's bytes and to
 its password together with the engines' handles. It erases nothing: the

@@ -328,8 +328,7 @@ class PdfiumDocument:
         twice.
         """
         self._closed = True
-        # The bytes and the password of the input are let go of with the
-        # document: closing releases them, not only the engine handles.
+        # The document lets go of the input too, not only of the engine's handles.
         self._data = b""
         self._secret = None
         with _translated():

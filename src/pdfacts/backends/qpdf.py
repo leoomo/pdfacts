@@ -1024,6 +1024,9 @@ class QpdfDocument:
             return
         self._closed = True
         self._fonts.clear()
+        # The document lets go of the input too, not only of the engine's handles.
+        self._data = b""
+        self._password = None
         try:
             with _translated():
                 self._walked.close()
@@ -1035,10 +1038,6 @@ class QpdfDocument:
                 for source in self._sources:
                     source.close()
                 self._sources = []
-        # Let go of the input's bytes and password with the handles: a
-        # closed document no longer needs either.
-        self._data = b""
-        self._password = None
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle

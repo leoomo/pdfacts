@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import gc
 import os
+import pickle
+import signal
 import subprocess
 import sys
 import threading
@@ -47,8 +49,6 @@ def test_a_document_and_its_pages_cannot_be_copied(kind, operation):
 
 @pytest.mark.parametrize("kind", ["Document", "Page", "Pages"])
 def test_a_document_and_its_pages_cannot_be_pickled(kind):
-    import pickle
-
     with pdfacts.open(PLAIN) as document:
         target = {"Document": document, "Page": document.pages[0], "Pages": document.pages}[kind]
         with pytest.raises(TypeError) as raised:
@@ -123,11 +123,10 @@ def test_a_fork_while_two_threads_read_does_not_hang(tmp_path):
     for good, so without a limit the whole test session would hang."""
     script = tmp_path / "fork_probe.py"
     script.write_text(FORK_PROBE, encoding="utf-8")
-    import signal
-
+    (tmp_path / "plain.pdf").write_bytes(PLAIN)
     started = time.monotonic()
     with subprocess.Popen(
-        [sys.executable, "-I", str(script)],
+        [sys.executable, "-I", str(script), str(tmp_path / "plain.pdf")],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -153,29 +152,8 @@ import time
 import pdfacts
 from pdfacts.core import runtime
 
-# The test inputs are built byte by byte here, as the outer test builds them.
-def build_pdf(content):
-    objects = [
-        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
-        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R"
-            b" /Resources << /Font << /F1 5 0 R >> >> >>"),
-        (4, b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content)),
-        (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
-    ]
-    out = bytearray(b"%PDF-1.7\n")
-    offsets = {}
-    for number, body in objects:
-        offsets[number] = len(out)
-        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
-    table = len(out)
-    out += b"xref\n0 6\n0000000000 65535 f \n"
-    for number in range(1, 6):
-        out += b"%010d 00000 n \n" % offsets[number]
-    out += b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % table
-    return bytes(out)
-
-DATA = build_pdf(b"BT /F1 12 Tf 10 50 Td (fork probe) Tj ET")
+with open(sys.argv[1], "rb") as file:
+    DATA = file.read()
 runtime.start()
 with pdfacts.open(DATA) as warm:
     pdfacts.glyphs(warm, 0)

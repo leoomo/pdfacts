@@ -172,8 +172,7 @@ An `EditSession` belongs to one thread: `add()` and `apply()` are not
 synchronised against another thread on the same session.
 
 **Processes.** `spawn`, `forkserver` and `fork` work. A document cannot be
-sent to another process — copying and pickling refuse it; send the bytes and
-open them there. A forked child can read a document it inherited from its
+sent to another process; send the bytes and open them there. A forked child can read a document it inherited from its
 parent, but this is not promised; open the bytes in the child. The runtime
 holds the engine lock over a `fork()` through `os.register_at_fork`, so a
 fork waits for an engine call running in another thread, no engine call is
