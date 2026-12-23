@@ -369,9 +369,6 @@ def test_5_a_wrong_sha_or_wrong_page_count_is_a_finding(tmp_path, monkeypatch):
 # fault on a constructed file of that name.
 DISPATCH_WRAPPER = r"""
 import hashlib, os, sys, time
-sys.path.insert(0, %(gates)s)
-import general
-import pdfacts
 
 args = sys.argv[1:]
 def opt(name):
@@ -386,6 +383,11 @@ if target == "hang.pdf":
     sys.stderr.write("STEP words-v2\n")
     sys.stderr.flush()
     time.sleep(30)
+
+sys.path.insert(0, %(gates)s)
+import general
+import pdfacts
+
 if target == "foreign.pdf":
     def explode(data, password=None, rules=None):
         raise ValueError("foreign bug")
@@ -454,7 +456,7 @@ def test_7_a_child_that_runs_too_long(tmp_path, monkeypatch):
     use_dispatch(monkeypatch, tmp_path)
     folder = corpus(tmp_path, monkeypatch, [Spec("hang.pdf", PLAIN, pages=1)])
     out = tmp_path / "receipt.json"
-    assert run(folder, out, "--seconds", "0.5", "--seconds-per-page", "0") == 1
+    assert run(folder, out, "--seconds", "1", "--seconds-per-page", "0") == 1
     message = receipt_of(out)["errors"]["hang.pdf"]
     assert "time limit" in message and "words-v2" in message
 
@@ -513,10 +515,11 @@ def test_11_every_selected_row_gets_one_outcome_and_all_futures_are_collected(
 ):
     use_dispatch(monkeypatch, tmp_path)
     names = ["a-good.pdf", "crash.pdf", "hang.pdf", "foreign.pdf", "empty-report.pdf"]
-    specs = [Spec(n, PLAIN, pages=1) for n in names]
+    # The limit is by the page: only the one that hangs gets a short one.
+    specs = [Spec(n, PLAIN, pages=int(n != "hang.pdf")) for n in names]
     folder = corpus(tmp_path, monkeypatch, specs)
     out = tmp_path / "receipt.json"
-    assert run(folder, out, "--seconds", "0.5", "--seconds-per-page", "0") == 1
+    assert run(folder, out, "--seconds", "1", "--seconds-per-page", "60") == 1
     receipt = receipt_of(out)
     assert sorted(receipt["files"]) == ["a-good.pdf"]
     assert sorted(receipt["errors"]) == sorted(names[1:])
@@ -524,32 +527,41 @@ def test_11_every_selected_row_gets_one_outcome_and_all_futures_are_collected(
     assert not (set(receipt["files"]) & set(receipt["errors"]))
 
 
-def test_12_a_child_that_ends_after_its_deadline_is_a_finding():
-    """Unit case on judge(): a child that finished by itself after the limit,
-    with a valid report, is still a time finding."""
-    entry = {
-        "page_count": 1,
-        "warnings": 0,
-        "open_seconds": 0.1,
-        "functions": {
-            name: {"digest": "1" * 64, "count": 0, "unknown": {}, "errors": {}, "seconds": 0.1}
-            for name in general.ALL_FUNCTIONS
-        },
+def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, object]:
+    """What judge() says of a complete report of PLAIN whose child took `wall`
+    of 2 seconds and whose lines-v1 gave `errors`."""
+    functions = {
+        name: {"digest": "1" * 64, "count": 0, "unknown": {}, "errors": {}, "seconds": 0.1}
+        for name in general.ALL_FUNCTIONS
     }
-    report = {"entry": entry, "sha256": hashlib.sha256(PLAIN).hexdigest()}
+    functions["lines-v1"]["errors"] = errors or {}
+    sha = hashlib.sha256(PLAIN).hexdigest()
+    entry = {"page_count": 1, "warnings": 0, "open_seconds": 0.1, "functions": functions}
     result = {
         "exit": 0,
-        "wall": 5.0,
+        "wall": wall,
         "peak_kib": 10,
         "killed_for_time": False,
         "last_step": "inspect",
         "tail": "",
-        "report": report,
+        "report": {"entry": entry, "sha256": sha},
     }
-    kind, reason = general.judge(
-        {"sha256": hashlib.sha256(PLAIN).hexdigest(), "pages": "1", "expect": ""}, result, 2048, 2.0
-    )
+    return general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)
+
+
+def test_12_a_child_that_ends_after_its_deadline_is_a_finding():
+    """It finished by itself, with a valid report."""
+    assert judged()[0] == "file"
+    kind, reason = judged(wall=5.0)
     assert kind == "finding" and "time limit" in reason
+
+
+def test_12b_an_engine_error_of_a_page_is_a_finding_and_a_damaged_page_is_not():
+    assert judged(errors={"DamagedFileError": [0]})[0] == "file"
+    assert judged(errors={"DamagedFileError": [1], "EngineError": [3, 4]}) == (
+        "finding",
+        "EngineError in lines-v1, first at 3",
+    )
 
 
 def test_13_only_and_empty_selections_are_refused(tmp_path, monkeypatch):

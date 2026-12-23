@@ -34,7 +34,9 @@ A report is exactly one complete entry or one error; anything else, a
 missing key among them, is a finding. The child reports the SHA-256 of the
 bytes it read; the parent compares it with the manifest. A finding is a
 crash, a limit reached, an error other than `expect`, `expect` that does not
-come, a page count that is not the manifest's, or a SHA-256 mismatch. Every
+come, an EngineError from any function, a page count that is not the
+manifest's, or a SHA-256 mismatch. Every other PdfactsError of a page is an
+answer about the file and stands in the receipt. Every
 future's result is collected, every selected row gets exactly one outcome,
 and an empty selection is refused with status 2 and no receipt.
 
@@ -211,11 +213,8 @@ def read_document(data: bytes, password: str | None, step) -> dict:
         "page_count": document.page_count,
         "open_seconds": round(time.perf_counter() - t0, 3),
     }
-    try:
-        entry["warnings"] = len(document.warnings)
-    except pdfacts.PdfactsError:
-        entry["warnings"] = -1
     with document:
+        entry["warnings"] = len(document.warnings)
         functions = {}
         for name in ALL_FUNCTIONS:
             step(name)
@@ -407,6 +406,9 @@ def judge(row: dict, result: dict, memory_mib: int, limit_seconds: float) -> tup
         pages = report["entry"]["page_count"]
         if pages != int(row["pages"]):
             reasons.append(f"page count {pages} is not the manifest's {row['pages']}")
+        for name, facts in report["entry"]["functions"].items():
+            if units := facts["errors"].get("EngineError"):
+                reasons.append(f"EngineError in {name}, first at {units[0]}")
     if reasons:
         return "finding", "; ".join(reasons)
     return "file", report["entry"]

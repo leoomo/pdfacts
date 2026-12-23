@@ -343,7 +343,8 @@ crashed child was in.
 
 The child writes one complete entry or one error and the SHA-256 of the
 bytes it read; anything else, a missing key among them, is a finding. A
-finding is: a crash, a time or memory limit, an error other than `expect`,
+finding is: a crash, a time or memory limit, an `EngineError` from any
+function, an error other than `expect`,
 an `expect` that does not come, a page count other than the manifest's, a
 SHA-256 mismatch, or an exception that is no `PdfactsError`. Every future's
 result is collected and every selected row has exactly one outcome. The
