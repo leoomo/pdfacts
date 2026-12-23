@@ -55,7 +55,7 @@ pinned build, 16 that name PDFium have been
 ([list](https://github.com/leoomo/pdfacts/issues/199)), from CVE-2026-87585 of
 2026-09-09 to CVE-2026-153142 of 2026-12-16. Chrome rates ten of them high;
 two are named for Windows only. Which of them the pinned build has, and which
-pdfacts can reach, has not been determined. pypdfium2 5.16.0, with PDFium build
-8216, contains the original of every change on PDFium's release branches for
-Chrome 153 to 159, up to 159.0.8154.107;
+pdfacts can reach, has not been determined. pypdfium2 5.16.0 has PDFium
+build 8216, whose history holds the original of every change on PDFium's
+release branches for Chrome 153 to 159, up to 159.0.8154.107;
 [#199](https://github.com/leoomo/pdfacts/issues/199) follows the upgrade.
