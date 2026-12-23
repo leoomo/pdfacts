@@ -19,9 +19,40 @@ may break callers.
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
   of the text on the page. A Glyph pickled by an earlier version has to be
   read anew ("Glyphs, words and lines", #165).
+- `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
+  as written. It is not compared with the page that lists the annotation
+  ("Annotations", #190).
 
 ### Changed
 
+- Reading a page's content no longer takes memory for each of its operators, only
+  for the different names it uses, and a name a stream repeats is not looked up
+  each time. 1 MiB of `q Q`, for one, took 200 MiB
+  with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
+  than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
+  and `V3` costs less work: `lines()` takes a tenth less processor time on the
+  project's forms, with the same values.
+- With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
+  an operand that holds an operator, as in `[1 0 R] TJ`, and an operator that is
+  not UTF-8 leave the text of the page unknown, `invalid-in-file`. Before, they
+  raised `EngineError`, but for an image with a header and no data, which was
+  passed over (#212).
+- The README and "Limits" say which limits a service that takes files from
+  strangers should set, and what they do not hold (#212).
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
+- `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
+  `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
+  glyphs, and gave one reference before. The constructor requires it (#204).
+- `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
+  field that has no object number, and None for any other; unknown for one that
+  a widget holds directly. Before, two such fields had equal references. The
+  constructor requires it (#204).
+- `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
+  names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
+  an annotation had another reference than in `paths()` and `images()` (#204).
 - `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
   and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
   of tuples of numbers. Its fields are given by name only (#201).
@@ -101,6 +132,9 @@ may break callers.
   calls generated are. Any other character of no text object that it does not
   call generated is still an error (#210).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
+- `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
+  the rules of `annotations()`. Before, they were None for every widget, also
+  where the file has them ("Fields and widgets", #202).
 
 ## 0.3.0 (2026-12-23)
 

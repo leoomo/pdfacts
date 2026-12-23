@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from pdfacts.core.geometry import Point, Rect
 from pdfacts.core.made import made, point, rect
 from pdfacts.core.refs import _is_int
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 from pdfacts.text.angles import unit_of
 from pdfacts.text.glyphs import UPRIGHT_DEGREES, Glyph, _text
-from pdfacts.text.rules import TextRules
 
 # In units of the glyph's size: a gap forward from SPACE on ends a word; a step
 # of LINE or more forward or back, or a baseline off by LINE or more, begins a
@@ -155,11 +155,14 @@ def words_and_lines(
                 spaces[-1].extend((glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4))
         else:
             lines[-1][-1].append(glyph.ref.glyph_index)
+        x, y, box = glyph.origin.x, glyph.origin.y, glyph.box
         end = max(
-            (p.x - glyph.origin.x) * ux + (p.y - glyph.origin.y) * uy
-            for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+            (box.p1.x - x) * ux + (box.p1.y - y) * uy,
+            (box.p2.x - x) * ux + (box.p2.y - y) * uy,
+            (box.p3.x - x) * ux + (box.p3.y - y) * uy,
+            (box.p4.x - x) * ux + (box.p4.y - y) * uy,
         )
-        pen = point(glyph.origin.x + end * ux, glyph.origin.y + end * uy)
+        pen = point(x + end * ux, y + end * uy)
     by_index = {glyph.ref.glyph_index: glyph for glyph in glyphs}
     marker = rules is TextRules.V1
     words: list[Word] = []

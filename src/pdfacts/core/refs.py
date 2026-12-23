@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 
 
@@ -83,14 +84,34 @@ class AnnotationRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FieldRef:
-    """Which field: its object in the file when that is known."""
+    """Which field: its object in the file, or its place where it has none.
 
-    # None for a field written directly into its parent's /Kids.
+    Where the object number or the path is unknown, two equal references need
+    not stand for the same field.
+    """
+
+    # None for a field written directly into /Fields, a /Kids or an /Annots.
     object_number: int | None | Unknown
     generation: int | None | Unknown
+    # The way to a field without an object number: its index in /Fields, then
+    # one index for each /Kids. Unknown for one a widget holds directly, whose
+    # place is not looked for. None for every other field.
+    path: tuple[int, ...] | None | Unknown
 
     def __post_init__(self) -> None:
         _check_object(self, none=True, unknown=True)
+        if self.object_number is not None:
+            if self.path is not None:
+                raise ValueError("path is None for a field that has an object number")
+            return
+        if self.path is None:
+            raise ValueError("path is not None for a field that has no object number")
+        if isinstance(self.path, Unknown):
+            return
+        if type(self.path) is not tuple or not all(_is_int(index) for index in self.path):
+            raise TypeError("path must be a tuple of ints, None or Unknown")
+        if not self.path or min(self.path) < 0:
+            raise ValueError("path holds at least one index, and each starts at 0")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -134,10 +155,16 @@ class GraphicRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class GlyphRef:
-    """Which glyph: its page and its place in the content order of the page's glyphs."""
+    """Which glyph: its page and its place in the content order of the page's glyphs.
+
+    `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
+    read the same ones. V3 reads the codes of V2 in the same order, so its
+    glyphs have the same references, which say V2; V3 never stands here.
+    """
 
     page_index: int  # from 0
     glyph_index: int  # from 0
+    rules: TextRules  # V1 or V2
 
     def __post_init__(self) -> None:
         for name in ("page_index", "glyph_index"):
@@ -146,3 +173,7 @@ class GlyphRef:
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
+        if type(self.rules) is not TextRules:
+            raise TypeError(f"rules must be a TextRules, not {type(self.rules).__name__}")
+        if self.rules is TextRules.V3:
+            raise ValueError("the glyphs of V3 are those of V2, which their references name")

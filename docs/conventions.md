@@ -132,6 +132,19 @@ policy installed, in a font 1000 thousandths wide unless named:
 | a text object with the codes of one of the five text objects before it | "AB" 7.5 to the right; "ABCDE" 8.9 to the right or 5.5 up; Helvetica's "i" 0.6 to the right; at one place, with four text objects between, or eight paths | "AB" 8 to the right; "ABCDE" 9.5 to the right or 6 up; Helvetica's "i" 0.8 to the right; five text objects between |
 | a character with the code and font of one of the six characters before it | the "A" of "AC" 0.6 to the right of "AB"; the "A" of "AX" at the place of "ABCDEF"; the "H" of "Hello" at the place of an "H" at size 12 | the "A" of "AC" 0.8 to the right, or in another font; the "A" of "AX" at the place of "ABCDEFG" |
 
+PDFium's characters are also not always those the page shows. In these cases
+`TextRules.V1` has something else, without a sign, where `TextRules.V2` has the
+codes as shown (measured, PDFium 161.0.8216.0):
+
+| The content | `TextRules.V1` |
+| --- | --- |
+| shows text in a marked-content sequence with an `/ActualText` that is not empty | not the text shown, but what PDFium makes of the replacement: `x` for `x`, however long the text is; nothing for a tab, or for a character beyond U+FFFF; a space for a tab between two letters |
+| shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
+| sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
+| shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
+
+Right-to-left text is another case ([capabilities.md](capabilities.md)).
+
 A glyph is one character of the content, or several one after another at one
 origin, as PDFium gives the characters of a ligature it expanded, an accent
 at its letter, or the two halves of a character beyond U+FFFF. A glyph of
@@ -601,13 +614,39 @@ refuses, as QPDF reads it, without a note.
 Reason: a wrong object number is worse than none. A later change to the file
 would address the wrong object.
 
+A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
+`GlyphRef`) is valid for exactly the bytes it was read from. The bytes
+`recover()`, `decrypt()` or an `EditSession` give are another file, with
+references of its own.
+
+The `kind` of an `AnnotationRef` is the `/Subtype` as text, decoded for every
+reader as names are ("Text strings and names"). So an annotation has equal
+references in `annotations()` or `widgets()` and in `paths()` and `images()`,
+but where a check above fails: `widgets()` then withholds the object number,
+which is unknown there alone.
+
+A field written directly into `/Fields` or a `/Kids` has no object number. Its
+`FieldRef.path` tells it from others: its index in `/Fields`, then one index
+for each `/Kids` on the way. Where a widget itself holds such a field, its
+place in the field tree is not looked for, and `path` is unknown, `not-read`. A
+field with an object number has no `path`.
+
+References are equal where all their fields are, the detail of an `Unknown`
+among them. Where a part is unknown, two equal references need not stand for
+the same object.
+
+A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
+codes in the same order.
+
 ## Annotations
 
 `annotations(document, page_index)` gives the annotations of a page other
 than widgets, in the order of the page's `/Annots`, each with its place and
 its object, its `/Rect` and `/F` as the file writes them, its `/Contents`
-decoded as "Text strings and names" decodes, its `/C` colour, and the
-appearance its `/AP` selects as the widget reader selects a widget's. A
+decoded as "Text strings and names" decodes, its `/C` colour, the
+appearance its `/AP` selects as the widget reader selects a widget's, and
+the object its `/P` names (`written_page`). A
 widget is the form reader's (`widgets()`), not this one's.
 
 An entry is listed only where its `/Subtype` is a name with bytes other
@@ -624,6 +663,13 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
 | appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| written page | the object `/P` refers to, as written: an `ObjectRef` where it is a dictionary, whether or not it is the page that lists the annotation, or a page at all; None where `/P` is absent, null or refers to no object; unknown, `invalid-in-file`, where it is anything else; unknown, `unreadable`, as below. The page that lists the annotation is `ref.page_index` |
+
+`/P` is read in a view of the file of its own, so that a warning that QPDF
+mis-read what it refers to makes this value alone `unreadable`, and is not among
+the document's. A view that has warned so is closed, and a document opens at
+most 8 for its annotations: a value that would need a ninth is `unreadable`, and
+the detail says so.
 
 Where QPDF has warned, once the page is read, that it mis-read an object of
 the file (its warning names an object and an offset, as for `glyphs()`), the
@@ -707,6 +753,13 @@ itself is not checked; the object-stream check of `open()` secures what
 PDFium cannot see, and the cross-reference remains a known gap (see "Object
 identity").
 
+The contents, the colour, the appearance and the written page of a widget
+follow the table of "Annotations". They are not compared with PDFium, and all
+four are read in the view `/P` is read in there, together: where QPDF mis-reads
+an object one of them needs, or no view is left, these four are `unreadable` for
+that widget, and its other values stay. Where the check of the widget fails,
+they are unknown as its other values are.
+
 The terminal field of a widget is its own dictionary when it has `/T` or no
 `/Parent`, else its `/Parent`. Inheritance of `/FT`, `/Ff`, `/V`, `/DV` and
 `/Opt` (for buttons) starts at the terminal field; `/Opt` of a choice field
@@ -733,8 +786,8 @@ is structurally invalid, every fact of the field but its reference and
 `in_form` is unknown. `in_form` is true when the terminal field is a node of
 the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
-number. A `Field` returned by `fields()` equals the `field` of every widget
-of it whose check passed.
+number. A `Field` returned by `fields()` that has an object number equals the
+`field` of every widget of it whose check passed.
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
@@ -1390,6 +1443,38 @@ compared, and where the two engines read different objects (see "Object
 identity") the count can miss what PDFium parses.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
+
+A service that takes files from strangers should set them. These values let
+through every file of the project's two corpora that opens, 168 files with 1566
+pages, with the same text and paths as without limits (measured, #212):
+
+| Limit | Value | The largest in those files |
+| --- | --- | --- |
+| `max_bytes` | 20 MiB | 5.0 MiB |
+| `max_pages` | 500 | 171 |
+| `max_objects` | 100,000 | 20,770 |
+| `max_items_per_page` | 50,000 | 10,611 |
+| `max_forms_per_page` | 5,000 | 1,016 |
+| `deadline_seconds` | 180 | 71, for every reader on every page of one file, on a busy machine |
+
+One exception: 16 pages of one file raise `LimitUncheckedError` with
+`max_forms_per_page`, for QPDF mis-reads an object there; without that limit
+their `TextRules.V2` text is unknown, `unreadable`.
+
+What the limits do not hold:
+
+- What a stream decodes to. The operators of a content are read one after
+  another and take no memory each, but the different names they use do, and one
+  array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
+- The number of operators in a content, and so the time it takes to read.
+- An object stream is decoded before `max_objects` is checked, a page's content
+  before `max_forms_per_page` is.
+- `deadline_seconds` counts from the start of `open()`. It is checked before a
+  page is loaded, when a reader begins, and after the forms are counted; a step
+  that runs is not ended.
+
+So such a service reads each file in a process of its own, and ends it from
+outside beyond a time and a memory.
 
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
