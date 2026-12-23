@@ -590,17 +590,25 @@ A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
 `recover()`, `decrypt()` or an `EditSession` give are another file, with
 references of its own.
 
-Every reader gives an annotation the same `AnnotationRef`; its `kind` is the
-`/Subtype` as text, decoded as every name is ("Text strings and names").
+The `kind` of an `AnnotationRef` is the `/Subtype` as text, decoded for every
+reader as names are ("Text strings and names"). So an annotation has equal
+references in `annotations()` or `widgets()` and in `paths()` and `images()`,
+but where a check above fails: `widgets()` then withholds the object number,
+which is unknown there alone.
 
 A field written directly into `/Fields` or a `/Kids` has no object number. Its
 `FieldRef.path` tells it from others: its index in `/Fields`, then one index
-for each `/Kids` on the way. Where a widget itself holds such a field, nothing
-tells where the field tree has it, and `path` is unknown, `unreadable`. A field
-with an object number has no `path`.
+for each `/Kids` on the way. Where a widget itself holds such a field, its
+place in the field tree is not looked for, and `path` is unknown, `not-read`. A
+field with an object number has no `path`.
+
+References are equal where all their fields are, the detail of an `Unknown`
+among them. Where a part is unknown, two equal references need not stand for
+the same object.
 
 A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
-`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same.
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
+codes in the same order.
 
 ## Annotations
 
@@ -734,8 +742,8 @@ is structurally invalid, every fact of the field but its reference and
 `in_form` is unknown. `in_form` is true when the terminal field is a node of
 the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
-number. A `Field` returned by `fields()` equals the `field` of every widget
-of it whose check passed.
+number. A `Field` returned by `fields()` that has an object number equals the
+`field` of every widget of it whose check passed.
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
@@ -992,6 +1000,21 @@ What each entry raises (measured, 2026-10-06):
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
+
+A `Document`, a `Page` and a `Pages` are not copied and not pickled:
+`copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
+would share the engines' handles with the original.
+
+`close()` closes the engines' documents and then lets go of the input's bytes
+and of its password. It erases nothing: the caller's own bytes and strings are
+the caller's, and what an engine copied is the engine's. An interrupt goes up,
+and a further `close()` finishes what it left open; only one that strikes inside
+pypdfium2, just before PDFium is called, leaves PDFium's copy of the document in
+memory. A document dropped without `close()` stays in memory until Python's
+garbage collector has found it and a call follows that asks an engine, such as
+`open()`, which closes it. A read that runs in another thread meanwhile gives
+its result, or `ClosedError` where it still had to ask an engine. Threads and processes are described in
+`docs/architecture.md`, "Process-wide constraints".
 
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not

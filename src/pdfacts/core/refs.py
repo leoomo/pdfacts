@@ -102,8 +102,10 @@ class FieldRef:
       `/Fields`, a `/Kids` or an `/Annots`.
     - `path`: The way to a field without an object number: its index in
       `/Fields`, then one index for each `/Kids`. Unknown for one a widget
-      holds directly, for nothing tells where the field tree has it. None for
-      every other field.
+      holds directly, whose place is not looked for. None for every other field.
+
+    Where the object number or the path is unknown, two equal references need
+    not stand for the same field.
     """
 
     object_number: int | None | Unknown
@@ -178,8 +180,8 @@ class GlyphRef:
     """Which glyph: its page and its place in the content order of the page's glyphs.
 
     `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
-    read the same ones. V3 reads the glyphs of V2, so theirs are the same
-    references and say V2; V3 never stands here.
+    read the same ones. V3 reads the codes of V2 in the same order, so its
+    glyphs have the same references, which say V2; V3 never stands here.
 
     - `page_index`: From 0.
     - `glyph_index`: The place in the content order, from 0.

@@ -136,6 +136,32 @@ def test_the_kind_is_the_name_as_text_for_every_reader(subtype, kind):
     assert path.ref.annotation == annotation.ref
 
 
+def test_a_widget_whose_check_fails_withholds_its_object_number():
+    """PDFium cannot hold the /F; paths() does not ask it and has the number."""
+    for flags, passes in ((b"4", True), (b"4294967296", False)):
+        data = page(
+            listed(b"5 0 R"),
+            {
+                5: b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /FT /Tx /T (a) /F "
+                + flags
+                + b" /AP << /N 6 0 R >> >>",
+                6: stream(b"0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"),
+            },
+        )
+        with pdfacts.open(data) as document:
+            (widget,) = pdfacts.widgets(document, 0)
+            (path,) = pdfacts.paths(document, 0)
+        assert path.ref.annotation.object_number == 5
+        if not passes:
+            for part in (widget.ref.object_number, widget.ref.generation):
+                assert isinstance(part, Unknown)
+                assert part.reason is UnknownReason.ENGINES_DISAGREE
+            widget = dataclasses.replace(
+                widget, ref=dataclasses.replace(widget.ref, object_number=5, generation=0)
+            )
+        assert widget.ref == path.ref.annotation
+
+
 def test_no_subtype_is_not_listed():
     data = page(listed(b"5 0 R"), {5: b"<< /Type /Annot /Rect [0 0 10 10] >>"})
     assert one(data) == ()

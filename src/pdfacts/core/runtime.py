@@ -9,7 +9,9 @@ between documents is the caller's job.
 
 from __future__ import annotations
 
+import os
 import threading
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -33,45 +35,77 @@ class FontPolicy(StrEnum):
 # start() takes it directly.
 engine_lock = threading.RLock()
 
-# Closes that a finalizer could not run because another thread held the lock.
-_deferred: list[Callable[[], None]] = []
+# A fork copies the lock as it is: held by another thread, it would stay held in
+# the child for ever (#205). So the thread that forks takes it first, which
+# waits for the engine call of another thread. A fork from within an engine
+# call of the same thread is not made safe by this (docs/architecture.md).
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=engine_lock.acquire,
+        after_in_parent=engine_lock.release,
+        after_in_child=engine_lock.release,
+    )
+
+# The close of every document that is open, by a weak reference to it, and the
+# references whose document is gone.
+_closes: dict[weakref.ref, Callable[[], None]] = {}
+_gone: list[weakref.ref] = []
 
 
 @contextmanager
 def engine() -> Iterator[None]:
-    """Hold the engine lock; first run the closes finalizers handed over."""
+    """Hold the engine lock; first close the documents nobody closed."""
     with engine_lock:
-        _run_deferred()
+        _close_the_gone()
         yield
 
 
-def close_soon(close: Callable[[], None]) -> None:
-    """Run `close` under the engine lock now if it is free, or hand it over.
+def close_when_gone(owner: object, close: Callable[[], None]) -> weakref.ref:
+    """Have `close` run once `owner` was collected, by the next holder of
+    engine(), unless closed() was told of the reference before.
 
-    For finalizers, which must not wait for a lock: the garbage collector may
-    run them in any thread, and at exit a daemon thread may hold the lock for
-    ever. The next holder of engine() runs what was handed over. `close` must
-    not raise; a MemoryError it raises surfaces in whichever call runs it.
+    The garbage collector runs in any thread and at any point, so it cannot
+    wait for the lock, and what it calls can be interrupted anywhere. So it
+    runs no code of this library: it appends the reference to a list. `close`
+    can be repeated. It raises only an interrupt or a MemoryError, which go up
+    from the operation that runs it and leave it to be run again.
     """
-    if engine_lock.acquire(blocking=False):
-        try:
-            close()
-        finally:
-            engine_lock.release()
+    reference = weakref.ref(owner, _gone.append)
+    _closes[reference] = close
+    return reference
+
+
+def closed(reference: weakref.ref) -> None:
+    """The owner was closed: nothing is left to run."""
+    _closes.pop(reference, None)
+
+
+class _Run:
+    """One run of _close_the_gone(). It lives as long as the call that holds it."""
+
+
+_run: weakref.ref[_Run] | None = None
+
+
+def _close_the_gone() -> None:
+    global _run
+    # Not again from within a close, as a signal handler might: the engine may
+    # still need what the close under way has not yet released. The run is known
+    # by a weak reference: where an interrupt strikes just before `_run` is
+    # reset, the run is over once its frame is gone.
+    if not _gone or (_run is not None and _run() is not None):
         return
-    _deferred.append(close)
-    # The holder may have let the lock go between the attempt and the append;
-    # then nobody would run the close before the next operation.
-    if engine_lock.acquire(blocking=False):
-        try:
-            _run_deferred()
-        finally:
-            engine_lock.release()
-
-
-def _run_deferred() -> None:
-    while _deferred:
-        _deferred.pop()()
+    run = _Run()
+    try:
+        _run = weakref.ref(run)
+        while _gone:
+            close = _closes.get(_gone[0])
+            if close is not None:
+                close()
+            closed(_gone[0])
+            del _gone[0]
+    finally:
+        _run = None
 
 
 _requested = FontPolicy.EMBEDDED_ONLY

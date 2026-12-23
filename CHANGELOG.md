@@ -24,10 +24,11 @@ may break callers.
 
 - `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
   `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
-  glyphs, and gave one reference before (#204).
+  glyphs, and gave one reference before. The constructor requires it (#204).
 - `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
-  field that has no object number. Before, two such fields had equal references
-  (#204).
+  field that has no object number, and None for any other; unknown for one that
+  a widget holds directly. Before, two such fields had equal references. The
+  constructor requires it (#204).
 - `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
   names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
   an annotation had another reference than in `paths()` and `images()` (#204).
@@ -37,6 +38,18 @@ may break callers.
 - `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
   that it mis-read an object of the file. Before, a value it gave up was taken
   for absent ("Annotations", #201).
+- `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
+  `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
+  a second handle on the same document and `pickle` failed with a
+  `ValueError` from `ctypes`) (#205).
+- `close()` also lets go of the input's bytes and of the password. A close that
+  was interrupted, or in which one engine failed, still closes the rest (#205).
+- A document dropped without `close()` is closed by the next call that asks an
+  engine after the garbage collector found it; before, by the garbage collector
+  itself where no other thread was in an engine (#205).
+- A process forked while another thread reads can use pdfacts; before, it could
+  hang at its first call. The fork waits for the engine call that is running
+  (#205).
 - What a caller may rely on from version 1.0 on, and what a minor version may
   change, is written out in rule 7 of `docs/architecture.md` (#206).
 - `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse
