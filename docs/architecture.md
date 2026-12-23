@@ -1,18 +1,18 @@
 # Architecture
 
-Status: design; M5b is done. The package layout below is the target, not
-a list of what exists.
+The package layout below is what exists. What is planned is in "Planned
+features and the rules they rely on".
 
 ## Layers
 
 ```text
 callers
    |
-public interface      open / Page / facts / forms / inspect / edit session
+public interface      pdfacts/__init__.py: every name a caller may use
    |
-feature packages      text, graphics, annotations, forms, inspection, edit, render
-core                  geometry, object references, errors, limits,
-                      capabilities, runtime, digest
+feature packages      text, graphics, annotation, forms, inspection, edit
+core                  open, the document and its pages, rendering, geometry,
+                      object references, errors, limits, runtime
    |
 backend protocols     one protocol per capability
    |
@@ -52,17 +52,29 @@ files, and the gate allows 1.5.
 
 ```text
 src/pdfacts/
-  core/          document, geometry, refs, errors, limits,
-                 capabilities, runtime, digest, engines
-  backends/      protocols, pdfium, qpdf
-  text/          angles, glyphs, layout, reader
-  graphics/      paths, images, reader
-  annotations/   model, reader            later: ops, appearance
-  forms/         model, reader            later: fill
-  inspection/    report, active_content
-  edit/          session, operations
-  render/
-  content/       content-stream tokens and graphics state
+  core/         document     open(), Document, Page, rendering; how a feature
+                             package reaches the engines (FeatureAccess)
+                runtime      the start of the engines, the font policy, the lock
+                engines      engine_info(): which engines this process runs on
+                geometry, refs, strings, values, bitmap, text_rules
+                             the types facts are made of
+                errors, limits, capabilities
+                decryption, recovery
+                             a file written anew by QPDF, and what is said of it
+                written      what a value written in the file is as a fact
+                made         facts made without the checks of a constructor
+  backends/     protocols    what the engines are asked, one protocol per capability
+                pdfium       PDFium, through pypdfium2
+                qpdf         QPDF, through pikepdf; the walk of a content stream
+                content_text the text state of a content stream
+                fonts        widths and code maps, with Adobe's data in adobe_fonts
+                closing      closes what the documents of the engines hold
+  text/         glyphs, layout, angles, reader
+  graphics/     paths, images, reader
+  annotation/   model, reader
+  forms/        model, reader
+  inspection/   report, active_content
+  edit/         session
 ```
 
 ## Rules that keep new features additive
@@ -197,7 +209,7 @@ signature only with an incremental save, so callers must be able to ask.
 | Form filling and flattening | M2 | set value, build appearance, embed fonts | same |
 | Merge, split, rotate pages | M1 | page operations | edit session |
 | Outlines, links, attachments, metadata | new reader packages | new operations | object backend |
-| Redaction, watermarks | content-stream interpretation | content-stream rewriting | `content/` |
+| Redaction, watermarks | content-stream interpretation, which exists for text | content-stream rewriting | a protocol of its own in `backends/` |
 | Signatures | read signature fields | no signing; incremental save keeps existing signatures | incremental save |
 
 ## Process-wide constraints
