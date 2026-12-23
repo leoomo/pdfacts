@@ -122,6 +122,7 @@ class _State:
         other.stroke_alpha = self.stroke_alpha
         other.soft_mask = self.soft_mask
         other.group_alpha = self.group_alpha
+        other.font_unknown = self.font_unknown
         return other
 
 

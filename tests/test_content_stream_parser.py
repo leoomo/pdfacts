@@ -590,6 +590,25 @@ def test_a_page_that_fails_leaves_nothing_behind(ending, limits):
         gc.enable()
 
 
+def test_a_reading_that_fails_after_its_reader_leaves_nothing_behind():
+    """The broken operand ends the count, the operand at the end the reading."""
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                with pdfacts.open(
+                    drawing(b"[1 0 R] /X Do 1"), limits=Limits(max_forms_per_page=4)
+                ) as document:
+                    with contextlib.suppress(pdfacts.LimitUncheckedError):
+                        document.pages[0]
+        left = [one for one in gc.get_objects() if type(one) is qpdf_backend._ContentParser]
+        assert not left
+    finally:
+        gc.enable()
+
+
 def test_an_image_without_its_bi_costs_no_text():
     with pdfacts.open(page_file(T + b"ID x EI " + T)) as document:
         glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)

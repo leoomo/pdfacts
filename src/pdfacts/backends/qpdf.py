@@ -2397,15 +2397,17 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
     # guards this.
-    pikepdf.Object._parse_stream(owner, parser)
-    raised, parser.raised = parser.raised, None
-    if raised is not None:
-        try:
+    raised = None
+    try:
+        pikepdf.Object._parse_stream(owner, parser)
+        raised = parser.raised
+        if raised is not None:
             raise raised
-        finally:
-            # An exception holds the frames it went through, which would hold
-            # it in turn, and all that was read, until Python looks for cycles.
-            del raised
+    finally:
+        # An exception holds the frames it went through, which would hold it in
+        # turn, and all that was read, until Python looks for cycles.
+        parser.raised = None
+        del raised
     return parser.fault
 
 
