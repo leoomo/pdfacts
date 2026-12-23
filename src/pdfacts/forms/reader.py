@@ -174,22 +174,20 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
 
 
 def _widget(
-    entry: WidgetEntry, page_index: int, nodes: _NodeTable, quiet: QuietAnnotation | str
+    entry: WidgetEntry,
+    page_index: int,
+    nodes: _NodeTable,
+    quiet: QuietAnnotation | str,
+    made: dict[tuple, tuple],
 ) -> Widget:
     """D4 and D5: one widget's facts from QPDF's plain data, unchecked.
 
-    `quiet` holds the values read apart, or why they are unreadable.
+    `quiet` holds the values read apart, or why they are unreadable; `made` is
+    that of annotation_reader._quiet_facts.
     """
     field, export_value = _field_of(entry, nodes)
     values = entry.entries
-    if isinstance(quiet, str):
-        unknown_quiet = Unknown(_UNREADABLE, quiet)
-        contents = colour = appearance = written_page = unknown_quiet
-    else:
-        contents = annotation_reader._contents(quiet[0])
-        colour = annotation_reader._colour(quiet[1])
-        appearance = annotation_reader._appearance(quiet[2])
-        written_page = annotation_reader._written_page(quiet[3])
+    contents, colour, appearance, written_page = annotation_reader._quiet_facts(quiet, made)
     return Widget(
         ref=AnnotationRef(
             page_index=page_index,
@@ -634,6 +632,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
         views = access.annotation_views(page_index)
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
+        made: dict[tuple, tuple] = {}
         for k, view in enumerate(views):
             entry = annotations.entries[k] if k < len(annotations.entries) else None
             ours = entry is not None and entry.subtype == b"Widget"
@@ -650,7 +649,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                         annotation_reader._objgen_of(widget_entry.annotation),
                         page_only=False,
                     )
-                    out.append(_widget(widget_entry, page_index, nodes, quiet))
+                    out.append(_widget(widget_entry, page_index, nodes, quiet, made))
             elif ours or theirs:
                 side = "QPDF" if ours else "PDFium"
                 out.append(_disagreed(k, page_index, f"only {side} sees a widget here"))

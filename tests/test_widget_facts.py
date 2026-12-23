@@ -24,6 +24,7 @@ from pdfacts import (
     Unknown,
     UnknownReason,
 )
+from pdfacts.annotation import reader as annotation_reader
 from pdfacts.annotation.model import Annotation
 from pdfacts.backends import pdfium as pdfium_backend
 from pdfacts.backends import qpdf as qpdf_backend
@@ -816,14 +817,22 @@ def test_a_name_qpdf_keeps_costs_no_value(extra):
         assert not isinstance(annotation.written_page, Unknown)
 
 
-def test_a_shared_array_is_converted_once(monkeypatch):
-    """Forty widgets whose /C is one array of 5000 numbers."""
-    objects = {**furniture(), 4: page_dict(4, b""), 33: b"[" + b"0 " * 5000 + b"]"}
+def forty_widgets(entry: bytes, shared: bytes) -> bytes:
+    """A page of 40 widgets with the same entry, which leads to object 33."""
+    objects = {**furniture(), 4: page_dict(4, b""), 33: shared}
     for n in range(40, 80):
         objects[n] = (
-            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w%d) /Rect [0 0 9 9] /C 33 0 R >>" % n
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w%d) /Rect [0 0 9 9] " % n
+            + entry
+            + b" >>"
         )
     objects[3] = page_dict(3, b" ".join(b"%d 0 R" % n for n in range(40, 80)))
+    return build(objects, 1)
+
+
+def test_a_shared_array_is_converted_once(monkeypatch):
+    """Forty widgets whose /C is one array of 5000 numbers."""
+    data = forty_widgets(b"/C 33 0 R", b"[" + b"0 " * 5000 + b"]")
     lengths = []
     real = qpdf_backend._converted
 
@@ -834,11 +843,56 @@ def test_a_shared_array_is_converted_once(monkeypatch):
         return found
 
     monkeypatch.setattr(qpdf_backend, "_converted", converted)
-    with pdfacts.open(build(objects, 1)) as doc:
+    with pdfacts.open(data) as doc:
         widgets = pdfacts.widgets(doc, 0)
     assert len(widgets) == 40
     assert all(widget.colour.reason is UnknownReason.INVALID for widget in widgets)
     assert lengths.count(5000) == 1
+
+
+@pytest.mark.parametrize("entry", [b"/BBox", b"/Matrix"])
+def test_an_appearance_many_widgets_share_is_read_once(monkeypatch, entry):
+    """Its /BBox and /Matrix are written in it, not as objects of their own."""
+    form = stream(b"", b"/Type /XObject /Subtype /Form " + entry + b" [" + b"0 " * 5000 + b"]")
+    data = forty_widgets(b"/AP << /N 33 0 R >>", form)
+    lengths = []
+    real = qpdf_backend._converted
+
+    def converted(value, depth, kept):
+        found = real(value, depth, kept)
+        if found.kind == "array":
+            lengths.append(len(found.data))
+        return found
+
+    monkeypatch.setattr(qpdf_backend, "_converted", converted)
+    with pdfacts.open(data) as doc:
+        widgets = pdfacts.widgets(doc, 0)
+    assert len(widgets) == 40
+    for widget in widgets:
+        value = widget.appearance.bbox if entry == b"/BBox" else widget.appearance.matrix
+        assert value.reason is UnknownReason.INVALID
+    assert lengths.count(5000) == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "decode", "value", "wanted"),
+    [
+        (b"/Contents", "_contents", b"(shared)", "shared"),
+        (b"/C", "_colour", b"[1 0 0]", pdfacts.DeviceColour((1.0, 0.0, 0.0))),
+    ],
+)
+def test_a_value_many_widgets_share_is_decoded_once(monkeypatch, key, decode, value, wanted):
+    decoded = []
+    real = getattr(annotation_reader, decode)
+    monkeypatch.setattr(
+        annotation_reader, decode, lambda written: decoded.append(written) or real(written)
+    )
+    with pdfacts.open(forty_widgets(key + b" 33 0 R", value)) as doc:
+        widgets = pdfacts.widgets(doc, 0)
+    facts = [widget.contents if key == b"/Contents" else widget.colour for widget in widgets]
+    assert facts == [wanted] * 40
+    assert len({id(fact) for fact in facts}) == 1
+    assert len(decoded) == 1
 
 
 def test_nothing_but_the_page_is_read_apart_for_a_link(monkeypatch):

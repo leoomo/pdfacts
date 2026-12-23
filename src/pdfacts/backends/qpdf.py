@@ -1656,6 +1656,8 @@ class _Kept:
         self.mk: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.bs: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.widgets: dict[tuple[int, int], WidgetEntry] = {}
+        # The normal appearances, without their content (_quiet_annotation).
+        self.appearances: dict[tuple[int, int], SelectedAppearance] = {}
         self.tree: FieldTree | None = None
         self.tree_walked = False
 
@@ -3196,15 +3198,17 @@ def _quiet_annotation(item: object, page_only: bool, kept: _Kept) -> QuietAnnota
 
     appearance = _selected_appearance(item)
     if isinstance(appearance, pikepdf.Stream):
-        number, generation = appearance.objgen
-        appearance = SelectedAppearance(
-            object_number=number,
-            generation=generation,
-            data=None,
-            bbox=written(appearance, "/BBox"),
-            matrix=written(appearance, "/Matrix"),
-            uses_pattern=None,
-        )
+        stream, objgen = appearance, appearance.objgen
+        if objgen not in kept.appearances:
+            kept.appearances[objgen] = SelectedAppearance(
+                object_number=objgen[0],
+                generation=objgen[1],
+                data=None,
+                bbox=written(stream, "/BBox"),
+                matrix=written(stream, "/Matrix"),
+                uses_pattern=None,
+            )
+        appearance = kept.appearances[objgen]
     return written(item, "/Contents"), written(item, "/C"), appearance, page
 
 

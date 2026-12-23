@@ -110,6 +110,23 @@ def _annotation(entry, page_index: int, quiet: QuietAnnotation | str) -> Annotat
     )
 
 
+def _quiet_facts(quiet: QuietAnnotation | str, made: dict[tuple, tuple]) -> tuple:
+    """The contents, the colour, the appearance and the written page of a
+    widget. `made` holds the facts of the page's other widgets: a value they
+    share is one object, and is decoded once."""
+    if isinstance(quiet, str):
+        return (Unknown(_UNREADABLE, quiet),) * 4
+    *shared, page = quiet
+    facts = []
+    for decode, value in zip((_contents, _colour, _appearance), shared, strict=True):
+        key = (decode, id(value))
+        if key not in made:
+            # With the value, whose id holds for as long as it is there.
+            made[key] = decode(value), value
+        facts.append(made[key][0])
+    return (*facts, _written_page(page))
+
+
 def _written_page(value: tuple[int, int] | str | None) -> ObjectRef | None | Unknown:
     """The fact for the /P of a QuietAnnotation."""
     if value is None:
