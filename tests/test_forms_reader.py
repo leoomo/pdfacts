@@ -70,7 +70,23 @@ def widgets_of(data: bytes):
     document = QpdfDocument.open(data, None)
     try:
         nodes = reader._nodes(document.field_tree())
-        return [reader._widget(entry, 0, nodes) for entry in document.annotations(0).widgets]
+        return [
+            reader._widget(
+                entry,
+                0,
+                nodes,
+                document.annotation_quiet(
+                    0,
+                    entry.annotation.index,
+                    (entry.annotation.object_number, entry.annotation.generation)
+                    if entry.annotation.object_number is not None
+                    else None,
+                    page_only=False,
+                ),
+                {},
+            )
+            for entry in document.annotations(0).widgets
+        ]
     finally:
         document.close()
 

@@ -264,9 +264,9 @@ of an object that an `/ExtGState` names and warns of it, a name the dictionary
 lacks cannot be told from it and is `unreadable`. QPDF reads an object stream as
 a whole: a state that lies in one with a broken object is `unreadable` as well.
 
-None of this makes the text of the page unknown: the states and the `/Group`
-are read in a view of the file of their own, whose warnings are not among the
-document's. A view that has warned is closed, and a document opens at most 8.
+An alpha that is unknown leaves the text of the page known: the states and the
+`/Group` are read in a view of the file of their own, whose warnings are not
+among the document's. A view that has warned is closed, and a document opens at most 8.
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
@@ -615,8 +615,9 @@ codes in the same order.
 `annotations(document, page_index)` gives the annotations of a page other
 than widgets, in the order of the page's `/Annots`, each with its place and
 its object, its `/Rect` and `/F` as the file writes them, its `/Contents`
-decoded as "Text strings and names" decodes, its `/C` colour, and the
-appearance its `/AP` selects as the widget reader selects a widget's. A
+decoded as "Text strings and names" decodes, its `/C` colour, the
+appearance its `/AP` selects as the widget reader selects a widget's, and
+the object its `/P` names (`written_page`). A
 widget is the form reader's (`widgets()`), not this one's.
 
 An entry is listed only where its `/Subtype` is a name with bytes other
@@ -633,6 +634,13 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
 | appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| written page | the object `/P` refers to, as written: an `ObjectRef` where it is a dictionary, whether or not it is the page that lists the annotation, or a page at all; None where `/P` is absent, null or refers to no object; unknown, `invalid-in-file`, where it is anything else; unknown, `unreadable`, as below. The page that lists the annotation is `ref.page_index` |
+
+`/P` is read in a view of the file of its own, so that a warning that QPDF
+mis-read what it refers to makes this value alone `unreadable`, and is not among
+the document's. A view that has warned so is closed, and a document opens at
+most 8 for its annotations: a value that would need a ninth is `unreadable`, and
+the detail says so.
 
 Where QPDF has warned, once the page is read, that it mis-read an object of
 the file (its warning names an object and an offset, as for `glyphs()`), the
@@ -715,6 +723,13 @@ deleting U+0000, U+FFFD and lone surrogates, `/AS` only for names of at most
 itself is not checked; the object-stream check of `open()` secures what
 PDFium cannot see, and the cross-reference remains a known gap (see "Object
 identity").
+
+The contents, the colour, the appearance and the written page of a widget
+follow the table of "Annotations". They are not compared with PDFium, and all
+four are read in the view `/P` is read in there, together: where QPDF mis-reads
+an object one of them needs, or no view is left, these four are `unreadable` for
+that widget, and its other values stay. Where the check of the widget fails,
+they are unknown as its other values are.
 
 The terminal field of a widget is its own dictionary when it has `/T` or no
 `/Parent`, else its `/Parent`. Inheritance of `/FT`, `/Ff`, `/V`, `/DV` and
