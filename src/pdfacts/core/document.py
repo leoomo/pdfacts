@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import math
 import time
-import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from types import TracebackType
@@ -77,7 +76,18 @@ OBJECT_STREAMS = (
 )
 
 
-class Page:
+class _InThisProcess:
+    """What holds open engine handles: neither copied nor pickled."""
+
+    def __reduce_ex__(self, protocol):
+        # copy.copy(), copy.deepcopy() and pickle all come here.
+        raise TypeError(
+            f"a {type(self).__name__} can be neither copied nor pickled; "
+            "open the bytes where they are needed"
+        )
+
+
+class Page(_InThisProcess):
     """One page of a Document: its geometry and its reference.
 
     Both were read when the page was first asked for. They are plain data and
@@ -171,7 +181,7 @@ class Page:
         return Rect(x0, y0, x1, y1)
 
 
-class Pages:
+class Pages(_InThisProcess):
     """The pages of a Document: len(), an index from 0, iteration.
 
     No slices and no negative index. A page is read when it is first asked
@@ -349,7 +359,7 @@ class FeatureAccess:
         self._closed = True
 
 
-class Document:
+class Document(_InThisProcess):
     """An open PDF document; open() makes one.
 
     Closing it releases the engines' handles. Afterwards every member except
@@ -378,14 +388,13 @@ class Document:
         self._last_text: tuple[object, object] | None = None
         self._pages = Pages(self)
         self._closed = False
-        # A document dropped without close() is closed under the engine lock,
-        # or handed to the next holder of the lock (runtime.close_soon).
-        # Otherwise pypdfium2 would close it whenever the garbage collector
-        # runs, in whichever thread, while another thread may be in PDFium.
-        # At interpreter exit pypdfium2's own handler may come first.
-        self._finalizer = weakref.finalize(
-            self, runtime.close_soon, _quiet_close(opened.pdfium, opened.qpdf)
-        )
+        # Whether a close() ran to its end; one that was interrupted did not.
+        self._close_done = False
+        # A document dropped without close() is closed under the engine lock
+        # by a later call that asks an engine (runtime.close_when_gone). Otherwise
+        # pypdfium2 would close it whenever the garbage collector runs, in
+        # whichever thread, while another thread may be in PDFium.
+        self._registered = runtime.close_when_gone(self, _quiet_close(opened.pdfium, opened.qpdf))
 
     @property
     def page_count(self) -> int:
@@ -421,15 +430,13 @@ class Document:
 
     def close(self) -> None:
         """Release the document. A further call does nothing but finish this one."""
-        if not self._finalizer.alive:
+        if self._close_done:
             return
         with runtime.engine():
-            # Closed for every use from here on, whatever happens below. The
-            # finalizer stays until the engines have closed the document, so
-            # that a close interrupted before that is still finished.
+            # Closed for every use from here on, whatever happens below.
             self._closed = True
             self._last_text = None
-            if not self._finalizer.alive:
+            if self._close_done:
                 return
             failures: list[EngineError] = []
             with _collect(failures):
@@ -437,11 +444,14 @@ class Document:
             if self._qpdf is not None:
                 with _collect(failures):
                     _qpdf_call(self._qpdf.close)
-            self._finalizer.detach()
+            self._close_done = True
             if failures:
+                # Still registered: what an engine did not close is tried again
+                # once the document is gone.
                 for other in failures[1:]:
                     failures[0].add_note(f"also: {other}")
                 raise failures[0]
+            runtime.closed(self._registered)
 
     def __enter__(self) -> Document:
         self._check_open()

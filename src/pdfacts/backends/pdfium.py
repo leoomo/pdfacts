@@ -16,6 +16,7 @@ from typing import TypeVar
 import pypdfium2
 import pypdfium2.raw as pdfium_c
 
+from pdfacts.backends.closing import close_each
 from pdfacts.backends.protocols import (
     AnnotationView,
     AppearanceDrawing,
@@ -321,17 +322,24 @@ class PdfiumDocument:
 
         Every other method refuses from the start of the first call, whatever
         happens during it: an interrupt can come after PDFium freed the handle
-        and before pypdfium2 forgot it. A further call finishes a close that
-        was interrupted before pypdfium2 began; pypdfium2 frees the handle at
-        most once. Interrupted after pypdfium2 began and before it reached
-        PDFium, the handle leaks, which is the lesser harm than freeing it
-        twice.
+        and before pypdfium2 forgot it. A close that was interrupted before
+        pypdfium2 began is finished; pypdfium2 frees the handle at most once.
+        Interrupted after pypdfium2 began and before it reached PDFium, the
+        handle leaks, which is the lesser harm than freeing it twice.
         """
         self._closed = True
-        with _translated():
-            if self._drawing is not None:
-                self._drawing.close()
-            self._document.close()
+        documents = [self._document]
+        if self._drawing is not None:
+            documents.insert(0, self._drawing)
+        try:
+            with _translated():
+                close_each(*documents)
+        finally:
+            self._secret = None
+            # PDFium may read from the bytes until both documents are closed.
+            if not any(document.raw for document in documents):
+                self._drawing = None
+                self._data = b""
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -444,10 +452,21 @@ def _page_text(page: pypdfium2.PdfPage, cap: int | None) -> PageText:
             if generated == 1:
                 continue
             obj = pdfium_c.FPDFText_GetTextObject(raw, i)
-            position = order.get(ctypes.cast(obj, ctypes.c_void_p).value) if obj else None
-            if position is None:
+            if not obj:
+                # In right-to-left text PDFium puts in spaces of its own for
+                # which IsGenerated answers 0 (measured, issue #210): they
+                # have no text object and are none of the page's characters,
+                # as the characters it flags generated are not.
+                if pdfium_c.FPDFText_GetUnicode(raw, i) == 0x20:
+                    continue
                 raise EngineFailure(
                     FailureKind.OTHER, "PDFium gives a character of no text object on the page"
+                )
+            position = order.get(ctypes.cast(obj, ctypes.c_void_p).value)
+            if position is None:
+                raise EngineFailure(
+                    FailureKind.OTHER,
+                    "PDFium gives a character whose text object is not among the page's",
                 )
             found.append((position, i))
         found.sort()

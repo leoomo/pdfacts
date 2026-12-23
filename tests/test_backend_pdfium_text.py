@@ -14,8 +14,9 @@ import typing
 import pytest
 
 from pdfacts.backends.pdfium import PdfiumDocument
-from pdfacts.backends.protocols import PageText, TextCharacter, TextReader
+from pdfacts.backends.protocols import EngineFailure, PageText, TextCharacter, TextReader
 from synthetic.builder import build, stream
+from synthetic.rtl import letters, rtl_file
 
 WIDTHS = b"[" + b" ".join([b"1000"] * 95) + b"]"
 FONT = (
@@ -384,3 +385,56 @@ def test_the_text_types_have_their_fields_and_are_frozen():
     text = PageText((), stopped=False, too_deep=False)
     with pytest.raises(dataclasses.FrozenInstanceError):
         text.stopped = True  # type: ignore[misc]
+
+
+# --- the spaces PDFium puts in of its own in right-to-left text (#210) ----
+
+
+@pytest.mark.parametrize("drawn_spaces", [True, False], ids=["drawn", "not drawn"])
+def test_the_own_spaces_of_right_to_left_text_are_left_out(drawn_spaces):
+    """Between the runs the page has U+0020 of no text object that PDFium
+    does not call generated — one between each pair of runs, drawn space or
+    not (checked against the engine here); they are none of the page's
+    characters, as a generated one is not, and the characters are the
+    letters the runs draw. PDFium composes the runs of right-to-left text
+    right to left, each run's letters in reverse (measured, issue #210)."""
+    data = rtl_file(drawn_spaces=drawn_spaces)
+    # The precondition, against the engine: the space is there, of no
+    # object, and not said generated.
+    import pypdfium2
+    import pypdfium2.raw as pdfium_c
+
+    textpage = pypdfium2.PdfDocument(data)[0].get_textpage()
+    own_spaces = []
+    for i in range(pdfium_c.FPDFText_CountChars(textpage)):
+        unicode = pdfium_c.FPDFText_GetUnicode(textpage, i)
+        if (
+            unicode == 0x20
+            and pdfium_c.FPDFText_IsGenerated(textpage, i) == 0
+            and not pdfium_c.FPDFText_GetTextObject(textpage, i)
+        ):
+            own_spaces.append(i)
+    textpage.close()
+    # One between each pair of runs.
+    assert len(own_spaces) == 2
+    text = text_of(data)
+    assert all(code != 0x20 for code in codes(text))
+    assert codes(text) == letters("drawn" if drawn_spaces else "own")
+
+
+def test_a_character_of_no_text_object_that_is_no_space_is_an_error(monkeypatch):
+    import pypdfium2.raw as pdfium_c
+
+    monkeypatch.setattr(pdfium_c, "FPDFText_GetTextObject", lambda *args: None)
+    with pytest.raises(EngineFailure, match="no text object"):
+        text_of(page_file(b"BT /F1 10 Tf 10 10 Td (A) Tj ET"))
+
+
+def test_a_character_whose_object_is_not_the_page_s_is_an_error(monkeypatch):
+    import ctypes
+
+    import pypdfium2.raw as pdfium_c
+
+    monkeypatch.setattr(pdfium_c, "FPDFText_GetTextObject", lambda *args: ctypes.c_void_p(1))
+    with pytest.raises(EngineFailure, match="not among the page's"):
+        text_of(page_file(b"BT /F1 10 Tf 10 10 Td (A) Tj ET"))

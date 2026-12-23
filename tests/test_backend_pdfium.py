@@ -197,7 +197,7 @@ def every_method_refuses(document: PdfiumDocument) -> None:
         assert (raised.value.kind, raised.value.detail) == (FailureKind.OTHER, "closed")
 
 
-def test_a_close_interrupted_before_the_engine_closed_is_finished_by_the_next(monkeypatch):
+def test_a_close_interrupted_before_the_engine_closed_is_finished(monkeypatch):
     freed = counting_closes(monkeypatch)
     calls = []
     original = pypdfium2.PdfDocument.close
@@ -213,7 +213,7 @@ def test_a_close_interrupted_before_the_engine_closed_is_finished_by_the_next(mo
     with pytest.raises(KeyboardInterrupt):
         document.close()
     every_method_refuses(document)
-    assert freed == []
+    assert len(freed) == 1
     document.close()
     assert len(freed) == 1
 
