@@ -815,6 +815,20 @@ def test_annots_that_are_no_array_in_an_object_qpdf_mis_read(read):
         assert not isinstance(read(document, 1), Unknown)
 
 
+@pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
+@pytest.mark.parametrize("rules", ["v1", "v2", "v3"])
+def test_a_warning_about_another_page_counts_from_then_on(read, rules):
+    """The content stream of page 1 writes /Length twice. V2 and V3 read it with
+    QPDF, which then warns; V1 does not."""
+    twice = b"<< /Length 1 /Length 1 >>\nstream\n \nendstream"
+    data = two_pages(b"[5 0 R 6 0 R]", b"/Contents 14 0 R", twice)
+    with pdfacts.open(data) as document:
+        assert len(read(document, 0)) == 1
+        pdfacts.glyphs(document, 1, rules=rules)
+        after = read(document, 0)
+        assert (len(after) == 1) if rules == "v1" else (after == LOST)
+
+
 # --- the sweep over malformed values, each key once in its dictionary -----
 
 
