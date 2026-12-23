@@ -1,11 +1,11 @@
 """Compare gate receipts: what each platform read, and whether it agrees.
 
 Takes two or more receipts that one gate wrote (m1.py, m4a.py, m4b.py,
-m5a.py or m5b.py, named in the receipt), refuses those that would not answer the question
-(partial, another gate, other engines, another commit, no file), prints the
-numbers of each receipt and one table over the files of all receipts
-together, and says with its exit status whether every cell is identical.
-Standard library only.
+m5a.py, m5b.py or general.py, named in the receipt), refuses those that
+would not answer the question (partial, another gate, other engines, another
+commit, no file), prints the numbers of each receipt and one table over the
+files of all receipts together, and says with its exit status whether every
+cell is identical. Standard library only.
 """
 
 from __future__ import annotations
@@ -32,6 +32,27 @@ class Gate:
     failed: tuple[str, type, str]
     # The keys of a dictionary of counts, each an int.
     tallies: tuple[str, ...] = ()
+
+
+# The digest of every function the general gate reads, one column each.
+GENERAL_DIGESTS = (
+    "geometry",
+    "glyphs-v1",
+    "words-v1",
+    "lines-v1",
+    "glyphs-v2",
+    "words-v2",
+    "lines-v2",
+    "glyphs-v3",
+    "words-v3",
+    "lines-v3",
+    "widgets",
+    "annotations",
+    "paths",
+    "images",
+    "fields",
+    "inspect",
+)
 
 
 GATES = {
@@ -111,6 +132,14 @@ GATES = {
             ("session", ("session",)),
         ),
         failed=("pages_unknown", str, "pages whose facts are unknown as a whole"),
+    ),
+    # One column for every function of the public interface the general gate
+    # reads: its digest, and the page count beside them.
+    "general": Gate(
+        counts=(("page_count", "pages"),),
+        digests=GENERAL_DIGESTS,
+        columns=(("pages", ("page_count",)), *((name, (name,)) for name in GENERAL_DIGESTS)),
+        failed=("pages_unknown", int, "pages whose facts are unknown as a whole"),
     ),
 }
 

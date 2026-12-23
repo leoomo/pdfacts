@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench" / "gates"))
 
 import compare  # noqa: E402
+import general  # noqa: E402
 import m1  # noqa: E402
 import m4a  # noqa: E402
 import m4b  # noqa: E402
@@ -84,6 +85,31 @@ def m4b_entry(**changes) -> dict:
     }
     entry.update(changes)
     return entry
+
+
+def general_entry(**changes) -> dict:
+    """A receipt entry of the general gate: one digest per function, and the
+    keys beside them the gate writes."""
+    entry = {
+        "page_count": 2,
+        "pages_unknown": [],
+        "open_seconds": 0.01,
+        "warnings": 0,
+        "peak_rss_kib": 48000,
+        "wall_seconds": 3.2,
+    }
+    for name in compare.GENERAL_DIGESTS:
+        entry[name] = hashlib.sha256(name.encode()).hexdigest()
+        entry[f"{name}_seconds"] = 0.1
+    entry.update(changes)
+    return entry
+
+
+def general_receipt(**changes) -> dict:
+    """A fresh receipt of the general gate with two files, and changes."""
+    return receipt(
+        gate="general", files={"a.pdf": general_entry(), "b.pdf": general_entry()}, **changes
+    )
 
 
 def receipt(**changes) -> dict:
@@ -600,7 +626,64 @@ def test_not_a_receipt_of_the_m4a_gate(tmp_path, capsys, mangle):
     assert status == 2
 
 
-@pytest.mark.parametrize("name", ["m1", "m4a", "m4b", "m5b"])
+def test_identical_receipts_of_the_general_gate(tmp_path, capsys):
+    status, captured = run(tmp_path, capsys, general_receipt(), general_receipt())
+    assert status == 0
+    lines = captured.out.splitlines()
+    assert any(line.startswith("| file | pages | geometry |") for line in lines)
+    for label, _ in compare.GATES["general"].columns:
+        assert f"{label}: identical in 2 of 2 files" in captured.out
+
+
+def test_a_digest_of_the_general_gate_differs(tmp_path, capsys):
+    receipts = general_receipt(), general_receipt()
+    receipts[1]["files"]["b.pdf"]["glyphs-v2"] = "5" * 64
+    status, captured = run(tmp_path, capsys, *receipts)
+    assert status == 1
+    at = 1 + compare.GENERAL_DIGESTS.index("glyphs-v2")
+    cells = ["identical"] * len(compare.GATES["general"].columns)
+    cells[at] = "differs"
+    assert row(["b.pdf", *cells]) in captured.out
+
+
+def test_a_page_count_of_the_general_gate_differs(tmp_path, capsys):
+    receipts = general_receipt(), general_receipt()
+    receipts[1]["files"]["b.pdf"]["page_count"] = 3
+    status, captured = run(tmp_path, capsys, *receipts)
+    assert status == 1
+    assert row(["b.pdf", "differs", *["identical"] * 16]) in captured.out
+
+
+def _general_without_a_digest(data):
+    del data["files"]["a.pdf"]["inspect"]
+    return data
+
+
+def _general_pages_unknown_as_ints(data):
+    data["files"]["a.pdf"]["pages_unknown"] = 1
+    return data
+
+
+def _general_pages_unknown_as_texts(data):
+    data["files"]["a.pdf"]["pages_unknown"] = ["1"]
+    return data
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [_general_without_a_digest, _general_pages_unknown_as_ints, _general_pages_unknown_as_texts],
+    ids=[
+        "without a function digest",
+        "pages_unknown as an int",
+        "pages_unknown as texts",
+    ],
+)
+def test_not_a_receipt_of_the_general_gate(tmp_path, capsys, mangle):
+    status, _ = run(tmp_path, capsys, general_receipt(), mangle(general_receipt()))
+    assert status == 2
+
+
+@pytest.mark.parametrize("name", ["m1", "m4a", "m4b", "m5b", "general"])
 def test_the_receipts_a_gate_writes(tmp_path, capsys, monkeypatch, name):
     """The gate run twice over a corpus of one file: compare.py takes both
     receipts, and every cell is identical."""
@@ -616,7 +699,8 @@ def test_the_receipts_a_gate_writes(tmp_path, capsys, monkeypatch, name):
     monkeypatch.setattr(m4a, "MANIFEST", manifest)
     monkeypatch.setattr(m4b, "MANIFEST", manifest)
     monkeypatch.setattr(m5b, "MANIFEST", manifest)
-    gate = {"m1": m1, "m4a": m4a, "m4b": m4b, "m5b": m5b}[name]
+    monkeypatch.setattr(general, "MANIFEST", manifest)
+    gate = {"m1": m1, "m4a": m4a, "m4b": m4b, "m5b": m5b, "general": general}[name]
     paths = []
     for number in range(2):
         out = tmp_path / f"{name}-{number}.json"
