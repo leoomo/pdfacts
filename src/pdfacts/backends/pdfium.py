@@ -55,7 +55,7 @@ def versions() -> PdfiumVersions:
     info = pypdfium2.PDFIUM_INFO
     return PdfiumVersions(
         binding=str(pypdfium2.PYPDFIUM_INFO),
-        engine=str(info),
+        engine=info.tag,  # the four numbers; str(info) appends the origin
         origin=str(info.origin),
         flags=tuple(str(flag) for flag in info.flags),
     )
@@ -72,7 +72,7 @@ def install_font_policy(policy: str) -> None:
     PDFium's header marks GetFontData, DeleteFont and one of MapFont and
     GetFont as required. The pinned build checks every callback for null
     before calling it (fpdfsdk/fpdf_sysfontinfo.cpp, CFX_ExternalFontInfo, on
-    the branch chromium/7999); that is what makes a font info without
+    the branch chromium/8216); that is what makes a font info without
     callbacks safe. An engine upgrade has to check it again. Any version other
     than 1 or 2 is ignored without an error.
     """
@@ -819,11 +819,12 @@ def _rendered(
     ValueError when less than one pixel is left after the crop, before it
     makes a bitmap; for the options used here it has no other.
 
-    The bitmap is one PDFium allocates, which pypdfium2 frees on close.
-    pypdfium2's default bitmap, over a buffer of its own, is never freed in
-    PDFium (5.13.0 passes needs_free=False). Its rows are packed: PDFium would
-    pad them to four bytes that it never draws. RGB is PDFium's BGR with the
-    byte order reversed.
+    The bitmap is one PDFium allocates, which pypdfium2 frees on close, and
+    PDFium refuses one of more than 2^31 - 1 bytes before it takes memory.
+    For pypdfium2's default bitmap Python allocates the buffer first, and
+    PDFium then draws into larger ones too (measured, 46341 x 46341 grey
+    pixels). Its rows are packed: PDFium would pad them to four bytes that it
+    never draws. RGB is PDFium's BGR with the byte order reversed.
     """
     width, height = page.get_width() * scale, page.get_height() * scale
     if not (width <= _MOST_PIXELS and height <= _MOST_PIXELS):
@@ -836,6 +837,9 @@ def _rendered(
 
     def make(*args: object, **kwargs: object) -> pypdfium2.PdfBitmap:
         made.append(_PACKED_BITMAP(*args, **kwargs))
+        # pypdfium2 warns that closing frees memory a caller may still use. The
+        # pixels are copied before the bitmap is closed, and it goes nowhere else.
+        made[-1].warn_on_close = False
         return made[-1]
 
     try:
