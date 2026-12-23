@@ -6,6 +6,7 @@ values come from how they were built (AGENTS.md, rule 2).
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import gc
 import os
@@ -375,6 +376,40 @@ def test_an_interrupt_at_any_line_keeps_no_later_document_open():
             break
         lines += 1
     assert lines > 5
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_run_that_is_over_keeps_no_later_document_open(monkeypatch, interrupted):
+    """Though somebody keeps its frame, as a debugger or a failed Future does."""
+    collect()
+    kept = len(runtime._closes)
+    frames: list[types.FrameType] = []
+    close_document = PdfiumDocument.close
+
+    def close(self):
+        frames.append(sys._getframe())
+        if interrupted:
+            raise KeyboardInterrupt
+        close_document(self)
+
+    pdfacts.open(PLAIN)
+    gc.collect()
+    with monkeypatch.context() as patched:
+        patched.setattr(PdfiumDocument, "close", close)
+        with pytest.raises(KeyboardInterrupt) if interrupted else contextlib.nullcontext():
+            with runtime.engine():
+                pass
+    callers = [frame.f_code for frame in chain(frames[0])]
+    assert runtime._close_the_gone.__code__ in callers
+    pdfacts.open(PLAIN)
+    collect()
+    assert (len(runtime._closes), runtime._gone) == (kept, [])
+
+
+def chain(frame: types.FrameType | None):
+    while frame is not None:
+        yield frame
+        frame = frame.f_back
 
 
 def test_a_close_of_a_dropped_document_that_is_interrupted_is_run_again(monkeypatch):

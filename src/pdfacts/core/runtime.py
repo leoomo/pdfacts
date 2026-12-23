@@ -86,18 +86,21 @@ def _close_the_gone() -> None:
     global _run
     # Not again from within a close, as a signal handler might: the engine may
     # still need what the close under way has not yet released. The run is known
-    # by a weak reference, which needs no resetting that an interrupt could
-    # prevent.
+    # by a weak reference: where an interrupt strikes just before `_run` is
+    # reset, the run is over once its frame is gone.
     if not _gone or (_run is not None and _run() is not None):
         return
     run = _Run()
     _run = weakref.ref(run)
-    while _gone:
-        close = _closes.get(_gone[0])
-        if close is not None:
-            close()
-        closed(_gone[0])
-        del _gone[0]
+    try:
+        while _gone:
+            close = _closes.get(_gone[0])
+            if close is not None:
+                close()
+            closed(_gone[0])
+            del _gone[0]
+    finally:
+        _run = None
 
 
 _requested = FontPolicy.EMBEDDED_ONLY
