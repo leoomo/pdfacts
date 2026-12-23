@@ -295,9 +295,8 @@ soft mask that is `unreadable` does not cost the font of its state. A `gs` whose
 name stands for no dictionary, or that has no name, sets no font. Text at a
 place a number of a `TJ` moved while the font of a `gs` was set is known only
 where pdfacts reads that font too, for it may write vertically.
-`TextRules.V1`
-has the size of such a `/Font` and the widths of the font set before it, for
-PDFium reads the size alone (measured, PDFium 161.0.8216.0).
+`TextRules.V1` has the size of such a `/Font` and the widths of the font set
+before it, for PDFium reads the size alone (measured, PDFium 161.0.8216.0).
 
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
