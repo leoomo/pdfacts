@@ -673,31 +673,19 @@ Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 active content lists it); the `/Parent` of a Popup beyond its object
 reference; writing any annotation.
 
-`pdfacts.appearances(document, page_index, max_bytes)` gives the streams the
-`/AP` of each annotation of the page names, widgets included, as a tuple of
-`AppearanceStream` (`AppearanceKind` of N, R and D, all exported from
-`pdfacts`), in the order of `/Annots`, then N, R, D, then the state names in
-byte order; it is the same unknown where `annotations()` is unknown for the
-page as a whole. Each item gives the annotation (`annotation`), the entry
-(`kind`, and `state` a `Name` or None), the stream's `ObjectRef` (`ref`),
-its `/BBox` and `/Matrix` (`bbox`, `matrix`, by `AnnotationAppearance`'s
-rules and code), and its bytes (`data`, from which length and digest
-follow). `max_bytes` (an `int` of at least 0 that is no bool, else
-`TypeError` or `ValueError` as `scripts()` raises them) bounds all data read
-in one call together: a stream several entries name is read, held and
-counted once, and one that does not fit what is left is unknown, `not-read`,
-while those after it are still read where they fit. Streams and filters read
-are those of `scripts()` ("Inspection"): another filter, a predictor or `/F`
-is `not-read`, damaged or truncated Flate data `unreadable`. An annotation
-without `/AP` gives no item; `/AP` that is no dictionary, an `/N`, `/R` or `/D`
-neither a stream nor a dictionary of states, or a state value that is no
-stream (null counts as absent) gives one item for that entry alone with
-`data` unknown, `invalid-in-file`, and its `ref`, `bbox` and `matrix` None.
-`max_items_per_page` bounds the number of items listed before any data is
-read, and exceeding it raises `LimitExceededError`. Streams are read in a
-QPDF view of their own: a stream QPDF warns on is `unreadable` for its rows,
-and warnings there are not among `Document.warnings` and cost no other fact
-of the page. Data is given as written, never drawn or run.
+`pdfacts.appearances(document, page_index, max_bytes)` gives the streams
+each `/AP` names, widgets included, in `/Annots`, N, R, D and state byte
+order, and is unknown where `annotations()` is for the page as a whole.
+
+- `AppearanceStream` has `annotation`, `kind` (`AppearanceKind`, None if `/AP`
+  is no dictionary), `state` (`Name` or None), `ref` (`ObjectRef` or None),
+  `bbox` and `matrix` (as `AnnotationAppearance`) and `data`.
+- `max_bytes` and the streams and filters read are as for `scripts()`, over
+  all data of the call together; length and digest follow from `data`. No
+  `/AP` gives none; null is absent; an invalid entry gives one `invalid-in-file`.
+- `max_items_per_page` bounds the items before data is read. Read in a quiet
+  view of its own, QPDF warnings give `unreadable` for the `/AP`, kind or stream
+  they belong to (also when the views are spent), and cost no other fact.
 
 ## Forms
 
@@ -1075,6 +1063,7 @@ What each entry raises (measured, 2026-10-06):
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
+| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `annotations()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |

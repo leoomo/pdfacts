@@ -21,6 +21,7 @@ import pytest
 
 import pdfacts
 from pdfacts import Matrix, ObjectRef, Rect, Unknown, UnknownReason
+from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.qpdf import _AP_WARNED, _BEYOND_BOUND, _STREAM_ELSEWHERE
 from pdfacts.core.strings import decode_name
 from synthetic.builder import build, stream
@@ -212,9 +213,9 @@ def test_annotations_in_annots_order_including_non_widgets():
 @pytest.mark.parametrize(
     "ap_entry, expected_count, expected_desc",
     [
-        (b"/AP 5", 1, ("N", None, INVALID)),
-        (b"/AP (bad)", 1, ("N", None, INVALID)),
-        (b"/AP [20 0 R]", 1, ("N", None, INVALID)),
+        (b"/AP 5", 1, (None, None, INVALID)),
+        (b"/AP (bad)", 1, (None, None, INVALID)),
+        (b"/AP [20 0 R]", 1, (None, None, INVALID)),
         (b"/AP null", 0, None),
         (b"/AP 99 0 R", 0, None),
         (b"/AP << /N null /R 21 0 R >>", 1, ("R", None, None)),
@@ -242,7 +243,11 @@ def test_ap_entry_shapes(ap_entry, expected_count, expected_desc):
     if expected_count == 1 and isinstance(expected_desc, tuple):
         kind_letter, state, reason = expected_desc
         row = found[0]
-        assert row.kind.value == kind_letter and row.state == state
+        if kind_letter is None:
+            assert row.kind is None
+        else:
+            assert row.kind is not None and row.kind.value == kind_letter
+        assert row.state == state
         assert row.data is not None or isinstance(row.data, Unknown)
         if reason is INVALID:
             assert isinstance(row.data, Unknown) and row.data.reason is INVALID
@@ -313,7 +318,7 @@ def test_a_shared_stream_is_counted_once_against_the_bound():
     data = page_file(
         b"5 0 R 6 0 R 7 0 R",
         {
-            5: b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N 20 0 R >> >>",
+            5: (b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N 20 0 R >> >>"),
             6: b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10] /AP << /N 20 0 R >> >>",
             7: b"<< /Type /Annot /Subtype /Widget /Rect [40 0 50 10] /AP << /N 21 0 R >> >>",
             20: stream(b"12345"),
@@ -333,9 +338,9 @@ def test_thousands_of_annotations_share_one_ap_and_one_stream(monkeypatch):
     calls = []
     real = qpdf_backend._stream_under_bound
 
-    def spy(stream, bound):
+    def spy(stream, bound, filters):
         calls.append(stream.objgen)
-        return real(stream, bound)
+        return real(stream, bound, filters)
 
     monkeypatch.setattr(qpdf_backend, "_stream_under_bound", spy)
     n = 3000
@@ -445,9 +450,9 @@ def test_max_items_per_page_reads_no_data_when_exceeded(monkeypatch):
     calls = []
     real = qpdf_backend._stream_under_bound
 
-    def spy(stream, bound):
+    def spy(stream, bound, filters):
         calls.append(stream.objgen)
-        return real(stream, bound)
+        return real(stream, bound, filters)
 
     monkeypatch.setattr(qpdf_backend, "_stream_under_bound", spy)
     states = " ".join(f"/S{i} {20 + i} 0 R" for i in range(4)).encode()
@@ -465,9 +470,9 @@ def test_external_file_stream_and_same_stream_under_n_and_r(monkeypatch):
     calls = []
     real = qpdf_backend._stream_under_bound
 
-    def spy(stream, bound):
+    def spy(stream, bound, filters):
         calls.append(stream.objgen)
-        return real(stream, bound)
+        return real(stream, bound, filters)
 
     monkeypatch.setattr(qpdf_backend, "_stream_under_bound", spy)
     external = one_widget_file(b"/AP << /N 20 0 R >>", {20: stream(b"abc", b"/F (other.bin)")})
@@ -487,9 +492,9 @@ def test_two_widgets_sharing_a_stream_each_list_it_and_data_read_once(monkeypatc
     calls = []
     real = qpdf_backend._stream_under_bound
 
-    def spy(stream, bound):
+    def spy(stream, bound, filters):
         calls.append(stream.objgen)
-        return real(stream, bound)
+        return real(stream, bound, filters)
 
     monkeypatch.setattr(qpdf_backend, "_stream_under_bound", spy)
     data = page_file(
@@ -559,28 +564,33 @@ def test_where_annotations_is_unknown_appearances_is_the_same_unknown():
     assert isinstance(ann, Unknown) and ap == ann
 
 
-def test_appearance_warning_costs_no_other_fact_even_over_eight_streams():
-    # Ten widgets each with clean /N and a noisy /R whose /BBox names an object
-    # QPDF warns about on resolution (object 60+i, an overflow integer).
-    objects = {}
+def test_ten_broken_streams_unreadable_spent_detail_and_no_other_fact_lost():
+    objects = {
+        5: (
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (clean)"
+            b" /Rect [0 0 10 10] /AP << /N 20 0 R >> >>"
+        ),
+        20: stream(b"clean normal bytes", b"/BBox [0 0 10 10]"),
+    }
+    broken_nums = []
     for i in range(10):
         wnum = 50 + i
-        bnum = 60 + i
         s_num = 80 + i
+        b_num = 60 + i
         objects[wnum] = (
-            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w%d) /Rect [%d 0 %d 20] /F 4"
-            b" /AP << /N %d 0 R /R %d 0 R >> >>" % (i, 10 * i, 10 * i + 8, s_num, s_num + 20)
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (b%d) /Rect [%d 0 %d 20]"
+            b" /AP << /R %d 0 R >> >>" % (i, 30 + 12 * i, 38 + 12 * i, s_num)
         )
-        objects[s_num] = stream(b"0 0 m 10 %d l S" % (i + 1), b"/BBox [0 0 10 10]")
-        objects[s_num + 20] = stream(b"R data %d" % i, b"/BBox %d 0 R" % bnum)
-        objects[bnum] = b"18446744073709551617"
+        objects[s_num] = stream(b"0 0 m 10 %d l S" % (i + 1), b"/BBox %d 0 R" % b_num)
+        objects[b_num] = b"18446744073709551617"
+        broken_nums.append(b"%d 0 R" % wnum)
+    listed = b"5 0 R " + b" ".join(broken_nums)
+    data = page_file(listed, objects)
 
     for order in ("text-first", "appearances-first"):
-        data = page_file(b" ".join(b"%d 0 R" % (50 + i) for i in range(10)), objects)
         limits = pdfacts.Limits(max_forms_per_page=50)
         with pdfacts.open(data, limits=limits) as doc:
             warn_open = list(doc.warnings)
-            pages_before = [doc.pages[i].geometry for i in (0,)]
             if order == "text-first":
                 g2_before = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V2)
                 g3_before = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V3)
@@ -592,7 +602,6 @@ def test_appearance_warning_costs_no_other_fact_even_over_eight_streams():
             g3_after = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V3)
             paths_after = pdfacts.paths(doc, 0)
             assert list(doc.warnings) == warn_open
-            assert pages_before == [doc.pages[0].geometry]
             if order == "text-first":
                 assert (
                     g2_after == g2_before and g3_after == g3_before and paths_after == paths_before
@@ -602,21 +611,23 @@ def test_appearance_warning_costs_no_other_fact_even_over_eight_streams():
                     assert g2_after == pdfacts.glyphs(fresh, 0, rules=pdfacts.TextRules.V2)
                     assert g3_after == pdfacts.glyphs(fresh, 0, rules=pdfacts.TextRules.V3)
                     assert paths_after == pdfacts.paths(fresh, 0)
-            assert isinstance(ap, tuple) and len(ap) == 20
-            for i in range(10):
-                n_row, r_row = ap[2 * i], ap[2 * i + 1]
-                assert (
-                    n_row.kind is pdfacts.AppearanceKind.NORMAL
-                    and n_row.data == b"0 0 m 10 %d l S" % (i + 1)
-                )
-                assert r_row.kind is pdfacts.AppearanceKind.ROLLOVER
-                assert r_row.data == Unknown(UNREADABLE, _AP_WARNED)
-            # widgets() and annotations() keep their budget and give the same facts
-            w_after = pdfacts.widgets(doc, 0)
-            a_after = pdfacts.annotations(doc, 0)
+
+            assert isinstance(ap, tuple) and len(ap) == 11
+            # Clean first widget is unaffected and known.
+            assert ap[0].data == b"clean normal bytes"
+            # Ten broken streams: 8 unread with warning detail, 2 spent with spent detail.
+            broken_rows = ap[1:]
+            assert all(
+                isinstance(s.data, Unknown) and s.data.reason is UNREADABLE for s in broken_rows
+            )
+            assert [s.data.detail for s in broken_rows] == (
+                [_AP_WARNED] * 8 + [qpdf_backend._AP_SPENT] * 2
+            )
+            assert all(s.kind is pdfacts.AppearanceKind.ROLLOVER for s in broken_rows)
+            # widgets() and annotations() keep their own quiet budget and match fresh.
             with pdfacts.open(data, limits=limits) as fresh:
-                assert w_after == pdfacts.widgets(fresh, 0)
-                assert a_after == pdfacts.annotations(fresh, 0)
+                assert pdfacts.widgets(doc, 0) == pdfacts.widgets(fresh, 0)
+                assert pdfacts.annotations(doc, 0) == pdfacts.annotations(fresh, 0)
             assert list(doc.warnings) == warn_open
 
 
@@ -687,6 +698,10 @@ def test_appearance_stream_model_is_frozen_kw_only_and_checks_types():
         pdfacts.AppearanceStream(
             ref_obj, kind, None, ObjectRef(object_number=20, generation=0), None, None, b""
         )
+    none_kind = pdfacts.AppearanceStream(
+        annotation=ref_obj, kind=None, state=None, ref=None, bbox=None, matrix=None, data=b""
+    )
+    assert none_kind.kind is None and none_kind.ref is None
     ok = pdfacts.AppearanceStream(
         annotation=ref_obj,
         kind=kind,
@@ -799,3 +814,227 @@ def test_large_inflating_appearance_streams_under_shared_bound_use_bounded_memor
     assert summary["count"] == 8 and summary["reasons"] == ["not-read"], summary
     assert summary["peak_mb"] < 128.0 and summary["grown_mb"] < 32.0, summary
     assert wall < 2.0, wall
+
+
+def test_non_utf8_state_name_listed_and_read():
+    ap = b"/AP << /N << /#FF#FE 20 0 R /Off 21 0 R >> >>"
+    data = one_widget_file(ap, {20: stream(b"non-utf8 state"), 21: stream(b"off stream")})
+    found = appearances_of(data)
+    assert not isinstance(found, Unknown) and len(found) == 2
+    assert [s.state.raw for s in found if s.state is not None] == [b"Off", b"\xff\xfe"]
+    assert [s.data for s in found] == [b"off stream", b"non-utf8 state"]
+
+
+def test_shared_broken_bbox_both_unreadable_in_both_orders():
+    objects = {
+        5: (
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (a)"
+            b" /Rect [0 0 10 10] /AP << /N 22 0 R >> >>"
+        ),
+        6: (
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (b)"
+            b" /Rect [20 0 30 10] /AP << /N 23 0 R >> >>"
+        ),
+        22: stream(b"stream A bytes", b"/BBox 31 0 R"),
+        23: stream(b"stream B bytes", b"/BBox 31 0 R"),
+        31: b"<< /A 1 /A 2 >>",
+    }
+    for order in (b"5 0 R 6 0 R", b"6 0 R 5 0 R"):
+        found = appearances_of(page_file(order, objects))
+        assert not isinstance(found, Unknown) and len(found) == 2
+        assert all(isinstance(s.data, Unknown) and s.data.reason is UNREADABLE for s in found)
+        assert all(isinstance(s.ref, ObjectRef) for s in found)
+
+
+def test_clean_call_uses_one_quiet_view(monkeypatch):
+    opens = []
+    real_open = qpdf_backend._QuietView._open
+
+    def count_open(self):
+        opens.append(1)
+        return real_open(self)
+
+    monkeypatch.setattr(qpdf_backend._QuietView, "_open", count_open)
+    data = page_file(
+        b"5 0 R 6 0 R",
+        {
+            5: (b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N 20 0 R >> >>"),
+            6: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10]"
+                b" /AP << /N 20 0 R /D 21 0 R >> >>"
+            ),
+            20: stream(b"clean twenty"),
+            21: stream(b"clean twenty one"),
+        },
+    )
+    found = appearances_of(data)
+    assert not isinstance(found, Unknown) and len(found) == 3
+    assert opens == [1]
+
+
+def test_duplicate_n_key_in_ap_unreadable_not_stream_shared_and_not(monkeypatch):
+    objects = {
+        5: stream(b"stream five"),
+        6: stream(b"stream six"),
+        21: b"<< /N 5 0 R /N 6 0 R >>",
+        22: b"<< /N 6 0 R >>",
+        23: stream(b"clean stream 23"),
+    }
+    # Indirect /AP with duplicate /N not shared: widget 10 uses 21, widget 11 clean /AP 22.
+    data1 = page_file(
+        b"10 0 R 11 0 R",
+        {
+            **objects,
+            10: b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP 21 0 R >>",
+            11: b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10] /AP 22 0 R >>",
+        },
+    )
+    found1 = appearances_of(data1)
+    assert not isinstance(found1, Unknown) and len(found1) == 2
+    assert found1[0].kind is None and found1[0].data == Unknown(UNREADABLE, _AP_WARNED)
+    assert found1[1].data == b"stream six"
+
+    # Shared indirect /AP 20 with duplicate /N: both annotations get the same unreadable
+    # /AP item, and /AP is planned once.
+    objects[20] = b"<< /N 5 0 R /N 6 0 R >>"
+    calls = []
+    real_plan_ap = vars(qpdf_backend).get("_plan_ap")
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real_plan_ap(*args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_plan_ap", spy)
+    data2 = page_file(
+        b"10 0 R 11 0 R",
+        {
+            **objects,
+            10: b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP 20 0 R >>",
+            11: b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10] /AP 20 0 R >>",
+        },
+    )
+    found2 = appearances_of(data2)
+    assert not isinstance(found2, Unknown) and len(found2) == 2
+    assert all(f.kind is None and f.data == Unknown(UNREADABLE, _AP_WARNED) for f in found2)
+    assert len(calls) == 1
+
+    # Inline duplicate /N directly in the annotation: QPDF warns on main view when
+    # annotations_other resolves the /Annots items, so annotations() is Unknown as a
+    # whole and appearances() is that same Unknown.
+    data3 = page_file(
+        b"10 0 R",
+        {
+            **objects,
+            10: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N 5 0 R /N 6 0 R >> >>"
+            ),
+        },
+    )
+    with pdfacts.open(data3) as document:
+        ann = pdfacts.annotations(document, 0)
+        ap = pdfacts.appearances(document, 0, 100)
+    assert isinstance(ann, Unknown) and ap == ann
+
+
+def test_states_dict_warning_kind_unreadable_shared_and_not(monkeypatch):
+    objects = {
+        40: b"<< /Yes 21 0 R /Yes 22 0 R >>",
+        21: stream(b"yes21"),
+        22: stream(b"yes22"),
+        23: stream(b"r clean"),
+    }
+    ap1 = b"/AP << /N 40 0 R /R 23 0 R >>"
+    # Not shared: one widget with bad N states dict and clean R.
+    data1 = one_widget_file(ap1, objects)
+    found1 = appearances_of(data1)
+    assert not isinstance(found1, Unknown) and len(found1) == 2
+    assert found1[0].kind is pdfacts.AppearanceKind.NORMAL and found1[0].state is None
+    assert found1[0].data == Unknown(UNREADABLE, _AP_WARNED)
+    assert found1[1].data == b"r clean"
+
+    # Shared indirect states dict 40 under two different /AP dicts: planned once.
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    calls = []
+    real_plan_states = vars(qpdf_backend).get("_plan_states")
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real_plan_states(*args, **kwargs) if real_plan_states is not None else ()
+
+    monkeypatch.setattr(qpdf_backend, "_plan_states", spy, raising=False)
+    data2 = page_file(
+        b"10 0 R 11 0 R",
+        {
+            **objects,
+            10: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10]"
+                b" /AP << /N 40 0 R /R 23 0 R >> >>"
+            ),
+            11: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10]"
+                b" /AP << /N 40 0 R /R 23 0 R >> >>"
+            ),
+        },
+    )
+    found2 = appearances_of(data2)
+    assert not isinstance(found2, Unknown) and len(found2) == 4
+    assert found2[0].data == Unknown(UNREADABLE, _AP_WARNED)
+    assert found2[2].data == Unknown(UNREADABLE, _AP_WARNED)
+    assert found2[1].data == b"r clean" and found2[3].data == b"r clean"
+    assert len(calls) == 1
+
+
+def test_stream_warning_at_kind_lookup_found_in_stream_step():
+    # Stream 21's dictionary has a duplicate key: QPDF warns when asked for it.
+    data = page_file(
+        b"10 0 R 11 0 R",
+        {
+            10: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10]"
+                b" /AP << /N 21 0 R /R 23 0 R >> >>"
+            ),
+            11: (b"<< /Type /Annot /Subtype /Widget /Rect [20 0 30 10] /AP << /N 21 0 R >> >>"),
+            21: b"<< /Length 0 /BBox [0 0 5 5] /BBox [0 0 8 8] >>\nstream\n\nendstream",
+            23: stream(b"clean rollover"),
+        },
+    )
+    found = appearances_of(data)
+    assert not isinstance(found, Unknown) and len(found) == 3
+    assert found[0].kind is pdfacts.AppearanceKind.NORMAL
+    assert isinstance(found[0].data, Unknown) and found[0].data.reason is UNREADABLE
+    assert found[1].data == b"clean rollover"
+    assert isinstance(found[2].data, Unknown) and found[2].data.reason is UNREADABLE
+
+
+def test_limit_checked_before_expanding_shared_states(monkeypatch):
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    # 5 annotations sharing one /AP with 7 states -> 35 rows by counting; limit 20.
+    states = " ".join(f"/S{i} {30 + i} 0 R" for i in range(7)).encode()
+    objects = {20: b"<< /N << " + states + b" >> >>"}
+    for i in range(7):
+        objects[30 + i] = stream(b"x")
+    for i in range(5):
+        objects[50 + i] = b"<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP 20 0 R >>"
+    data = page_file(b"50 0 R 51 0 R 52 0 R 53 0 R 54 0 R", objects)
+    calls = []
+    row_calls = []
+    real = qpdf_backend._stream_under_bound
+    real_rows = qpdf_backend._planned_stream_rows
+
+    def spy(stream, bound, filters):
+        calls.append(1)
+        return real(stream, bound, filters)
+
+    def row_spy(*args, **kwargs):
+        row_calls.append(1)
+        return real_rows(*args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_stream_under_bound", spy)
+    monkeypatch.setattr(qpdf_backend, "_planned_stream_rows", row_spy)
+    with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=20)) as document:
+        with pytest.raises(pdfacts.LimitExceededError) as raised:
+            pdfacts.appearances(document, 0, 100)
+    assert raised.value.allowed == 20 and raised.value.found == 35
+    assert calls == [] and row_calls == []

@@ -19,6 +19,7 @@ from pdfacts.core.values import Unknown, UnknownReason
 
 __all__ = ["AppearanceKind", "AppearanceStream", "appearances"]
 
+
 _UNREADABLE = UnknownReason.UNREADABLE
 
 
@@ -40,9 +41,9 @@ class AppearanceStream:
     """
 
     annotation: AnnotationRef
-    kind: AppearanceKind
+    kind: AppearanceKind | None
     state: Name | None
-    ref: ObjectRef | None | Unknown
+    ref: ObjectRef | None
     bbox: Rect | None | Unknown
     matrix: Matrix | None | Unknown
     data: bytes | Unknown
@@ -52,8 +53,10 @@ class AppearanceStream:
             raise TypeError(
                 f"annotation must be an AnnotationRef, not {type(self.annotation).__name__}"
             )
-        if not isinstance(self.kind, AppearanceKind):
-            raise TypeError(f"kind must be an AppearanceKind, not {type(self.kind).__name__}")
+        if self.kind is not None and not isinstance(self.kind, AppearanceKind):
+            raise TypeError(
+                f"kind must be an AppearanceKind or None, not {type(self.kind).__name__}"
+            )
         if self.state is not None and not isinstance(self.state, Name):
             raise TypeError(f"state must be a Name or None, not {type(self.state).__name__}")
         if self.ref is not None and not isinstance(self.ref, (ObjectRef, Unknown)):
@@ -111,7 +114,7 @@ def _row_facts(
         out.append(
             AppearanceStream(
                 annotation=annotation,
-                kind=AppearanceKind(row.kind),
+                kind=AppearanceKind(row.kind) if row.kind is not None else None,
                 state=state,
                 ref=ObjectRef(object_number=key[0], generation=key[1]) if key is not None else None,
                 bbox=box,

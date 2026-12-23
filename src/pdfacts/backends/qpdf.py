@@ -608,104 +608,24 @@ class QpdfDocument:
     def appearance_streams(
         self, index: int, max_bytes: int, check_items: Callable[[int], None]
     ) -> tuple[AppearanceStreamRow, ...]:
-        """The /AP streams of the page's annotations, all data together no
-        longer than `max_bytes`. One stream several entries name is read,
-        held and counted once; one that does not fit what is left is
-        `not-read`, and the ones after it are read where they fit.
-
-        `check_items` is called with the number of rows before any stream
-        data is read. Data is read in one view of its own, warnings drained
-        per stream.
-        """
+        """The /AP streams of the page's annotations under one `max_bytes`
+        bound for the call, read in a quiet view made for the call."""
         self._check_open()
         page_objgen = self._annotated_page(index)
-        with self._own_view() as pdf:
-            annots = pdf.get_object(page_objgen).get("/Annots")
-            plan: list[tuple[AnnotationEntry, tuple]] = []
-            if isinstance(annots, pikepdf.Array):
-                plans: dict[tuple[int, int], tuple] = {}
-                for position, item in enumerate(annots):
-                    entry = _annotation_entry(position, item)
-                    if (
-                        not entry.dictionary
-                        or not isinstance(entry.subtype, bytes)
-                        or not entry.subtype
-                    ):
-                        continue
-                    ap = item.get("/AP")
-                    if ap is None:
-                        continue
-                    for one in _read_once(ap, plans, _ap_entries):
-                        plan.append((entry, one))
-        check_items(len(plan))
-
-        filters: dict[tuple[int, int], object] = {}
-        with self._own_view() as pdf:
-            left = max_bytes
-            read: dict[tuple[int, int], tuple] = {}
-            rows: list[AppearanceStreamRow] = []
-            for entry, (kind, state_bytes, objgen, invalid) in plan:
-                if objgen is None:
-                    rows.append(
-                        AppearanceStreamRow(
-                            annotation=entry,
-                            kind=kind,
-                            state=state_bytes,
-                            ref=None,
-                            bbox=None,
-                            matrix=None,
-                            data=None,
-                            reason="invalid-in-file",
-                            detail=invalid,
-                        )
-                    )
-                    continue
-                part = read.get(objgen)
-                if part is None:
-                    bbox_w: Written | str | None
-                    matrix_w: Written | str | None
-                    try:
-                        target = pdf.get_object(objgen)
-                        if isinstance(target, pikepdf.Stream):
-                            kept = _Kept()
-                            b = target.get("/BBox")
-                            m = target.get("/Matrix")
-                            bbox_w = None if b is None else _written(b, 0, kept)
-                            matrix_w = None if m is None else _written(m, 0, kept)
-                            box_warned = bool(pdf.get_warnings())
-                            data, reason, detail = _stream_under_bound(target, left, filters)
-                            data_warned = bool(pdf.get_warnings())
-                        else:
-                            bbox_w = matrix_w = None
-                            box_warned = data_warned = True
-                            data, reason, detail = None, "unreadable", _AP_WARNED
-                    except pikepdf.PdfError:
-                        bbox_w = matrix_w = None
-                        box_warned = data_warned = True
-                        data, reason, detail = None, "unreadable", _AP_WARNED
-                    if box_warned:
-                        bbox_w = matrix_w = _AP_WARNED
-                    if box_warned or data_warned:
-                        part = (bbox_w, matrix_w, None, "unreadable", _AP_WARNED)
-                    else:
-                        part = (bbox_w, matrix_w, data, reason, detail)
-                    left -= len(part[2] or b"")
-                    read[objgen] = part
-                bbox, matrix, data, reason, detail = part
-                rows.append(
-                    AppearanceStreamRow(
-                        annotation=entry,
-                        kind=kind,
-                        state=state_bytes,
-                        ref=objgen,
-                        bbox=bbox,
-                        matrix=matrix,
-                        data=data,
-                        reason=reason,
-                        detail=detail,
-                    )
+        quiet = _QuietView(self._data, self._password)
+        try:
+            with _translated():
+                groups = quiet.read(
+                    "plan",
+                    lambda view: _plan_groups(view, page_objgen),
+                    warned_apart=True,
                 )
-        return tuple(rows)
+            check_items(sum(len(entries) for _entry, entries in groups))
+            with _translated():
+                return _planned_stream_rows(quiet, groups, max_bytes)
+        finally:
+            quiet.close()
+            quiet.forget()
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -4135,6 +4055,213 @@ _AP_NO_DICT = "the /AP of the annotation is not a dictionary"
 _AP_KIND = "the entry of /AP is not a stream or a dictionary of states"
 _AP_STATE = "the state entry of /AP is not a stream"
 _AP_WARNED = "QPDF warns while an appearance stream is read"
+_AP_SPENT = "the appearance stream was not read: the quiet views are spent"
+_WARN_OBJECT = re.compile(r"\(object (\d+) (\d+), offset")
+
+
+def _dict_entries(d: pikepdf.Dictionary) -> Iterator[tuple[bytes, object]]:
+    """Yields (name bytes without slash, value) of a dictionary; a name that is
+    not UTF-8 is looked up as a Name made from its bytes, never dropped."""
+    for key, value in d.items():
+        raw = key.encode("utf-8", "surrogateescape")
+        name_bytes = raw[1:]
+        if value is None or any("\udc80" <= ch <= "\udcff" for ch in key):
+            named = pikepdf.Object.parse(b"/" + b"".join(b"#%02x" % b for b in name_bytes))
+            value = d.get(named)
+        yield name_bytes, value
+
+
+def _plan_states(
+    view: pikepdf.Pdf,
+    st: pikepdf.Dictionary,
+    kind: str,
+    prior_msgs: tuple[str, ...],
+    close_flag: list[bool],
+) -> tuple:
+    """The plan entries of one states dictionary, sorted by state bytes.
+
+    A warning of the states dictionary gives one unreadable entry for `kind`;
+    a warning of one of its streams is left to the stream's own step (and
+    closes the plan's view via `close_flag`). Cached per states dictionary.
+    """
+    pairs = sorted(_dict_entries(st), key=lambda item: item[0])
+    msgs = list(prior_msgs) + [str(m) for m in view.get_warnings()]
+    stream_objgens = {
+        _objgen(v) for _b, v in pairs if isinstance(v, pikepdf.Stream) and v.is_indirect
+    }
+    other_warn = stream_warn = False
+    for message in msgs:
+        found = _WARN_OBJECT.search(message)
+        if found and (int(found.group(1)), int(found.group(2))) in stream_objgens:
+            stream_warn = True
+        else:
+            other_warn = True
+    if other_warn:
+        return ((kind, None, None, "unreadable", _AP_WARNED),)
+    if stream_warn:
+        close_flag[0] = True
+    out = []
+    for state_bytes, value in pairs:
+        if value is None:
+            continue
+        if isinstance(value, pikepdf.Stream) and value.is_indirect:
+            out.append((kind, state_bytes, _objgen(value), None, None))
+        else:
+            out.append((kind, state_bytes, None, "invalid-in-file", _AP_STATE))
+    return tuple(out)
+
+
+def _plan_ap(
+    view: pikepdf.Pdf,
+    ap: object,
+    state_cache: dict,
+    close_flag: list[bool],
+    prior_msgs: tuple[str, ...] = (),
+) -> tuple:
+    """The cached plan entries of one /AP: N, R, D, then state bytes order.
+
+    `prior_msgs` are the warnings QPDF gave while resolving /AP itself, kept
+    in the cached plan so that every annotation sharing /AP gets them too.
+    """
+    if not isinstance(ap, pikepdf.Dictionary) or isinstance(ap, pikepdf.Stream):
+        view.get_warnings()
+        return ((None, None, None, "invalid-in-file", _AP_NO_DICT),)
+    if prior_msgs or view.get_warnings():
+        return ((None, None, None, "unreadable", _AP_WARNED),)
+    out: list[tuple] = []
+    for key, kind in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+        value = ap.get(key)
+        msgs = tuple(str(m) for m in view.get_warnings())
+        if value is None:
+            continue
+        if isinstance(value, pikepdf.Stream):
+            if msgs:
+                # Warning about the stream itself: found again in its own step.
+                close_flag[0] = True
+            if value.is_indirect:
+                out.append((kind, None, _objgen(value), None, None))
+            else:
+                out.append((kind, None, None, "invalid-in-file", _AP_KIND))
+        elif isinstance(value, pikepdf.Dictionary):
+            out.extend(
+                _read_once(
+                    value,
+                    state_cache,
+                    lambda _v, st=value, k=kind, prior=msgs: _plan_states(
+                        view, st, k, prior, close_flag
+                    ),
+                )
+            )
+        elif msgs:
+            out.append((kind, None, None, "unreadable", _AP_WARNED))
+        else:
+            out.append((kind, None, None, "invalid-in-file", _AP_KIND))
+    return tuple(out)
+
+
+def _plan_groups(view: pikepdf.Pdf, page_objgen: tuple[int, int]) -> tuple[tuple, bool]:
+    """(entry, cached /AP plan entries) pairs for the plan step (warned_apart)."""
+    annots = view.get_object(page_objgen).get("/Annots")
+    groups: list[tuple[AnnotationEntry, tuple]] = []
+    ap_cache: dict = {}
+    state_cache: dict = {}
+    close_flag = [False]
+    if isinstance(annots, pikepdf.Array):
+        for position, item in enumerate(annots):
+            entry = _annotation_entry(position, item)
+            item_msgs = tuple(str(m) for m in view.get_warnings())
+            ap = item.get("/AP") if entry.dictionary and not item_msgs else None
+            ap_msgs = tuple(str(m) for m in view.get_warnings())
+            if not entry.dictionary or not isinstance(entry.subtype, bytes) or not entry.subtype:
+                continue
+            if item_msgs or (ap is None and ap_msgs):
+                groups.append((entry, ((None, None, None, "unreadable", _AP_WARNED),)))
+            elif ap is None:
+                groups.append((entry, ()))
+            else:
+                entries = _read_once(
+                    ap,
+                    ap_cache,
+                    lambda raw, prior=ap_msgs: _plan_ap(view, raw, state_cache, close_flag, prior),
+                )
+                groups.append((entry, entries))
+    warned = close_flag[0] or bool(view.get_warnings())
+    return tuple(groups), warned
+
+
+def _appearance_stream_step(
+    view: pikepdf.Pdf,
+    objgen: tuple[int, int],
+    bound: int,
+    filters: dict,
+) -> tuple:
+    """One quiet stream step: plain (bbox, matrix, data, reason, detail)."""
+    target = view.get_object(objgen)
+    if not isinstance(target, pikepdf.Stream):
+        return (_AP_WARNED, _AP_WARNED, None, "unreadable", _AP_WARNED)
+    kept = _Kept()
+    b = target.get("/BBox")
+    m = target.get("/Matrix")
+    bbox_w = None if b is None else _written(b, 0, kept)
+    matrix_w = None if m is None else _written(m, 0, kept)
+    data, reason, detail = _stream_under_bound(target, bound, filters)
+    return bbox_w, matrix_w, data, reason, detail
+
+
+def _planned_stream_rows(
+    quiet: _QuietView, groups: tuple, max_bytes: int
+) -> tuple[AppearanceStreamRow, ...]:
+    """Rows built after the limit check, from the quiet view's steps."""
+    filters: dict[tuple[int, int], object] = {}
+    charged: set[tuple[int, int]] = set()
+    left = max_bytes
+    rows: list[AppearanceStreamRow] = []
+    for entry, entries in groups:
+        for kind, state, objgen, reason, detail in entries:
+            if objgen is None:
+                rows.append(
+                    AppearanceStreamRow(
+                        annotation=entry,
+                        kind=kind,
+                        state=state,
+                        ref=None,
+                        bbox=None,
+                        matrix=None,
+                        data=None,
+                        reason=reason,
+                        detail=detail,
+                    )
+                )
+                continue
+            part = quiet.read(
+                objgen,
+                lambda view, o=objgen, bound=left: _appearance_stream_step(view, o, bound, filters),
+            )
+            if part is _SPENT:
+                bbox = matrix = _AP_SPENT
+                data, reason, detail = None, "unreadable", _AP_SPENT
+            elif part is _UNREAD:
+                bbox = matrix = _AP_WARNED
+                data, reason, detail = None, "unreadable", _AP_WARNED
+            else:
+                bbox, matrix, data, reason, detail = part
+            if objgen not in charged:
+                charged.add(objgen)
+                left -= len(data or b"")
+            rows.append(
+                AppearanceStreamRow(
+                    annotation=entry,
+                    kind=kind,
+                    state=state,
+                    ref=objgen,
+                    bbox=bbox,
+                    matrix=matrix,
+                    data=data,
+                    reason=reason,
+                    detail=detail,
+                )
+            )
+    return tuple(rows)
 
 
 def _filter(value: object) -> bool | None:

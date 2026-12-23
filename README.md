@@ -215,7 +215,8 @@ with pdfacts.open(data) as document:
 ```
 
 `pdfacts.appearances(document, page_index, max_bytes)` gives the streams
-each annotation's `/AP` names (widgets included), under one byte bound shared by the call.
+each annotation's `/AP` names (widgets included), under one byte bound
+shared by the call.
 
 ### Inspection
 
