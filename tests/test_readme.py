@@ -27,12 +27,19 @@ def test_every_address_of_the_repository_stands_in_a_link_and_exists():
     assert linked
     assert len(linked) == PROSE.count(OWN)
     for target in linked:
-        assert (ROOT / target.removeprefix(OWN)).is_file(), target
+        name, _, anchor = target.removeprefix(OWN).partition("#")
+        assert (ROOT / name).is_file(), target
+        if anchor:
+            assert anchor in anchors((ROOT / name).read_text(encoding="utf-8")), target
+
+
+def anchors(text: str) -> set[str]:
+    """The names GitHub gives the headings."""
+    headings = re.findall(r"^#+ (.+)$", text, flags=re.MULTILINE)
+    return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in headings}
 
 
 def test_every_anchor_names_a_heading():
-    headings = re.findall(r"^#+ (.+)$", PROSE, flags=re.MULTILINE)
-    anchors = {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in headings}
     for target in LINK.findall(PROSE):
         if target.startswith("#"):
-            assert target[1:] in anchors, target
+            assert target[1:] in anchors(PROSE), target

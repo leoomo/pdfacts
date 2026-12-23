@@ -16,6 +16,15 @@ may break callers.
 
 ### Changed
 
+- What a caller may rely on from version 1.0 on, and what a minor version may
+  change, is written out in rule 7 of `docs/architecture.md` (#206).
+- `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse
+  values that cannot be facts, as the other constructors do. The fields of
+  `EngineInfo` are given by name only (#206).
+- `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation above 65535,
+  as `ObjectRef` does (#206).
+- `Matrix.apply()`, `apply_rect()` and `then()` raise `TypeError` for an
+  argument of another type, before `AttributeError` (#206).
 - An edit session runs the code of `recover()` and `decrypt()`, and a damaged
   encrypted file is rebuilt and then decrypted in two writes, no longer in
   one; the errors, checks and limits of the two functions therefore hold in
@@ -50,6 +59,10 @@ may break callers.
   engines agree on one can change. With `/F 4294967296`, for example,
   `widgets()` and `paths()` give `engines-disagree` for all facts of the
   annotation, where only its flags were `invalid-in-file` (#199).
+
+### Fixed
+
+- `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
 
 ## 0.3.0 (2026-12-23)
 

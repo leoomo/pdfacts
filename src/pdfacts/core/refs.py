@@ -20,6 +20,25 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _check_object(ref: object, *, none: bool, unknown: bool) -> None:
+    """The object_number, from 1, and the generation, from 0 to 65535 (ISO
+    32000-2, 7.5.4), of a reference; whether they may be None, and Unknown."""
+    if none and (ref.object_number is None) != (ref.generation is None):
+        raise ValueError("object_number and generation are both None or neither")
+    kinds = ["an int"] + ["None"] * none + ["Unknown"] * unknown
+    expected = " or ".join([", ".join(kinds[:-1]), kinds[-1]] if kinds[1:] else kinds)
+    for name, lowest in (("object_number", 1), ("generation", 0)):
+        value = getattr(ref, name)
+        if (none and value is None) or (unknown and isinstance(value, Unknown)):
+            continue
+        if not _is_int(value):
+            raise TypeError(f"{name} must be {expected}, not {type(value).__name__}")
+        if value < lowest:
+            raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        if name == "generation" and value > 65535:
+            raise ValueError(f"generation is at most 65535, not {value}")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PageRef:
     """Which page: its index, and its object in the file when that is known."""
@@ -33,14 +52,7 @@ class PageRef:
             raise TypeError(f"page_index must be an int, not {type(self.page_index).__name__}")
         if self.page_index < 0:
             raise ValueError(f"a page index starts at 0, not {self.page_index}")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(f"{name} must be an int or Unknown, not {type(value).__name__}")
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=False, unknown=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -52,7 +64,7 @@ class AnnotationRef:
     kind: str  # the /Subtype as text, not empty
     # From 1; None for an annotation written directly into /Annots.
     object_number: int | None | Unknown
-    # From 0; None exactly when object_number is None.
+    # From 0 to 65535; None exactly when object_number is None.
     generation: int | None | Unknown
 
     def __post_init__(self) -> None:
@@ -66,18 +78,7 @@ class AnnotationRef:
             raise TypeError(f"kind must be a str, not {type(self.kind).__name__}")
         if not self.kind:
             raise ValueError("kind is the /Subtype as text, not empty")
-        if (self.object_number is None) != (self.generation is None):
-            raise ValueError("object_number and generation are both None or neither")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if value is None or isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(
-                    f"{name} must be an int, None or Unknown, not {type(value).__name__}"
-                )
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=True, unknown=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -89,18 +90,7 @@ class FieldRef:
     generation: int | None | Unknown
 
     def __post_init__(self) -> None:
-        if (self.object_number is None) != (self.generation is None):
-            raise ValueError("object_number and generation are both None or neither")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if value is None or isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(
-                    f"{name} must be an int, None or Unknown, not {type(value).__name__}"
-                )
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=True, unknown=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -108,17 +98,10 @@ class ObjectRef:
     """An object of the file: its number and its generation."""
 
     object_number: int  # from 1
-    generation: int  # from 0 to 65535 (ISO 32000-2, 7.5.4)
+    generation: int  # from 0 to 65535
 
     def __post_init__(self) -> None:
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if not _is_int(value):
-                raise TypeError(f"{name} must be an int, not {type(value).__name__}")
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
-        if self.generation > 65535:
-            raise ValueError(f"generation is at most 65535, not {self.generation}")
+        _check_object(self, none=False, unknown=False)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
