@@ -96,13 +96,15 @@ def test_a_state_without_a_font_leaves_the_font(state):
     assert pairs(page(b"BT /F1 10 Tf /G gs 10 100 Td (ii) Tj ET", state)) == [IN_HELVETICA]
 
 
-@pytest.mark.parametrize("operands", [b"/Missing", b"7"])
+@pytest.mark.parametrize("operands", [b"/Missing", b"7", b"", b"0 " * 7])
 def test_a_gs_that_names_no_state_leaves_the_font(operands):
     data = page(b"BT /F1 10 Tf " + operands + b" gs 10 100 Td (ii) Tj ET")
     assert pairs(data) == [IN_HELVETICA]
 
 
-@pytest.mark.parametrize("operands", [b"9 /G", b"/G /G", b"/G 9"])
+@pytest.mark.parametrize(
+    "operands", [b"9 /G", b"/G /G", b"/G 9", b"/G" + b" 0" * 6, b"/G" + b" 0" * 7]
+)
 def test_a_gs_with_a_name_among_operands_it_does_not_take_may_set_a_font(operands):
     data = page(b"BT /F1 10 Tf " + operands + b" gs 10 100 Td (ii) Tj ET")
     assert read(data) == Unknown(
