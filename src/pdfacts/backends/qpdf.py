@@ -2837,17 +2837,20 @@ class _States(_Named):
     transparency groups (#165, #193), read in the document's _QuietView."""
 
     def set_by(
-        self, operands, context: _Context
+        self, operands, count: int, context: _Context
     ) -> tuple[tuple, _StateFont | tuple[str, str] | None]:
-        """What a gs with `operands` sets. First, for the fill and for the
+        """What a gs with `count` operands sets, `operands` the last. First, for the fill and for the
         stroke a Decimal, for the soft mask True or False. Second, the font.
         Each is None for what the gs leaves as it is, and a (reason, detail)
         for what is unknown."""
         # A gs that names no state sets no font either: nothing is there that
         # could hold one. A state that is not read, or one of the names where
-        # there should be one operand, may hold one.
-        if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
-            named = any(isinstance(operand, pikepdf.Name) for operand in operands)
+        # there should be one operand, may hold one; so may a name the parser
+        # did not keep.
+        if count != 1 or not isinstance(operands[0], pikepdf.Name):
+            named = count > len(operands) or any(
+                isinstance(operand, pikepdf.Name) for operand in operands
+            )
             return (_GS_OPERANDS,) * 3, _GS_OPERANDS if named else None
         places = (context.key, context.fallback_key)
         found = self.find("/ExtGState", bytes(operands[0]), places)
@@ -3077,7 +3080,7 @@ def _read_text(
             # view of their own; here only a font the state sets.
             if not _operands_groupable(operands):
                 raise TextUnread("invalid-in-file", "an operand that holds an operator")
-            sets, font = states.set_by(operands, context)
+            sets, font = states.set_by(operands, count, context)
             machine.extgstate(*sets)
             if isinstance(font, _StateFont):
                 # Read where text is shown with it, for no text may be.

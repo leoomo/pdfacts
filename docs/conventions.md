@@ -326,9 +326,10 @@ which font is set, the font before it is not used: the text of the page is
 unknown if a code is shown before a `Tf`, another `gs` or a `Q` sets a font, or
 shown at a place a number of a `TJ` moved by that unknown size. That is so for
 a `/Font` of any other form and for a `gs` with a name among operands it does
-not take, `invalid-in-file`, and for a state that is `unreadable` as above. A
-soft mask that is `unreadable` does not cost the font of its state. A `gs` whose
-name stands for no dictionary, or that has no name, sets no font. Text at a
+not take, or with more than seven, `invalid-in-file`, and for a state that is
+`unreadable` as above. A soft mask that is `unreadable` does not cost the font of
+its state. Another `gs` without a name, or whose name stands for no dictionary,
+sets no font. Text at a
 place a number of a `TJ` moved while the font of a `gs` was set is known only
 where pdfacts reads that font too, for it may write vertically.
 `TextRules.V1` has the size of such a `/Font` and the widths of the font set
