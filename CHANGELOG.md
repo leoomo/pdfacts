@@ -22,6 +22,10 @@ may break callers.
 
 ### Changed
 
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
 - `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
   `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
   glyphs, and gave one reference before. The constructor requires it (#204).
