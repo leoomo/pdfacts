@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pdfacts.backends import protocols
+from pdfacts.core.made import made
 from pdfacts.core.refs import ObjectRef, _is_int
 from pdfacts.core.strings import Name, decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
@@ -48,14 +49,10 @@ class Action:
     # The actions its /Next names, as an index into ActiveContent.sequences;
     # None where /Next names none.
     next: int | None
-    # For /S ResetForm and SubmitForm: /Fields as written, each text string
-    # decoded as "Text strings and names" decodes and each reference as the
-    # ObjectRef it names; None where absent; unknown, invalid, where not an
-    # array or holding an entry of another kind. None for every other kind.
+    # The /Fields and the /Flags of an action of kind ResetForm or SubmitForm,
+    # as written: a string for each string, the ObjectRef for each reference;
+    # an integer. None where absent, and for every other kind.
     fields: tuple[str | ObjectRef, ...] | None | Unknown = None
-    # /Flags of a ResetForm or SubmitForm action as an int (not compared or
-    # defaulted to 0); None where absent; unknown, invalid, where it is not
-    # an integer. None for every other kind.
     flags: int | None | Unknown = None
 
     def __post_init__(self) -> None:
@@ -63,19 +60,15 @@ class Action:
             raise TypeError(f"kind must be a Name, None or Unknown, not {type(self.kind).__name__}")
         _check_ref("ref", self.ref)
         _check_index("next", self.next, optional=True)
-        if self.fields is not None and not isinstance(self.fields, Unknown):
-            if not isinstance(self.fields, tuple) or not all(
-                isinstance(item, (str, ObjectRef)) for item in self.fields
-            ):
-                raise TypeError(
-                    "fields must be a tuple of str and ObjectRef, None or Unknown, "
-                    f"not {type(self.fields).__name__}"
-                )
-        if self.flags is not None and not isinstance(self.flags, Unknown):
-            if not _is_int(self.flags):
-                raise TypeError(
-                    f"flags must be an int, None or Unknown, not {type(self.flags).__name__}"
-                )
+        if not (self.fields is None or isinstance(self.fields, Unknown)) and not (
+            isinstance(self.fields, tuple)
+            and all(isinstance(entry, (str, ObjectRef)) for entry in self.fields)
+        ):
+            raise TypeError("fields must be a tuple of str and ObjectRef, None or Unknown")
+        if not (self.flags is None or isinstance(self.flags, Unknown) or _is_int(self.flags)):
+            raise TypeError(
+                f"flags must be an int, None or Unknown, not {type(self.flags).__name__}"
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -239,12 +232,25 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 kinds[written] = _kind(written)
             return kinds[written]
 
+        # And each /Fields, by the tuple the backend gives for one array.
+        listed: dict[int, tuple[str | ObjectRef, ...] | None | Unknown] = {}
+
+        def fields_of(
+            written: tuple[bytes | tuple[int, int], ...] | str | None,
+        ) -> tuple[str | ObjectRef, ...] | None | Unknown:
+            if id(written) not in listed:
+                listed[id(written)] = _fields(written, ref_of)
+            return listed[id(written)]
+
+        # Made without the constructor's check, which would go through a
+        # /Fields again for every action that shares it.
         actions = tuple(
-            Action(
+            made(
+                Action,
                 kind=kind_of(one.kind),
                 ref=ref_of(one.written_in),
                 next=one.next,
-                fields=_fields(one.fields, ref_of),
+                fields=fields_of(one.fields),
                 flags=_flags(one.flags),
             )
             for one in found.actions

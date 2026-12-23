@@ -936,77 +936,33 @@ specification's `/RF`. Where the cross-reference makes the engines read one
 object number as different objects ("Object identity", a known gap), the
 inspection gives what QPDF reads.
 
-An action of kind `ResetForm` or `SubmitForm` also has `fields` and `flags`
-on `Action`; for every other kind, and where `/S` is not the name
-`ResetForm` or `SubmitForm`, both are None. Bit 1 of `/Flags` selects whether
-`/Fields` lists the fields taken or the fields left out (ISO 32000-2,
-12.7.6.2 and 12.7.6.3), so each of the two is given with the other. `fields`
-is `/Fields` as written: None where absent; an array gives a tuple whose
-direct strings are text strings decoded as "Text strings and names"
-decodes and whose indirect references are `ObjectRef`s of the objects named,
-whatever those objects are; anything else, or an entry that is neither (a
-null, including a reference to an object the file does not have, which QPDF
-reads as null), is unknown, `invalid-in-file`, for `fields` alone (detail
-`"/Fields is not an array"` or `"/Fields holds an entry that is no string or
-reference"`). `flags` is `/Flags` as an integer, never a boolean: None where
-absent — the specification's default is 0, and the value given stays None —
-and unknown, `invalid-in-file` with detail `"the /Flags of the action is not
-an integer"` where it is written as anything else. Neither is compared with
-another reader; QPDF warnings from reading them follow `inspect()`'s rules
-above for the objects it reads.
+An action of kind `ResetForm` or `SubmitForm` has its `/Fields` and
+`/Flags` as `fields` and `flags`, as written; for every other kind, and where
+absent, both are None. `fields` holds a string for each string written in the
+array, decoded as "Text strings and names" states, and an `ObjectRef` for each
+reference, whatever it names. Bit 1 of the flags turns the list from the
+fields taken into the fields left out (ISO 32000-2, 12.7.6.2 and 12.7.6.3), so
+neither is read without the other. A `/Fields` that is no array or holds
+anything else, null too, is unknown, `invalid-in-file`, and so are `/Flags`
+that are no integer; each for itself alone.
 
-`pdfacts.scripts(document, max_bytes)` returns a tuple of `Script` (both
-exported from `pdfacts`), one for each action of kind `JavaScript` in the
-order of `inspect()`'s `ActiveContent.actions`, with `action_index` (that
-action's index in `actions`), `ref` and `script`. Whatever makes `inspect()`'s
-list of actions unknown — `inspect()`'s active content unknown, or
-`actions` unknown — makes `scripts()` unknown as a whole with the same
-reason and detail. A script is untrusted text: pdfacts decodes it and gives
-it back as text, without executing it, searching it or giving a verdict on
-what it would do.
+`scripts(document, max_bytes)` gives the script of each action of kind
+`JavaScript`, in the order of `actions`, and is unknown where `actions` is. A
+script is text the file brings: it is decoded and given back, never run,
+searched or judged.
 
-`ref` is the object `/JS` is written in: an `ObjectRef` of the stream where
-`/JS` is a stream, of its own object where `/JS` is an indirect string, and
-of the indirect object named where `/JS` names another indirect object;
-None where `/JS` is a string written directly in the action's dictionary or
-where no object is named. Where `/JS` is absent (a null, or a reference to an
-object the file does not have, also reads as absent in QPDF), `script` is
-unknown, `invalid-in-file` (detail `"/JS of a JavaScript action is absent"`).
-Where `/JS` is written as anything but a string or a stream, `script` is
-unknown, `invalid-in-file` (detail `"/JS of a JavaScript action is not a
-string or stream"`).
-
-`max_bytes` is required and is an `int` of at least 0 that is no boolean:
-another type raises `TypeError` (a missing argument raises `TypeError`
-too), a negative integer raises `ValueError`, and `document` that is no
-`Document` raises `TypeError`. A closed document raises `ClosedError`, and
-the deadline is checked as in `inspect()`. `max_bytes` bounds the script's
-bytes before they are decoded as a text string. A string with more than
-`max_bytes` bytes gives unknown, `not-read` with a detail that names the
-bound. A stream is read only where it has no filter (`/Filter` absent, raw
-bytes taken with `read_raw_bytes()`, which decrypts and does not filter) or
-one `/FlateDecode` (a name or a one-element array) without `/DecodeParms` (or
-with `/DecodeParms` a dictionary whose `/Predictor` is 1 or absent, 1 being
-no transformation). Any other filter, more than one filter, or `/DecodeParms`
-of another form gives unknown, `not-read`, because the bound could not be
-held while decoding it. An unfiltered stream with more than `max_bytes` raw
-bytes, and a Flate stream decoding to more than `max_bytes` bytes, give
-`not-read` with the bound in the detail. A Flate stream is decompressed with
-`zlib.decompressobj()` and `max_length` of `max_bytes + 1`, so never more
-than `max_bytes` and one byte are decoded. A Flate stream that is damaged or
-ends before its end gives unknown, `unreadable` (detail `"the Flate stream
-is damaged or truncated"`, never the part decoded); bytes after the end of
-the Flate stream are ignored. Bytes read from a string or stream are decoded
-by the text string function ("Text strings and names"): UTF-16BE after FE
-FF, UTF-16LE after FF FE, UTF-8 after EF BB BF, PDFDocEncoding otherwise,
-with invalid sequences replaced as that function replaces them.
-
-Objects `inspect()` itself reads are read under `inspect()`'s warning rules
-above. Each script's `/JS` is then read in a QPDF view of its own, opened
-and closed for that script alone: if QPDF gives any warning while `/JS` is
-read there, `script` is unknown, `unreadable` (detail `"QPDF warns while the
-script's /JS is read"`) for that entry alone, and neither the other scripts
-nor the document's main QPDF view is affected.
+- `max_bytes` bounds all scripts of the call together, counted in bytes after
+  decoding by the filter and before decoding as text. A script several actions
+  share counts once. One that does not fit what the scripts before it left is
+  unknown, `not-read`, and no more than one byte past the bound is decoded to
+  find out; the scripts after it are read where they fit.
+- A stream is read where it has no filter, or one `/FlateDecode` without a
+  predictor. With any other filter the bound could not be held, and a stream
+  whose data is in another file (`/F`) is not opened: `not-read`. Flate data
+  that is damaged or ends early is `unreadable`, never the part decoded; bytes
+  after its end are passed over.
+- An action without `/JS`, or with one that is neither a string nor a stream,
+  is `invalid-in-file`.
 
 ## Three answers
 
