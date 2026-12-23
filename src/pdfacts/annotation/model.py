@@ -15,16 +15,14 @@ __all__ = ["Annotation", "AnnotationAppearance"]
 class AnnotationAppearance:
     """The appearance an annotation's /AP selects, as the file writes it.
 
-    `ref` is the object the appearance stream is written in. `bbox` is the
-    /BBox of the appearance, in the appearance's own space; `matrix` its
-    /Matrix, as a PDF matrix. None for the parts the stream does not name;
-    unknown, invalid-in-file, where a part is written and is not exactly
-    four, or six, finite numbers — a boolean is no number. One bad part
-    leaves the others and the object known.
+    - `ref`: The object of the appearance stream.
+    - `bbox`: Its `/BBox`, in the appearance's own space. None where the stream
+      has none; unknown where it is not four finite numbers.
+    - `matrix`: Its `/Matrix`. None where the stream has none; unknown where it
+      is not six finite numbers.
     """
 
     ref: ObjectRef
-    # /BBox and /Matrix of the appearance stream, as written.
     bbox: Rect | Unknown | None = None
     matrix: Matrix | Unknown | None = None
 
@@ -41,36 +39,34 @@ class AnnotationAppearance:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Annotation:
-    """One annotation of a page, its place and its own dictionary's flags.
+    """One annotation of a page, as its own dictionary has it. A Widget is one
+    too, with the form's view of it besides.
 
-    Widget extends it with the form's view of the same thing. `Unknown`
-    compares by value, so two unknown values are equal.
+    - `ref`: Which annotation: its page, its place in `/Annots`, its kind and
+      its object.
+    - `rect`: The `/Rect`, in user space.
+    - `annotation_flags`: The `/F` as written, from 0 to 2^32 - 1. Where it is
+      absent, 0 for a widget and unknown for any other annotation.
+    - `contents`: The `/Contents`, decoded. None where it is absent, unknown
+      where it is not a string.
+    - `colour`: The `/C`, of 0, 1, 3 or 4 components. None where it is absent,
+      unknown where it has another form.
+    - `appearance`: The normal appearance the `/AP` selects. None where it
+      selects none, unknown where QPDF cannot tell which one PDFium draws.
+    - `written_page`: The object the `/P` refers to, which need not be a page and
+      is not compared with the page that lists the annotation. None where `/P`
+      is absent or refers to nothing, unknown where it is no reference to a
+      dictionary.
+
+    `Unknown` compares by value, so two unknown values are equal.
     """
 
     ref: AnnotationRef
-    # The rectangle as QPDF reads it, in user space; PDFium gives zeros for a
-    # /Rect it cannot use, so it is not asked.
     rect: Rect | Unknown
-    # /F as written, an int from 0 to 2^32 - 1.
     annotation_flags: int | Unknown
-    # /Contents, the text a markup annotation carries, decoded as "Text
-    # strings and names" decodes; None where absent, Unknown where it is
-    # not a string or QPDF cannot read it. Read as written on widgets too.
     contents: str | Unknown | None = None
-    # /C, the colour to draw the annotation in: 0, 1, 3 or 4 components,
-    # each from 0 to 1. None where absent, unknown where it is of another
-    # shape; PDFium's colour interface does not answer it (measured), so
-    # it is as written.
     colour: DeviceColour | Unknown | None = None
-    # The appearance the /AP of the annotation selects, as the forms
-    # reader selects one: None where /AP selects none (or is absent),
-    # unknown where QPDF cannot tell which one PDFium draws or it cannot
-    # be read.
     appearance: AnnotationAppearance | Unknown | None = None
-    # /P as the file writes it: the ObjectRef of the dictionary it refers
-    # to (which need not be a page), None where /P is absent, null or refers
-    # to no object, Unknown where it is anything but a reference to a
-    # dictionary. Never compared with the page that lists the annotation.
     written_page: ObjectRef | None | Unknown = None
 
     def __post_init__(self) -> None:

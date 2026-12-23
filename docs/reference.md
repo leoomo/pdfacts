@@ -476,8 +476,8 @@ class GlyphRef:
 Which glyph: its page and its place in the content order of the page's glyphs.
 
 `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
-read the same ones. V3 reads the glyphs of V2, so theirs are the same
-references and say V2; V3 never stands here.
+read the same ones. V3 reads the codes of V2 in the same order, so its
+glyphs have the same references, which say V2; V3 never stands here.
 
 - `page_index`: From 0.
 - `glyph_index`: The place in the content order, from 0.
@@ -549,6 +549,7 @@ class Widget:
     contents: str | Unknown | None = None
     colour: DeviceColour | Unknown | None = None
     appearance: AnnotationAppearance | Unknown | None = None
+    written_page: ObjectRef | None | Unknown = None
     field: Field | Unknown
     states: tuple[Name, ...] | None | Unknown
     state: Name | None | Unknown
@@ -559,6 +560,17 @@ class Widget:
 ```
 
 One widget of a page: an annotation that belongs to a field.
+
+- `field`: The field it shows a part of. Unknown where the file does not
+  link the two both ways.
+- `states`: The names of the appearances its `/AP /N` has, in the order of
+  their bytes. None where it has no such dictionary.
+- `state`: The `/AS`, the state the file says is on. None where it is absent.
+- `export_value`: The entry of the field's `/Opt` for this check box or radio
+  button. None where the field has no `/Opt`, and for other types.
+- `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
+  None where they are absent.
+- `border`: The `/BS`. None where it has neither a width nor a style.
 
 ### Field
 
@@ -576,7 +588,24 @@ class Field:
     in_form: bool | Unknown
 ```
 
-One terminal field of the form, its own dictionary's values.
+One terminal field of the form. The type, the flags and the values are
+inherited from the fields above it where its own dictionary has none.
+
+- `ref`: Which field: its object, or its place in the field tree.
+- `name`: The non-empty partial names joined with `.`. Unknown where one of
+  them holds a period; `written_name` has it then.
+- `partial_names`: The `/T` of the field and of those above it, from the top.
+- `type`: What the field is.
+- `field_flags`: The `/Ff` as written, from 0 to 2^32 - 1; 0 where there is
+  none.
+- `label`: The `/TU`. None where there is none.
+- `value`, `default_value`: The `/V` and the `/DV`: a string for a text, a
+  tuple of strings for a combo box or a list box, a Name for a check box or
+  a radio button. None where there is none; unknown, `not-read`, for a
+  signature and for a text written as a stream.
+- `options`: The `/Opt` of a combo box or a list box. None where there is
+  none, and for other types.
+- `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
 `Unknown` compares by value, so two unknown refs are equal; group widgets
 by `field.ref` only where its `object_number` is an int.
@@ -608,8 +637,10 @@ Which field: its object in the file, or its place where it has none.
   `/Fields`, a `/Kids` or an `/Annots`.
 - `path`: The way to a field without an object number: its index in
   `/Fields`, then one index for each `/Kids`. Unknown for one a widget
-  holds directly, for nothing tells where the field tree has it. None for
-  every other field.
+  holds directly, whose place is not looked for. None for every other field.
+
+Where the object number or the path is unknown, two equal references need
+not stand for the same field.
 
 ### FieldType
 
@@ -624,7 +655,14 @@ class FieldType(StrEnum):
     SIGNATURE = "signature"
 ```
 
-The /FT of a terminal field, as text.
+What a terminal field is: its `/FT`, and for buttons and choices its
+flags too.
+
+- `TEXT`: `/Tx`.
+- `CHECKBOX`, `RADIO`, `PUSHBUTTON`: `/Btn`, by the flags Radio and
+  Pushbutton.
+- `COMBO_BOX`, `LIST_BOX`: `/Ch`, with and without the flag Combo.
+- `SIGNATURE`: `/Sig`.
 
 ### ChoiceOption
 
@@ -634,7 +672,11 @@ class ChoiceOption:
     display: str
 ```
 
-One entry of a /Opt array: what is exported and what is shown.
+One entry of a `/Opt` array.
+
+- `export`: The text a form exports for it.
+- `display`: The text it is shown with; the same where the entry is one
+  string.
 
 ### BorderStyle
 
@@ -644,7 +686,10 @@ class BorderStyle:
     style: Name | None
 ```
 
-A widget's border: how wide and of which style.
+A widget's border, its `/BS` as written.
+
+- `width`: The `/W`, 0 or more. None where it is absent.
+- `style`: The `/S`. None where it is absent.
 
 ### DeviceColour
 
@@ -682,12 +727,29 @@ class Annotation:
     contents: str | Unknown | None = None
     colour: DeviceColour | Unknown | None = None
     appearance: AnnotationAppearance | Unknown | None = None
+    written_page: ObjectRef | None | Unknown = None
 ```
 
-One annotation of a page, its place and its own dictionary's flags.
+One annotation of a page, as its own dictionary has it. A Widget is one
+too, with the form's view of it besides.
 
-Widget extends it with the form's view of the same thing. `Unknown`
-compares by value, so two unknown values are equal.
+- `ref`: Which annotation: its page, its place in `/Annots`, its kind and
+  its object.
+- `rect`: The `/Rect`, in user space.
+- `annotation_flags`: The `/F` as written, from 0 to 2^32 - 1. Where it is
+  absent, 0 for a widget and unknown for any other annotation.
+- `contents`: The `/Contents`, decoded. None where it is absent, unknown
+  where it is not a string.
+- `colour`: The `/C`, of 0, 1, 3 or 4 components. None where it is absent,
+  unknown where it has another form.
+- `appearance`: The normal appearance the `/AP` selects. None where it
+  selects none, unknown where QPDF cannot tell which one PDFium draws.
+- `written_page`: The object the `/P` refers to, which need not be a page and
+  is not compared with the page that lists the annotation. None where `/P`
+  is absent or refers to nothing, unknown where it is no reference to a
+  dictionary.
+
+`Unknown` compares by value, so two unknown values are equal.
 
 ### AnnotationAppearance
 
@@ -700,12 +762,11 @@ class AnnotationAppearance:
 
 The appearance an annotation's /AP selects, as the file writes it.
 
-`ref` is the object the appearance stream is written in. `bbox` is the
-/BBox of the appearance, in the appearance's own space; `matrix` its
-/Matrix, as a PDF matrix. None for the parts the stream does not name;
-unknown, invalid-in-file, where a part is written and is not exactly
-four, or six, finite numbers — a boolean is no number. One bad part
-leaves the others and the object known.
+- `ref`: The object of the appearance stream.
+- `bbox`: Its `/BBox`, in the appearance's own space. None where the stream
+  has none; unknown where it is not four finite numbers.
+- `matrix`: Its `/Matrix`. None where the stream has none; unknown where it
+  is not six finite numbers.
 
 ### AnnotationRef
 

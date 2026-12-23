@@ -17,7 +17,15 @@ __all__ = ["BorderStyle", "ChoiceOption", "DeviceColour", "Field", "FieldType", 
 
 
 class FieldType(StrEnum):
-    """The /FT of a terminal field, as text."""
+    """What a terminal field is: its `/FT`, and for buttons and choices its
+    flags too.
+
+    - `TEXT`: `/Tx`.
+    - `CHECKBOX`, `RADIO`, `PUSHBUTTON`: `/Btn`, by the flags Radio and
+      Pushbutton.
+    - `COMBO_BOX`, `LIST_BOX`: `/Ch`, with and without the flag Combo.
+    - `SIGNATURE`: `/Sig`.
+    """
 
     TEXT = "text"
     CHECKBOX = "checkbox"
@@ -30,7 +38,12 @@ class FieldType(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ChoiceOption:
-    """One entry of a /Opt array: what is exported and what is shown."""
+    """One entry of a `/Opt` array.
+
+    - `export`: The text a form exports for it.
+    - `display`: The text it is shown with; the same where the entry is one
+      string.
+    """
 
     export: str
     display: str
@@ -43,7 +56,11 @@ class ChoiceOption:
 
 @dataclass(frozen=True, slots=True)
 class BorderStyle:
-    """A widget's border: how wide and of which style."""
+    """A widget's border, its `/BS` as written.
+
+    - `width`: The `/W`, 0 or more. None where it is absent.
+    - `style`: The `/S`. None where it is absent.
+    """
 
     width: float | None
     style: Name | None
@@ -60,7 +77,24 @@ class BorderStyle:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Field:
-    """One terminal field of the form, its own dictionary's values.
+    """One terminal field of the form. The type, the flags and the values are
+    inherited from the fields above it where its own dictionary has none.
+
+    - `ref`: Which field: its object, or its place in the field tree.
+    - `name`: The non-empty partial names joined with `.`. Unknown where one of
+      them holds a period; `written_name` has it then.
+    - `partial_names`: The `/T` of the field and of those above it, from the top.
+    - `type`: What the field is.
+    - `field_flags`: The `/Ff` as written, from 0 to 2^32 - 1; 0 where there is
+      none.
+    - `label`: The `/TU`. None where there is none.
+    - `value`, `default_value`: The `/V` and the `/DV`: a string for a text, a
+      tuple of strings for a combo box or a list box, a Name for a check box or
+      a radio button. None where there is none; unknown, `not-read`, for a
+      signature and for a text written as a stream.
+    - `options`: The `/Opt` of a combo box or a list box. None where there is
+      none, and for other types.
+    - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
     `Unknown` compares by value, so two unknown refs are equal; group widgets
     by `field.ref` only where its `object_number` is an int.
@@ -69,18 +103,12 @@ class Field:
     ref: FieldRef
     name: str | Unknown
     partial_names: tuple[str, ...] | Unknown
-    # The /FT as a FieldType; a value of the enum is converted.
     type: FieldType | Unknown
-    # /Ff as written, an int from 0 to 2^32 - 1.
     field_flags: int | Unknown
-    # /TU; None where the file has no label.
     label: str | None | Unknown
-    # /V and /DV: one string, several strings or a name.
     value: str | tuple[str, ...] | Name | None | Unknown
     default_value: str | tuple[str, ...] | Name | None | Unknown
-    # The /Opt array as ChoiceOptions; None where the file has none.
     options: tuple[ChoiceOption, ...] | None | Unknown
-    # Whether the field tree reaches the widget from /AcroForm /Fields.
     in_form: bool | Unknown
 
     @property
@@ -128,14 +156,24 @@ class Field:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Widget(Annotation):
-    """One widget of a page: an annotation that belongs to a field."""
+    """One widget of a page: an annotation that belongs to a field.
+
+    - `field`: The field it shows a part of. Unknown where the file does not
+      link the two both ways.
+    - `states`: The names of the appearances its `/AP /N` has, in the order of
+      their bytes. None where it has no such dictionary.
+    - `state`: The `/AS`, the state the file says is on. None where it is absent.
+    - `export_value`: The entry of the field's `/Opt` for this check box or radio
+      button. None where the field has no `/Opt`, and for other types.
+    - `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
+      None where they are absent.
+    - `border`: The `/BS`. None where it has neither a width nor a style.
+    """
 
     field: Field | Unknown
-    # The keys of /AP /N in ascending order of raw, no two equal.
+    # In ascending order of raw, no two equal.
     states: tuple[Name, ...] | None | Unknown
-    # /AS, the state the file says is on.
     state: Name | None | Unknown
-    # The export value of a widget of a radio button or a check box.
     export_value: str | None | Unknown
     border_colour: DeviceColour | None | Unknown
     background_colour: DeviceColour | None | Unknown
