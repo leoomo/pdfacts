@@ -86,8 +86,8 @@ def test_a_gs_sets_the_font_and_the_size(content, wanted):
 
 
 def test_v3_reads_the_font_of_a_gs_as_well():
-    data = page(b"BT /F1 10 Tf /G gs 10 100 Td (ii) Tj ET")
-    assert read(data, TextRules.V3) == read(data, TextRules.V2)
+    glyphs = read(page(b"BT /F1 10 Tf /G gs 10 100 Td (ii) Tj ET"), TextRules.V3)
+    assert [(glyph.size, round(glyph.origin.x, 6)) for glyph in glyphs] == [(20, 10), (20, 22)]
 
 
 @pytest.mark.parametrize("state", [b"/ca 0.5", b"/Font null"])
@@ -99,6 +99,34 @@ def test_a_state_without_a_font_leaves_the_font(state):
 def test_a_gs_that_names_no_state_leaves_the_font(operands):
     data = page(b"BT /F1 10 Tf " + operands + b" gs 10 100 Td (ii) Tj ET")
     assert pairs(data) == [IN_HELVETICA]
+
+
+@pytest.mark.parametrize("operands", [b"9 /G", b"/G /G", b"/G 9"])
+def test_a_gs_with_a_name_among_operands_it_does_not_take_may_set_a_font(operands):
+    data = page(b"BT /F1 10 Tf " + operands + b" gs 10 100 Td (ii) Tj ET")
+    assert read(data) == Unknown(
+        UnknownReason.INVALID, "the gs of the content does not take one name"
+    )
+
+
+@pytest.mark.parametrize(
+    ("font", "extra"),
+    [
+        (b"<< >>", {}),
+        (COURIER[:-2] + b"/Widths [100] >>", {}),
+        (COURIER.replace(b"/WinAnsiEncoding", b"9 0 R"), {9: b"<< /A ) >>"}),
+    ],
+    ids=["no font", "widths without a first code", "an encoding QPDF warns of"],
+)
+def test_a_font_no_text_is_shown_with_is_not_read(font, extra):
+    data = page(
+        b"q /G gs Q BT /F1 10 Tf 10 100 Td (ii) Tj /G gs /F1 10 Tf 0 -20 Td (ii) Tj ET /G gs",
+        objects={7: font, **extra},
+    )
+    assert pairs(data) == [IN_HELVETICA] * 2
+    with pdfacts.open(data) as document:
+        pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert document.warnings == ()
 
 
 WRONG = [
@@ -143,10 +171,28 @@ def test_a_second_state_makes_the_text_known():
     assert pairs(data) == [IN_COURIER]
 
 
-def test_a_step_in_a_font_whose_size_is_not_known_is_not_read():
-    """The 1000 of the TJ is one size, whose the state does not say."""
+def test_text_after_a_step_of_unknown_size_is_not_read():
+    """The 1000 of the TJ is one size, and the state does not say which."""
     data = page(b"BT /F1 10 Tf 10 100 Td /G gs [1000] TJ /F1 10 Tf (ii) Tj ET", b"/Font [7 0 R]")
     assert read(data) == Unknown(UnknownReason.INVALID, NOT_A_FONT)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        b"[1000] TJ ET BT /F1 10 Tf 10 100 Td",
+        b"[1000] TJ /F1 10 Tf 0 0 Td",
+        b"[1000] TJ /F1 10 Tf 0 TL T*",
+        b"[1000] TJ /F1 10 Tf 1 0 0 1 10 100 Tm",
+        b"[0] TJ /F1 10 Tf",
+        b"() Tj /F1 10 Tf",
+        b"[()] TJ /F1 10 Tf",
+    ],
+)
+def test_text_whose_place_does_not_depend_on_the_unknown_font_is_known(after):
+    data = page(b"BT 10 100 Td /G gs " + after + b" (ii) Tj ET", b"/Font [7 0 R]")
+    assert pairs(data) == [IN_HELVETICA]
+    assert read(data)[0].origin == pdfacts.Point(10.0, 100.0)
 
 
 # QPDF warns of an object whose value it cannot read.

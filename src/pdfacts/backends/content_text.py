@@ -9,6 +9,7 @@ reason the page's text is unknown for.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
 
 from pdfacts.backends.fonts import INVALID_TEXT, Font
@@ -82,6 +83,7 @@ class _State:
     None where none is set. `group_alpha` is the alpha of the transparency groups the
     content is drawn in (11.6.6), 1 on the page. `font` is None before one is
     set, and where a gs left it unknown: `font_unknown` is the (reason, detail).
+    Until text is shown with it, the font of a gs is the function that reads it.
     """
 
     __slots__ = ("ctm", "font", "size", "char_spacing", "word_spacing", "scale", "leading")
@@ -91,7 +93,7 @@ class _State:
 
     def __init__(self) -> None:
         self.ctm: Transform = IDENTITY
-        self.font: Font | None = None
+        self.font: Font | Callable[[], Font] | None = None
         self.size = 0.0
         self.char_spacing = 0.0
         self.word_spacing = 0.0
@@ -129,6 +131,8 @@ class TextMachine:
         self._floors: list[int] = []
         self._matrix: Transform = IDENTITY  # Tm
         self._line: Transform = IDENTITY  # Tlm
+        # Why Tm is unknown, until an operator sets it from Tlm or anew.
+        self._matrix_unknown: tuple[str, str] | None = None
 
     # Graphics state: q, Q, cm.
 
@@ -176,6 +180,7 @@ class TextMachine:
 
     def begin(self) -> None:
         self._matrix = self._line = IDENTITY
+        self._matrix_unknown = None
 
     def char_spacing(self, value: float) -> None:
         self._state.char_spacing = value
@@ -195,7 +200,7 @@ class TextMachine:
     def rise(self, value: float) -> None:
         self._state.rise = value
 
-    def font(self, font: Font, size: float) -> None:
+    def font(self, font: Font | Callable[[], Font], size: float) -> None:
         self._state.font = font
         self._state.size = size
         self._state.font_unknown = None
@@ -222,10 +227,12 @@ class TextMachine:
         """Td: the start of the next line, offset from the start of this one."""
         self._line = then((1.0, 0.0, 0.0, 1.0, tx, ty), self._line)
         self._matrix = self._line
+        self._matrix_unknown = None
 
     def set_matrix(self, matrix: Transform) -> None:
         """Tm."""
         self._matrix = self._line = matrix
+        self._matrix_unknown = None
 
     def next_line(self) -> None:
         """T*: as Td 0 -leading."""
@@ -235,10 +242,16 @@ class TextMachine:
 
     def show(self, data: bytes) -> None:
         """Tj: each code of `data`, advanced by its width and the spacing."""
+        if not data:
+            return
         state = self._state
         font = state.font
         if font is None:
             raise TextUnread(*(state.font_unknown or _NO_FONT))
+        if not isinstance(font, Font):
+            font = state.font = font()
+        if self._matrix_unknown is not None:
+            raise TextUnread(*self._matrix_unknown)
         size, scale = state.size, state.scale
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
@@ -277,9 +290,9 @@ class TextMachine:
     def adjust(self, amount: float) -> None:
         """A number of TJ: thousandths of a unit of text space, against the
         writing direction. The unit is the size, which a gs may have left
-        unknown with the font."""
-        if self._state.font_unknown is not None:
-            raise TextUnread(*self._state.font_unknown)
+        unknown with the font: then so is the place of the text after it."""
+        if amount and self._state.font_unknown is not None:
+            self._matrix_unknown = self._state.font_unknown
         self._advance(-amount / 1000 * self._state.size * self._state.scale)
 
     def _advance(self, tx: float) -> None:

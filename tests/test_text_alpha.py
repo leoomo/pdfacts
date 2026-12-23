@@ -1751,7 +1751,7 @@ def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypat
     """The warning is heard and the view not closed yet: read again, it would
     give the value QPDF made of the broken object, without a word."""
     data = page(
-        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        b"BT /G gs /F1 11 Tf (A) Tj ET",
         extgstate=extgstate,
         objects={6: TWICE, 7: b"<< /S 1 /S 2 >>"},
     )

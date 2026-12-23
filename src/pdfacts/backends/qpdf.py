@@ -2506,9 +2506,11 @@ class _States:
         Each is None for what the gs leaves as it is, and a (reason, detail)
         for what is unknown."""
         # A gs that names no state sets no font either: nothing is there that
-        # could hold one. A state that is not read may hold one.
+        # could hold one. A state that is not read, or one of the names where
+        # there should be one operand, may hold one.
         if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
-            return (_GS_OPERANDS,) * 3, None
+            named = any(isinstance(operand, pikepdf.Name) for operand in operands)
+            return (_GS_OPERANDS,) * 3, _GS_OPERANDS if named else None
         found = self._found(operands[0], context)
         if found is None:
             return (_GS_MISSING,) * 3, None
@@ -2742,7 +2744,9 @@ def _read_text(
             sets, font = states.set_by(instruction.operands, context)
             machine.extgstate(*sets)
             if isinstance(font, _StateFont):
-                machine.font(_font_of_state(font.objgen, fonts), font.size)
+                # Read where text is shown with it, for no text may be.
+                objgen = font.objgen
+                machine.font(lambda at=objgen: _font_of_state(at, fonts), font.size)
             elif font is not None:
                 machine.font_unknown(font)
             continue
