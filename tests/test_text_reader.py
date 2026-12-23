@@ -9,9 +9,6 @@ the content (AGENTS.md, rule 2).
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
 import pdfacts
@@ -31,11 +28,8 @@ from pdfacts import (
     lines,
     words,
 )
-
-sys.path.insert(0, str(Path(__file__).parent))
-
-from synthetic.builder import build, stream  # noqa: E402
-from synthetic.rtl import letters, origins, rtl_file, v2_texts  # noqa: E402
+from synthetic.builder import build, stream
+from synthetic.rtl import letters, one_run_file, origins, rtl_file, v2_texts
 
 WIDTHS = b"[" + b" ".join([b"1000"] * 95) + b"]"
 FONT = (
@@ -336,3 +330,10 @@ def test_right_to_left_text_and_the_own_spaces_of_the_engine(drawn_spaces):
         (text, x, x + 36.0) for text, x in zip(texts, xs, strict=True)
     ]
     assert [line.text for line in made_lines] == texts
+
+
+def test_a_space_drawn_within_right_to_left_text_is_a_glyph():
+    data, texts = one_run_file()
+    assert texts.count(0x20) == 1
+    with pdfacts.open(data) as document:
+        assert [ord(glyph.text) for glyph in glyphs(document, 0)] == texts

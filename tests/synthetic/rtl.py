@@ -21,6 +21,7 @@ from __future__ import annotations
 from synthetic.builder import build, stream
 
 TO_UNICODE = {
+    0x03: 0x20,
     0x15: 0x623,
     0x20: 0x62E,
     0x28: 0x62F,
@@ -55,8 +56,8 @@ _DESCENDANT = (
 _TO_UNICODE = (
     b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
     b"1 begincodespacerange\n<0015> <0045>\nendcodespacerange\n"
-    b"6 beginbfchar\n"
-    b"<0015> <0623>\n<0020> <062E>\n<0028> <062F>\n<0032> <0631>\n"
+    b"7 beginbfchar\n"
+    b"<0003> <0020>\n<0015> <0623>\n<0020> <062E>\n<0028> <062F>\n<0032> <0631>\n"
     b"<0041> <0628>\n<0045> <0639>\n"
     b"endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
 )
@@ -98,6 +99,15 @@ def v2_texts(variant: str) -> list[int]:
     return out
 
 
+def one_run_file() -> tuple[bytes, list[int]]:
+    """A page of one text object, two of the runs with a space of the font
+    between them, and its text in V1's order: right to left."""
+    codes = (*RUNS["own"][0][1], 0x03, *RUNS["own"][1][1])
+    shown = b"".join(b"%04X" % code for code in codes)
+    content = b"BT /F1 1 Tf 36 0 0 36 160 733 Tm <" + shown + b"> Tj ET"
+    return _file(content, {}), [TO_UNICODE[code] for code in reversed(codes)]
+
+
 def rtl_file(*, drawn_spaces: bool = True) -> bytes:
     """The page: the runs drawn one after another at one baseline, the
     space of the simple font drawn between them, or not. PDFium composes
@@ -117,26 +127,30 @@ def rtl_file(*, drawn_spaces: bool = True) -> bytes:
             b" 8.9 0 TD <" + hexes[1] + b"> Tj"
             b" 9.3 0 TD <" + hexes[2] + b"> Tj ET"
         )
-    objects: dict[int, bytes] = {
+    if not drawn_spaces:
+        return _file(content, {})
+    space = (
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+RtlSpace"
+        b" /Encoding /WinAnsiEncoding /FirstChar 9 /LastChar 32"
+        b" /Widths [400 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 250]"
+        b" /FontDescriptor 11 0 R >>"
+    )
+    return _file(content, {6: space, 11: _DESCRIPTOR})
+
+
+def _file(content: bytes, more: dict[int, bytes]) -> bytes:
+    """One page of `content`; object 6, where it is given, is the font /F2."""
+    fonts = b"/F1 5 0 R /F2 6 0 R" if 6 in more else b"/F1 5 0 R"
+    objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
         2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 800] /Contents 4 0 R"
-        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b" /Resources << /Font << " + fonts + b" >> >> >>",
         4: stream(content),
         5: _TYPE0,
         8: _DESCENDANT,
         9: stream(_TO_UNICODE),
         10: _DESCRIPTOR,
-        11: _DESCRIPTOR,
+        **more,
     }
-    if drawn_spaces:
-        objects[6] = (
-            b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+RtlSpace"
-            b" /Encoding /WinAnsiEncoding /FirstChar 9 /LastChar 32"
-            b" /Widths [400 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 250]"
-            b" /FontDescriptor 11 0 R >>"
-        )
-        objects[3] = objects[3].replace(
-            b"/Font << /F1 5 0 R >>", b"/Font << /F1 5 0 R /F2 6 0 R >>"
-        )
     return build(objects, 1)

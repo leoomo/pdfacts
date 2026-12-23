@@ -39,3 +39,11 @@ class Unknown:
         raise TypeError(
             "an unknown value has no truth value; test it with isinstance(value, Unknown)"
         )
+
+
+def _check_str_tuple(name: str, value: object) -> None:
+    if type(value) is not tuple:
+        raise TypeError(f"{name} must be a tuple, not {type(value).__name__}")
+    for part in value:
+        if type(part) is not str:
+            raise TypeError(f"{name} holds str, not {type(part).__name__}")

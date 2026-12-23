@@ -419,7 +419,7 @@ def test_the_own_spaces_of_right_to_left_text_are_left_out(drawn_spaces):
     assert len(own_spaces) == 2
     text = text_of(data)
     assert all(code != 0x20 for code in codes(text))
-    assert codes(text) == letters("own")
+    assert codes(text) == letters("drawn" if drawn_spaces else "own")
 
 
 def test_a_character_of_no_text_object_that_is_no_space_is_an_error(monkeypatch):
