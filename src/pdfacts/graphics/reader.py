@@ -131,10 +131,9 @@ def _read(
             if pattern and not content.too_deep
             else None
         )
+        n_paths = _paths_in(content.objects)
         walk = (
-            access.page_path_walk(page_index, _paths_in(content.objects))
-            if not content.too_deep
-            else None
+            access.page_path_walk(page_index, n_paths) if n_paths and not content.too_deep else None
         )
         walk_appearances = {
             entry.annotation.index: access.appearance_path_walk(
@@ -145,6 +144,7 @@ def _read(
             and entry.annotation.index < len(drawings)
             and (drawing := drawings[entry.annotation.index]) is not None
             and not drawing.drawing.too_deep
+            and _paths_in(drawing.drawing.objects) > 0
         }
         # The colours QPDF reads for the appearances that set a pattern colour.
         painted_appearances = {

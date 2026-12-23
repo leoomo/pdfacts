@@ -458,3 +458,36 @@ def test_appearance_walk_refusal_leaves_other_appearance_facts(monkeypatch):
     after = _paths(data)
     assert all(isinstance(s.written_as, Unknown) for pa in after for s in pa.subpaths)
     assert _strip(after) == before
+
+
+def test_no_walk_when_pdfium_gives_no_path_object(monkeypatch):
+    calls = []
+    real = qpdf_backend._paint
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(qpdf_backend, "_paint", spy)
+    # Text-only page: PDFium gives no path object.
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    text_only = page_file(b"BT /F1 9 Tf (a) Tj ET ", b"/Font << /F1 6 0 R >>", {6: font})
+    assert _paths(text_only) == ()
+    assert calls == []
+
+
+def test_one_paint_walk_on_a_pattern_page_for_colours_and_subpaths(monkeypatch):
+    calls = []
+    real = qpdf_backend._paint
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(qpdf_backend, "_paint", spy)
+    data = _pattern_data(b"/Pattern cs /P scn 10 10 20 5 re f 40 40 m 50 50 l S")
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+    assert isinstance(p, tuple) and len(p) == 2
+    assert written_as_of(p) == [(R,), (S,)]
+    assert calls == [1]

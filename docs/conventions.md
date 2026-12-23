@@ -449,10 +449,9 @@ for one written with `m` and the operators after it or begun after a close
 without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
 that subpath began, as its move is placed above. A subpath a caller builds
 without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
-it. QPDF reads it on the walk that reads colours where a pattern is set
-(`_painted`/`_paint`), extended by the operator and first point of each
-subpath, for page content and for each appearance alike, forms where they are
-drawn. PDFium's paths and QPDF's are taken one for one in drawing order:
+it. QPDF reads it on `_paint`'s walk of the colours, extended by the operator
+and first point of each subpath, one walk giving both colours and subpaths,
+for page content and for each appearance alike, forms where they are drawn. PDFium's paths and QPDF's are taken one for one in drawing order:
 painting, number of paths and the first point of each, and number of subpaths
 of a path and the first point of each, must agree within the tolerance the
 colours use. Where they do not, or the walk refuses the content or QPDF warns,
