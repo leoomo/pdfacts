@@ -330,7 +330,7 @@ def test_11_a_child_that_runs_too_long(tmp_path, monkeypatch):
     out = tmp_path / "receipt.json"
     assert run(folder, out, "--seconds", "3") == 1
     receipt = the_receipt(out)
-    assert receipt["errors"] == {"a.pdf": "time limit"}
+    assert receipt["errors"]["a.pdf"].startswith("time limit (")
     assert receipt["findings"] == {"a.pdf": "time limit"}
 
 
@@ -350,7 +350,7 @@ def test_12_a_child_over_the_memory_limit(tmp_path, monkeypatch):
     out = tmp_path / "receipt.json"
     assert run(folder, out, "--memory", "200") == 1
     receipt = the_receipt(out)
-    assert receipt["errors"] == {"a.pdf": "memory limit"}
+    assert receipt["errors"]["a.pdf"].startswith("memory limit (peak ")
     assert receipt["findings"] == {"a.pdf": "memory limit"}
 
 

@@ -7,8 +7,9 @@ MiB, 2048 by default). At most four children run at once. The child uses the
 public interface only: open(), geometry, glyphs, words and lines with each of
 TextRules.V1, V2 and V3, widgets, fields, annotations, paths, images and
 inspect(). The receipt holds per file and per function the pages known, the
-pages unknown by reason and detail, the count, the time and a digest; it
-holds no text of a document.
+pages unknown by reason and detail, the count, the time and a digest, and
+per file the child's peak resident size and wall time; it holds no text of
+a document.
 
 A password that the source publishes stands in the manifest's password
 column and is given to open(); for a file with none, PasswordRequiredError
@@ -341,8 +342,9 @@ def _resident_kb(pid: int, peak: bool) -> int:
 
 def measure(
     path: Path, password: str, out: Path, error_log: Path, seconds: float, memory: int
-) -> tuple[str | None, dict | None, int]:
-    """One child process: the finding, the report it wrote, its exit status.
+) -> tuple[str | None, dict | None, int, int, float]:
+    """One child process: the finding, the report it wrote, its exit status,
+    its peak resident size in KiB, and its wall time.
 
     The finding is None when the child wrote a report; otherwise "time
     limit", "memory limit" or "crashed". The child's stderr stays in
@@ -371,6 +373,7 @@ def measure(
                 process.kill()
                 process.wait()
                 break
+    wall = time.perf_counter() - started
     if process.returncode != 0 and finding is None:
         finding = "crashed"
     report: dict | None = None
@@ -379,7 +382,7 @@ def measure(
             report = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             report = None
-    return finding, report, process.returncode
+    return finding, report, process.returncode, peak_kb, wall
 
 
 def _run(
@@ -394,7 +397,7 @@ def _run(
     def one(row: dict) -> None:
         name = row["file"]
         try:
-            finding, report, code = measure(
+            finding, report, code, peak_kib, wall = measure(
                 corpus / name,
                 row.get("password") or "",
                 work / f"{row['id']}.json",
@@ -412,7 +415,12 @@ def _run(
             return
         with lock:
             if finding is not None:
-                errors[name] = finding if finding != "crashed" else f"crashed (exit {code})"
+                if finding == "memory limit":
+                    errors[name] = f"memory limit (peak {peak_kib} KiB)"
+                elif finding == "time limit":
+                    errors[name] = f"time limit ({wall:.1f} s)"
+                else:
+                    errors[name] = f"crashed (exit {code})"
                 findings[name] = finding
                 print(f"finding {name} {finding}", flush=True)
                 tail = (
@@ -439,6 +447,8 @@ def _run(
                     print(f"error {name} {kind['type']}", flush=True)
                 return
             entry = report["entry"]
+            entry["peak_rss_kib"] = peak_kib
+            entry["wall_seconds"] = round(wall, 2)
             files[name] = entry
             unknown_pages = sum(
                 sum(f.get("pages_unknown", {}).values())
