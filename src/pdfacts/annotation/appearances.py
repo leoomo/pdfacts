@@ -66,6 +66,8 @@ class AppearanceStream:
             )
         if not isinstance(self.data, (bytes, Unknown)):
             raise TypeError(f"data must be bytes or Unknown, not {type(self.data).__name__}")
+        if self.ref is None and isinstance(self.data, bytes):
+            raise ValueError("data without the ref of the stream it is from")
 
 
 def _data_of(row: AppearanceStreamRow) -> bytes | Unknown:

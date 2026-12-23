@@ -682,9 +682,8 @@ states dictionary they follow the state names in byte order of their names.
 Where `annotations()` is unknown for the page as a whole, `appearances()`
 gives the same unknown.
 
-- `annotation` identifies the annotation by its place in `/Annots` and its
-  object, with `kind` of its `/Subtype` decoded as "Text strings and names"
-  gives text.
+- `annotation` is the `AnnotationRef` of the annotation, equal to the one
+  `annotations()` or `widgets()` gives it.
 - `kind` says whether the stream is the normal, rollover or down appearance
   (`AppearanceKind`). It is None where the `/AP` itself is no dictionary or
   cannot be read as one, because QPDF warned on it.
@@ -712,10 +711,9 @@ gives the same unknown.
   `unreadable` for every item naming it, and a stream not yet read when the
   eight quiet views are spent is `unreadable` too. These warnings stay in
   that quiet view and cost no other fact of the page.
-- `max_items_per_page` bounds the number of items before any row is built,
-  and without that limit a small file that names one `/AP` many times can
-  ask for an unbounded number of rows.
-
+- `max_items_per_page` bounds the number of items, and is checked before any
+  item is built. Without it a small file can ask for very many: one that names
+  the same `/AP` of 100 states in 100 annotations asks for 10,000.
 
 ## Forms
 

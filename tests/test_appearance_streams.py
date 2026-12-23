@@ -698,8 +698,13 @@ def test_appearance_stream_model_is_frozen_kw_only_and_checks_types():
         pdfacts.AppearanceStream(
             ref_obj, kind, None, ObjectRef(object_number=20, generation=0), None, None, b""
         )
+    unreadable = pdfacts.Unknown(pdfacts.UnknownReason.UNREADABLE, "constructed")
+    with pytest.raises(ValueError, match="ref"):
+        pdfacts.AppearanceStream(
+            annotation=ref_obj, kind=kind, state=None, ref=None, bbox=None, matrix=None, data=b""
+        )
     none_kind = pdfacts.AppearanceStream(
-        annotation=ref_obj, kind=None, state=None, ref=None, bbox=None, matrix=None, data=b""
+        annotation=ref_obj, kind=None, state=None, ref=None, bbox=None, matrix=None, data=unreadable
     )
     assert none_kind.kind is None and none_kind.ref is None
     ok = pdfacts.AppearanceStream(
@@ -714,26 +719,27 @@ def test_appearance_stream_model_is_frozen_kw_only_and_checks_types():
     assert ok.data == b"x"
     with pytest.raises(dataclasses.FrozenInstanceError):
         ok.data = b"y"  # type: ignore[misc]
-    for wrong in (
-        {"annotation": 1},
-        {"kind": "X"},
-        {"state": "Off"},
-        {"bbox": (0, 0, 1, 1)},
-        {"matrix": [1, 0, 0, 1, 0, 0]},
-        {"data": None},
-        {"ref": 3},
+    right = {
+        "annotation": ref_obj,
+        "kind": kind,
+        "state": None,
+        "ref": ObjectRef(object_number=20, generation=0),
+        "bbox": None,
+        "matrix": None,
+        "data": b"",
+    }
+    pdfacts.AppearanceStream(**right)
+    for name, wrong in (
+        ("annotation", 1),
+        ("kind", "X"),
+        ("state", "Off"),
+        ("bbox", (0, 0, 1, 1)),
+        ("matrix", [1, 0, 0, 1, 0, 0]),
+        ("data", None),
+        ("ref", 3),
     ):
-        with pytest.raises((TypeError, ValueError)):
-            pdfacts.AppearanceStream(
-                annotation=ref_obj,
-                kind=kind,
-                state=None,
-                ref=None,
-                bbox=None,
-                matrix=None,
-                data=b"",
-                **wrong,
-            )
+        with pytest.raises(TypeError, match=f"^{name} must be"):
+            pdfacts.AppearanceStream(**{**right, name: wrong})
 
 
 # --- memory test under a small bound (scratch under bench/out) -------------------
