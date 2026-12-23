@@ -15,6 +15,7 @@ import pytest
 
 import pdfacts
 from pdfacts import TextRules, Unknown, UnknownReason
+from pdfacts.backends import content_text
 from pdfacts.backends import qpdf as qpdf_backend
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -286,3 +287,20 @@ def test_v1_has_the_size_of_the_state_and_the_width_of_the_font_before():
     first, second = read(page(b"BT /F1 10 Tf /G gs 10 100 Td (ii) Tj ET"), TextRules.V1)
     assert first.size == 20.0
     assert second.origin.x - first.origin.x == pytest.approx(4.44, abs=1e-3)
+
+
+def test_a_saved_state_holds_every_part_of_the_state():
+    state = content_text._State()
+    for name in state.__slots__:
+        setattr(state, name, object())
+    saved = state.copy()
+    assert all(getattr(saved, name) is getattr(state, name) for name in state.__slots__)
+
+
+def test_a_number_of_a_tj_after_a_q():
+    """The font is the one set before the q."""
+    plain, saved = (
+        read(page(b"/F1 10 Tf " + q + b" BT 10 100 Td [(i) -100 (i)] TJ ET")) for q in (b"", b"q")
+    )
+    assert [glyph.origin for glyph in saved] == [glyph.origin for glyph in plain]
+    assert saved[1].origin.x == pytest.approx(10 + 2.22 + 1)
