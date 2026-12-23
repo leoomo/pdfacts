@@ -236,7 +236,7 @@ list.
 | upright | as for `TextRules.V1` |
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
-| fill alpha, stroke alpha | how opaque the fill and the stroke paint the glyph, from 0 to 1: the alpha of the groups the content is drawn in, times the nonstroking and the stroking alpha of the text state (the paragraph below); None where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing; where the render mode is unknown, so are both, with its reason; unknown, `not-read`, while a soft mask is set. They do not say whether the text is seen |
+| fill alpha, stroke alpha | how opaque the fill and the stroke paint the glyph, from 0 to 1: the alpha of the groups the content is drawn in, times the nonstroking and the stroking alpha of the text state (the paragraph below), in this order: where the render mode is unknown, so are both, with its reason; where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing, None, whatever the state holds; else the value of the state, unknown with its reason while a soft mask is set. They do not say whether the text is seen |
 
 The `gs` of the content sets the alphas the file writes: `/ca` the
 nonstroking, `/CA` the stroking, a number from 0 to 1, saved and restored

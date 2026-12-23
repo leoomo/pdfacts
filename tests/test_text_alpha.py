@@ -240,7 +240,7 @@ def test_a_soft_mask_makes_the_alphas_not_read_and_q_restores_it():
     )
     a, c = v2(data)
     assert a.fill_alpha == SOFT_MASK
-    assert a.stroke_alpha == SOFT_MASK
+    assert a.stroke_alpha is None  # Tr 0 strokes nothing: None before the state's value
     assert alphas(c) == (1.0, None)
 
 
@@ -267,8 +267,32 @@ def test_a_mask_set_where_a_group_is_drawn():
     )
     h, e = v2(data)
     assert h.fill_alpha == SOFT_MASK
-    assert h.stroke_alpha == SOFT_MASK
+    assert h.stroke_alpha is None  # Tr 0 strokes nothing
     assert alphas(e) == (1.0, None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "wanted"),
+    [
+        (0, (SOFT_MASK, None)),
+        (3, (None, None)),
+    ],
+)
+def test_a_side_the_render_mode_paints_nothing_with_is_none_under_a_soft_mask(mode, wanted):
+    data = page(
+        b"q /GSM gs BT /F1 11 Tf %d Tr 72 770 Td (A) Tj ET Q" % mode,
+        extgstate=b"/GSM 6 0 R",
+        objects={6: b"<< " + GSM + b" >>"},
+    )
+    (glyph,) = v2(data)
+    assert alphas(glyph) == wanted
+
+
+def test_a_side_the_render_mode_paints_nothing_with_is_none_after_a_broken_gs():
+    data = page(b"/NOPE gs BT /F1 11 Tf 3 Tr 72 770 Td (A) Tj ET")
+    (glyph,) = v2(data)
+    assert glyph.text == "A"
+    assert alphas(glyph) == (None, None)
 
 
 # --- a graphics state the file does not allow -------------------------------------------
@@ -282,14 +306,14 @@ def test_a_mask_set_where_a_group_is_drawn():
             b"",
             {},
             "the gs names no dictionary of graphics state the resources hold",
-            SOFT_MASK,
+            None,
         ),
         (
             b"/BAD gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
             b"/BAD 6 0 R",
             {6: b"(not a dictionary)"},
             "the gs names no dictionary of graphics state the resources hold",
-            SOFT_MASK,
+            None,
         ),
         (
             b"BT /F1 11 Tf 72 770 Td /GS2 gs (A) Tj ET",
@@ -334,7 +358,7 @@ def test_a_gs_with_other_operands(operands):
     assert glyph.text == "A"
     why = Unknown(UnknownReason.INVALID, "the gs of the content does not take one name")
     assert glyph.fill_alpha == why
-    assert glyph.stroke_alpha == why
+    assert glyph.stroke_alpha is None  # Tr 0 strokes nothing
 
 
 # --- the rule sets, and the rest of the page --------------------------------------------

@@ -352,15 +352,18 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
 def _glyph_alpha(
     value: float | tuple[str, str], mode: int | Unknown, paints: bool
 ) -> float | None | Unknown:
-    """A glyph's alpha from the content's: where the render mode is unknown,
-    so is the alpha, with its reason; a (reason, detail) pair of the state
-    becomes that Unknown; where the render mode paints nothing with the
-    side, None."""
+    """A glyph's alpha from the content's, in this order: where the render
+    mode is unknown, so is the alpha, with its reason; where the render mode
+    paints nothing with the side, None, whatever the state holds; a
+    (reason, detail) pair of the state becomes that Unknown; else the
+    number."""
     if isinstance(mode, Unknown):
         return mode
+    if not paints:
+        return None
     if isinstance(value, tuple):
         return Unknown(UnknownReason(value[0]), value[1])
-    return value if paints else None
+    return value
 
 
 def _content_box(
