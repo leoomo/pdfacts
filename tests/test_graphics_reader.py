@@ -218,7 +218,12 @@ def test_an_image_mask_has_no_colour_space():
     assert (image.colour_space, image.bits_per_pixel) == (None, 1)
 
 
-def test_an_image_in_a_pattern_colour_space_is_invalid():
+def test_an_image_in_a_pattern_colour_space_is_not_decoded():
+    """Measured on PDFium 161.0.8216.0: an image whose colour space is
+    /Pattern is refused when it is decoded — FPDFImageObj_GetImageMetadata
+    reports 0 bits per pixel where the build of 5.13 reported 8 — so its
+    colour space and bits per pixel are unreadable, by the decode rule; the
+    pattern is not guessed from the failure."""
     image = stream(
         b"\x00\x00\x00\x00",
         b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /Pattern"
@@ -231,7 +236,9 @@ def test_an_image_in_a_pattern_colour_space_is_invalid():
     )
     _, (found,) = read(data)
     assert isinstance(found.colour_space, Unknown)
-    assert found.colour_space.reason is UnknownReason.INVALID
+    assert found.colour_space.reason is UnknownReason.UNREADABLE
+    assert isinstance(found.bits_per_pixel, Unknown)
+    assert found.bits_per_pixel.reason is UnknownReason.UNREADABLE
 
 
 def test_colours_are_unknown_where_qpdf_misreads_an_object():
