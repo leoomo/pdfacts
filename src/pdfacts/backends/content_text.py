@@ -115,7 +115,7 @@ class _State:
 
 
 # Text shown before any font is set.
-_NO_FONT = ("invalid-in-file", "the content shows text before Tf sets a font")
+_NO_FONT = ("invalid-in-file", "the content shows text before Tf or gs sets a font")
 
 
 class TextMachine:
@@ -133,6 +133,8 @@ class TextMachine:
         self._line: Transform = IDENTITY  # Tlm
         # Why Tm is unknown, until an operator sets it from Tlm or anew.
         self._matrix_unknown: tuple[str, str] | None = None
+        # The fonts of a gs, not read yet, that Tm was moved with since then.
+        self._matrix_fonts: list[Callable[[], Font]] = []
 
     # Graphics state: q, Q, cm.
 
@@ -179,8 +181,7 @@ class TextMachine:
     # Text objects and the text state.
 
     def begin(self) -> None:
-        self._matrix = self._line = IDENTITY
-        self._matrix_unknown = None
+        self._place(IDENTITY)
 
     def char_spacing(self, value: float) -> None:
         self._state.char_spacing = value
@@ -225,14 +226,17 @@ class TextMachine:
 
     def move(self, tx: float, ty: float) -> None:
         """Td: the start of the next line, offset from the start of this one."""
-        self._line = then((1.0, 0.0, 0.0, 1.0, tx, ty), self._line)
-        self._matrix = self._line
-        self._matrix_unknown = None
+        self._place(then((1.0, 0.0, 0.0, 1.0, tx, ty), self._line))
 
     def set_matrix(self, matrix: Transform) -> None:
         """Tm."""
+        self._place(matrix)
+
+    def _place(self, matrix: Transform) -> None:
+        """Tm and Tlm, whatever moved Tm before."""
         self._matrix = self._line = matrix
         self._matrix_unknown = None
+        self._matrix_fonts = []
 
     def next_line(self) -> None:
         """T*: as Td 0 -leading."""
@@ -252,6 +256,10 @@ class TextMachine:
             font = state.font = font()
         if self._matrix_unknown is not None:
             raise TextUnread(*self._matrix_unknown)
+        # A font that writes vertically moves Tm otherwise; it is not read.
+        while self._matrix_fonts:
+            self._matrix_fonts[-1]()
+            self._matrix_fonts.pop()
         size, scale = state.size, state.scale
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
@@ -290,9 +298,15 @@ class TextMachine:
     def adjust(self, amount: float) -> None:
         """A number of TJ: thousandths of a unit of text space, against the
         writing direction. The unit is the size, which a gs may have left
-        unknown with the font: then so is the place of the text after it."""
-        if amount and self._state.font_unknown is not None:
+        unknown with the font: then so is the place of the text after it. The
+        font of a gs is read when text is shown at that place."""
+        if not amount:
+            return
+        font = self._state.font
+        if self._state.font_unknown is not None:
             self._matrix_unknown = self._state.font_unknown
+        elif font is not None and not isinstance(font, Font):
+            self._matrix_fonts.append(font)
         self._advance(-amount / 1000 * self._state.size * self._state.scale)
 
     def _advance(self, tx: float) -> None:

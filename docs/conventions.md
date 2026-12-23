@@ -279,7 +279,10 @@ shown at a place a number of a `TJ` moved by that unknown size. That is so for
 a `/Font` of any other form and for a `gs` with a name among operands it does
 not take, `invalid-in-file`, and for a state that is `unreadable` as above. A
 soft mask that is `unreadable` does not cost the font of its state. A `gs` whose
-name stands for no dictionary, or that has no name, sets no font. `TextRules.V1`
+name stands for no dictionary, or that has no name, sets no font. Text at a
+place a number of a `TJ` moved while the font of a `gs` was set is known only
+where pdfacts reads that font too, for it may write vertically.
+`TextRules.V1`
 has the size of such a `/Font` and the widths of the font set before it, for
 PDFium reads the size alone (measured, PDFium 161.0.8216.0).
 
@@ -309,7 +312,7 @@ The text of the page is unknown as a whole:
 | Reason | Where |
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
-| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
+| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
 | `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of

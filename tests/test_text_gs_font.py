@@ -129,6 +129,37 @@ def test_a_font_no_text_is_shown_with_is_not_read(font, extra):
         assert document.warnings == ()
 
 
+VERTICAL = {
+    7: b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-V"
+    b" /DescendantFonts [9 0 R] >>",
+    9: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X >>",
+}
+
+
+@pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
+def test_a_step_of_a_font_that_writes_vertically_is_not_taken_for_a_horizontal_one(rules):
+    """A number of TJ moves down the page where the font writes vertically
+    (ISO 32000-1, Table 109), which pdfacts does not read."""
+    data = page(b"BT 10 100 Td /G gs [1000] TJ /F1 10 Tf (ii) Tj ET", objects=VERTICAL)
+    found = read(data, rules)
+    assert isinstance(found, Unknown)
+    assert found.reason is UnknownReason.NOT_READ
+    assert "/Identity-V" in found.detail
+
+
+@pytest.mark.parametrize(
+    "between", [b"[0] TJ /F1 10 Tf", b"[1000] TJ /F1 10 Tf 0 0 Td", b"[1000] TJ ET BT /F1 10 Tf"]
+)
+def test_a_step_that_moves_no_text_needs_no_font(between):
+    data = page(b"BT /G gs " + between + b" (ii) Tj ET", objects=VERTICAL)
+    assert pairs(data) == [IN_HELVETICA]
+
+
+def test_a_step_with_the_font_of_a_gs_that_shows_no_text_itself():
+    glyphs = read(page(b"BT 10 100 Td /G gs [-1000] TJ /F1 10 Tf (i) Tj ET"))
+    assert [glyph.origin.x for glyph in glyphs] == [30.0]
+
+
 WRONG = [
     b"/F1",
     b"5 0 R",
