@@ -261,7 +261,7 @@ class AppearanceStreamRow:
     matrix: Written | str | None
     data: bytes | None
     reason: str | None
-    detail: str | None
+    detail: str
 
 
 @dataclass(frozen=True, slots=True)
