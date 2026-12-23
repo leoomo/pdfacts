@@ -774,13 +774,18 @@ def test_a_reference_is_given_whatever_it_names(written):
     assert (script.ref, script.script) == (ref(20), Unknown(INVALID, JS_NOT_STRING_OR_STREAM))
 
 
-def test_a_filter_name_many_streams_share_is_read_once(monkeypatch):
+@pytest.mark.parametrize("written", [b"20 0 R", b"[20 0 R]", b"21 0 R"])
+def test_a_filter_name_many_streams_share_is_read_once(monkeypatch, written):
     calls = []
-    real = qpdf_backend._filter
-    monkeypatch.setattr(qpdf_backend, "_filter", lambda value: calls.append(1) or real(value))
+    real = qpdf_backend._is_flate
+    monkeypatch.setattr(qpdf_backend, "_is_flate", lambda value: calls.append(1) or real(value))
     data = with_actions(
         [b"/S /JavaScript /JS %d 0 R" % (30 + n) for n in range(9)],
-        {20: b"/" + b"A" * 100, **{30 + n: stream(b"x", b"/Filter 20 0 R") for n in range(9)}},
+        {
+            20: b"/" + b"A" * 100,
+            21: b"[20 0 R]",
+            **{30 + n: stream(b"x", b"/Filter " + written) for n in range(9)},
+        },
     )
     with pdfacts.open(data) as document:
         assert len(pdfacts.scripts(document, 10)) == 9

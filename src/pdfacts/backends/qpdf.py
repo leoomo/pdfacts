@@ -4276,15 +4276,7 @@ def _script(value: object, bound: int, filters: dict[tuple[int, int], object]) -
     return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
 
 
-def _filter(value: object) -> bool | None:
-    """Whether a /Filter names one filter, /FlateDecode, alone; None for no
-    filter: no entry or an empty array."""
-    if isinstance(value, pikepdf.Array):
-        if len(value) == 0:
-            return None
-        value = value[0] if len(value) == 1 else False
-    elif value is None:
-        return None
+def _is_flate(value: object) -> bool:
     return isinstance(value, pikepdf.Name) and bytes(value) == b"/FlateDecode"
 
 
@@ -4295,12 +4287,19 @@ def _stream_under_bound(
     bytes: one byte more than that is the most that is decoded. Only a stream
     without a filter, or with one /FlateDecode without a predictor, is read;
     with another the bound could not be held. Bytes after the end of the Flate
-    data are passed over, as the engines do. `filters` holds what each /Filter
-    that is an object of its own says, for the streams that share it."""
+    data are passed over, as the engines do. `filters` holds for each filter's
+    name that is an object of its own whether it is /FlateDecode, for the
+    streams that share it: a name can be long."""
     if stream.get("/F") is not None:
         return None, "not-read", _STREAM_ELSEWHERE
-    flate = _read_once(stream.get("/Filter"), filters, _filter)
-    if flate is not None:
+    written = stream.get("/Filter")
+    if isinstance(written, pikepdf.Array) and len(written) < 2:
+        filtered = len(written) == 1
+        written = written[0] if filtered else None
+    else:
+        filtered = written is not None
+    flate = filtered and _read_once(written, filters, _is_flate)
+    if filtered:
         parameters = stream.get("/DecodeParms")
         if isinstance(parameters, pikepdf.Array) and len(parameters) == 1:
             parameters = parameters[0]
