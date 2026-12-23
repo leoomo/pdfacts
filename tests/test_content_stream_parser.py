@@ -20,7 +20,7 @@ import pikepdf
 import pytest
 
 import pdfacts
-from pdfacts import EngineError, Limits, TextRules, Unknown, UnknownReason
+from pdfacts import Limits, TextRules, Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
 from synthetic.builder import build, stream
 
@@ -126,7 +126,7 @@ def test_parser_inline_image_reported_once_and_bad_inline():
     bad = qpdf_backend._parse_content(
         qpdf.pages[0].Contents, lambda op, opnds, n: seen.append((op, list(opnds), n))
     )
-    assert bad is False
+    assert bad is None
     inline_calls = [entry for entry in seen if entry[0] is None]
     assert inline_calls == [(None, [], 0)]
     normal = [entry for entry in seen if entry[0] is not None]
@@ -138,7 +138,7 @@ def test_parser_inline_image_reported_once_and_bad_inline():
 
     for bad_bytes in (b"BI EI ", b"BI /W 1 EI "):
         qpdf = pikepdf.open(io.BytesIO(page_file(bad_bytes)))
-        assert qpdf_backend._parse_content(qpdf.pages[0].Contents, lambda *a: False) is True
+        assert qpdf_backend._parse_content(qpdf.pages[0].Contents, lambda *a: False)
 
     # An unclosed inline image header at EOF leaves nothing reported from it.
     qpdf = pikepdf.open(io.BytesIO(page_file(b"1 2 m BI /W 7 /H 3")))
@@ -148,7 +148,7 @@ def test_parser_inline_image_reported_once_and_bad_inline():
         bad2 = qpdf_backend._parse_content(
             qpdf.pages[0].Contents, lambda op, opnds, n: seen2.append((op, list(opnds), n))
         )
-    assert bad2 is False
+    assert bad2 is None
     assert seen2 == [("m", [1, 2], 2)]
 
 
@@ -385,8 +385,8 @@ MALFORMED_CASES = [
     ),
     (
         T + b"\x80\xff " + T,
-        "ENGINE",
-        "non-UTF-8 operator token bytes raise UnicodeDecodeError -> EngineError, as on main",
+        "INVALID",
+        "an operator that is not UTF-8",
     ),
     (
         b"BT /F1 9 Tf [(a) -5 (b)] TJ (a) ' 1 2 (b) \" T* ET",
@@ -432,11 +432,6 @@ def test_malformed_contents_thirty_five_cases(content, kind, why):
 
     for rules in (TextRules.V2, TextRules.V3):
         with pdfacts.open(data) as document:
-            if kind == "ENGINE":
-                for fn in (pdfacts.glyphs, pdfacts.words, pdfacts.lines):
-                    with pytest.raises(EngineError):
-                        fn(document, 0, rules=rules)
-                continue
             if kind == "UNREAD" or kind == "INVALID":
                 expected_reason = (
                     UnknownReason.UNREADABLE if kind == "UNREAD" else UnknownReason.INVALID
@@ -467,6 +462,105 @@ def test_malformed_contents_thirty_five_cases(content, kind, why):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             assert pdfacts.paths(document, 0) == ()
+
+
+# ---------------------------------------------------------------------------
+# What a stream says is not lost on the way to its reader
+
+FORM = b"/Type /XObject /Subtype /Form /BBox [0 0 30 30]"
+GREEN = b"0 1 0 rg 10 5 5 5 re f "
+
+
+def drawing(content: bytes) -> bytes:
+    """A page that can draw the form /X, a rectangle."""
+    return page_file(content, b"/XObject << /X 6 0 R >>", {6: stream(b"0 0 4 4 re f", FORM)})
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # QPDF takes the byte 0x0B for white space and begins an image, PDFium
+        # reads another operator and draws both forms.
+        b"BI\x0b /X Do 1 0 0 1 30 0 cm /X Do",
+        b"BI /X Do /X Do ID x EI",
+    ],
+)
+def test_forms_after_a_bi_are_counted(content):
+    with pdfacts.open(drawing(content), limits=Limits(max_forms_per_page=1)) as document:
+        with pytest.raises(pdfacts.LimitExceededError) as raised:
+            document.pages[0]
+    assert raised.value.found == 2
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"BI\x0b /Pattern cs 0 0 6 6 re f EI",
+        GREEN + b"BI /Pattern cs ID x EI",
+        b"[1 0 R] 1 2 3 4 5 6 7 /X Do",
+    ],
+)
+def test_a_colour_the_engines_may_read_otherwise_stays_unknown(content):
+    with pdfacts.open(drawing(content)) as document:
+        found = pdfacts.paths(document, 0)
+    assert found
+    assert all(isinstance(path.fill_colour, Unknown) for path in found)
+
+
+def test_a_colour_stays_known_beside_an_operator_with_many_operands():
+    content = GREEN + b"/Pattern cs 1 2 3 4 5 6 7 8 MP"
+    with pdfacts.open(drawing(content)) as document:
+        (path,) = pdfacts.paths(document, 0)
+    assert (path.fill_colour.red, path.fill_colour.green, path.fill_colour.blue) == (0, 255, 0)
+
+
+@pytest.mark.parametrize("more", [0, 5, 6, 7, 8, 20])
+def test_an_operand_that_holds_an_operator_is_met_however_many_follow(more):
+    broken = b"[1 0 R] " + b"1 " * more
+    with pdfacts.open(drawing(broken + b"/X Do"), limits=Limits(max_forms_per_page=50)) as document:
+        with pytest.raises(pdfacts.LimitUncheckedError):
+            document.pages[0]
+    for op in (b"BDC ", b"gs ", b"Tj ", b"q "):
+        for content in (broken + op + T, T + broken + op):
+            with pdfacts.open(page_file(content)) as document:
+                value = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+            assert isinstance(value, Unknown) and value.reason is UnknownReason.INVALID, content
+
+
+@pytest.mark.parametrize(
+    "content, limits",
+    [(b"1 Td (bad", None), (T + T + b"(bad", Limits(max_items_per_page=1))],
+    ids=["the text is invalid", "too many glyphs"],
+)
+@pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
+def test_the_warnings_are_those_of_the_whole_content(content, limits, rules):
+    with pdfacts.open(page_file(content), limits=limits) as document:
+        if limits is None:
+            value = pdfacts.glyphs(document, 0, rules=rules)
+            assert isinstance(value, Unknown) and value.reason is UnknownReason.INVALID
+        else:
+            with pytest.raises(pdfacts.LimitExceededError):
+                pdfacts.glyphs(document, 0, rules=rules)
+        assert any("EOF while reading token" in str(text) for text in document.warnings)
+
+
+def test_an_image_without_its_bi_costs_no_text():
+    with pdfacts.open(page_file(T + b"ID x EI " + T)) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert [glyph.text for glyph in glyphs] == ["a", "a"]
+
+
+def test_what_ends_a_program_ends_the_reading_at_once():
+    qpdf = pikepdf.open(io.BytesIO(page_file(b"q Q q")))
+    seen = []
+
+    def read(op, operands, count):
+        seen.append(op)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        qpdf_backend._parse_content(qpdf.pages[0].Contents, read)
+    assert seen == ["q"]
 
 
 # ---------------------------------------------------------------------------
