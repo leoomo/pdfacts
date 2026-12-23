@@ -124,6 +124,8 @@ except pdfacts.DamagedFileError:
     print(recovery.page_count, recovery.warnings)  # pages may have been lost
     data = recovery.data  # new bytes, new object numbers: keep these
     document = pdfacts.open(data)
+with document:
+    print(document.page_count)
 ```
 
 Both engines are native code, and a crafted file can crash the process that
@@ -134,7 +136,8 @@ how, and lists what is published about the engines' vulnerabilities.
 
 ## The facts of a page
 
-Each family is one call. The examples below run exactly as written.
+Each family is one call. The examples continue the quick start: `pdfacts` is
+imported, and `data` holds the bytes of a file.
 
 ### Text
 
@@ -224,8 +227,8 @@ keep.
 An encrypted file, written anew without its encryption:
 
 ```python
-plain = pdfacts.decrypt(data)  # verified before it is returned
-print(plain.page_count)
+plain = pdfacts.decrypt(data)  # with password="..." where the file asks for one
+print(plain.page_count)  # the result was checked before it was returned
 data = plain.data  # new bytes, no encryption: keep these
 ```
 
