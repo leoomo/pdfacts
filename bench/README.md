@@ -51,12 +51,12 @@ on 2026-09-27.
 ## Comparison with other libraries
 
 ```bash
-uv run python bench/compare/run.py            # ask and judge, print the table
-uv run python bench/compare/run.py --table    # print the table of the last receipt
+uv run python bench/libraries/ask_libraries.py            # ask and judge, print the table
+uv run python bench/libraries/ask_libraries.py --table    # print the table of the last receipt
 ```
 
-`compare/cases.py` builds small files and asks one question of each; the
-answer follows from the construction, never from a library. `compare/adapters/`
+`libraries/library_cases.py` builds small files and asks one question of each; the
+answer follows from the construction, never from a library. `libraries/adapters/`
 holds one file per library: how it is asked, and notes on its answers. Each
 library is installed with exact versions into an environment of its own.
 

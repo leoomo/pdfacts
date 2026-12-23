@@ -1,6 +1,6 @@
-"""bench/compare: the judging, the runner and the adapter of pdfacts.
+"""bench/libraries: the judging, the runner and the adapter of pdfacts.
 
-The other libraries are not installed here; their adapters run with run.py only.
+The other libraries are not installed here; their adapters run with ask_libraries.py only.
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-COMPARE = Path(__file__).resolve().parents[1] / "bench" / "compare"
-sys.path.insert(0, str(COMPARE))
+LIBRARIES = Path(__file__).resolve().parents[1] / "bench" / "libraries"
+sys.path.insert(0, str(LIBRARIES))
 
-import cases  # noqa: E402
-import run  # noqa: E402
+import ask_libraries as asking  # noqa: E402
+import library_cases as cases  # noqa: E402
 
 CASES = {case.name: case for case in cases.cases()}
 
@@ -43,7 +43,7 @@ CASES = {case.name: case for case in cases.cases()}
     ],
 )
 def test_an_answer_is_judged_against_the_construction(said, answer, judgement):
-    assert run.judge(said, answer, 0.1, known=True) == judgement
+    assert asking.judge(said, answer, 0.1, known=True) == judgement
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ def test_an_answer_is_judged_against_the_construction(said, answer, judgement):
     ],
 )
 def test_where_the_file_does_not_say_only_a_refusal_is_right(said, judgement):
-    assert run.judge(said, cases.NOT_KNOWN, 0, known=False) == judgement
+    assert asking.judge(said, cases.NOT_KNOWN, 0, known=False) == judgement
 
 
 def test_every_case_has_a_name_of_its_own_and_builds_the_same_file_again():
@@ -70,11 +70,11 @@ def test_every_case_has_a_name_of_its_own_and_builds_the_same_file_again():
 
 def test_the_table_marks_a_low_level_answer():
     results = {
-        column: {"said": {"value": 1}, "judgement": "right"} for column in list(run.COLUMNS)[1:]
+        column: {"said": {"value": 1}, "judgement": "right"} for column in list(asking.COLUMNS)[1:]
     }
-    first = next(iter(run.COLUMNS))
+    first = next(iter(asking.COLUMNS))
     results[first] = {"said": {"value": 1, "low level": True}, "judgement": "right"}
-    lines = run.table({"cases": [{"question": "the question", "results": results}]}).splitlines()
+    lines = asking.table({"cases": [{"question": "the question", "results": results}]}).splitlines()
     assert lines[0].count("|") == lines[1].count("|") == lines[2].count("|")
     assert lines[2].startswith("| the question | right* | right | ")
 
@@ -87,7 +87,7 @@ def adapter(tmp_path: Path, body: str) -> dict:
         [sys.executable, str(script), "asked", "unused.pdf"],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": str(COMPARE / "adapters")},
+        env={"PYTHONPATH": str(LIBRARIES / "adapters")},
     )
     if ran.returncode:
         return {"exit status": ran.returncode}
@@ -116,20 +116,20 @@ def test_an_adapter_answers_in_the_agreed_form(tmp_path, body, said):
 @pytest.fixture
 def this_environment(monkeypatch):
     """The adapters run in the environment of the tests."""
-    monkeypatch.setattr(run, "python_of", lambda name: Path(sys.executable))
+    monkeypatch.setattr(asking, "python_of", lambda name: Path(sys.executable))
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_the_adapter_of_pdfacts_has_an_answer_for_every_case(tmp_path, this_environment, name):
-    """An adapter that broke is not an answer. What pdfacts answers is judged by run.py; the
+    """An adapter that broke is not an answer. What pdfacts answers is judged by ask_libraries.py; the
     facts themselves have tests of their own."""
     file = tmp_path / "case.pdf"
     file.write_bytes(CASES[name].data)
-    assert "broken" not in run.ask("pdfacts V2", name, file)
+    assert "broken" not in asking.ask("pdfacts V2", name, file)
 
 
 def test_an_adapter_that_fails_is_reported_as_broken(tmp_path, this_environment, monkeypatch):
-    monkeypatch.setitem(run.COLUMNS, "gone", ("gone", None))
-    assert run.ask("gone", "words-space", tmp_path / "case.pdf")["broken"].startswith(
+    monkeypatch.setitem(asking.COLUMNS, "gone", ("gone", None))
+    assert asking.ask("gone", "words-space", tmp_path / "case.pdf")["broken"].startswith(
         "exit status 2"
     )

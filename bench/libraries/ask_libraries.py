@@ -1,11 +1,11 @@
-"""Ask every library every question of cases.py and judge the answers.
+"""Ask every library every question of library_cases.py and judge the answers.
 
-    uv run python bench/compare/run.py            # needs uv, and the network once
-    uv run python bench/compare/run.py --table    # print the table of the last receipt
+    uv run python bench/libraries/ask_libraries.py            # needs uv, and the network once
+    uv run python bench/libraries/ask_libraries.py --table    # print the table of the last receipt
 
 Each library is installed with the versions of ENVIRONMENTS into an environment
-of its own under bench/out/compare/, pdfacts from the working tree. Each
-question runs in a process of its own. The receipt, bench/out/compare/receipt.json,
+of its own under bench/out/libraries/, pdfacts from the working tree. Each
+question runs in a process of its own. The receipt, bench/out/libraries/receipt.json,
 holds what every library answered, the judgement and all installed versions.
 
 Exit status 0 when every question was put and judged, whatever the judgements
@@ -26,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT = ROOT / "bench" / "out" / "compare"
+OUT = ROOT / "bench" / "out" / "libraries"
 PYTHON = "3.13"
 SECONDS = 60
 
@@ -155,7 +155,7 @@ def main(arguments: list[str] | None = None) -> int:
         print(table(json.loads(kept.read_text(encoding="utf-8"))))
         return 0
 
-    from cases import NOT_KNOWN, cases
+    from library_cases import NOT_KNOWN, cases
 
     files = OUT / "files"
     files.mkdir(parents=True, exist_ok=True)
