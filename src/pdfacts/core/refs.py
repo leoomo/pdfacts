@@ -13,11 +13,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_object(ref: object, *, none: bool, unknown: bool) -> None:
+    """The object_number, from 1, and the generation, from 0 to 65535 (ISO
+    32000-2, 7.5.4), of a reference; whether they may be None, and Unknown."""
+    if none and (ref.object_number is None) != (ref.generation is None):
+        raise ValueError("object_number and generation are both None or neither")
+    kinds = ["an int"] + ["None"] * none + ["Unknown"] * unknown
+    expected = " or ".join([", ".join(kinds[:-1]), kinds[-1]] if kinds[1:] else kinds)
+    for name, lowest in (("object_number", 1), ("generation", 0)):
+        value = getattr(ref, name)
+        if (none and value is None) or (unknown and isinstance(value, Unknown)):
+            continue
+        if not _is_int(value):
+            raise TypeError(f"{name} must be {expected}, not {type(value).__name__}")
+        if value < lowest:
+            raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        if name == "generation" and value > 65535:
+            raise ValueError(f"generation is at most 65535, not {value}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -33,14 +53,7 @@ class PageRef:
             raise TypeError(f"page_index must be an int, not {type(self.page_index).__name__}")
         if self.page_index < 0:
             raise ValueError(f"a page index starts at 0, not {self.page_index}")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(f"{name} must be an int or Unknown, not {type(value).__name__}")
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=False, unknown=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -52,7 +65,7 @@ class AnnotationRef:
     kind: str  # the /Subtype as text, not empty
     # From 1; None for an annotation written directly into /Annots.
     object_number: int | None | Unknown
-    # From 0; None exactly when object_number is None.
+    # From 0 to 65535; None exactly when object_number is None.
     generation: int | None | Unknown
 
     def __post_init__(self) -> None:
@@ -66,41 +79,39 @@ class AnnotationRef:
             raise TypeError(f"kind must be a str, not {type(self.kind).__name__}")
         if not self.kind:
             raise ValueError("kind is the /Subtype as text, not empty")
-        if (self.object_number is None) != (self.generation is None):
-            raise ValueError("object_number and generation are both None or neither")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if value is None or isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(
-                    f"{name} must be an int, None or Unknown, not {type(value).__name__}"
-                )
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=True, unknown=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FieldRef:
-    """Which field: its object in the file when that is known."""
+    """Which field: its object in the file, or its place where it has none.
 
-    # None for a field written directly into its parent's /Kids.
+    Where the object number or the path is unknown, two equal references need
+    not stand for the same field.
+    """
+
+    # None for a field written directly into /Fields, a /Kids or an /Annots.
     object_number: int | None | Unknown
     generation: int | None | Unknown
+    # The way to a field without an object number: its index in /Fields, then
+    # one index for each /Kids. Unknown for one a widget holds directly, whose
+    # place is not looked for. None for every other field.
+    path: tuple[int, ...] | None | Unknown
 
     def __post_init__(self) -> None:
-        if (self.object_number is None) != (self.generation is None):
-            raise ValueError("object_number and generation are both None or neither")
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if value is None or isinstance(value, Unknown):
-                continue
-            if not _is_int(value):
-                raise TypeError(
-                    f"{name} must be an int, None or Unknown, not {type(value).__name__}"
-                )
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+        _check_object(self, none=True, unknown=True)
+        if self.object_number is not None:
+            if self.path is not None:
+                raise ValueError("path is None for a field that has an object number")
+            return
+        if self.path is None:
+            raise ValueError("path is not None for a field that has no object number")
+        if isinstance(self.path, Unknown):
+            return
+        if type(self.path) is not tuple or not all(_is_int(index) for index in self.path):
+            raise TypeError("path must be a tuple of ints, None or Unknown")
+        if not self.path or min(self.path) < 0:
+            raise ValueError("path holds at least one index, and each starts at 0")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -108,17 +119,10 @@ class ObjectRef:
     """An object of the file: its number and its generation."""
 
     object_number: int  # from 1
-    generation: int  # from 0 to 65535 (ISO 32000-2, 7.5.4)
+    generation: int  # from 0 to 65535
 
     def __post_init__(self) -> None:
-        for name, lowest in (("object_number", 1), ("generation", 0)):
-            value = getattr(self, name)
-            if not _is_int(value):
-                raise TypeError(f"{name} must be an int, not {type(value).__name__}")
-            if value < lowest:
-                raise ValueError(f"{name} must be at least {lowest}, not {value}")
-        if self.generation > 65535:
-            raise ValueError(f"generation is at most 65535, not {self.generation}")
+        _check_object(self, none=False, unknown=False)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -151,10 +155,16 @@ class GraphicRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class GlyphRef:
-    """Which glyph: its page and its place in the content order of the page's glyphs."""
+    """Which glyph: its page and its place in the content order of the page's glyphs.
+
+    `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
+    read the same ones. V3 reads the codes of V2 in the same order, so its
+    glyphs have the same references, which say V2; V3 never stands here.
+    """
 
     page_index: int  # from 0
     glyph_index: int  # from 0
+    rules: TextRules  # V1 or V2
 
     def __post_init__(self) -> None:
         for name in ("page_index", "glyph_index"):
@@ -163,3 +173,7 @@ class GlyphRef:
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
+        if type(self.rules) is not TextRules:
+            raise TypeError(f"rules must be a TextRules, not {type(self.rules).__name__}")
+        if self.rules is TextRules.V3:
+            raise ValueError("the glyphs of V3 are those of V2, which their references name")

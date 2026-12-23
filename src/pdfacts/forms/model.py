@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pdfacts.annotation.model import Annotation
-from pdfacts.core.geometry import DeviceColour, _finite_float
-from pdfacts.core.refs import FieldRef
+# typing.get_type_hints() looks for the names in the inherited part of Widget's
+# constructor here, not in the module of Annotation.
+from pdfacts.annotation.model import Annotation, AnnotationAppearance  # noqa: F401
+from pdfacts.core.geometry import DeviceColour, Rect, _finite_float  # noqa: F401
+from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef  # noqa: F401
 from pdfacts.core.strings import Name
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, _check_str_tuple
 
 __all__ = ["BorderStyle", "ChoiceOption", "DeviceColour", "Field", "FieldType", "Widget"]
 
@@ -191,14 +193,6 @@ class Widget(Annotation):
 def _check_str_or_unknown(name: str, value: object) -> None:
     if not isinstance(value, (str, Unknown)):
         raise TypeError(f"{name} must be a str or Unknown, not {type(value).__name__}")
-
-
-def _check_str_tuple(name: str, value: object) -> None:
-    if type(value) is not tuple:
-        raise TypeError(f"{name} must be a tuple, not {type(value).__name__}")
-    for part in value:
-        if type(part) is not str:
-            raise TypeError(f"{name} holds str, not {type(part).__name__}")
 
 
 def _check_flags(name: str, value: object) -> None:

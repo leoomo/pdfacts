@@ -9,7 +9,7 @@ reason the page's text is unknown for.
 
 from __future__ import annotations
 
-from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
 
 from pdfacts.backends.fonts import INVALID_TEXT, Font
 from pdfacts.backends.protocols import ContentGlyph, Transform
@@ -24,7 +24,17 @@ _SOFT_MASK = ("not-read", "a soft mask is set")
 
 # Alphas are kept and multiplied with 50 digits and rounded to a float when the
 # glyph is made. No positive number the file can write becomes 0 before that.
-ALPHAS = Context(prec=50, Emin=MIN_EMIN, Emax=MAX_EMAX)
+ALPHAS = Context(
+    # Every value, for what is left out is taken from the caller's defaults.
+    prec=50,
+    rounding=ROUND_HALF_EVEN,
+    Emin=MIN_EMIN,
+    Emax=MAX_EMAX,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[],
+)
 
 
 def _times(factor: Alpha, alpha: Alpha) -> Alpha:

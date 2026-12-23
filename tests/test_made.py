@@ -21,6 +21,7 @@ from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, Rect
 from pdfacts.core.made import finite_point, made, point, quad, rect
 from pdfacts.core.refs import GlyphRef
+from pdfacts.core.text_rules import TextRules
 from pdfacts.text.glyphs import Glyph, content_glyphs_of, glyphs_of
 from pdfacts.text.layout import Line, Word, words_and_lines
 
@@ -103,9 +104,9 @@ def test_rect_refuses_what_is_not_finite_as_the_constructor(where):
 def test_quad_and_made_hold_every_field():
     corners = [Point(float(i), float(-i)) for i in range(4)]
     assert quad(*corners) == Quad(*corners)
-    ref = made(GlyphRef, page_index=2, glyph_index=5)
-    assert ref == GlyphRef(page_index=2, glyph_index=5)
-    assert repr(ref) == repr(GlyphRef(page_index=2, glyph_index=5))
+    ref = made(GlyphRef, page_index=2, glyph_index=5, rules=TextRules.V1)
+    assert ref == GlyphRef(page_index=2, glyph_index=5, rules=TextRules.V1)
+    assert repr(ref) == repr(GlyphRef(page_index=2, glyph_index=5, rules=TextRules.V1))
 
 
 def test_a_fact_made_without_checks_is_frozen():

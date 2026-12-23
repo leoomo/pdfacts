@@ -12,6 +12,16 @@ from collections.abc import Callable
 
 import pypdfium2.raw
 
+from pdfacts.core import runtime
+
+
+def collect() -> None:
+    """Collect what nobody holds and close the documents among it, as the next
+    operation of the library would."""
+    gc.collect()
+    with runtime.engine():
+        pass
+
 
 def _address(handle: object) -> int:
     return ctypes.cast(handle, ctypes.c_void_p).value or 0
@@ -32,7 +42,7 @@ class Handles:
 
 def watch(monkeypatch, on_free: Callable[[], object] | None = None) -> Handles:
     """Record the loads and frees from now on; `on_free` runs before each free."""
-    gc.collect()
+    collect()
     handles = Handles()
     load, free = pypdfium2.raw.FPDF_LoadMemDocument64, pypdfium2.raw.FPDF_CloseDocument
 
@@ -65,7 +75,7 @@ def watch_annots(monkeypatch) -> AnnotHandles:
 
     A NULL handle is not recorded, since nothing closes it.
     """
-    gc.collect()
+    collect()
     handles = AnnotHandles()
     get, close = pypdfium2.raw.FPDFPage_GetAnnot, pypdfium2.raw.FPDFPage_CloseAnnot
 

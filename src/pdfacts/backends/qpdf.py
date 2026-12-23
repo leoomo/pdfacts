@@ -19,6 +19,7 @@ from types import MappingProxyType
 
 import pikepdf
 
+from pdfacts.backends.closing import close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
 from pdfacts.backends.protocols import (
@@ -52,12 +53,12 @@ from pdfacts.backends.protocols import (
     PageContents,
     PageObject,
     Painted,
+    QuietAnnotation,
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
     WidgetEntry,
     Written,
-    WrittenBytes,
 )
 
 # How far from the end QPDF looks for startxref (measured: it finds one that
@@ -370,6 +371,9 @@ class QpdfDocument:
         self._password = password
         # One for the document, opened at the first read, closed with it.
         self._quiet_view = _QuietView(data, password)
+        # One more for the annotations, so that neither spends the views of the
+        # other. A name QPDF warns of and keeps is no reason to doubt a value.
+        self._annotation_view = _QuietView(data, password, _loses_a_value)
         self._closed = False
 
     @classmethod
@@ -466,6 +470,12 @@ class QpdfDocument:
         with _translated():
             return self._misread()
 
+    def lost_a_value(self) -> bool:
+        """misread(), a stray # in a name apart: QPDF keeps such a name as it is
+        written, and its bytes say what it is (_name_bytes)."""
+        self._check_open()
+        return any(_loses_a_value(message) for message in self.warnings())
+
     def decrypted_otherwise(self) -> tuple[DecryptedOtherwise, ...]:
         """The objects the document refers to that QPDF and PDFium decrypt
         otherwise (_decrypted_otherwise); only where QPDF reads the file as
@@ -547,11 +557,49 @@ class QpdfDocument:
             found: list[OtherAnnotation] = []
             for position, item in enumerate(annots):
                 entry = _annotation_entry(position, item)
-                if isinstance(entry.subtype, bytes) and entry.subtype != b"Widget":
+                if (
+                    isinstance(entry.subtype, bytes)
+                    and entry.subtype != b"Widget"
+                    and entry.subtype != b""
+                ):
+                    # A name of no bytes, such as a bare /, is not a name
+                    # the convention lists (issue #201).
                     found.append(
                         _other_annotation(item, entry, top, self._kept, self._compressed())
                     )
             return tuple(found)
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """The values of QuietAnnotation for the entry at `position` of the page's
+        /Annots, whose object is `objgen`, None for one written in the array; or
+        why it is unreadable. With `page_only` only /P is read, and the others
+        are None.
+
+        A step of the annotations' view, which is known by where the annotation
+        is written: every listing of it shares the answer.
+        """
+        self._check_open()
+        page = self._annotated_page(index)
+        with _translated():
+            if objgen is not None:
+                place = ("object", objgen)
+            else:
+                annots = self._unwalked.get_object(page).get("/Annots")
+                shared = isinstance(annots, pikepdf.Array) and annots.is_indirect
+                place = ("array", annots.objgen, position) if shared else ("page", page, position)
+            found = self._annotation_view.read(
+                (page_only, *place),
+                lambda view: _quiet_annotation(
+                    _entry_at(view, place), page_only, self._annotation_view.converted
+                ),
+            )
+        if found is _UNREAD:
+            return _ANNOT_QUIET_UNREAD
+        if found is _SPENT:
+            return _ANNOT_QUIET_SPENT
+        return found
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -937,15 +985,10 @@ class QpdfDocument:
     def _misread(self) -> bool:
         """Whether QPDF's parser has warned that it mis-read an object of the file.
 
-        The unwalked view's queue is drained into the collected warnings, so
-        the answer covers warnings raised before this call too (issue #62).
+        Every warning so far counts, those of the walk in open() too, whether
+        or not the caller has asked for them (issues #62 and #201).
         """
-        fresh = [str(message) for message in self._unwalked.get_warnings()]
-        for message in fresh:
-            if message not in self._known_warnings:
-                self._warnings.append(message)
-                self._known_warnings.add(message)
-        return any(not _countable(message) for message in (*fresh, *self._warnings))
+        return any(not _countable(message) for message in self.warnings())
 
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
@@ -1013,33 +1056,32 @@ class QpdfDocument:
         with _translated():
             walked = [str(message) for message in self._walked.get_warnings()]
             unwalked = [str(message) for message in self._unwalked.get_warnings()]
-        self._warnings.extend(walked)
-        self._known_warnings.update(walked)
-        for message in unwalked:
+        for message in (*walked, *unwalked):
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
         return tuple(self._warnings)
 
     def close(self) -> None:
-        """Close the document. A second call does nothing."""
-        if self._closed:
-            return
+        """Close the document. A further call does nothing but finish this one."""
         self._closed = True
-        self._fonts.clear()
         try:
             with _translated():
-                self._walked.close()
+                close_each(
+                    self._walked,
+                    self._unwalked,
+                    self._quiet_view,
+                    self._annotation_view,
+                    *self._sources,
+                )
         finally:
-            try:
-                with _translated():
-                    self._unwalked.close()
-            finally:
-                try:
-                    self._quiet_view.close()
-                finally:
-                    for source in self._sources:
-                        source.close()
+            self._fonts.clear()
+            self._quiet_view.forget()
+            self._annotation_view.forget()
+            self._data = b""
+            self._password = None
+            # An interrupt can come before one was tried: a further call closes it.
+            self._sources = [source for source in self._sources if not source.closed]
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -1102,53 +1144,6 @@ def _readable_offset(data: bytes, at: int) -> int | None:
         return None
     digits = match.group(1).lstrip(b"0") or b"0"
     return None if len(digits) > _OFFSET_DIGITS else int(digits)
-
-
-def rewrite_written(data: bytes, password: str | None, decrypting: bool) -> WrittenBytes:
-    """The file `data`, written anew by QPDF for the edit session: rebuilt
-    with recovery on where `decrypting` is true — a damaged file is opened
-    for the session as recover() opens it, an intact one as decrypt() does
-    (measured: one such write of a damaged encrypted file equals rebuilding
-    it and writing it again without encryption, byte for byte) — and written
-    without its encryption where `decrypting` is true, keeping it otherwise.
-
-    A FORMAT failure when QPDF cannot open or write the file; the /Size and
-    /ID rules are rewrite_recovered's and rewrite_decrypted's."""
-    sources: list[_Input] = []
-    try:
-        with _translated():
-            pdf = _opened(
-                data,
-                password,
-                sources,
-                attempt_recovery=decrypting,
-                inherit_page_attributes=False,
-            )
-            try:
-                page_count = len(pdf.pages)
-                if decrypting and _lost_encryption(pdf):
-                    raise EngineFailure(
-                        FailureKind.FORMAT,
-                        "the file is encrypted, and QPDF did not find the trailer that names "
-                        "its encryption dictionary",
-                    )
-                # Any value: QPDF writes the number of objects it writes.
-                pdf.trailer["/Size"] = 1
-                written = io.BytesIO()
-                encrypted = pdf.is_encrypted if not decrypting else False
-                pdf._save(
-                    written,
-                    encryption=encrypted,
-                    deterministic_id=not encrypted,
-                    fix_metadata_version=False,
-                )
-                reported = tuple(str(message) for message in pdf.get_warnings())
-            finally:
-                pdf.close()
-    finally:
-        for source in sources:
-            source.close()
-    return WrittenBytes(data=written.getvalue(), page_count=page_count, warnings=reported)
 
 
 def rewrite_recovered(data: bytes, password: str | None) -> RecoveredBytes:
@@ -1661,6 +1656,8 @@ class _Kept:
         self.mk: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.bs: dict[tuple[int, int], dict[bytes, Written]] = {}
         self.widgets: dict[tuple[int, int], WidgetEntry] = {}
+        # The normal appearances, without their content (_quiet_annotation).
+        self.appearances: dict[tuple[int, int], SelectedAppearance] = {}
         self.tree: FieldTree | None = None
         self.tree_walked = False
 
@@ -1717,7 +1714,7 @@ def _content_name(name: pikepdf.Name) -> pikepdf.Name:
     offset, not an object in the form that rule looks for (measured), so that
     rule does not see it by itself.
     """
-    if b"\x00" in bytes(name):
+    if _name_bytes(name) is None:
         raise _CannotCount(f"{_STRAY_NAME} in a content stream")
     return name
 
@@ -2093,7 +2090,6 @@ def _inherited_from(page: pikepdf.Dictionary, key: str) -> tuple[object, pikepdf
 # where they are used (measured); they are counted from depth 0 as well, which
 # can only count more.
 _FORM_DEPTH = 40
-# The operators after which PDFium parses another content stream.
 
 
 # A warning of QPDF's parser about one object: "(object 12 0, offset 345)".
@@ -2104,10 +2100,16 @@ _FORM_DEPTH = 40
 # content stream name no object, and a stream cut short gives no such warning,
 # so those stay countable; the corpus gives none of them.
 _MISREAD = re.compile(r"\(object \d+ \d+, offset \d+\)")
+_KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$")
 
 
 def _countable(message: str) -> bool:
     return _MISREAD.search(message) is None
+
+
+def _loses_a_value(message: str) -> bool:
+    """Whether QPDF mis-read an object so that a value of it may be lost."""
+    return not _countable(message) and _KEPT_NAME.search(message) is None
 
 
 class _CannotCount(Exception):
@@ -2171,9 +2173,8 @@ class _Context:
         self.key = key
         self.fallback = fallback
         self.fallback_key = fallback_key
-        # Names already looked up here, by kind and name bytes; bounded so
-        # that a stream of millions of distinct names does not fill memory
-        # either (issue #212).
+        # The names looked up here, so that a stream that repeats one does not
+        # have it looked up each time; no more than _KEPT_NAMES of them.
         self._lookups: dict[tuple[str, bytes], tuple[object, tuple | None]] = {}
 
     def drawing(self, stream: pikepdf.Stream) -> _Context:
@@ -2186,18 +2187,15 @@ class _Context:
     def lookup(
         self, kind: str, name: pikepdf.Name, raw: bytes | None = None
     ) -> tuple[object, tuple | None]:
-        """The object `name` stands for, and the key of the resources it is in.
-
-        A name looked up once in this context is not looked up again for
-        each operator (#212). `raw` is `bytes(name)` where the caller already
-        has it."""
+        """The object `name` stands for, and the key of the resources it is
+        in. `raw` is `bytes(name)` where the caller has it."""
         cache_key = (kind, bytes(name) if raw is None else raw)
         try:
             return self._lookups[cache_key]
         except KeyError:
             pass
         found, holder = self._lookup(kind, name)
-        if len(self._lookups) < 4096:
+        if len(self._lookups) < _KEPT_NAMES:
             self._lookups[cache_key] = (found, holder)
         return found, holder
 
@@ -2223,37 +2221,30 @@ _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
 # so an operator with more is always known to have too many and no more
 # operands than that are held (#212).
 _MAX_OPERANDS = 7
+# How many names a context keeps the objects of.
+_KEPT_NAMES = 4096
+# The operators after which PDFium parses another content stream, and those
+# that may set a pattern colour.
 _PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
 
 
 class _ContentParser(pikepdf.StreamParser):
-    """The one parser of content streams of pdfacts (issue #212).
+    """The one parser of content streams (#212): it gives the reader one
+    operator after another and keeps none, so that memory does not grow with
+    the length of a stream.
 
-    QPDF's tokenizer hands each object to handle_object as it comes to it.
-    This groups the operands before an operator and calls `read(op,
-    operands, count)` as each operator is reached: `op` is the operator's
-    name (`None` once for an inline image, when QPDF delivers the image
-    itself), `operands` holds the last 7 operands and `count` their number
-    altogether. `ops_map` maps the byte operators to report to their names
-    (None: all operators); with `strict` an operator token of non-ASCII
-    bytes outside `ops_map` is decoded first so bytes that are not UTF-8
-    raise UnicodeDecodeError as they did before. No list of a stream's
-    instructions is ever made, and operators `ops_map` skips are never
-    handed to `read`. A callback returning true stops reporting to it; QPDF
-    still reads to the end of the stream, so QPDF's warnings and the
-    end-of-stream warning are those of a full read.
+    `read(op, operands, count)` is called for each operator: its name, the last
+    7 of its operands, and how many it has. For an inline image it is called
+    once, with None for the name; what lies between BI and EI is not given
+    otherwise. `ops_map` names the operators the reader wants, None for all;
+    with `strict`, one it does not want still has to be UTF-8. Once `read`
+    returns true it is not called again; QPDF reads on, so that its warnings
+    are those of the whole stream.
 
-    Header tokens between `BI` and `ID` are not reported. Everything from
-    the inline image object through `EI` is left out, and an inline image
-    that QPDF never finishes is left out to the end of the stream. An `EI`
-    before an `ID` — an end with no image data — sets `bad_inline` (the
-    caller decides what it means) and ends the inline header.
-
-    Like pikepdf's grouped reader, it gives a UserWarning ("Unexpected end
-    of stream") at the end of the stream when operands are left on the
-    operand stack with no operator after them, so a caller whose warnings
-    are errors refuses what pikepdf's grouped reader refused.
+    `bad_inline` is set where an EI comes before the ID of its BI: an image
+    without data. Operands that no operator follows at the end of the stream
+    give the UserWarning pikepdf's own reader gives.
     """
 
     __slots__ = (
@@ -2349,13 +2340,10 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> bool:
     `EI` came before its `ID`. A reader's callback returning true stops
     reporting further instructions to it, not QPDF's read of the stream."""
     parser = _ContentParser(read, ops_map, strict=strict)
-    # pikepdf.Object._parse_stream is private, and is used because
-    # pikepdf's public StreamParser entry point, Page.parse_contents,
-    # reads pages (it gives nothing on a plain content stream without
-    # /Subtype /Form, such as the joined page stream or a Type 3
-    # procedure) and Object has no public per-object parser for a bare
-    # stream; pikepdf is pinned exactly, and a test names this reason
-    # and guards it (issue #212, item 4).
+    # Private, for pikepdf's public way, Page.parse_contents, gives nothing
+    # for a stream that is neither a page's nor a form, as the joined content of
+    # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
+    # guards this.
     pikepdf.Object._parse_stream(owner, parser)
     return parser.bad_inline
 
@@ -2378,6 +2366,7 @@ class _ParsedStreams:
         # document, which a count must not change.
         self._scratch = pikepdf.new()
         self._compressed = compressed
+        self._instructions: dict[tuple[int, int], dict] = {}
         self._counted: dict[tuple, int] = {}
         # Patterns, soft mask groups and Type 3 fonts already counted, and
         # where each font was counted.
@@ -2392,7 +2381,7 @@ class _ParsedStreams:
         resources = _dict_of(_inherited(page, "/Resources"))
         top = _Context(resources, ("page",), resources, ("page",))
         try:
-            total = self._content(self._page_content(page), top, 0)
+            total = self._content(self._page_content(page), None, top, 0)
             annots = page.get("/Annots")
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
                 for appearance in _normal_appearances(annot, self._compressed):
@@ -2424,36 +2413,16 @@ class _ParsedStreams:
         # runs on into the next (measured, C1).
         return pikepdf.Stream(self._scratch, b" ".join(part.read_bytes() for part in parts))
 
-    def _content(self, owner, context: _Context, depth: int) -> int:
-        """What parsing `owner` at `depth` makes PDFium parse besides it,
-        read instruction by instruction without keeping them (#212)."""
+    def _content(self, owner, key, context: _Context, depth: int) -> int:
+        """What parsing `owner` at `depth` makes PDFium parse besides it."""
         total = 0
-
-        def read(op: str | None, operands: list, count: int) -> None:
-            nonlocal total
-            if op is None:
-                return
-            if not _operands_groupable(operands):
-                # As pikepdf's grouped reader refuses an operator token in an
-                # array or a dictionary operand of a stream it looks at.
-                raise _CannotCount("an operator inside an array or dictionary operand")
-            # PDFium takes operands counted from the operator: the name is
-            # the last operand of Do, gs and scn, the one before the size of
-            # Tf. `operands` holds the last 7, so those are exact.
-            operator = op
-            at = 2 if operator == "Tf" else 1
-            if count < at:
-                return
-            name = operands[-at]
-            if not isinstance(name, pikepdf.Name):
-                return
-            name = _content_name(name)
+        for (operator, _), (name, times) in self._read(owner, key).items():
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
-                    total += self._stream(drawn, context.drawing(drawn), depth + 1)
+                    total += times * self._stream(drawn, context.drawing(drawn), depth + 1)
                 elif isinstance(drawn, pikepdf.Dictionary) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
@@ -2494,9 +2463,35 @@ class _ParsedStreams:
                     total += self._type3(
                         font, (holder, name) if not font.is_indirect else font.objgen, context
                     )
+        return total
+
+    def _read(self, owner, key) -> dict[tuple[str, bytes], tuple[pikepdf.Name, int]]:
+        """The operators of `owner` that make PDFium parse more, each with the
+        name it takes and how often it takes it. A stream is read once, in
+        however many contexts it is drawn."""
+        if key is not None and key in self._instructions:
+            return self._instructions[key]
+        found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
+
+        def read(op: str | None, operands: list, count: int) -> None:
+            if op is None:
+                return
+            if not _operands_groupable(operands):
+                raise _CannotCount("an operator inside an operand")
+            # PDFium takes operands counted from the operator: the name is the
+            # last operand of Do, gs and scn, the one before the size of Tf.
+            at = 2 if op == "Tf" else 1
+            if count < at or not isinstance(operands[-at], pikepdf.Name):
+                return
+            name = _content_name(operands[-at])
+            place = (op, bytes(name))
+            first, times = found.get(place, (name, 0))
+            found[place] = (first, times + 1)
 
         _parse_content(owner, read, _PARSE_OPS_MAP)
-        return total
+        if key is not None:
+            self._instructions[key] = found
+        return found
 
     def _first(self, key) -> bool:
         """Whether `key` is met for the first time."""
@@ -2514,7 +2509,7 @@ class _ParsedStreams:
         if counted is None:
             # A stream that draws itself does so one level deeper, under
             # another key, so the recursion ends at _FORM_DEPTH.
-            counted = 1 + self._content(stream, context, depth)
+            counted = 1 + self._content(stream, stream.objgen, context, depth)
             self._counted[key] = counted
         return counted
 
@@ -2579,6 +2574,14 @@ _GROUP_SPENT = (
     "the /Group was not read: the document has opened the views"
     " it allows for the reads beside the text",
 )
+# Why the values annotation_quiet reads are unreadable, and why a /P is
+# invalid-in-file.
+_ANNOT_QUIET_UNREAD = "QPDF warns while the entries of the annotation are read"
+_ANNOT_QUIET_SPENT = (
+    "the entries of the annotation were not read: the document has opened"
+    " the views it allows for the annotations"
+)
+_ANNOT_P_DETAIL = "the /P of the annotation is not a reference to a dictionary"
 
 # What _QuietView.read gives for a step that failed, and for one that was not
 # begun because the views are spent: never a value of a fact.
@@ -2591,7 +2594,8 @@ _IN_PLACE = object()
 
 class _QuietView:
     """A view of the file for the facts read beside the text: the states of
-    graphics state and a form's /Group.
+    graphics state and a form's /Group; and, in a second one, values of the
+    annotations.
 
     Reading an object can make QPDF warn, and a warning in the view the text
     is read from makes the page's text unknown (page_content_text). So these
@@ -2610,11 +2614,24 @@ class _QuietView:
 
     BOUND = 8
 
-    def __init__(self, data: bytes, password: str | None) -> None:
+    def __init__(
+        self,
+        data: bytes,
+        password: str | None,
+        counts: Callable[[str], bool] = lambda text: True,
+    ) -> None:
         self._data = data
         self._password = password
-        self._sources: list[_Input] = []
+        # Whether a warning is one, by its text.
+        self._counts = counts
+        # Plain data converted from the view that is open, for its steps to share.
+        self.converted = _Kept()
+        # The view the next step reads: one whose last step ended without a
+        # warning, never one a step is reading. And all that was opened and is
+        # not closed yet, each view before its input: what an interrupt kept
+        # from being closed is closed with the next one.
         self._view: pikepdf.Pdf | None = None
+        self._unclosed: list[pikepdf.Pdf | _Input] = []
         self._kept: dict[object, object] = {}
         self.openings = 0
 
@@ -2628,48 +2645,60 @@ class _QuietView:
         if self._view is None and self.openings >= self.BOUND:
             return _SPENT
         try:
-            view = self._open() if self._view is None else self._view
+            # Taken away until the step has ended: whatever breaks it off, no
+            # later step reads a view whose warnings are spent.
+            view, self._view = self._view, None
+            if view is None:
+                view = self._open()
             value = function(view)
             if warned_apart:
                 value, warned = value
-            elif warned := bool(view.get_warnings()):
+            elif warned := any(self._counts(str(text)) for text in view.get_warnings()):
                 value = _UNREAD
         except (pikepdf.PasswordError, pikepdf.PdfError):
             value, warned = _UNREAD, True
         except BaseException:
-            self.close()
+            with suppress(Exception):
+                self.close()
             raise
         if warned:
             self.close()
         self._kept[key] = value
+        if not warned:
+            self._view = view
         return value
 
     def _open(self) -> pikepdf.Pdf:
         self.openings += 1
-        self._view = _opened(
+        self.converted = _Kept()
+        before = len(self._unclosed)
+        view = _opened(
             self._data,
             self._password,
-            self._sources,
+            self._unclosed,
             attempt_recovery=False,
             inherit_page_attributes=False,
         )
+        self._unclosed.insert(before, view)
         # What QPDF says of the file as it opens is no step's.
-        self._view.get_warnings()
-        return self._view
+        view.get_warnings()
+        return view
 
     def close(self) -> None:
         """Close the view, if one is open; the next step opens another. An
-        engine's error in closing changes no answer."""
-        view, self._view = self._view, None
-        sources, self._sources = self._sources, []
-        try:
-            if view is not None:
-                view.close()
-        except pikepdf.PdfError:
-            pass
-        finally:
-            for source in sources:
-                source.close()
+        engine's error in closing changes no answer. After an interrupt the
+        next call closes what this one did not."""
+        self._view = None
+        with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+            close_each(*self._unclosed)
+        self._unclosed = []
+
+    def forget(self) -> None:
+        """Let go of the bytes, the password and what was read."""
+        self._data = b""
+        self._password = None
+        self._kept = {}
+        self.converted = _Kept()
 
 
 class _Alphas:
@@ -2772,26 +2801,31 @@ def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
     its object, _IN_PLACE, or _UNREAD where QPDF warns of the object; another
     name for None, or for _UNREAD where QPDF made null of an object it warned
     of. All are resolved at once, so that the broken states of a dictionary
-    cost one view, however many they are."""
+    cost one view, however many they are; those that share an object stream
+    with a broken object are found out one by one."""
     states = _held(view, holder)
     if view.get_warnings():
         return _UNREAD, True
     found: list[object] = []
-    broken: set[object] = set()
-    lost = False
+    broken: set[tuple[int, int]] = set()
+    lost = heard = False
     # The values one after another, in the order of the names' bytes: listing
     # the names resolves all of them, and leaves out those that are null.
     for value in states.as_dict().values():
-        state = value.objgen if getattr(value, "is_indirect", False) else _IN_PLACE
-        if warned := bool(view.get_warnings()):
-            broken.add(state)
+        warned = bool(view.get_warnings())
+        heard = heard or warned
         if value is None:
             lost = lost or warned
+        elif getattr(value, "is_indirect", False):
+            # QPDF warns for the first name of an object only.
+            if warned:
+                broken.add(value.objgen)
+            found.append(_UNREAD if value.objgen in broken else value.objgen)
         else:
-            found.append(_UNREAD if state in broken else state)
+            found.append(_UNREAD if warned else _IN_PLACE)
     names = sorted(name.encode("utf-8", "surrogateescape") for name in states.keys())
     named = dict(zip(names, found, strict=True))
-    return (named, _UNREAD if lost else None), bool(broken)
+    return (named, _UNREAD if lost else None), heard
 
 
 def _state_sets(found: object) -> tuple | None:
@@ -2908,12 +2942,7 @@ def _read_text(
             machine.restore()
             return
         values = _operands(op, operands, count)
-
-        if op == "q":
-            machine.save()
-        elif op == "Q":
-            machine.restore()
-        elif op == "cm":
+        if op == "cm":
             machine.concat(tuple(values))
         elif op == "BT":
             machine.begin()
@@ -3315,6 +3344,46 @@ def _selected_appearance(annot: pikepdf.Dictionary) -> pikepdf.Stream | str | No
     return chosen if isinstance(chosen, pikepdf.Stream) else None
 
 
+def _entry_at(view: pikepdf.Pdf, place: tuple) -> object:
+    """The entry of an /Annots that annotation_quiet places."""
+    if place[0] == "object":
+        return view.get_object(place[1])
+    kind, objgen, position = place
+    holder = view.get_object(objgen)
+    return (holder if kind == "array" else holder.get("/Annots"))[position]
+
+
+def _quiet_annotation(item: object, page_only: bool, kept: _Kept) -> QuietAnnotation | object:
+    """The values of annotation_quiet; _UNREAD where the entry is no dictionary."""
+    if not isinstance(item, pikepdf.Dictionary):
+        return _UNREAD
+    page = item.get("/P")
+    if page is not None:
+        named = isinstance(page, pikepdf.Dictionary) and page.is_indirect
+        page = page.objgen if named else _ANNOT_P_DETAIL
+    if page_only:
+        return None, None, None, page
+
+    def written(owner: pikepdf.Object, key: str) -> Written | None:
+        value = owner.get(key)
+        return None if value is None else _written(value, 0, kept)
+
+    appearance = _selected_appearance(item)
+    if isinstance(appearance, pikepdf.Stream):
+        stream, objgen = appearance, appearance.objgen
+        if objgen not in kept.appearances:
+            kept.appearances[objgen] = SelectedAppearance(
+                object_number=objgen[0],
+                generation=objgen[1],
+                data=None,
+                bbox=written(stream, "/BBox"),
+                matrix=written(stream, "/Matrix"),
+                uses_pattern=None,
+            )
+        appearance = kept.appearances[objgen]
+    return written(item, "/Contents"), written(item, "/C"), appearance, page
+
+
 def _other_annotation(
     item: pikepdf.Dictionary,
     entry: AnnotationEntry,
@@ -3578,23 +3647,14 @@ def _numbers(operands, count: int) -> bool:
 
 
 def _groupable_operand(value) -> bool:
-    """Whether pikepdf's grouped content reader takes `value` as an operand:
-    scalars, and arrays and dictionaries without an operator token among
-    their items (it raises TypeError on `[1 0 R]`, whose `R` QPDF tokenizes
-    as an operator)."""
+    """Whether no operator lies in `value`: in [1 0 R], QPDF takes the R for one."""
     if not isinstance(value, pikepdf.Object):
         return True
     kind = value._type_code
     if kind == pikepdf.ObjectType.array:
-        for item in value:
-            if not _groupable_operand(item):
-                return False
-        return True
+        return _operands_groupable(value)
     if kind == pikepdf.ObjectType.dictionary:
-        for item in value.as_dict().values():
-            if not _groupable_operand(item):
-                return False
-        return True
+        return _operands_groupable(value.as_dict().values())
     return kind not in (
         pikepdf.ObjectType.operator,
         pikepdf.ObjectType.inlineimage,
@@ -3603,11 +3663,7 @@ def _groupable_operand(value) -> bool:
 
 
 def _operands_groupable(operands) -> bool:
-    """Whether every operand an operator was given is a groupable operand."""
-    for operand in operands:
-        if not _groupable_operand(operand):
-            return False
-    return True
+    return all(_groupable_operand(operand) for operand in operands)
 
 
 def _well_formed(op: str, operands, count: int | None = None) -> bool:
@@ -3616,6 +3672,8 @@ def _well_formed(op: str, operands, count: int | None = None) -> bool:
     (measured in review, C1). True for the other operators. `count` is how
     many operands `op` has where `operands` holds only the last 7 of them."""
     total = len(operands) if count is None else count
+    if total > _MAX_OPERANDS:
+        return False
     if op in _BARE:
         return total == 0
     if op in _COUNTS:
@@ -3625,8 +3683,6 @@ def _well_formed(op: str, operands, count: int | None = None) -> bool:
     if op in ("sc", "SC"):
         return 1 <= total <= 4 and _numbers(operands, total)
     if op in ("scn", "SCN"):
-        if total > _MAX_OPERANDS:
-            return False
         named = bool(operands) and isinstance(operands[-1], pikepdf.Name)
         numbers = operands[:-1] if named else operands
         return (
@@ -3634,13 +3690,7 @@ def _well_formed(op: str, operands, count: int | None = None) -> bool:
             and len(numbers) <= 4
             and (not numbers or _numbers(numbers, len(numbers)))
         )
-    # The branches above already refuse operands of any other kind (numbers
-    # or names only); for the others, groupability is checked as grouped
-    # parsing did.
-    for o in operands:
-        if not _groupable_operand(o):
-            return False
-    return True
+    return _operands_groupable(operands)
 
 
 def _pattern_base(name: pikepdf.Name, context: _Context) -> bool:

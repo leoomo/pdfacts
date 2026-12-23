@@ -132,6 +132,19 @@ policy installed, in a font 1000 thousandths wide unless named:
 | a text object with the codes of one of the five text objects before it | "AB" 7.5 to the right; "ABCDE" 8.9 to the right or 5.5 up; Helvetica's "i" 0.6 to the right; at one place, with four text objects between, or eight paths | "AB" 8 to the right; "ABCDE" 9.5 to the right or 6 up; Helvetica's "i" 0.8 to the right; five text objects between |
 | a character with the code and font of one of the six characters before it | the "A" of "AC" 0.6 to the right of "AB"; the "A" of "AX" at the place of "ABCDEF"; the "H" of "Hello" at the place of an "H" at size 12 | the "A" of "AC" 0.8 to the right, or in another font; the "A" of "AX" at the place of "ABCDEFG" |
 
+PDFium's characters are also not always those the page shows. In these cases
+`TextRules.V1` has something else, without a sign, where `TextRules.V2` has the
+codes as shown (measured, PDFium 161.0.8216.0):
+
+| The content | `TextRules.V1` |
+| --- | --- |
+| shows text in a marked-content sequence with an `/ActualText` that is not empty | not the text shown, but what PDFium makes of the replacement: `x` for `x`, however long the text is; nothing for a tab, or for a character beyond U+FFFF; a space for a tab between two letters |
+| shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
+| sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
+| shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
+
+Right-to-left text is another case ([capabilities.md](capabilities.md)).
+
 A glyph is one character of the content, or several one after another at one
 origin, as PDFium gives the characters of a ligature it expanded, an accent
 at its letter, or the two halves of a character beyond U+FFFF. A glyph of
@@ -208,7 +221,7 @@ as a direction, is added as rule 7 of `docs/architecture.md` allows.
 
 `glyphs(document, page_index, rules=TextRules.V2)` gives the glyphs of the
 second rule set; `TextRules.V1`, the default, gives those above. `rules`
-takes the enum or its value, `"v1"` or `"v2"`; any other value raises
+takes the enum or its value, `"v1"`, `"v2"` or `"v3"`; any other value raises
 `ValueError`. `words()` and `lines()` take `rules` likewise.
 
 A glyph of `TextRules.V2` is one code a text-showing operator of the page's
@@ -255,11 +268,18 @@ glyph and what lies over the text are not looked at.
 | a `/ca` or a `/CA` that is not written as a number from 0 to 1 | that one unknown, `invalid-in-file`, until a `gs` or a `Q` sets it |
 | a `gs` that takes no name, or whose name stands for no dictionary; a state QPDF warns of | both unknown, `invalid-in-file` for the first two and `unreadable` for the last, and whether a soft mask is set as well: until a `Q`, or a `gs` that sets the alphas and says that there is no mask |
 | a form whose `/Group` QPDF warns of, drawn where the alphas are not 1 or a soft mask is set | both unknown, `unreadable`, in the form |
-| a product above 0 that a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
+| a product, of 50 digits, above 0 and below 1e-300, near what a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
 
-None of this makes the text of the page unknown: the states and the `/Group`
-are read in a view of the file of their own, whose warnings are not among the
-document's. A view that has warned is closed, and a document opens at most 8.
+A form without `/Resources` takes the states where it is drawn. One whose
+`/Resources` have no `/ExtGState` takes the page's; one whose `/ExtGState` lacks
+the name has no such state. So the text finds its fonts. Where QPDF makes null
+of an object that an `/ExtGState` names and warns of it, a name the dictionary
+lacks cannot be told from it and is `unreadable`. QPDF reads an object stream as
+a whole: a state that lies in one with a broken object is `unreadable` as well.
+
+An alpha that is unknown leaves the text of the page known: the states and the
+`/Group` are read in a view of the file of their own, whose warnings are not
+among the document's. A view that has warned is closed, and a document opens at most 8.
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
@@ -578,13 +598,39 @@ refuses, as QPDF reads it, without a note.
 Reason: a wrong object number is worse than none. A later change to the file
 would address the wrong object.
 
+A reference (`PageRef`, `AnnotationRef`, `FieldRef`, `ObjectRef`, `GraphicRef`,
+`GlyphRef`) is valid for exactly the bytes it was read from. The bytes
+`recover()`, `decrypt()` or an `EditSession` give are another file, with
+references of its own.
+
+The `kind` of an `AnnotationRef` is the `/Subtype` as text, decoded for every
+reader as names are ("Text strings and names"). So an annotation has equal
+references in `annotations()` or `widgets()` and in `paths()` and `images()`,
+but where a check above fails: `widgets()` then withholds the object number,
+which is unknown there alone.
+
+A field written directly into `/Fields` or a `/Kids` has no object number. Its
+`FieldRef.path` tells it from others: its index in `/Fields`, then one index
+for each `/Kids` on the way. Where a widget itself holds such a field, its
+place in the field tree is not looked for, and `path` is unknown, `not-read`. A
+field with an object number has no `path`.
+
+References are equal where all their fields are, the detail of an `Unknown`
+among them. Where a part is unknown, two equal references need not stand for
+the same object.
+
+A `GlyphRef` counts the glyphs its rule set reads, and names it in `rules`:
+`TextRules.V1`, or `V2` for the glyphs of `V2` and of `V3`, which are the same
+codes in the same order.
+
 ## Annotations
 
 `annotations(document, page_index)` gives the annotations of a page other
 than widgets, in the order of the page's `/Annots`, each with its place and
 its object, its `/Rect` and `/F` as the file writes them, its `/Contents`
-decoded as "Text strings and names" decodes, its `/C` colour, and the
-appearance its `/AP` selects as the widget reader selects a widget's. A
+decoded as "Text strings and names" decodes, its `/C` colour, the
+appearance its `/AP` selects as the widget reader selects a widget's, and
+the object its `/P` names (`written_page`). A
 widget is the form reader's (`widgets()`), not this one's.
 
 An entry is listed only where its `/Subtype` is a name with bytes other
@@ -597,13 +643,30 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | Value | Rule |
 | --- | --- |
 | rect | `/Rect` as QPDF reads it, four numbers, in user space; unknown, `invalid-in-file`, where absent or not four numbers. PDFium is not asked: it gives zeros for a `/Rect` it cannot use, as for a widget's |
-| annotation_flags | `/F` as written, an integer; unknown, `invalid-in-file`, where absent or not an integer |
+| annotation_flags | `/F` as written, an integer from 0 to 2^32 - 1; unknown, `invalid-in-file`, where absent, not an integer, or outside 32 bits |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
-| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
-| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in and its `/BBox` and `/Matrix` as numbers; None where `/AP` selects none; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
+| appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
+| written page | the object `/P` refers to, as written: an `ObjectRef` where it is a dictionary, whether or not it is the page that lists the annotation, or a page at all; None where `/P` is absent, null or refers to no object; unknown, `invalid-in-file`, where it is anything else; unknown, `unreadable`, as below. The page that lists the annotation is `ref.page_index` |
 
-Where every value from QPDF is unknown ("Object identity"), the
-annotations of the page are that unknown, as the widgets are.
+`/P` is read in a view of the file of its own, so that a warning that QPDF
+mis-read what it refers to makes this value alone `unreadable`, and is not among
+the document's. A view that has warned so is closed, and a document opens at
+most 8 for its annotations: a value that would need a ninth is `unreadable`, and
+the detail says so.
+
+Where QPDF has warned, once the page is read, that it mis-read an object of
+the file (its warning names an object and an offset, as for `glyphs()`), the
+annotations of the page are unknown as a whole, `unreadable`: a value QPDF
+gave up on can look absent, and a list whose entries were lost cannot be
+told from a whole one (#201). That holds for the whole document from the
+warning on, wherever the object lies: a content stream that writes `/Length`
+twice, read by `glyphs()` with V2 or V3 for another page, makes the annotations
+unknown that were known before it. A name with a stray `#` is no such object: it
+is kept, and is a name without bytes ("Text strings and names"). A reference
+to an object the file does not have is null and so stays absent, and QPDF's
+warnings are kept with the document's. Where every value from QPDF is unknown ("Object identity"),
+the annotations of the page are that unknown, as the widgets are.
 
 Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 `/InkList`, `/Vertices`); the action of a Link's `/A` (the inspection's
@@ -659,8 +722,10 @@ the widget's own dictionary is compared: values inherited from a parent
 field, `/Opt` and the appearance streams are not. Where
 the check fails, every fact of the widget is unknown with the reason
 `engines-disagree`, and the detail names the attribute that differs; where a
-widget appears on one side only, the same unknown says so. Where neither the
-rectangle nor the own `/T` could be compared, nothing identifies the widget
+widget appears on one side only, the same unknown says so. Where QPDF has
+warned that it mis-read an object of the file, the widgets of the page are
+unknown as a whole, `unreadable`, as its other annotations are
+("Annotations", #201). Where neither the rectangle nor the own `/T` could be compared, nothing identifies the widget
 and the check fails. PDFium holds rectangles as 32-bit floats, so corners are
 compared within 0.001 plus a millionth of the larger magnitude, and its flag
 field is signed, so an integer `/F` is compared as written, modulo 2^32, and
@@ -671,6 +736,13 @@ deleting U+0000, U+FFFD and lone surrogates, `/AS` only for names of at most
 itself is not checked; the object-stream check of `open()` secures what
 PDFium cannot see, and the cross-reference remains a known gap (see "Object
 identity").
+
+The contents, the colour, the appearance and the written page of a widget
+follow the table of "Annotations". They are not compared with PDFium, and all
+four are read in the view `/P` is read in there, together: where QPDF mis-reads
+an object one of them needs, or no view is left, these four are `unreadable` for
+that widget, and its other values stay. Where the check of the widget fails,
+they are unknown as its other values are.
 
 The terminal field of a widget is its own dictionary when it has `/T` or no
 `/Parent`, else its `/Parent`. Inheritance of `/FT`, `/Ff`, `/V`, `/DV` and
@@ -698,8 +770,8 @@ is structurally invalid, every fact of the field but its reference and
 `in_form` is unknown. `in_form` is true when the terminal field is a node of
 the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
-number. A `Field` returned by `fields()` equals the `field` of every widget
-of it whose check passed.
+number. A `Field` returned by `fields()` that has an object number equals the
+`field` of every widget of it whose check passed.
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
@@ -942,8 +1014,10 @@ What each entry raises (measured, 2026-10-06):
 | `open()` | `TypeError` for `data` that is not `bytes`, a `password` that is not a string or None, `limits` that are not `Limits` or None; `ValueError` for a password holding a NUL or not writable as UTF-8; `EmptyInputError`, `NotPdfError`, `DamagedFileError`, `PasswordRequiredError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`; `LimitUncheckedError` for `max_objects` and `max_forms_per_page` where they cannot be checked; `EngineError` otherwise, for example for a security handler PDFium does not support |
 | `recover()` | the argument errors of `open()`; `EmptyInputError`, `NotPdfError`, `PasswordRequiredError`; `RecoveryFailedError` where QPDF cannot rebuild the file or the result fails a check, never `DamagedFileError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`, `deadline_seconds`; `EngineError` |
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
+| `EditSession()`, `add()` | `TypeError` for `data` that is not `bytes`, and for an operation that is neither a `Rewrite` nor a `Decrypt` |
+| `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
-| `widgets()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
@@ -953,6 +1027,22 @@ What each entry raises (measured, 2026-10-06):
 | `require()` | `ValueError` for a name that is no `Capability`; `UnsupportedError`, which does not occur in this version |
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
+| `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
+
+A `Document`, a `Page` and a `Pages` are not copied and not pickled:
+`copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
+would share the engines' handles with the original.
+
+`close()` closes the engines' documents and then lets go of the input's bytes
+and of its password. It erases nothing: the caller's own bytes and strings are
+the caller's, and what an engine copied is the engine's. An interrupt goes up,
+and a further `close()` finishes what it left open; only one that strikes inside
+pypdfium2, just before PDFium is called, leaves PDFium's copy of the document in
+memory. A document dropped without `close()` stays in memory until Python's
+garbage collector has found it and a call follows that asks an engine, such as
+`open()`, which closes it. A read that runs in another thread meanwhile gives
+its result, or `ClosedError` where it still had to ask an engine. Threads and processes are described in
+`docs/architecture.md`, "Process-wide constraints".
 
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not
@@ -1080,29 +1170,34 @@ it rebuild the table, and the file counts as damaged.
 
 ## The edit session
 
-`EditSession(data, password=None)` collects operations and `apply()` writes
-the file with all of them applied in one step, reopening the result and
-checking every operation against its expected outcome
-(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay
-as they are: each is one operation applied alone, and what they do is
-expressible here beside them — `Rewrite` is recover()'s write and check,
-`Decrypt` is decrypt()'s. A `Decrypt` alone refuses what decrypt() refuses
-— an input that is not encrypted (`NotEncryptedError`), a password that
-does not open it, a damaged file (`DamagedFileError`) — reading the input
-through `open()` before anything is written. A damaged encrypted file, which
-neither function can handle alone (decrypt() refuses the damage, recover()
-keeps the encryption), is rebuilt and decrypted in one write when a
-`Rewrite` stands beside the `Decrypt`; the result is then checked on its
-own — it opens, PDFium reads it as not encrypted, it has `/Size`, no
-warning, and as many pages as QPDF wrote for it — for against the damaged
-input no engine can compare pages. The result of any session with a
-`Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
-input's encryption, written anew (and an encrypted write is never the same
-twice, as recover()'s is). The order of the operations in one session does
-not change the written file. The errors are the operations' own, in their
-order; `max_bytes` holds the input, `max_pages` and `max_objects` the
-result, and `deadline_seconds` counts from the start of `apply()`. An empty
-session writes the file anew as it is, checked as `Rewrite` checks it.
+`EditSession(data, password=None)` collects operations and `apply()` applies
+them to the input in one step and checks the written file
+(`docs/architecture.md`, rules 3 and 4). `Rewrite` is what `recover()` does
+and `Decrypt` what `decrypt()` does: the session runs the code of those
+functions, with their checks, errors and limits. An empty session is one
+`Rewrite`. Neither the order of the operations nor naming one twice changes
+the result.
+
+A session with a `Decrypt` is decrypt(), a `Rewrite` beside it or not: an
+input that is not encrypted is `NotEncryptedError`. The `Rewrite` counts where
+`open()` refuses the input as damaged. Without it that is the session's
+`DamagedFileError`; with it the input is rebuilt first, as recover() rebuilds
+it, and what was rebuilt is opened, decrypted and checked as decrypt() does
+with any input. What QPDF reported while it rebuilt is returned as the
+result's warnings, for pages may be lost there; where the decryption fails
+afterwards, it is a note on the error. A file that `open()` accepts is not
+rebuilt, also where a page of it is damaged: the page's `DamagedFileError`
+stands.
+
+The result of a session with a `Decrypt` is not encrypted; one with
+`Rewrite` alone keeps the input's encryption. The same input gives the same
+bytes again, except where the result is encrypted.
+
+`max_bytes` holds the input, not what is rebuilt from it or written.
+`deadline_seconds` counts from the start of `apply()`, over all steps. The
+other limits hold as in recover() and decrypt(), for a rebuilt file as for any
+input. `apply()` leaves the session as it was: it can be applied again, and an
+operation added later counts from then on.
 
 ## Decryption
 
@@ -1333,68 +1428,37 @@ identity") the count can miss what PDFium parses.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
-For a service that takes files from strangers, set `Limits` at `open()` rather
-than leaving every field at `None`: no limit is set by default. These values
-were measured on the corpus (104 openable forms files, 467 pages; 64 openable
-general files, 1099 pages; 3 general files raise `DamagedFileError` at `open()`
-with or without limits):
+A service that takes files from strangers should set them. These values let
+through every file of the project's two corpora that opens, 168 files with 1566
+pages, with the same text and paths as without limits (measured, #212):
 
-| Limit | Value for a service | Largest value in those corpus files |
+| Limit | Value | The largest in those files |
 | --- | --- | --- |
-| `max_bytes` | `20971520` (20 MiB) | 5,280,066 bytes |
-| `max_pages` | `500` | 171 pages |
-| `max_objects` | `100000` | 20,770 objects |
-| `max_items_per_page` | `50000` | 10,611 glyphs on one page |
-| `deadline_seconds` | `180` | 71.00 s wall time from `open()` through all the page reads below for one file |
+| `max_bytes` | 20 MiB | 5.0 MiB |
+| `max_pages` | 500 | 171 |
+| `max_objects` | 100,000 | 20,770 |
+| `max_items_per_page` | 50,000 | 10,611 |
+| `max_forms_per_page` | 5,000 | 1,016 |
+| `deadline_seconds` | 180 | 71, for every reader on every page of one file, on a busy machine |
 
-With the first five set and `max_forms_per_page` left `None`, every one of the
-168 openable files and every one of their 1566 pages gives exactly what it
-gives with `limits=None` — no `LimitExceededError`, no `LimitUncheckedError` —
-for `open()` and, on each page, `glyphs` in V1, V2 and V3, `words` and `lines`
-in V2 and V3, and `paths` (compared per page on this tree; `paths` checks the
-`/Annots` cap of `max_items_per_page` too). The right-hand column gives the
-largest values measured in those files, each well below its value here.
+One exception: 16 pages of one file raise `LimitUncheckedError` with
+`max_forms_per_page`, for QPDF mis-reads an object there; without that limit
+their `TextRules.V2` text is unknown, `unreadable`.
 
-With `max_forms_per_page` also set to `5000` (the largest count of streams on a
-counted page is 1,016), all 168 files still open, 1550 of the 1566 pages give
-the same answers as with `limits=None` on every reader listed, and 16 pages
-raise `LimitUncheckedError` for `max_forms_per_page` instead (all 16 × 8 = 128
-page-reader answers on those 16 pages differ, and no other answer does). Those
-16 pages belong to one general file where QPDF warns of an object it mis-read,
-so `parsed_streams` returns `None` for them; without the limit their text is
-`Unknown` with reason `unreadable` (measured on all 16). A limit refusing what
-QPDF cannot count is `LimitUncheckedError`, as stated above.
+What the limits do not hold:
 
-What these limits do not hold:
+- What a stream decodes to. The operators of a content are read one after
+  another and take no memory each, but one array is held as a whole: an array of
+  8 MiB takes about 1 GiB (measured).
+- The number of operators in a content, and so the time it takes to read.
+- An object stream is decoded before `max_objects` is checked, a page's content
+  before `max_forms_per_page` is.
+- `deadline_seconds` counts from the start of `open()`. It is checked before a
+  page is loaded, when a reader begins, and after the forms are counted; a step
+  that runs is not ended.
 
-- `max_bytes` bounds the file's bytes, not what its streams decode to. One
-  array of 8 MiB decoded takes about 1 GiB in QPDF before any callback runs
-  (measured, issue #213); no field of `Limits` bounds a single token, string,
-  array or stream's decoded size.
-- `max_items_per_page` bounds items of text, annotations and drawings read or
-  reported for a page, and `max_forms_per_page` bounds the content streams
-  PDFium parses for it; neither bounds the number of operators in a content
-  stream. pdfacts's own parser reads tokens through one `StreamParser` without
-  keeping an instruction list, holds at most seven operands per operator and
-  looks a name up once per context, so repeating operators does not grow that
-  parser's memory; what can still grow before callbacks is a single large
-  object as named above.
-- `max_objects` is checked after `open()` has decoded the object streams the
-  cross-reference names (the gap stated above).
-- Counting for `max_forms_per_page` joins a page's content and reads its
-  tokens, so it still takes time and memory with that content (above), and
-  `deadline_seconds` is checked after it, not during it.
-
-`deadline_seconds` is a budget in seconds from the start of `open()`. It is
-checked between steps — before a page not yet read is loaded, when a feature
-read enters its access, and after the count of forms — and does not end a step
-that runs: an engine call or parse already running finishes before the next
-check. `180` above is a budget that passes the listed reads on every page of
-every openable corpus file in that measurement (the slowest file took 71.00 s);
-a service chooses its budget for the work it does per document. Memory and
-time inside an engine call cannot be enforced from here; a separate process
-per document, ended from outside above a memory cap, holds what these limits
-do not.
+So such a service reads each file in a process of its own, and ends it from
+outside beyond a time and a memory.
 
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when

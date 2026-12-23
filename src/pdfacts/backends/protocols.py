@@ -75,17 +75,6 @@ class RawBitmap:
 
 
 @dataclass(frozen=True, slots=True)
-class WrittenBytes:
-    """A file written by QPDF for the edit session."""
-
-    data: bytes
-    # Pages in the written file.
-    page_count: int
-    # What QPDF reported while it read and wrote.
-    warnings: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class RecoveredBytes:
     """A damaged file as QPDF rebuilt it, written anew."""
 
@@ -356,6 +345,18 @@ class SelectedAppearance:
     # Whether its content, or a form it draws, sets a pattern colour (scn or
     # SCN with a name); None where QPDF cannot read that content.
     uses_pattern: bool | None
+
+
+# Values of an annotation that are read apart, so that a warning about one costs
+# nothing else: /Contents and /C as written; the appearance selected, the reason
+# it is undecided, or None; and the object /P refers to, None, or the detail
+# where it is no reference to a dictionary.
+type QuietAnnotation = tuple[
+    Written | None,
+    Written | None,
+    SelectedAppearance | str | None,
+    tuple[int, int] | None | str,
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -927,6 +928,12 @@ class ObjectReader(Protocol):
 
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """The page's /Annots entries other than widgets, with their own values."""
+        ...
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """These values of one entry of /Annots, or why they are unreadable."""
         ...
 
     def field_tree(self) -> FieldTree | None:

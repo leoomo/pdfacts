@@ -19,23 +19,79 @@ may break callers.
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
   of the text on the page. A Glyph pickled by an earlier version has to be
   read anew ("Glyphs, words and lines", #165).
+- `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
+  as written. It is not compared with the page that lists the annotation
+  ("Annotations", #190).
 
 ### Changed
 
-- All four readers of QPDF content (text of `TextRules.V2` and `V3`, the
-  stream count of `max_forms_per_page`, the pattern colour check and
-  painted paths) read instructions one at a time through one parser on
-  `StreamParser` and no longer keep a list of a stream's instructions; a
-  name is looked up once per context. Repeated `q Q` or `0 g` of 8 MiB
-  decoded no longer grows text memory above 200 MiB (#212).
-- Two malformed contents give `Unknown` with reason `invalid-in-file` in
-  place of raising `EngineError`: an inline image's `EI` before its `ID`
-  and image data (`BI EI`), and an operator token in an array operand,
-  `[1 0 R] TJ`. Other strictness answers are unchanged (#212).
-- README and "Limits" of `docs/conventions.md` say which limits a service
-  that takes files from strangers should set, with values measured
-  against the corpus, what those limits do not hold and that
-  `deadline_seconds` is checked between steps (#212).
+- Reading a page's content no longer takes memory for each of its operators, nor
+  looks a name up each time it is used. 1 MiB of `q Q`, for one, took 200 MiB
+  with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
+  than one second (measured on macOS arm64, #212).
+- With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
+  and an operand that holds an operator, as in `[1 0 R] TJ`, leave the text of
+  the page unknown, `invalid-in-file`. Before, some raised `EngineError`, and an
+  image with a header and no data was passed over (#212).
+- The README and "Limits" say which limits a service that takes files from
+  strangers should set, and what they do not hold (#212).
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
+- `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
+  `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
+  glyphs, and gave one reference before. The constructor requires it (#204).
+- `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
+  field that has no object number, and None for any other; unknown for one that
+  a widget holds directly. Before, two such fields had equal references. The
+  constructor requires it (#204).
+- `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
+  names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
+  an annotation had another reference than in `paths()` and `images()` (#204).
+- `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
+  and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
+  of tuples of numbers. Its fields are given by name only (#201).
+- `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
+  that it mis-read an object of the file. Before, a value it gave up was taken
+  for absent ("Annotations", #201).
+- `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
+  `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
+  a second handle on the same document and `pickle` failed with a
+  `ValueError` from `ctypes`) (#205).
+- `close()` also lets go of the input's bytes and of the password. A close that
+  was interrupted, or in which one engine failed, still closes the rest (#205).
+- A document dropped without `close()` is closed by the next call that asks an
+  engine after the garbage collector found it; before, by the garbage collector
+  itself where no other thread was in an engine (#205).
+- A process forked while another thread reads can use pdfacts; before, it could
+  hang at its first call. The fork waits for the engine call that is running
+  (#205).
+- What a caller may rely on from version 1.0 on, and what a minor version may
+  change, is written out in rule 7 of `docs/architecture.md` (#206).
+- `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse
+  values that cannot be facts, as the other constructors do. The fields of
+  `EngineInfo` are given by name only (#206).
+- `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation above 65535,
+  as `ObjectRef` does (#206).
+- `Matrix.apply()`, `apply_rect()` and `then()` raise `TypeError` for an
+  argument of another type, before `AttributeError` (#206).
+- An edit session runs the code of `recover()` and `decrypt()`, and a damaged
+  encrypted file is rebuilt and then decrypted in two writes, no longer in
+  one; the errors, checks and limits of the two functions therefore hold in
+  a session ("The edit session", #203). Before, a session with both
+  operations returned a damaged file that was not encrypted, rewritten, now
+  `NotEncryptedError`; did not hold `max_objects` against a damaged input;
+  could refuse an intact input because its result was larger than
+  `max_bytes`; could report a missing or wrong password of a damaged file as
+  `EngineError`, now `PasswordRequiredError`; gave `DecryptionFailedError`
+  where QPDF cannot rebuild the file, now `RecoveryFailedError`; and returned a
+  file QPDF warned of while it wrote, now `DecryptionFailedError`, or a rebuilt
+  one with a damaged page, now `DamagedFileError`.
+- `apply()` leaves the session as it was. Before, it added a `Rewrite` to an
+  empty one (#203).
+- `deadline_seconds` of `decrypt()` counts from its start also for the reads
+  that check the result, which had the time a second time (#203).
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
@@ -54,6 +110,24 @@ may break callers.
   engines agree on one can change. With `/F 4294967296`, for example,
   `widgets()` and `paths()` give `engines-disagree` for all facts of the
   annotation, where only its flags were `invalid-in-file` (#199).
+
+### Fixed
+
+- `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
+  cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
+  is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits
+  are unknown, `invalid-in-file`, and leave the other values of the annotation
+  known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
+  not listed (#201).
+- `glyphs()`, `words()` and `lines()` with the default rules no longer raise
+  `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
+  and does not say that it generated it; the character is left out, as those it
+  calls generated are. Any other character of no text object that it does not
+  call generated is still an error (#210).
+- `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
+- `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
+  the rules of `annotations()`. Before, they were None for every widget, also
+  where the file has them ("Fields and widgets", #202).
 
 ## 0.3.0 (2026-12-23)
 

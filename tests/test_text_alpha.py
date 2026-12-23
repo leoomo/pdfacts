@@ -8,6 +8,7 @@ the render mode paints nothing with that side.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -419,7 +420,7 @@ WHY = Unknown(UnknownReason.UNREADABLE, "PDFium gives none")
 
 def glyph(**changes) -> Glyph:
     values = dict(
-        ref=GlyphRef(page_index=0, glyph_index=0),
+        ref=GlyphRef(page_index=0, glyph_index=0, rules=TextRules.V1),
         text="A",
         origin=Point(100, 100),
         direction=0.0,
@@ -615,8 +616,8 @@ def test_a_group_the_view_warns_of_does_not_cost_a_page_its_text():
 
 
 def test_a_state_in_an_object_stream_beside_a_sound_one():
-    """A faulty state in an object stream: the sound state beside it gives
-    what it writes, the faulty one is unread, the text stays known, and the
+    """QPDF reads an object stream as a whole and warns of the faulty state in
+    it whichever is asked for: both are unread, the text stays known, and the
     document warns of nothing."""
     data = build_with_object_stream(
         {
@@ -637,7 +638,7 @@ def test_a_state_in_an_object_stream_beside_a_sound_one():
     with pdfacts.open(data) as document:
         found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
         assert [g.text for g in found] == ["B", "A"]
-        assert alphas(found[0]) == (STATE_UNREAD, None)
+        assert [alphas(g) for g in found] == [(STATE_UNREAD, None), (STATE_UNREAD, None)]
         assert document.warnings == ()
 
 
@@ -1092,11 +1093,11 @@ def test_thirty_three_small_factors_make_the_side_unreadable_on_the_range():
     assert glyph.text == "N"
     assert glyph.fill_alpha == Unknown(
         UnknownReason.UNREADABLE,
-        "the alphas multiply to a positive number that a float holds as 0",
+        "the alphas multiply to a number above 0 and below 1e-300",
     )
     assert glyph.stroke_alpha == Unknown(
         UnknownReason.UNREADABLE,
-        "the alphas multiply to a positive number that a float holds as 0",
+        "the alphas multiply to a number above 0 and below 1e-300",
     )
 
 
@@ -1111,7 +1112,7 @@ def test_a_real_below_the_float_range_is_unreadable_on_the_range():
     assert alphas(glyph) == (
         Unknown(
             UnknownReason.UNREADABLE,
-            "the alphas multiply to a positive number that a float holds as 0",
+            "the alphas multiply to a number above 0 and below 1e-300",
         ),
         None,
     )
@@ -1140,14 +1141,7 @@ def assert_pages_alphas(data, expectations: dict[int, object], rule_seq=("v2", "
                 assert not isinstance(glyphs, Unknown), (rules, index, glyphs)
                 expected = expectations[index]
                 got = glyphs[0].fill_alpha
-                if isinstance(expected, Unknown):
-                    assert isinstance(got, Unknown) and got.reason is expected.reason, (
-                        rules,
-                        index,
-                        got,
-                    )
-                else:
-                    assert got == expected, (rules, index, got, expected)
+                assert got == expected, (rules, index, got, expected)
                 assert [w.text for w in words] != []
                 assert [line.text for line in lines] != []
         assert document.warnings == ()
@@ -1258,7 +1252,7 @@ def test_two_forms_share_one_malformed_group():
                 },
                 1,
             )
-        assert_pages_alphas(data, {0: STATE_UNREAD, 1: STATE_UNREAD})
+        assert_pages_alphas(data, {0: GROUP_UNREAD, 1: GROUP_UNREAD})
 
 
 def test_a_malformed_holder_on_page_one_leaves_a_clean_state_on_page_two_known():
@@ -1349,7 +1343,7 @@ def test_nested_33_with_zero_stroke():
     assert glyph.stroke_alpha == 0.0
     assert glyph.fill_alpha == Unknown(
         UnknownReason.UNREADABLE,
-        "the alphas multiply to a positive number that a float holds as 0",
+        "the alphas multiply to a number above 0 and below 1e-300",
     )
 
 
@@ -1372,7 +1366,7 @@ def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
     (glyph,) = v2(data)
     assert glyph.fill_alpha == Unknown(
         UnknownReason.UNREADABLE,
-        "the alphas multiply to a positive number that a float holds as 0",
+        "the alphas multiply to a number above 0 and below 1e-300",
     )
 
 
@@ -1507,12 +1501,12 @@ def test_a_broken_object_qpdf_makes_null_of():
     """QPDF warns for the first of its names and gives null for each. What is
     null as written, or absent, cannot be told from it."""
     data = page(
-        shown_under([b"/A", b"/B", b"/C", b"/D", b"/E"]),
-        extgstate=b"/A null /B 6 0 R /C 6 0 R /D 7 0 R",
+        shown_under([b"/A", b"/B", b"/C", b"/D", b"/E", b"/F"]),
+        extgstate=b"/A null /B 6 0 R /C 6 0 R /D 7 0 R /E << /ca 0.25 /SMask /None >>",
         objects={6: b"]", 7: b"<< /ca 0.5 /SMask /None >>"},
     )
     found = [glyph.fill_alpha for glyph in v2(data)]
-    assert found == [STATE_UNREAD, STATE_UNREAD, STATE_UNREAD, 0.5, STATE_UNREAD]
+    assert found == [STATE_UNREAD, STATE_UNREAD, STATE_UNREAD, 0.5, 0.25, STATE_UNREAD]
 
 
 def test_the_soft_mask_of_a_state_that_is_unread_is_unknown():
@@ -1604,7 +1598,7 @@ def test_an_error_closes_the_view_and_the_next_step_opens_another(monkeypatch, s
 
     def opened(data, password, sources, **options):
         view = real_opened(data, password, sources, **options)
-        views.append((view, sources))
+        views.append(sources[-1])
         fail("open")
         return view
 
@@ -1628,7 +1622,8 @@ def test_an_error_closes_the_view_and_the_next_step_opens_another(monkeypatch, s
     assert quiet.read("another", step) == (5, 0)
     assert quiet.openings == 2
     quiet.close()
-    assert all(source.closed for _, sources in views for source in sources)
+    assert len(views) == 2
+    assert all(source.closed for source in views)
 
 
 def test_an_error_in_closing_the_view_changes_no_answer(monkeypatch):
@@ -1643,4 +1638,159 @@ def test_an_error_in_closing_the_view_changes_no_answer(monkeypatch):
         patched.setattr(pikepdf.Pdf, "close", close)
         assert quiet.read("broken", lambda view: view.get_object((6, 0)).objgen) is _UNREAD
     assert quiet.read("sound", lambda view: view.get_object((5, 0)).objgen) == (5, 0)
+    quiet.close()
+
+
+@pytest.mark.parametrize("second", [pikepdf.PasswordError("e"), ValueError("e")])
+def test_an_error_in_closing_the_view_hides_no_other(second, monkeypatch):
+    first = MemoryError("first")
+
+    def close(view):
+        raise second
+
+    def step(view):
+        raise first
+
+    quiet = _QuietView(page(b""), None)
+    with monkeypatch.context() as patched:
+        patched.setattr(pikepdf.Pdf, "close", close)
+        with pytest.raises(MemoryError) as raised:
+            quiet.read("step", step)
+    assert raised.value is first
+
+
+def test_the_alphas_do_not_take_the_decimal_defaults_of_the_caller():
+    """Context() fills what it is not given from decimal.DefaultContext."""
+    data = page(
+        b"/G gs BT /F1 11 Tf (A) Tj ET", extgstate=b"/G << /ca ." + b"3" * 51 + b" /CA .5 >>"
+    )
+    script = (
+        "import decimal, sys\n"
+        "decimal.DefaultContext.traps[decimal.Inexact] = True\n"
+        "decimal.DefaultContext.rounding = decimal.ROUND_UP\n"
+        "import pdfacts\n"
+        "with pdfacts.open(sys.stdin.buffer.read()) as document:\n"
+        "    print(pdfacts.glyphs(document, 0, rules='v2')[0].fill_alpha)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], input=data, capture_output=True)
+    assert (done.stdout.strip(), done.stderr) == (b"0.3333333333333333", b"")
+
+
+@pytest.fixture
+def interrupted_closes(monkeypatch):
+    """Have the close_each of the QPDF side raise at its n-th call, before it
+    closed anything or after the first of what it was given; and give the
+    inputs opened since."""
+    sources: list = []
+    real_opened, real_close_each = qpdf_backend._opened, qpdf_backend.close_each
+
+    def opened(data, password, into, **options):
+        view = real_opened(data, password, into, **options)
+        sources.append(into[-1])
+        return view
+
+    def arm(call: int, first_closed: bool) -> None:
+        calls = 0
+
+        def close_each(*closables):
+            nonlocal calls
+            calls += 1
+            if calls == call:
+                if first_closed:
+                    closables[0].close()
+                raise KeyboardInterrupt
+            real_close_each(*closables)
+
+        monkeypatch.setattr(qpdf_backend, "close_each", close_each)
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    return sources, arm
+
+
+@pytest.mark.parametrize("first_closed", [False, True])
+@pytest.mark.parametrize("call", [1, 2], ids=["the document", "the quiet view"])
+def test_a_close_finishes_what_an_interrupt_between_two_closes_left(
+    interrupted_closes, call, first_closed
+):
+    sources, arm = interrupted_closes
+    data = page(
+        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /ca 0.5 >>"},
+    )
+    document = pdfacts.open(data)
+    pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert len(sources) == 3
+    arm(call, first_closed)
+    with pytest.raises(KeyboardInterrupt):
+        document.close()
+    document.close()
+    assert [source.closed for source in sources] == [True] * 3
+
+
+@pytest.mark.parametrize("first_closed", [False, True])
+def test_a_view_that_warned_is_not_read_again_when_its_close_is_interrupted(
+    interrupted_closes, first_closed
+):
+    """QPDF would give what it made of the broken object without a word."""
+    sources, arm = interrupted_closes
+    data = page(b"", objects={6: TWICE})
+    quiet = _QuietView(data, None)
+    step = lambda view: view.get_object((6, 0)).objgen  # noqa: E731
+    arm(1, first_closed)
+    with pytest.raises(KeyboardInterrupt):
+        quiet.read("broken", step)
+    assert quiet.read("broken", step) is _UNREAD
+    assert quiet.openings == 2
+    assert [source.closed for source in sources] == [True] * 2
+
+
+@pytest.mark.parametrize("extgstate", [b"/G 6 0 R", b"/G << /ca 7 0 R >>"], ids=["names", "state"])
+def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypatch, extgstate):
+    """The warning is heard and the view not closed yet: read again, it would
+    give the value QPDF made of the broken object, without a word."""
+    data = page(
+        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        extgstate=extgstate,
+        objects={6: TWICE, 7: b"<< /S 1 /S 2 >>"},
+    )
+    real = _QuietView.close
+
+    def close(quiet):
+        monkeypatch.setattr(_QuietView, "close", real)
+        raise KeyboardInterrupt
+
+    with pdfacts.open(data) as document:
+        monkeypatch.setattr(_QuietView, "close", close)
+        with pytest.raises(KeyboardInterrupt):
+            pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert glyph.fill_alpha == STATE_UNREAD
+        assert openings(document) == 2
+
+
+@pytest.mark.parametrize("line", ["step", "warnings"])
+def test_a_step_that_is_interrupted_leaves_no_view_to_read(monkeypatch, line):
+    quiet = _QuietView(page(b"", objects={6: TWICE}), None)
+    assert quiet.read("sound", lambda view: view.get_object((5, 0)).objgen) == (5, 0)
+    real = pikepdf.Pdf.get_warnings
+
+    def step(view):
+        found = view.get_object((6, 0)).objgen
+        if line == "step":
+            raise KeyboardInterrupt
+        return found
+
+    def get_warnings(view):
+        real(view)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        # The close that follows is interrupted as well, before it does anything.
+        patched.setattr(_QuietView, "close", lambda quiet: 1 / 0)
+        if line == "warnings":
+            patched.setattr(pikepdf.Pdf, "get_warnings", get_warnings)
+        with pytest.raises(KeyboardInterrupt):
+            quiet.read("broken", step)
+    assert quiet.read("broken", lambda view: view.get_object((6, 0)).objgen) is _UNREAD
     quiet.close()

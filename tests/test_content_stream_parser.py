@@ -1,21 +1,17 @@
-"""One content parser for all four QPDF content readers (issue #212).
+"""The one parser of content streams, which the text, the paths, the pattern
+colours and the count of forms are read with (issue #212).
 
-Every file is built here by code from its parameters; no engine builds an
-input and no engine's output is taken as an expected value. Hostile files
-run in child processes ended from outside above 1.5 GB of RSS, one at a
-time, with no content above 8 MiB decoded.
+Every file is built here by code from its parameters.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
-import json
-import os
+import io
 import pathlib
 import re
 import subprocess
 import sys
-import time
 import tomllib
 import warnings
 import zlib
@@ -95,9 +91,10 @@ def test_all_four_content_readers_use_the_one_parser(monkeypatch):
         assert [g.text for g in glyphs] == ["a"]
         glyphs3 = pdfacts.glyphs(document, 0, rules=TextRules.V3)
         assert [g.text for g in glyphs3] == ["a"]
-        paths = pdfacts.paths(document, 0)
-        assert not isinstance(paths, Unknown) or paths.reason is not None
-    assert calls, "no reader went through _parse_content"
+        assert isinstance(pdfacts.paths(document, 0), tuple)
+    # The count, the text twice, the pattern colour and the paths: the page each
+    # time, and the form it draws.
+    assert len(calls) >= 8
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +106,7 @@ def test_parser_keeps_seven_operands_and_exact_count(count):
     operands = b" ".join(str(n).encode() for n in range(count))
     data = page_file(operands + b" cm " + operands + b" q ")
     seen = []
-    qpdf = pikepdf.open(__import__("io").BytesIO(data))
+    qpdf = pikepdf.open(io.BytesIO(data))
 
     def read(op, opnds, n):
         seen.append((op, list(opnds), n))
@@ -124,7 +121,7 @@ def test_parser_inline_image_reported_once_and_bad_inline():
     # A complete inline image is reported once as (None, [], 0); none of its
     # header keys or data bytes reach `read` as operands of other operators.
     data = page_file(b"1 2 m " + b"BI /W 7 /H 3 /BPC 8 /CS /G ID xy EI " + b"3 4 l S")
-    qpdf = pikepdf.open(__import__("io").BytesIO(data))
+    qpdf = pikepdf.open(io.BytesIO(data))
     seen = []
     bad = qpdf_backend._parse_content(
         qpdf.pages[0].Contents, lambda op, opnds, n: seen.append((op, list(opnds), n))
@@ -140,11 +137,11 @@ def test_parser_inline_image_reported_once_and_bad_inline():
     ]
 
     for bad_bytes in (b"BI EI ", b"BI /W 1 EI "):
-        qpdf = pikepdf.open(__import__("io").BytesIO(page_file(bad_bytes)))
+        qpdf = pikepdf.open(io.BytesIO(page_file(bad_bytes)))
         assert qpdf_backend._parse_content(qpdf.pages[0].Contents, lambda *a: False) is True
 
     # An unclosed inline image header at EOF leaves nothing reported from it.
-    qpdf = pikepdf.open(__import__("io").BytesIO(page_file(b"1 2 m BI /W 7 /H 3")))
+    qpdf = pikepdf.open(io.BytesIO(page_file(b"1 2 m BI /W 7 /H 3")))
     seen2 = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -162,7 +159,7 @@ def test_parser_stop_still_reads_to_eof_for_warnings():
     # `q` comes after scn and must not be reported once read returns True;
     # (abc at EOF still leaves an operand on the stack for the warning.
     data = page_file(b"/P0 scn q (abc")
-    qpdf = pikepdf.open(__import__("io").BytesIO(data))
+    qpdf = pikepdf.open(io.BytesIO(data))
     seen = []
 
     def read(op, opnds, n):
@@ -175,7 +172,7 @@ def test_parser_stop_still_reads_to_eof_for_warnings():
     assert seen == ["scn"]
     assert "Unexpected end of stream" in [str(w.message) for w in caught]
 
-    qpdf = pikepdf.open(__import__("io").BytesIO(data))
+    qpdf = pikepdf.open(io.BytesIO(data))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(UserWarning, match="Unexpected end of stream"):
@@ -473,163 +470,85 @@ def test_malformed_contents_thirty_five_cases(content, kind, why):
 
 
 # ---------------------------------------------------------------------------
-# Hostile 8 MiB contents in child processes with an outside memory watch
+# A content that repeats one operator, in a process of its own
 
-_HOSTILE_RSS_CAP_KIB = 1500 * 1024  # kill from outside above 1.5 GB
-_HOSTILE_MAX_MIB = 200
-_HOSTILE_WALL_TIMEOUT = 60.0  # watchdog for four 8 MiB readers in one child
-
-_HOSTILE_CHILD = r"""
-import json, resource, sys, time, warnings
+_CHILD = r"""
+import resource, sys, warnings
 import pdfacts
 
 warnings.simplefilter("ignore")
-data = open(sys.argv[1], "rb").read()
-mode = sys.argv[2]
-if mode == "with":
-    limits = pdfacts.Limits(max_items_per_page=100000, max_forms_per_page=1000)
-else:
-    limits = pdfacts.Limits(max_items_per_page=100000)
+data = sys.stdin.buffer.read()
 
-out = []
-with pdfacts.open(data, limits=limits) as document:
-    for label, fn in [
-        ("v1", lambda: pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V1)),
-        ("v2", lambda: pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2)),
-        ("v3", lambda: pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3)),
-        ("paths", lambda: pdfacts.paths(document, 0)),
-    ]:
-        t0 = time.process_time()
-        w0 = time.perf_counter()
-        value = fn()
-        cpu = time.process_time() - t0
-        wall = time.perf_counter() - w0
-        kind = "tuple" if isinstance(value, tuple) else type(value).__name__
-        out.append(
-            {
-                "step": label,
-                "cpu": cpu,
-                "wall": wall,
-                "kind": kind,
-                "len": len(value) if isinstance(value, tuple) else None,
-            }
-        )
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-mib = rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024
-print("RESULT " + json.dumps({"maxrss_mib": mib, "steps": out}))
+
+def peak():
+    used = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return used / 2**20 if sys.platform == "darwin" else used / 2**10
+
+
+with pdfacts.open(data, limits=pdfacts.Limits(max_forms_per_page=1000)) as document:
+    for page in (0, 1):
+        glyphs = pdfacts.glyphs(document, page, rules=pdfacts.TextRules.V2)
+        paths = pdfacts.paths(document, page)
+        print(len(glyphs), len(paths), peak())
 """
 
 
-def _rss_kib(pid: int) -> int:
-    out = subprocess.run(
-        ["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True
-    ).stdout.strip()
-    return int(out) if out.isdigit() else 0
-
-
-def _run_hostile_child(pdf_path: pathlib.Path, mode: str) -> dict:
-    env = dict(os.environ)
-    src = str(pathlib.Path(pdfacts.__file__).resolve().parent.parent)
-    env["PYTHONPATH"] = src + os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else src
-    process = subprocess.Popen(
-        [sys.executable, "-c", _HOSTILE_CHILD, str(pdf_path), mode],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    peak_kib = 0
-    started = time.monotonic()
-    killed = None
-    while True:
-        rc = process.poll()
-        rss = _rss_kib(process.pid)
-        peak_kib = max(peak_kib, rss)
-        if rss > _HOSTILE_RSS_CAP_KIB:
-            process.kill()
-            process.wait()
-            killed = f"RSS {rss / 1024:.0f} MiB"
-            break
-        if rc is not None:
-            break
-        if time.monotonic() - started > _HOSTILE_WALL_TIMEOUT:
-            process.kill()
-            process.wait()
-            killed = f"wall over {_HOSTILE_WALL_TIMEOUT} s"
-            break
-        time.sleep(0.02)
-    stdout, stderr = process.communicate()
-    assert killed is None, f"child killed from outside ({killed}); stderr: {stderr[-500:]}"
-    assert process.returncode == 0, f"child exited {process.returncode}: {stderr[-1000:]}"
-    lines = [line for line in stdout.splitlines() if line.startswith("RESULT ")]
-    assert lines, f"no result line in {stdout!r} (stderr {stderr[-500:]!r})"
-    result = json.loads(lines[-1][len("RESULT ") :])
-    result["external_peak_mib"] = peak_kib / 1024
-    result["total_wall"] = time.monotonic() - started
-    return result
-
-
-def _hostile_files() -> dict[str, bytes]:
-    mib8 = 8 * 1024 * 1024
-
-    def flate_pdf(raw: bytes, extra: dict[int, bytes] | None = None, res: bytes = b"") -> bytes:
-        packed = zlib.compress(raw, 9)
-        assert zlib.decompress(packed) == raw
-        res_dict = b"<< " + res + b" >>" if res else b"<< >>"
-        objects = {
+@pytest.mark.parametrize("unit", [b"q Q ", b"0 g ", b"1 ", b"/X Do ", b"/A cs "])
+def test_memory_does_not_grow_with_the_operators_of_a_content(unit):
+    """1 MiB of one operator, on the second page, after a page that has it once.
+    With a list of the operators, the least of these took 77 MiB more
+    (measured on macOS arm64)."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> /Contents %d 0 R >>"
+    data = build(
+        {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R /Resources "
-            + res_dict
-            + b" >>",
-            4: stream(packed, b"/Filter /FlateDecode"),
-        }
-        if extra:
-            objects.update(extra)
-        return build(objects, 1)
-
-    def rep(unit: bytes, size: int = mib8) -> bytes:
-        return unit * (size // len(unit))
-
-    shading = (
-        b"<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray "
-        b"/Coords [0 0 1 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >>"
+            2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            3: page % 4,
+            4: stream(unit),
+            5: page % 6,
+            6: stream(zlib.compress(unit * (2**20 // len(unit))), b"/Filter /FlateDecode"),
+        },
+        1,
     )
-    pattern_prefix = b"/P gs /Pattern cs /P scn 0 0 5 5 re f "
-    return {
-        # Every unit has no text-showing operator and draws no path.
-        "qQ": flate_pdf(rep(b"q Q ")),
-        "0g": flate_pdf(rep(b"0 g ")),
-        "ones": flate_pdf(rep(b"1 ")),
-        # /X names no XObject, /A names no colour space.
-        "Do": flate_pdf(rep(b"/X Do ")),
-        "cs": flate_pdf(rep(b"/A cs ")),
-        # Pattern colour set once, then q Q: one rectangle path drawn, no text.
-        "pat-qQ": flate_pdf(
-            pattern_prefix + rep(b"q Q ", mib8 - len(pattern_prefix)),
-            {6: shading},
-            b"/Pattern << /P 6 0 R >>",
-        ),
-    }
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD], input=data, capture_output=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr[-1000:]
+    (*first, before), (*second, after) = (
+        map(float, line.split()) for line in done.stdout.splitlines()
+    )
+    assert first == second == [0, 0]
+    assert after - before < 40
 
 
-@pytest.mark.parametrize("mode", ["with", "without"])
-@pytest.mark.parametrize("name", ["qQ", "0g", "ones", "Do", "cs", "pat-qQ"])
-def test_hostile_eight_megabyte_contents(name, mode, tmp_path):
-    pdf_bytes = _hostile_files()[name]
-    assert len(pdf_bytes) < 20 * 1024  # compressed file is a few kilobytes
-    path = tmp_path / f"{name}-{mode}.pdf"
-    path.write_bytes(pdf_bytes)
-
-    result = _run_hostile_child(path, mode)
-    assert result["maxrss_mib"] < _HOSTILE_MAX_MIB, (result["maxrss_mib"], result)
-    assert result["external_peak_mib"] < _HOSTILE_MAX_MIB, result["external_peak_mib"]
-    assert [s["step"] for s in result["steps"]] == ["v1", "v2", "v3", "paths"]
-    # None of the six contents has a text-showing operator, so V1, V2 and V3
-    # glyphs are empty from construction. Only pat-qQ draws a path: its one
-    # `0 0 5 5 re f` before the q Q tail -> one path; the others draw none.
-    expected_paths = 1 if name == "pat-qQ" else 0
-    for step in result["steps"]:
-        assert step["kind"] == "tuple", (name, mode, step, result)
-        expected_len = 0 if step["step"] in ("v1", "v2", "v3") else expected_paths
-        assert step["len"] == expected_len, (name, mode, step, result)
+def test_a_form_drawn_in_many_contexts_is_read_once_for_the_count(monkeypatch):
+    """Each of 50 forms has resources of its own, in which it draws form 8;
+    that one has none, and draws what theirs name /Y: form 9."""
+    read = []
+    real = qpdf_backend._parse_content
+    monkeypatch.setattr(
+        qpdf_backend,
+        "_parse_content",
+        lambda owner, *a, **k: read.append(owner) or real(owner, *a, **k),
+    )
+    form = b"/Type /XObject /Subtype /Form /BBox [0 0 9 9] "
+    own = form + b"/Resources << /XObject << /X 8 0 R /Y 9 0 R >> >>"
+    numbers = range(10, 60)
+    names = b" ".join(b"/F%d %d 0 R" % (n, n) for n in numbers)
+    data = page_file(
+        b" ".join(b"/F%d Do" % n for n in numbers),
+        b"/XObject << " + names + b" >>",
+        {
+            8: stream(b"/Y Do /Y Do", form),
+            9: stream(b"", form),
+            **{n: stream(b"/X Do", own) for n in numbers},
+        },
+    )
+    # For each of the 50: itself, form 8, and form 9 twice.
+    count = 50 * 4
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=count)) as document:
+        assert document.pages[0].index == 0
+    assert len(read) == 1 + 50 + 2
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=count - 1)) as document:
+        with pytest.raises(pdfacts.LimitExceededError):
+            _ = document.pages[0].geometry

@@ -16,6 +16,7 @@ from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, _finite_float
 from pdfacts.core.made import finite_point, made, point, quad
 from pdfacts.core.refs import GlyphRef, _is_int
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.angles import degrees_of
 
@@ -30,6 +31,9 @@ _NOT_READ = UnknownReason.NOT_READ
 # The alphas where the glyph's rule set does not read them (TextRules.V1):
 # one Unknown object, shared by every glyph of the rule set.
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
+
+# Below it a number above 0 comes near what a float holds as 0.
+_LEAST_ALPHA = Decimal("1e-300")
 
 # The render modes that fill nothing, and that stroke nothing (ISO 32000-1,
 # Table 106).
@@ -213,7 +217,7 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         hyphen = Unknown(_UNREADABLE, "PDFium does not say whether it is a line-end hyphen")
     return made(
         Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index),
+        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V1),
         text=_text_of(cluster),
         origin=origin,
         direction=direction,
@@ -334,7 +338,7 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
     stroke = _glyph_alpha(code.stroke_alpha, render_mode, render_mode not in _NO_STROKE)
     return made(
         Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index),
+        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V2),
         text=text,
         origin=origin,
         direction=direction,
@@ -359,12 +363,9 @@ def _glyph_alpha(
         return None
     if isinstance(value, tuple):
         return Unknown(UnknownReason(value[0]), value[1])
-    number = float(value)
-    if number == 0.0 and value > 0:
-        return Unknown(
-            _UNREADABLE, "the alphas multiply to a positive number that a float holds as 0"
-        )
-    return number
+    if 0 < value < _LEAST_ALPHA:
+        return Unknown(_UNREADABLE, "the alphas multiply to a number above 0 and below 1e-300")
+    return float(value)
 
 
 def _content_box(

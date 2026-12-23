@@ -107,15 +107,58 @@ Core does not import features. Adding annotations does not touch text or forms.
 ### 7. Structures only grow
 
 The version of the package is the version of its facts' structures; they carry
-none of their own. A minor version may add fields to a fact and members to an
-enum, so a caller that matches every member of an enum needs a case for the
-others. Removing a field or a member, renaming one, or changing a field's type
-or a member's value needs a major version. This holds for the facts pdfacts
-gives; a caller that builds a fact itself may have to change where a field is
-added.
+none of their own. From 1.0 on, a caller may rely on this until the next major
+version:
+
+- every name in `pdfacts.__all__`, and the public attributes and methods of
+  these classes;
+- the parameters of the functions and constructors: their names, their
+  defaults, and their order where they can be given by position;
+- the values of the enumerations, and the strings a function accepts in their
+  place;
+- the classes of the errors, what they derive from, and their attributes;
+- facts and references are equal where their fields are, and hash by the same
+  fields: one that can be a key of a dictionary stays one. The number a hash
+  gives is no promise. An `Unknown`'s detail is one of the fields, and its text
+  may change: compare reasons;
+- what a fact means: its unit, its space, when it is None and when it is
+  `Unknown`, as [conventions.md](conventions.md) says.
+
+A minor version may:
+
+- add a name, a parameter with a default, a field with a default, a member of an
+  enumeration, a reason of `Unknown`, a limit that is off by default. A caller
+  that tells members or reasons apart needs a case for those it does not know. A
+  field added to a reference takes no part in its equality or its hash, so that
+  a stored reference equals the one read again where the older fields do;
+- give a value where an `Unknown` stood;
+- correct a value that was wrong, or give `Unknown` in its place;
+- raise an engine's version, which can change facts. The changelog says which
+  engine, and what changed on the corpora of the project;
+- raise the oldest Python or the oldest system, where the wheels of an engine
+  or the end of that Python's support make it necessary.
+
+A patch version corrects and adds nothing. An upgrade of an engine for a fault
+in its security may come in one, with the same notes.
+
+A rule set of `TextRules` is held more strictly: it never makes words and lines
+otherwise from the same glyphs. Other rules are a new member.
+
+Not covered:
+
+- modules, names that are not in `pdfacts.__all__`, and whatever begins with an
+  underscore;
+- the texts of messages, warnings and details, and `repr()`;
+- pickles carried from one version to another;
+- the constructors of what only pdfacts makes, to which a field without a
+  default may be added: all facts and results, and the handles `Document`,
+  `Pages` and `Page`, which `open()` gives. Callers make `Limits`, the operations
+  and the `EditSession`, the geometry (`Point`, `Rect`, `Quad`, `Matrix`), and
+  what they stored of references (`PageRef`, `AnnotationRef`, `FieldRef`,
+  `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one).
 
 A name that is to go is deprecated first: for at least one minor version it
-keeps working and warns with `DeprecationWarning`, and the CHANGELOG says so;
+keeps working and warns with `DeprecationWarning`, and the changelog says so;
 it goes in the next major version.
 
 This rule takes effect with version 1.0. Before that, the interface may change
@@ -163,6 +206,26 @@ PDFium is initialized once per process, its font configuration is process-wide,
 and it must not be called from several threads at once. The runtime therefore
 allows one font policy per process and serializes calls. Callers that need
 isolation between documents should use separate processes.
+
+**Threads.** Any number of threads may read a document, the same document as
+well. One engine call runs at a time, under a lock of the process, so threads
+make reading no faster; processes do. When `close()` runs while another thread
+reads, that read gives its result, or `ClosedError` where it still had to ask
+an engine. An `EditSession` belongs to one thread. Join the threads that read
+before the process ends: at its end the binding of PDFium frees PDFium's memory
+without asking for the lock.
+
+**In the middle of a call.** Python can run a signal handler, a finalizer or a
+method of an object an engine is reading in the middle of an engine call of the
+same thread, which the lock does not keep out. Such code is not to use pdfacts,
+and not to fork.
+
+**Processes.** Send the bytes to another process and open them there; a document
+cannot be sent. `spawn` and `forkserver` are the start methods to use. After a
+`fork` the child may open files of its own: the fork waits until no other thread
+is in an engine, so that the child does not find the lock held. A document
+opened before the fork is not to be used in the child. On macOS Python itself
+warns against `fork`, whose child may crash in a library of the system.
 
 ## Enforcement
 
