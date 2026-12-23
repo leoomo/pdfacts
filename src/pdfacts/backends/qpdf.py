@@ -186,9 +186,10 @@ def _opened(
     and the text is not ASCII, QPDF is given the bytes PDFium converts the
     password to (_password_conversions), which count only where the file's
     /R and /V are both of the revisions they are for (_revision_below_5).
-    QPDF reads a password up to its first NUL, so converted bytes that hold
-    one where they count, in their first 32 below revision 5, are not given:
-    they would open a file whose password is what precedes it, which PDFium
+    QPDF reads a password up to its first NUL, and pikepdf from 10.18 on
+    refuses one that holds a NUL. So converted bytes that hold one where they
+    count, in their first 32 below revision 5, are not given: cut there, they
+    would open a file whose password is what precedes it, which PDFium
     refuses (measured). From revision 5 on QPDF takes the first 127 bytes of
     a password and PDFium all of them (measured), so no longer password
     counts there (_LONGEST). The input the returned document reads from is

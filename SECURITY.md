@@ -23,8 +23,8 @@ allow more than that. For files from untrusted sources:
   process had begun to give.
 - Set `Limits`. None is set by default. They bound what pdfacts reads, but do
   not interrupt an engine that runs, do not contain a fault inside it, and do
-  not bound the memory a page's content takes
-  ([#212](https://github.com/leoomo/pdfacts/issues/212)).
+  not bound what a stream decodes to
+  ([#213](https://github.com/leoomo/pdfacts/issues/213)).
 
 The versions are pinned exactly, so a fix in an engine reaches an ordinary
 installation only with a release of pdfacts. What is published about the
@@ -33,7 +33,8 @@ pinned versions, as of 2026-12-23:
 ### QPDF 12.4.4 (pikepdf 10.19.0)
 
 None of the [advisories of QPDF](https://github.com/qpdf/qpdf/security/advisories)
-concerns 12.4.4 (as of 2026-12-23).
+concerns 12.4.4 (as of 2026-12-23), the version in pikepdf's wheels. A pikepdf
+built from source uses the QPDF it finds: `pdfacts.engine_info()` says which.
 
 The releases 0.1.0 and 0.2.0 of pdfacts have QPDF 12.4.1, which five of them
 concern in the way pdfacts calls QPDF; the worst is
