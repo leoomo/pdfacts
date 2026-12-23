@@ -139,7 +139,8 @@ def test_the_bytes_live_until_pdfium_has_closed_both_documents(monkeypatch):
     real = pypdfium2.PdfDocument.close
 
     def close(self):
-        held.append(_contains(document, data))
+        # From PDFium's side: QPDF, where it could open the file, holds them too.
+        held.append(_contains(document._pdfium, data))
         real(self)
 
     monkeypatch.setattr(pypdfium2.PdfDocument, "close", close)

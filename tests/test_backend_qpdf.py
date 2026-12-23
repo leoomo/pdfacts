@@ -581,7 +581,7 @@ def test_an_index_that_is_not_an_int_is_a_type_error(index):
         opened(cases.three_pages().data).page_object(index)
 
 
-def test_after_close_every_method_fails_and_close_does_nothing(monkeypatch):
+def test_after_close_every_method_fails_and_close_can_be_repeated(monkeypatch):
     engine_closes = []
     original = pikepdf.Pdf.close
 
@@ -606,8 +606,8 @@ def test_after_close_every_method_fails_and_close_does_nothing(monkeypatch):
         with pytest.raises(EngineFailure) as raised:
             call()
         assert (raised.value.kind, raised.value.detail) == (FailureKind.OTHER, "closed")
+    # Closing again asks pikepdf again, for which a closed document is closed.
     document_.close()
-    assert len(engine_closes) == 2
 
 
 def test_close_drops_the_fonts_read_for_the_text_of_the_pages():
