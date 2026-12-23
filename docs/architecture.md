@@ -59,7 +59,7 @@ src/pdfacts/
   graphics/      paths, images, reader
   annotations/   model, reader            later: ops, appearance
   forms/         model, reader            later: fill
-  inspection/    report, active_content
+  inspection/    report, active_content, scripts
   edit/          session, operations
   render/
   content/       content-stream tokens and graphics state

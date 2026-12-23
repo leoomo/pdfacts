@@ -9,7 +9,9 @@ import io
 import json
 import math
 import re
+import sys
 import warnings
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
@@ -26,6 +28,7 @@ from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, 
 from pdfacts.backends.protocols import (
     Action,
     ActionPlace,
+    ActionScript,
     ActionTrigger,
     ActiveContent,
     AnnotationAppearance,
@@ -755,6 +758,47 @@ class QpdfDocument:
             embedded_streams=streams,
             warnings=warnings,
         )
+
+    def action_scripts(self, max_bytes: int) -> tuple[ActionScript, ...]:
+        """The /JS of each action of kind JavaScript, by its index in
+        active_content().actions, all of them together no longer than
+        `max_bytes`. One that several actions name is read, held and counted
+        once; one that does not fit what the scripts before it left is not
+        read, and leaves it to those after it."""
+        self._check_open()
+        with self._own_view() as pdf:
+            kinds: dict[tuple[int, int], object] = {}
+            found = _scan(pdf, kinds)[0]
+            if not self._pages_as_written:
+                return ()
+            walk = _ActionWalk(pdf, kinds)
+            actions = walk.walked(self._pages, found)[0]
+            # What QPDF said of the objects is active_content()'s to judge.
+            pdf.get_warnings()
+            left = max_bytes
+            read: dict[tuple[int, int], ActionScript] = {}
+            filters = _Filters()
+            rows: list[ActionScript] = []
+            for index, action in enumerate(actions):
+                if action.kind != b"JavaScript":
+                    continue
+                with pikepdf.explicit_conversion():
+                    # A number too as an object, which knows its reference.
+                    value = walk.dictionaries[index].get("/JS")
+                at = _objgen(value) if value is not None and value.is_indirect else None
+                script = read.get(at) if at is not None else None
+                if script is None:
+                    data, reason, detail = _script(value, left, filters)
+                    if pdf.get_warnings():
+                        data, reason, detail = None, "unreadable", _SCRIPT_WARNED
+                    script = ActionScript(
+                        action=index, written_in=at, data=data, reason=reason, detail=detail
+                    )
+                    left -= len(data or b"")
+                    if at is not None:
+                        read[at] = script
+                rows.append(replace(script, action=index))
+        return tuple(rows)
 
     @contextmanager
     def _own_view(self) -> Iterator[pikepdf.Pdf]:
@@ -4252,6 +4296,122 @@ def _read_once(
     return reader(value)
 
 
+_FIELDS_NO_ARRAY = "the /Fields of the action is not an array"
+_FIELDS_ENTRY = "the /Fields of the action holds an entry that is no string and no reference"
+_FLAGS_NO_INTEGER = "the /Flags of the action is not an integer"
+
+_SCRIPT_ABSENT = "the action has no /JS"
+_SCRIPT_KIND = "the /JS of the action is neither a string nor a stream"
+_SCRIPT_WARNED = "QPDF warns while the script is read"
+_STREAM_UNREAD = "the bytes of the stream cannot be read"
+_STREAM_ELSEWHERE = "the data of the stream is in another file"
+_STREAM_FILTER = "the stream has a filter other than one /FlateDecode without a predictor"
+_STREAM_DAMAGED = "the Flate data of the stream is damaged or ends early"
+_BEYOND_BOUND = "the data is longer than what the bound leaves for it"
+
+# Bytes, or None with a reason and a detail.
+type _Bounded = tuple[bytes | None, str | None, str | None]
+
+
+def _action_fields(value: object) -> tuple[bytes | tuple[int, int], ...] | str | None:
+    """An action's /Fields: the bytes of each string written in it, the object
+    of each reference, whatever it is; a detail where it holds anything else."""
+    if value is None:
+        return None
+    if not isinstance(value, pikepdf.Array):
+        return _FIELDS_NO_ARRAY
+    with pikepdf.explicit_conversion():
+        # Numbers too as objects, which know their reference.
+        items = list(value)
+    entries: list[bytes | tuple[int, int]] = []
+    for entry in items:
+        if entry is not None and entry.is_indirect:
+            entries.append(_objgen(entry))
+        elif isinstance(entry, pikepdf.String):
+            entries.append(bytes(entry))
+        else:
+            return _FIELDS_ENTRY
+    return tuple(entries)
+
+
+def _action_flags(value: object) -> int | str | None:
+    if value is None:
+        return None
+    number = _integer(value)
+    return _FLAGS_NO_INTEGER if number is None else number
+
+
+def _script(value: object, bound: int, filters: _Filters) -> _Bounded:
+    """The bytes of an action's /JS, no more than `bound`."""
+    if isinstance(value, pikepdf.Stream):
+        return _stream_under_bound(value, bound, filters)
+    if isinstance(value, pikepdf.String):
+        data = bytes(value)
+        return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
+    return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
+
+
+class _Filters:
+    """What the /Filter of each stream of a call says. A name can be long, and
+    many streams can share it, or an array that holds it: each is read once."""
+
+    def __init__(self) -> None:
+        self._written: dict[tuple[int, int], object] = {}
+        self._names: dict[tuple[int, int], object] = {}
+
+    def flate_alone(self, written: object) -> object:
+        """Whether `written` names one filter, /FlateDecode; None for no
+        filter: no entry or an empty array."""
+        return _read_once(written, self._written, self._read)
+
+    def _read(self, written: object) -> object:
+        if isinstance(written, pikepdf.Array):
+            if len(written) == 0:
+                return None
+            written = written[0] if len(written) == 1 else False
+        elif written is None:
+            return None
+        return _read_once(written, self._names, _is_flate)
+
+
+def _is_flate(name: object) -> bool:
+    return isinstance(name, pikepdf.Name) and bytes(name) == b"/FlateDecode"
+
+
+def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -> _Bounded:
+    """The data of a stream, decrypted and decoded, no more than `bound`
+    bytes: one byte more than that is the most that is decoded. Only a stream
+    without a filter, or with one /FlateDecode without a predictor, is read;
+    with another the bound could not be held. Bytes after the end of the Flate
+    data are passed over, as the engines do."""
+    if stream.get("/F") is not None:
+        return None, "not-read", _STREAM_ELSEWHERE
+    flate = filters.flate_alone(stream.get("/Filter"))
+    if flate is not None:
+        parameters = stream.get("/DecodeParms")
+        if isinstance(parameters, pikepdf.Array) and len(parameters) == 1:
+            parameters = parameters[0]
+        plain = parameters is None or (
+            isinstance(parameters, pikepdf.Dictionary)
+            and _integer(parameters.get("/Predictor", 1)) == 1
+        )
+        if not (flate and plain):
+            return None, "not-read", _STREAM_FILTER
+    try:
+        data = stream.read_raw_bytes()
+    except pikepdf.PdfError:
+        return None, "unreadable", _STREAM_UNREAD
+    if flate:
+        inflater = zlib.decompressobj()
+        try:
+            data = inflater.decompress(data, min(bound + 1, sys.maxsize))
+        except zlib.error:
+            return None, "unreadable", _STREAM_DAMAGED
+        if len(data) <= bound and not inflater.eof:
+            return None, "unreadable", _STREAM_DAMAGED
+    return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
+
+
 def _scan(
     pdf: pikepdf.Pdf,
     kinds: dict[tuple[int, int], object],
@@ -4355,6 +4515,8 @@ class _ActionWalk:
         self._index: dict[_At, int] = {}
         self._kinds: list[bytes | str | None] = []
         self._written: list[tuple[int, int]] = []
+        # The dictionary of each action, by its index.
+        self.dictionaries: list[pikepdf.Object] = []
         # For each action, where its /Next is written, if it names any.
         self._next: list[_At | None] = []
         # For each /Next, where the actions it names are written.
@@ -4429,11 +4591,25 @@ class _ActionWalk:
         sequences = tuple(
             tuple(self._index[at] for at in listed) for listed in self._following.values()
         )
-        actions = tuple(
-            Action(kind=kind, written_in=written, next=sequence[where] if where else None)
-            for kind, written, where in zip(self._kinds, self._written, self._next, strict=True)
-        )
-        return actions, sequences, tuple(self._triggers)
+        # The /Fields arrays read, each once, however many actions name it.
+        arrays: dict[tuple[int, int], object] = {}
+        actions = []
+        for kind, written, where, action in zip(
+            self._kinds, self._written, self._next, self.dictionaries, strict=True
+        ):
+            on_fields = kind in (b"ResetForm", b"SubmitForm")
+            actions.append(
+                Action(
+                    kind=kind,
+                    written_in=written,
+                    next=sequence[where] if where else None,
+                    fields=_read_once(action.get("/Fields"), arrays, _action_fields)
+                    if on_fields
+                    else None,
+                    flags=_action_flags(action.get("/Flags")) if on_fields else None,
+                )
+            )
+        return tuple(actions), sequences, tuple(self._triggers)
 
     def _action(self, dictionary: pikepdf.Object, at: _At) -> int:
         """The index of the action written at `at`; one not listed yet is listed,
@@ -4446,6 +4622,7 @@ class _ActionWalk:
             self._index[where] = len(self._kinds)
             self._kinds.append(_read_once(action.get("/S"), self._read_kinds, _action_kind))
             self._written.append(where[0])
+            self.dictionaries.append(action)
             value = action.get("/Next")
             if _dict_of(value) is None and not isinstance(value, pikepdf.Array):
                 self._next.append(None)

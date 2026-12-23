@@ -35,7 +35,10 @@ def numbers(values) -> bytes:
 
 
 OBJECTS = {
-    1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 10 0 R] >> >>",
+    1: (
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 10 0 R] >>"
+        b" /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>"
+    ),
     2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     3: b"<< /Type /Page /Parent 2 0 R /MediaBox [%s] /Rotate 180 /Contents 4 0 R"
     b" /Annots [8 0 R 9 0 R 10 0 R]"
@@ -152,6 +155,10 @@ READING = [
     ),
     ("limits = pdfacts.Limits(", lambda: "0\n"),
     ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
+    (
+        "pdfacts.scripts(document, max_bytes=100_000)",
+        lambda: printed((0, None, "app.alert(1)")),
+    ),
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
