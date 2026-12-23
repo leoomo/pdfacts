@@ -3798,6 +3798,12 @@ class _Colours:
 
 # White space for both engines: QPDF takes 0x0B for it too, PDFium 0x80 and 0xFF.
 _BLANK = rb"[\x00\t\n\x0c\r ]"
+# Words for PDFium that each hold a byte no operator has, and no delimiter.
+_NO_OPERATOR = re.compile(
+    rb"(?:[\x00\t\n\x0c\r \x80\xff]*+[!-$&'*+,\-.0-;=?-Z\\^-z|~]*+"
+    rb"[\x01-\x08\x0b\x0e-\x1f\x7f\x81-\xfe][^\x00\t\n\x0c\r \x80\xff()<>\[\]{}/%]*+)*+"
+    rb"[\x00\t\n\x0c\r \x80\xff]*+"
+)
 # What makes the engines split a content differently, outside its strings and
 # comments; or an inline image that _split_alike was not told of.
 _ODD = rb"[\x0b\x80\xff]|(?<![^\x00\t\n\x0c\r ()<>\[\]{}%])BI(?![^\x00\t\n\x0c\r ()<>\[\]{}/%])"
@@ -3889,13 +3895,21 @@ def _read_alike(
     streams = owner if isinstance(owner, pikepdf.Stream) else owner.get("/Contents")
     if not isinstance(streams, pikepdf.Array):
         streams = [streams]
-    parts = []
+    parts: list[bytes] = []
+    begun = False
     for one in streams:
         if isinstance(one, pikepdf.Stream):
             part = one.read_bytes()
-            # Where nothing comes out of a filter, PDFium reads what went in (measured).
-            if not part and "/Filter" in one:
+            # Where nothing comes out of a filter, PDFium reads what went in
+            # (measured). That is nothing for it either where no word of it can be
+            # an operator and none stands before, whose operands it could take.
+            if (
+                not part
+                and "/Filter" in one
+                and (begun or not _NO_OPERATOR.fullmatch(one.read_raw_bytes()))
+            ):
                 return False
+            begun = begun or bool(part.strip(b"\x00\t\n\x0c\r "))
             parts.append(part)
     # As _page_content joins them.
     return _split_alike(b" ".join(parts), images)

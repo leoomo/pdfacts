@@ -313,7 +313,9 @@ engines may read the content of the page, or of a form it draws, differently:
   spaces, no comment stands between them, and white space stands on both sides of
   `ID`;
 - a content stream, or one of several, with a filter that nothing comes out of:
-  PDFium reads the encoded bytes in its place.
+  PDFium reads the encoded bytes in its place. It costs nothing where only white
+  space comes before it and no word of those bytes can be an operator, as in the
+  empty `/FlateDecode` streams that writers put first.
 
 One case is not seen: a reference whose generation is not the object's, which
 QPDF reads as null and PDFium follows (#220). Where the resources of a form are

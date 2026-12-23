@@ -593,6 +593,44 @@ def test_a_part_whose_code_pdfium_reads():
     assert reasons(file(b"", objects=drawn)) == {UNREADABLE}
 
 
+@pytest.mark.parametrize(
+    ("raw", "colour"),
+    [
+        (zlib.compress(b""), [RED]),
+        (b"H\x89\x02\x080\0\0\0\0\x01", [RED]),
+        # PDFium reads a word that is an operator, or a delimiter.
+        (b"x\x9c\x03\0\0\0\0\x01 q", None),
+        (b"x\x9c\x03\0\0\0\0\x01 (", None),
+        (b"x\x9c\x03\0\0\0\0\x01 1", None),
+    ],
+)
+def test_an_empty_first_part_costs_nothing(raw, colour):
+    objects = {
+        21: b"[13 0 R 11 0 R 12 0 R]",
+        13: stream(b" "),
+        11: stream(raw, b"/Filter /FlateDecode"),
+        12: stream(b"/X Do"),
+        7: DRAWN_RED,
+    }
+    data = file(b"", objects=objects)
+    if colour is None:
+        assert reasons(data) == {UNREADABLE}
+    else:
+        assert colours(data) == colour
+
+
+def test_the_words_of_an_empty_part():
+    """A word for PDFium that is an operator has printable characters alone."""
+    alike = qpdf_backend._NO_OPERATOR.fullmatch
+    for byte in range(256):
+        word = bytes((byte,))
+        blank, printable = word in b"\0\t\n\f\r \x80\xff", 0x21 <= byte <= 0x7E
+        assert bool(alike(word)) == (not printable)
+        assert bool(alike(b"\x01" + word)) == (blank or word not in b"()<>[]{}/%")
+        assert bool(alike(word + b"\x01")) == (blank or word not in b"()<>[]{}/%")
+        assert bool(alike(b"q" + word)) == (not blank and not printable)
+
+
 def test_the_header_of_an_image_is_read_to_its_second_key_only():
     content = b"BI " + b"/Width 100000000 " * 100_000 + b"/H 1 ID x EI "
     start = len(content) - 5
