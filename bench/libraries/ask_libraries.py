@@ -6,7 +6,9 @@
 Each library is installed with the versions of ENVIRONMENTS into an environment
 of its own under bench/out/libraries/, pdfacts from the working tree. Each
 question runs in a process of its own. The receipt, bench/out/libraries/receipt.json,
-holds what every library answered, the judgement and all installed versions.
+holds what every library answered, the judgements, and for each environment its
+Python, the builds of the engines and every installed version. Direct dependencies are pinned
+in ENVIRONMENTS; what those bring along is recorded only.
 
 Exit status 0 when every question was put and judged, whatever the judgements
 say; 1 when an adapter did not answer in the agreed form.
@@ -24,6 +26,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from library_cases import Refusal, cases
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "bench" / "out" / "libraries"
@@ -37,6 +41,14 @@ ENVIRONMENTS = {
     "pypdf": ["pypdf==7.4.2", "cryptography==51.0.1"],
     "pdfplumber": ["pdfplumber==0.11.11", "pdfminer.six==20260107", "pypdfium2==5.16.0"],
     "pymupdf": ["pymupdf==2.3"],
+}
+# Printed in each environment for the receipt: the builds behind a library.
+BUILDS = {
+    "pdfacts": "import pdfacts as m; build = m.engine_info().as_dict()",
+    "pypdfium2": "import pypdfium2 as m; build = str(m.PDFIUM_INFO)",
+    "pypdf": "import pypdf as m; build = None",
+    "pdfplumber": "import pdfplumber as m; build = None",
+    "pymupdf": "import pymupdf as m; build = m.mupdf_version",
 }
 # The columns of the table: a name, the adapter, the text rules where pdfacts has several.
 COLUMNS = {
@@ -54,8 +66,13 @@ def python_of(name: str) -> Path:
     return OUT / name / "bin" / "python"
 
 
-def install(name: str) -> dict[str, str]:
-    """A fresh environment for one library; the versions of all that is in it."""
+def isolated(name: str, *arguments: str) -> list[str]:
+    """Python in the environment of `name`, blind to PYTHONPATH and the user's packages."""
+    return [str(python_of(name)), "-E", "-s", *arguments]
+
+
+def install(name: str) -> dict:
+    """A fresh environment for one library; what is in it."""
     subprocess.run(
         ["uv", "venv", "--quiet", "--clear", "--python", PYTHON, str(OUT / name)], check=True
     )
@@ -69,7 +86,25 @@ def install(name: str) -> dict[str, str]:
         capture_output=True,
         text=True,
     )
-    return {entry["name"]: entry["version"] for entry in json.loads(listed.stdout)}
+    looked = subprocess.run(
+        isolated(
+            name,
+            "-c",
+            f"import json, sys; {BUILDS[name]};"
+            " print(json.dumps([sys.version.split()[0], m.__file__, build]))",
+        ),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    python, file, build = json.loads(looked.stdout.splitlines()[-1])
+    if not Path(file).is_relative_to(OUT / name):
+        raise SystemExit(f"{name} is imported from {file}, outside its environment")
+    return {
+        "python": python,
+        "build": build,
+        "packages": {entry["name"]: entry["version"] for entry in json.loads(listed.stdout)},
+    }
 
 
 def ask(column: str, case: str, file: Path) -> dict:
@@ -78,7 +113,7 @@ def ask(column: str, case: str, file: Path) -> dict:
     environment = dict(os.environ)
     if rules is not None:
         environment["PDFACTS_RULES"] = rules
-    command = [str(python_of(name)), str(HERE / "adapters" / f"{name}_.py"), case, str(file)]
+    command = isolated(name, str(HERE / "adapters" / f"{name}_.py"), case, str(file))
     try:
         ran = subprocess.run(
             command, capture_output=True, text=True, timeout=SECONDS, env=environment
@@ -89,9 +124,18 @@ def ask(column: str, case: str, file: Path) -> dict:
         said = json.loads(ran.stdout.splitlines()[-1])
     except (IndexError, json.JSONDecodeError):
         said = None
-    if ran.returncode != 0 or not isinstance(said, dict):
+    if ran.returncode != 0 or not well_formed(said):
         return {"broken": f"exit status {ran.returncode}: {ran.stderr[-300:]}"}
     return said
+
+
+def well_formed(said: object) -> bool:
+    """One of the three answers of adapters/asking.py, and only one."""
+    if not isinstance(said, dict) or len(said.keys() & {"value", "refused", "no interface"}) != 1:
+        return False
+    if "refused" in said:
+        return said["refused"] in ("password", "not known", "error")
+    return "value" in said or said["no interface"] is True
 
 
 def nothing(value: object) -> bool:
@@ -114,25 +158,26 @@ def equal(value: object, answer: object, tolerance: float) -> bool:
     return type(value) is type(answer) and value == answer
 
 
-def judge(said: dict, answer: object, tolerance: float, *, known: bool) -> str:
-    """right, wrong, refused, absent or no interface.
+def judge(said: dict, answer: object, tolerance: float) -> str:
+    """right, wrong, refused, absent, no interface, or broken for no answer at all.
 
-    `known` is False where the file does not say; then a refusal is right.
+    Where `answer` is a Refusal, only a refusal for that reason is right.
     """
     if "broken" in said:
         return "broken"
-    if said.get("no interface"):
+    if "no interface" in said:
         return "no interface"
     if "refused" in said:
-        return "refused" if known else "right"
+        right = isinstance(answer, Refusal) and said["refused"] == answer
+        return "right" if right else "refused"
     value = said["value"]
-    if known and equal(value, answer, tolerance):
+    if not isinstance(answer, Refusal) and equal(value, answer, tolerance):
         return "right"
     return "absent" if nothing(value) else "wrong"
 
 
 def table(receipt: dict) -> str:
-    """The judgements as a table in Markdown; an asterisk for an answer from a low level."""
+    """The judgements as a table in Markdown; an asterisk for an answer by a low level."""
     lines = [
         "| Case | " + " | ".join(COLUMNS) + " |",
         "| --- |" + " --- |" * len(COLUMNS),
@@ -155,12 +200,10 @@ def main(arguments: list[str] | None = None) -> int:
         print(table(json.loads(kept.read_text(encoding="utf-8"))))
         return 0
 
-    from library_cases import NOT_KNOWN, cases
-
     files = OUT / "files"
     files.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(len(ENVIRONMENTS)) as pool:
-        versions = dict(zip(ENVIRONMENTS, pool.map(install, ENVIRONMENTS), strict=True))
+        environments = dict(zip(ENVIRONMENTS, pool.map(install, ENVIRONMENTS), strict=True))
     asked = cases()
     for case in asked:
         (files / f"{case.name}.pdf").write_bytes(case.data)
@@ -185,24 +228,19 @@ def main(arguments: list[str] | None = None) -> int:
             text=True,
         ).stdout.strip(),
         "platform": platform.platform(),
-        "versions": versions,
+        "environments": environments,
         "cases": [
             {
                 "name": case.name,
                 "group": case.group,
                 "question": case.question,
                 "sha256": hashlib.sha256(case.data).hexdigest(),
-                "answer": "not known" if case.answer is NOT_KNOWN else case.answer,
+                "answer": case.answer,
                 "tolerance": case.tolerance,
                 "results": {
                     column: {
                         "said": answers[column, case.name],
-                        "judgement": judge(
-                            answers[column, case.name],
-                            case.answer,
-                            case.tolerance,
-                            known=case.answer is not NOT_KNOWN,
-                        ),
+                        "judgement": judge(answers[column, case.name], case.answer, case.tolerance),
                     }
                     for column in COLUMNS
                 },

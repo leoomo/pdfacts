@@ -1,16 +1,20 @@
 """What the adapters share: how one is called, and how it answers.
 
-    python adapters/NAME.py CASE FILE
+    python -E -s adapters/NAME.py CASE FILE
 
-prints one line of JSON: {"value": ...}, {"refused": "why"} where the library
-raises or says that it does not know, or {"no interface": true} where the
-library has no documented way to ask. "low level" is added where the answer
-comes from a single object of the file, or from the C interface, instead of
-the interface the library offers for the fact. "note" says what a reader of the
-result has to know. An adapter that ends with an error gave no answer.
+prints one line of JSON, which holds one of
 
-Only the standard library is imported here, since each adapter runs in the
-environment of its library.
+    {"value": ...}
+    {"refused": "password" | "not known" | "error", "why": "..."}
+    {"no interface": true}
+
+An adapter names every case. None stands for a fact the library has no
+documented way to ask for. "low level" is added where the way is marked
+LowLevel, "note" where a reader of the result has to know something.
+
+Any other error, of the adapter or of the library, ends the process and is no
+answer. Only the standard library is imported here, since each adapter runs in
+the environment of its library.
 """
 
 from __future__ import annotations
@@ -19,33 +23,49 @@ import json
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 
-class NotSaid(Exception):
+class NeedsPassword(Exception):
+    """The library says that the file needs a password."""
+
+
+class NotKnown(Exception):
     """The library says, in the way it documents, that it does not know."""
+
+
+class Failed(Exception):
+    """The library reports a failure by what a call returns."""
 
 
 @dataclass(frozen=True)
 class LowLevel:
-    """A question put to an object of the file or to the C interface."""
+    """A question the library has no call for, answered from an entry of an object of the
+    file, from the operators of a content, or by a function of a C interface."""
 
     ask: Callable[[str], object]
 
 
-def answer(questions: dict[str, Callable[[str], object] | LowLevel], notes: dict[str, str]) -> None:
+def answer(
+    questions: dict[str, Callable[[str], object] | LowLevel | None],
+    notes: dict[str, str],
+    errors: tuple[type[Exception], ...],
+) -> None:
+    """`errors` are the exceptions the library documents for a file it cannot read."""
     case, path = sys.argv[1:]
-    question = questions.get(case)
+    Path(path).read_bytes()  # a file that is not there is no question
+    question = questions[case]
+    said: dict = {}
     if question is None:
-        said: dict = {"no interface": True}
+        said["no interface"] = True
     else:
         low = isinstance(question, LowLevel)
         try:
-            said = {"value": (question.ask if low else question)(path)}
-        except (AttributeError, ImportError, NameError, TypeError):
-            # More likely a mistake of the adapter than an answer of the library.
-            raise
-        except Exception as error:
-            said = {"refused": f"{type(error).__name__}: {error}".splitlines()[0][:200]}
+            said["value"] = (question.ask if low else question)(path)
+        except (NeedsPassword, NotKnown, Failed, *errors) as error:
+            kinds = {NeedsPassword: "password", NotKnown: "not known"}
+            said["refused"] = kinds.get(type(error), "error")
+            said["why"] = f"{type(error).__name__}: {error}".splitlines()[0][:200]
         if low:
             said["low level"] = True
     if case in notes:

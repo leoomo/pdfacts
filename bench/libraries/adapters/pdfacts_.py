@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from asking import NotSaid, answer
+from asking import NeedsPassword, NotKnown, answer
 
 import pdfacts
 
@@ -12,7 +12,7 @@ RULES = pdfacts.TextRules(os.environ.get("PDFACTS_RULES", "v1"))
 
 def known(value):
     if isinstance(value, pdfacts.Unknown):
-        raise NotSaid(str(value))
+        raise NotKnown(str(value))
     return value
 
 
@@ -26,6 +26,13 @@ def opened(path: str) -> pdfacts.Document:
 
 def glyphs(path: str):
     return known(pdfacts.glyphs(opened(path), 0, rules=RULES))
+
+
+def locked(path: str) -> list[str]:
+    try:
+        return words(path)
+    except pdfacts.PasswordRequiredError as error:
+        raise NeedsPassword(str(error)) from error
 
 
 def words(path: str) -> list[str]:
@@ -102,12 +109,13 @@ answer(
         ],
         "rectangle-turned": rectangle,
         "line-width": lambda path: known(path_of(path).line_width),
+        "colour-cmyk": None,
         "image-placed": images,
         "annotation-text": lambda path: known(annotation(path).contents),
         "annotation-colour": lambda path: known(annotation(path).colour).components,
         "file-startxref": words,
         "file-cut": words,
-        "file-no-password": words,
+        "file-no-password": locked,
         "file-empty-password": words,
     },
     {
@@ -128,4 +136,5 @@ answer(
         if RULES is pdfacts.TextRules.V1
         else {}
     ),
+    (pdfacts.PdfactsError,),
 )

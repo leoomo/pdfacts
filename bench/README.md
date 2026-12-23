@@ -55,23 +55,30 @@ uv run python bench/libraries/ask_libraries.py            # ask and judge, print
 uv run python bench/libraries/ask_libraries.py --table    # print the table of the last receipt
 ```
 
-`libraries/library_cases.py` builds small files and asks one question of each; the
-answer follows from the construction, never from a library. `libraries/adapters/`
-holds one file per library: how it is asked, and notes on its answers. Each
-library is installed with exact versions into an environment of its own.
+`libraries/library_cases.py` builds small files and asks one question of each;
+the answer follows from the construction, never from a library.
+`libraries/adapters/` holds one file per library: how it is asked, and notes on
+its answers. Each library runs in an environment of its own. Its version is
+pinned; what it brings along is recorded in the receipt.
 
 | Result | Meaning |
 | --- | --- |
-| right | the value constructed, within the tolerance of the case; where the file does not say, a refusal |
+| right | the value constructed, within the tolerance of the case; where the right answer is to refuse, a refusal for that reason |
 | wrong | another value, given as if it were known |
 | refused | an error, or a statement that the value is not known |
 | absent | nothing, and no sign that something is there |
 | no interface | the library has no documented way to ask |
 
-An asterisk marks an answer that does not come from an interface for the fact
-but from a single object of the file, a content operator or a C function.
-Questions are put with a library's default settings; where a setting changes
-the answer, the note in the adapter names it.
+One rule holds for all of them:
+
+- A library is asked in the best way its documentation shows, with settings
+  other than the defaults where they help. The note in the adapter says what
+  the defaults give.
+- An asterisk marks an answer the library has no call for, which the adapter
+  put together from entries of the file's objects, from the operators of a
+  content, or with a function of a C interface.
+- Left out are ways that change the file, that need another program, or that
+  would have the adapter interpret fonts or colour spaces itself.
 
 The cases were chosen by the authors of pdfacts, from facts that pdfacts sets
 out to give. They show what each library says in these cases, not which one is

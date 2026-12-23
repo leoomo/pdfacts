@@ -37,27 +37,46 @@ CASES = {case.name: case for case in cases.cases()}
         ({"value": ""}, "Ada", "absent"),
         ({"value": " \n"}, "Ada", "absent"),
         ({"value": []}, ["Hello"], "absent"),
-        ({"refused": "Error"}, "Ada", "refused"),
+        ({"refused": "error"}, "Ada", "refused"),
         ({"no interface": True}, "Ada", "no interface"),
         ({"broken": "exit status 1"}, "Ada", "broken"),
     ],
 )
 def test_an_answer_is_judged_against_the_construction(said, answer, judgement):
-    assert asking.judge(said, answer, 0.1, known=True) == judgement
+    assert asking.judge(said, answer, 0.1) == judgement
+
+
+@pytest.mark.parametrize("reason", list(cases.Refusal))
+def test_where_a_refusal_is_right_it_has_to_give_that_reason(reason):
+    judged = {
+        said: asking.judge({"refused": said, "why": ""}, reason, 0)
+        for said in ("password", "not known", "error")
+    }
+    assert judged == {
+        said: "right" if said == reason else "refused"
+        for said in ("password", "not known", "error")
+    }
+    assert asking.judge({"value": "ABC"}, reason, 0) == "wrong"
+    assert asking.judge({"value": reason.value}, reason, 0) == "wrong"
+    assert asking.judge({"value": ""}, reason, 0) == "absent"
+    assert asking.judge({"no interface": True}, reason, 0) == "no interface"
 
 
 @pytest.mark.parametrize(
-    ("said", "judgement"),
+    ("said", "good"),
     [
-        ({"refused": "password"}, "right"),
-        ({"value": "ABC"}, "wrong"),
-        ({"value": ""}, "absent"),
-        ({"no interface": True}, "no interface"),
-        ({"broken": "exit status 1"}, "broken"),
+        ({"value": None}, True),
+        ({"refused": "password", "why": ""}, True),
+        ({"no interface": True, "note": "why"}, True),
+        ({}, False),
+        ([], False),
+        ({"value": 1, "refused": "error"}, False),
+        ({"refused": False}, False),
+        ({"no interface": False}, False),
     ],
 )
-def test_where_the_file_does_not_say_only_a_refusal_is_right(said, judgement):
-    assert asking.judge(said, cases.NOT_KNOWN, 0, known=False) == judgement
+def test_an_answer_holds_one_outcome(said, good):
+    assert asking.well_formed(said) is good
 
 
 def test_every_case_has_a_name_of_its_own_and_builds_the_same_file_again():
@@ -79,38 +98,58 @@ def test_the_table_marks_a_low_level_answer():
     assert lines[2].startswith("| the question | right* | right | ")
 
 
-def adapter(tmp_path: Path, body: str) -> dict:
-    """What an adapter with the questions `body` prints for the case "asked"."""
+def adapter(tmp_path: Path, body: str, file: str = "case.pdf") -> dict:
+    """What an adapter that defines `asked` with `body` says for the case "asked"."""
+    (tmp_path / "asking.py").write_bytes((LIBRARIES / "adapters" / "asking.py").read_bytes())
     script = tmp_path / "library_.py"
-    script.write_text(f"from asking import LowLevel, NotSaid, answer\n{body}\n", encoding="utf-8")
+    script.write_text(
+        "from asking import Failed, LowLevel, NeedsPassword, NotKnown, answer\n"
+        f"{body}\n"
+        "answer({'asked': asked}, {'asked': 'a note'}, (ZeroDivisionError,))\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "case.pdf").write_bytes(b"x")
     ran = subprocess.run(
-        [sys.executable, str(script), "asked", "unused.pdf"],
+        [sys.executable, "-E", "-s", str(script), "asked", str(tmp_path / file)],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": str(LIBRARIES / "adapters")},
     )
     if ran.returncode:
         return {"exit status": ran.returncode}
-    return json.loads(ran.stdout.splitlines()[-1])
+    said = json.loads(ran.stdout.splitlines()[-1])
+    assert said.pop("note") == "a note"
+    return said
+
+
+def raising(error: str) -> str:
+    return f"def asked(path):\n    raise {error}"
 
 
 @pytest.mark.parametrize(
     ("body", "said"),
     [
-        ("answer({'asked': lambda path: path}, {})", {"value": "unused.pdf"}),
-        ("answer({}, {})", {"no interface": True}),
-        ("answer({}, {'asked': 'why'})", {"no interface": True, "note": "why"}),
-        ("answer({'asked': LowLevel(lambda path: 1)}, {})", {"value": 1, "low level": True}),
-        (
-            "def ask(path):\n    raise NotSaid('why')\nanswer({'asked': ask}, {})",
-            {"refused": "NotSaid: why"},
-        ),
-        ("answer({'asked': lambda path: path.gone}, {})", {"exit status": 1}),
-        ("answer({'asked': lambda path: path()}, {})", {"exit status": 1}),
+        ("def asked(path): return [1]", {"value": [1]}),
+        ("asked = None", {"no interface": True}),
+        ("asked = LowLevel(lambda path: 1)", {"value": 1, "low level": True}),
+        (raising("NeedsPassword('a')"), {"refused": "password", "why": "NeedsPassword: a"}),
+        (raising("NotKnown('a')"), {"refused": "not known", "why": "NotKnown: a"}),
+        (raising("Failed('a')"), {"refused": "error", "why": "Failed: a"}),
+        (raising("ZeroDivisionError('a')"), {"refused": "error", "why": "ZeroDivisionError: a"}),
     ],
 )
 def test_an_adapter_answers_in_the_agreed_form(tmp_path, body, said):
     assert adapter(tmp_path, body) == said
+
+
+@pytest.mark.parametrize(
+    "error", ["KeyError", "IndexError", "ValueError", "StopIteration", "TypeError", "OSError"]
+)
+def test_an_error_the_adapter_did_not_name_is_no_answer(tmp_path, error):
+    assert adapter(tmp_path, raising(error)) == {"exit status": 1}
+
+
+def test_a_file_that_is_not_there_is_no_answer(tmp_path):
+    assert adapter(tmp_path, raising("NotKnown"), file="gone.pdf") == {"exit status": 1}
 
 
 @pytest.fixture
@@ -128,8 +167,17 @@ def test_the_adapter_of_pdfacts_has_an_answer_for_every_case(tmp_path, this_envi
     assert "broken" not in asking.ask("pdfacts V2", name, file)
 
 
-def test_an_adapter_that_fails_is_reported_as_broken(tmp_path, this_environment, monkeypatch):
-    monkeypatch.setitem(asking.COLUMNS, "gone", ("gone", None))
-    assert asking.ask("gone", "words-space", tmp_path / "case.pdf")["broken"].startswith(
-        "exit status 2"
-    )
+def test_an_adapter_that_ends_with_an_error_is_broken(tmp_path, this_environment):
+    said = asking.ask("pdfacts V2", "file-no-password", tmp_path / "gone.pdf")
+    assert said["broken"].startswith("exit status 1")
+
+
+def test_the_environment_of_the_caller_does_not_reach_an_adapter(
+    tmp_path, this_environment, monkeypatch
+):
+    """A pdfacts elsewhere on PYTHONPATH would answer in place of the one installed."""
+    (tmp_path / "pdfacts.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    file = tmp_path / "case.pdf"
+    file.write_bytes(CASES["words-space"].data)
+    assert asking.ask("pdfacts V2", "words-space", file)["value"] == ["Hello", "world"]

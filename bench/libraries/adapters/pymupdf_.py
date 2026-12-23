@@ -5,7 +5,7 @@ page is rotated.
 """
 
 import pymupdf
-from asking import LowLevel, NotSaid, answer
+from asking import LowLevel, NeedsPassword, NotKnown, answer
 
 # Without this flag a code of unknown meaning is U+FFFD, not the code itself.
 FLAGS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE
@@ -32,7 +32,7 @@ def characters(path: str) -> list[dict]:
 def text(path: str) -> str:
     found = "".join(character["c"] for character in characters(path))
     if "\ufffd" in found:
-        raise NotSaid("U+FFFD")
+        raise NotKnown("U+FFFD")
     return found
 
 
@@ -56,6 +56,39 @@ def boxes(path: str) -> list:
         x0, y0, x1, y1 = info["bbox"]
         found.append(user_space(page, (x0, y1)) + user_space(page, (x1, y0)))
     return sorted(found)
+
+
+def locked(path: str) -> list[str]:
+    if pymupdf.open(path).needs_pass:
+        raise NeedsPassword("Document.needs_pass")
+    return words(path)
+
+
+class Cmyk(pymupdf.mupdf.PdfProcessor2):
+    """Keeps the operands of `k`, which MuPDF calls while it runs a content."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.use_virtual_op_k()
+        self.found: list[list[float]] = []
+
+    def op_k(self, _context, *components) -> None:
+        self.found.append(list(components))
+
+
+def cmyk(path: str) -> list[float]:
+    mupdf = pymupdf.mupdf
+    document = mupdf.PdfDocument(path)
+    page = document.pdf_load_page(0).obj()
+    processor = Cmyk()
+    mupdf.pdf_process_contents(
+        processor,
+        document,
+        page.pdf_dict_gets("Resources"),
+        page.pdf_dict_gets("Contents"),
+        mupdf.FzCookie(),
+    )
+    return processor.found[0]
 
 
 def rectangle(path: str) -> list:
@@ -119,16 +152,19 @@ answer(
         "field-options": lambda path: widget(path).choice_values,
         "rectangle-turned": rectangle,
         "line-width": lambda path: page_of(path).get_drawings()[0]["width"],
+        "colour-cmyk": LowLevel(cmyk),
         "image-placed": boxes,
         "annotation-text": lambda path: annotation(path)["content"],
         "annotation-colour": lambda path: annotation(path)["stroke"],
         "file-startxref": words,
         "file-cut": words,
-        "file-no-password": words,
+        "file-no-password": locked,
         "file-empty-password": words,
     },
     {
-        "colour-cmyk": "the colour is given converted to RGB",
+        "colour-cmyk": "from MuPDF's callback for `k`; `get_drawings()` gives RGB",
+        "text-no-unicode": "without TEXT_CID_FOR_UNKNOWN_UNICODE; by default codes come as text",
         "field-contradiction": "the value from the widget, /AS from its object",
     },
+    (pymupdf.FileDataError, pymupdf.EmptyFileError),
 )

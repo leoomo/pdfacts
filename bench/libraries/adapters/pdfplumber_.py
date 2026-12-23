@@ -4,9 +4,13 @@ from the objects of the file; the adapter does the same."""
 import re
 
 import pdfplumber
-from asking import LowLevel, NotSaid, answer
+from asking import LowLevel, NeedsPassword, NotKnown, answer
+from pdfminer.converter import PDFLayoutAnalyzer
+from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdftypes import resolve1
 from pdfminer.utils import decode_text
+from pdfplumber.utils.exceptions import PdfminerException
 
 
 def page_of(path: str) -> pdfplumber.page.Page:
@@ -17,10 +21,49 @@ def words(path: str) -> list[str]:
     return [word["text"] for word in page_of(path).extract_words()]
 
 
+def turned_words(path: str) -> list[str]:
+    """With the reading order of turned text stated: letters upwards, lines to the right."""
+    found = page_of(path).extract_words(char_dir_rotated="btt", line_dir_rotated="ltr")
+    return [word["text"] for word in found]
+
+
+def close_words(path: str) -> list[str]:
+    """With the gap between two words stated in type sizes; by default it is 3 units."""
+    return [word["text"] for word in page_of(path).extract_words(x_tolerance_ratio=0.15)]
+
+
+def locked(path: str) -> list[str]:
+    try:
+        return words(path)
+    except PdfminerException as error:
+        if isinstance(error.args[0], PDFPasswordIncorrect):
+            raise NeedsPassword("PDFPasswordIncorrect") from error
+        raise
+
+
+class RenderModes(PDFPageInterpreter):
+    """Keeps the operand of each `Tr`."""
+
+    def __init__(self) -> None:
+        manager = PDFResourceManager()
+        super().__init__(manager, PDFLayoutAnalyzer(manager))
+        self.found: list[object] = []
+
+    def do_Tr(self, render) -> None:
+        self.found.append(render)
+        super().do_Tr(render)
+
+
+def render_mode(path: str) -> object:
+    interpreter = RenderModes()
+    interpreter.process_page(page_of(path).page_obj)
+    return interpreter.found[0]
+
+
 def text(path: str) -> str:
     found = "".join(character["text"] for character in page_of(path).chars)
     if re.search(r"\(cid:\d+\)", found):
-        raise NotSaid(found)
+        raise NotKnown(found)
     return found
 
 
@@ -79,10 +122,11 @@ answer(
     {
         "page-size": LowLevel(page_size),
         "words-space": words,
-        "words-gap": words,
-        "words-turned-90": words,
-        "words-turned-30": words,
+        "words-gap": close_words,
+        "words-turned-90": turned_words,
+        "words-turned-30": turned_words,
         "text-twice": lambda path: len(page_of(path).chars),
+        "text-invisible": LowLevel(render_mode),
         "text-in-form": first_letters("S"),
         "text-rotated-page": lambda path: first_letters("H")(path)[0],
         "text-no-unicode": text,
@@ -98,11 +142,13 @@ answer(
         "annotation-colour": LowLevel(lambda path: page_of(path).annots[0]["data"]["C"]),
         "file-startxref": words,
         "file-cut": words,
-        "file-no-password": words,
+        "file-no-password": locked,
         "file-empty-password": words,
     },
     {
         "page-size": "the crop box from the page, /UserUnit from its object",
-        "words-turned-90": "read in order with `line_dir_rotated` and `char_dir_rotated` set",
+        "words-gap": "with `x_tolerance_ratio` set; by default Helloworld",
+        "words-turned-90": "with `char_dir_rotated` and `line_dir_rotated` set; by default drawpU",
     },
+    (PdfminerException,),
 )

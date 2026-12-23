@@ -14,6 +14,7 @@ import math
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +24,11 @@ from synthetic.builder import build, stream  # noqa: E402
 from synthetic.encryption import encrypt  # noqa: E402
 
 
-class NotKnown:
-    """The answer where the file does not say: the library should say so too."""
+class Refusal(StrEnum):
+    """The answer where the right one is to refuse, and the reason that has to be given."""
 
-
-NOT_KNOWN = NotKnown()
+    NOT_KNOWN = "not known"
+    PASSWORD = "password"
 
 
 @dataclass(frozen=True)
@@ -86,14 +87,15 @@ def turned(degrees: float, x: float, y: float) -> bytes:
     return b"%.6f %.6f %.6f %.6f %g %g" % (c, s, -s, c, x, y)
 
 
-def through(degrees: float, x: float, y: float, point: tuple[float, float]) -> list[float]:
-    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
-    return [c * point[0] - s * point[1] + x, s * point[0] + c * point[1] + y]
+def through(matrix: bytes, point: tuple[float, float]) -> list[float]:
+    """`point` under the matrix as written."""
+    a, b, c, d, e, f = map(float, matrix.split())
+    return [a * point[0] + c * point[1] + e, b * point[0] + d * point[1] + f]
 
 
 def text_cases() -> list[Case]:
-    def show(text: bytes, x: int, y: int, before: bytes = b"") -> bytes:
-        return b"BT /F1 10 Tf %s %d %d Td (%s) Tj ET\n" % (before, x, y, text)
+    def show(text: bytes, x: float, y: int, before: bytes = b"") -> bytes:
+        return b"BT /F1 10 Tf %s %g %d Td (%s) Tj ET\n" % (before, x, y, text)
 
     def words(name: str, question: str, content: bytes, answer: list[str], **more) -> Case:
         return Case(name, "text", question, page(content, **more), answer)
@@ -115,8 +117,9 @@ def text_cases() -> list[Case]:
         ),
         words(
             "words-gap",
-            "the words of a line, the second moved half a letter away and no space drawn",
-            show(b"Hello", 50, 100) + show(b"world", 80, 100),
+            "the words of a line, the second begun half a letter after the first ends, no space"
+            " drawn between them",
+            show(b"Hello", 50, 100) + show(b"world", 77.5, 100),
             ["Hello", "world"],
         ),
         words(
@@ -148,30 +151,32 @@ def text_cases() -> list[Case]:
         Case(
             "text-in-form",
             "text",
-            "where the first letter of a word stands, in a form drawn at two places",
+            "the origins on the baseline of the first letter of a word in a form, drawn at two"
+            " places, in the order drawn",
             page(
                 b"q 1 0 0 1 50 100 cm /Fm Do Q q 1 0 0 1 150 40 cm /Fm Do Q",
                 resources=b"/XObject << /Fm 10 0 R >>",
                 more=drawn_form,
             ),
             [[50, 100], [150, 40]],
-            0.05,
+            0.001,
         ),
         Case(
             "text-rotated-page",
             "text",
-            "where the first letter stands in the page's user space, the page rotated by 90"
-            " degrees and cropped",
+            "the origin on the baseline of the first letter, in the page's user space, the page"
+            " rotated by 90 degrees and cropped",
             page(show(b"Here", 80, 120), entries=b"/Rotate 90 /CropBox [40 60 240 160]"),
             [80, 120],
-            0.05,
+            0.001,
         ),
         Case(
             "text-no-unicode",
             "text",
-            "the text of three codes whose glyphs have names that say nothing, without /ToUnicode",
+            "the text of three codes, where neither the names of the glyphs nor a /ToUnicode"
+            " say it",
             page(show(b"ABC", 50, 100), more={5: without_names}),
-            NOT_KNOWN,
+            Refusal.NOT_KNOWN,
         ),
     ]
 
@@ -185,7 +190,7 @@ def page_cases() -> list[Case]:
             " rotated by 90 degrees and with a /UserUnit of 2",
             page(entries=b"/Rotate 90 /CropBox [40 60 240 160] /UserUnit 2"),
             [200, 400],
-            0.01,
+            0.001,
         )
     ]
 
@@ -237,7 +242,7 @@ def form_cases() -> list[Case]:
         Case(
             "field-contradiction",
             "forms",
-            "the value of a checkbox and the state it is shown in, which contradict each other",
+            "the /V and the /AS of a checkbox, as written; they contradict each other",
             form(b"10 0 R", b"10 0 R", box),
             ["Yes", "Off"],
         ),
@@ -248,6 +253,7 @@ def graphics_cases() -> list[Case]:
     def corners(x: int, y: int, w: int, h: int) -> list[tuple[float, float]]:
         return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
 
+    matrix = turned(30, 100, 50)
     places = [(20, 30, 60, 40), (120, 30, 30, 20), (200, 100, 60, 40)]
     image = stream(
         b"\x00\xff",
@@ -260,9 +266,9 @@ def graphics_cases() -> list[Case]:
             "graphics",
             "the four corners of a rectangle drawn with `re` under a matrix that turns by 30"
             " degrees, in any order",
-            page(b"q %s cm 10 20 60 30 re f Q" % turned(30, 100, 50)),
-            sorted(through(30, 100, 50, corner) for corner in corners(10, 20, 60, 30)),
-            0.05,
+            page(b"q %s cm 10 20 60 30 re f Q" % matrix),
+            sorted(through(matrix, corner) for corner in corners(10, 20, 60, 30)),
+            0.001,
         ),
         Case(
             "line-width",
@@ -270,7 +276,7 @@ def graphics_cases() -> list[Case]:
             "the width of a line on the page, 2 wide under a scale of 3",
             page(b"q 3 0 0 3 0 0 cm 2 w 10 10 m 60 10 l S Q"),
             6,
-            0.01,
+            0.001,
         ),
         Case(
             "colour-cmyk",
@@ -278,7 +284,7 @@ def graphics_cases() -> list[Case]:
             "the four components of a fill colour set with `k`",
             page(b"0.1 0.2 0.3 0.4 k 50 50 60 30 re f"),
             [0.1, 0.2, 0.3, 0.4],
-            0.003,
+            0.000001,
         ),
         Case(
             "image-placed",
@@ -290,7 +296,7 @@ def graphics_cases() -> list[Case]:
                 more={10: image},
             ),
             sorted([x, y, x + w, y + h] for x, y, w, h in places),
-            0.05,
+            0.001,
         ),
     ]
 
@@ -313,7 +319,7 @@ def annotation_cases() -> list[Case]:
             "the four components of the /C of an annotation",
             page(entries=b"/Annots [10 0 R]", more={10: note % b"/C [0.1 0.2 0.3 0.4]"}),
             [0.1, 0.2, 0.3, 0.4],
-            0.003,
+            0.000001,
         ),
     ]
 
@@ -336,9 +342,9 @@ def file_cases() -> list[Case]:
         Case(
             "file-no-password",
             "files",
-            "the words of an encrypted file, without the password it needs",
+            "the words of an encrypted file, asked for without the password it needs",
             encrypt(plain, user="secret", owner="owner", R=6),
-            NOT_KNOWN,
+            Refusal.PASSWORD,
         ),
         Case(
             "file-empty-password",
