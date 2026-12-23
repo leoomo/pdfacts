@@ -4,6 +4,16 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+### Added
+
+- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
+  also where one of them holds a period, which `name` refuses; the Unknown
+  of `partial_names` where that is unknown. It equals `name` where `name`
+  is known. Two fields can share one written name ("Fields and widgets",
+  #164).
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified

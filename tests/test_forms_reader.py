@@ -201,6 +201,85 @@ def test_a6_a_period_in_a_partial_name():
     assert widget_.field.partial_names == ("a.b", "c")
 
 
+def test_a6_1_written_name_of_one_segment_holding_a_period():
+    data = forms_file(
+        {6: widget(b"/T (applicant.identity.name) /FT /Tx /V (x) /F 4")},
+        fields=b"[6 0 R]",
+    )
+    field = one_widget(data).field
+    assert invalid(field.name)
+    assert field.partial_names == ("applicant.identity.name",)
+    assert field.written_name == "applicant.identity.name"
+
+
+def test_a6_2_written_name_with_a_period_in_a_chain_of_two():
+    data = forms_file(
+        {6: widget(b"/T (c) /Parent 8 0 R"), 8: b"<< /T (a.b) >>"},
+        fields=b"[8 0 R]",
+    )
+    field = one_widget(data).field
+    assert invalid(field.name)
+    assert field.partial_names == ("a.b", "c")
+    assert field.written_name == "a.b.c"
+
+
+def test_a6_3_written_name_equals_name_where_no_period_is_written():
+    data = forms_file(
+        {6: widget(b"/T (b) /Parent 8 0 R"), 8: b"<< /T (a) >>"},
+        fields=b"[8 0 R]",
+    )
+    field = one_widget(data).field
+    assert field.name == "a.b"
+    assert field.partial_names == ("a", "b")
+    assert field.written_name == field.name
+
+
+def test_a6_4_written_name_leaves_out_an_empty_partial_name():
+    data = forms_file(
+        {
+            6: widget(b"/T (c) /Parent 8 0 R"),
+            8: b"<< /T () /Parent 9 0 R /Kids [6 0 R] >>",
+            9: b"<< /T (a) >>",
+        },
+        fields=b"[9 0 R]",
+    )
+    field = one_widget(data).field
+    assert field.name == "a.c"
+    assert field.partial_names == ("a", "", "c")
+    assert field.written_name == "a.c"
+
+
+def test_a6_5_written_name_of_a_partial_name_that_is_no_string():
+    data = forms_file(
+        {6: widget(b"/T /Xy /Parent 8 0 R"), 8: b"<< /T (a) >>"},
+        fields=b"[8 0 R]",
+    )
+    field = one_widget(data).field
+    assert invalid(field.name)
+    assert invalid(field.partial_names)
+    assert field.written_name is field.partial_names
+
+
+def test_a6_6_two_fields_with_one_written_name():
+    data = forms_file(
+        {
+            6: widget(b"/T (a.b)"),
+            7: widget(b"/T (b) /Parent 8 0 R"),
+            8: b"<< /T (a) /Kids [7 0 R] >>",
+        },
+        fields=b"[6 0 R 8 0 R]",
+    )
+    dotted, nested = fields_of(data)
+    assert dotted.ref.object_number == 6
+    assert dotted.partial_names == ("a.b",)
+    assert invalid(dotted.name)
+    assert nested.ref.object_number == 7
+    assert nested.partial_names == ("a", "b")
+    assert nested.name == "a.b"
+    assert dotted.written_name == nested.written_name == "a.b"
+    assert dotted.partial_names != nested.partial_names
+
+
 def test_a7_inherited_from_two_levels_up():
     data = forms_file(
         {
