@@ -2839,10 +2839,10 @@ class _States(_Named):
     def set_by(
         self, operands, count: int, context: _Context
     ) -> tuple[tuple, _StateFont | tuple[str, str] | None]:
-        """What a gs with `count` operands sets, `operands` the last. First, for the fill and for the
-        stroke a Decimal, for the soft mask True or False. Second, the font.
-        Each is None for what the gs leaves as it is, and a (reason, detail)
-        for what is unknown."""
+        """What a gs with `count` operands sets, `operands` the last of them.
+        First, for the fill and for the stroke a Decimal, for the soft mask True
+        or False. Second, the font. Each is None for what the gs leaves as it
+        is, and a (reason, detail) for what is unknown."""
         # A gs that names no state sets no font either: nothing is there that
         # could hold one. A state that is not read, or one of the names where
         # there should be one operand, may hold one; so may a name the parser
