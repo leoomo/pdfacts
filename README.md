@@ -251,8 +251,9 @@ edited = pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply()
 print(edited.page_count, len(edited.data))  # written anew, then checked
 ```
 
-`Decrypt()` beside `Rewrite()` rebuilds *and* decrypts a damaged encrypted
-file in one write — which neither `recover()` nor `decrypt()` can do alone.
+`Decrypt()` beside `Rewrite()` rebuilds a damaged encrypted file and then
+decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
+do alone.
 
 ## Two engines, one answer
 
@@ -324,8 +325,11 @@ written for people, not to be parsed.
 
 Before version 1.0 the interface may change in ways that break callers;
 every such change is recorded in [CHANGELOG.md](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). From 1.0
-on, fact structures only grow, and a change that breaks callers needs a
-new major version.
+on, a change that breaks callers needs a new major version. A minor version
+may add names, fields, members of an enumeration and reasons of `Unknown`,
+may correct a fact or change it with a newer engine, and may need a newer
+Python or system; the changelog says where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
+has the whole list.
 
 ## Documentation
 

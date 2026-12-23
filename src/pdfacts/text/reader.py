@@ -32,7 +32,7 @@ _Read = tuple[tuple[Glyph, ...], tuple[Word, ...], tuple[Line, ...]] | Unknown
 
 
 def glyphs(
-    document: Document, page_index: int, rules: TextRules = TextRules.V1
+    document: Document, page_index: int, rules: TextRules | str = TextRules.V1
 ) -> tuple[Glyph, ...] | Unknown:
     """The page's glyphs in content order, by the rule set `rules`; or why
     they are unknown."""
@@ -41,7 +41,7 @@ def glyphs(
 
 
 def words(
-    document: Document, page_index: int, rules: TextRules = TextRules.V1
+    document: Document, page_index: int, rules: TextRules | str = TextRules.V1
 ) -> tuple[Word, ...] | Unknown:
     """The page's words in content order, by the rule set `rules`; or why
     they are unknown."""
@@ -50,7 +50,7 @@ def words(
 
 
 def lines(
-    document: Document, page_index: int, rules: TextRules = TextRules.V1
+    document: Document, page_index: int, rules: TextRules | str = TextRules.V1
 ) -> tuple[Line, ...] | Unknown:
     """The page's lines in content order, by the rule set `rules`; or why
     they are unknown."""
@@ -58,10 +58,10 @@ def lines(
     return read if isinstance(read, Unknown) else read[2]
 
 
-def _read(document: Document, page_index: int, rules: TextRules) -> _Read:
+def _read(document: Document, page_index: int, chosen: TextRules | str) -> _Read:
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
-    rules = TextRules(rules)
+    rules = TextRules(chosen)
     page = document.pages[page_index]  # the index checks of Document._page
     rotation = page.geometry.rotation
     key = (page_index, rules)

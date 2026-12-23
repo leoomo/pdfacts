@@ -208,7 +208,7 @@ as a direction, is added as rule 7 of `docs/architecture.md` allows.
 
 `glyphs(document, page_index, rules=TextRules.V2)` gives the glyphs of the
 second rule set; `TextRules.V1`, the default, gives those above. `rules`
-takes the enum or its value, `"v1"` or `"v2"`; any other value raises
+takes the enum or its value, `"v1"`, `"v2"` or `"v3"`; any other value raises
 `ValueError`. `words()` and `lines()` take `rules` likewise.
 
 A glyph of `TextRules.V2` is one code a text-showing operator of the page's
@@ -949,8 +949,10 @@ What each entry raises (measured, 2026-10-06):
 | `open()` | `TypeError` for `data` that is not `bytes`, a `password` that is not a string or None, `limits` that are not `Limits` or None; `ValueError` for a password holding a NUL or not writable as UTF-8; `EmptyInputError`, `NotPdfError`, `DamagedFileError`, `PasswordRequiredError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`; `LimitUncheckedError` for `max_objects` and `max_forms_per_page` where they cannot be checked; `EngineError` otherwise, for example for a security handler PDFium does not support |
 | `recover()` | the argument errors of `open()`; `EmptyInputError`, `NotPdfError`, `PasswordRequiredError`; `RecoveryFailedError` where QPDF cannot rebuild the file or the result fails a check, never `DamagedFileError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`, `deadline_seconds`; `EngineError` |
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
+| `EditSession()`, `add()` | `TypeError` for `data` that is not `bytes`, and for an operation that is neither a `Rewrite` nor a `Decrypt` |
+| `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
-| `widgets()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
@@ -960,6 +962,7 @@ What each entry raises (measured, 2026-10-06):
 | `require()` | `ValueError` for a name that is no `Capability`; `UnsupportedError`, which does not occur in this version |
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
+| `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
 
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not
@@ -1087,29 +1090,34 @@ it rebuild the table, and the file counts as damaged.
 
 ## The edit session
 
-`EditSession(data, password=None)` collects operations and `apply()` writes
-the file with all of them applied in one step, reopening the result and
-checking every operation against its expected outcome
-(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay
-as they are: each is one operation applied alone, and what they do is
-expressible here beside them — `Rewrite` is recover()'s write and check,
-`Decrypt` is decrypt()'s. A `Decrypt` alone refuses what decrypt() refuses
-— an input that is not encrypted (`NotEncryptedError`), a password that
-does not open it, a damaged file (`DamagedFileError`) — reading the input
-through `open()` before anything is written. A damaged encrypted file, which
-neither function can handle alone (decrypt() refuses the damage, recover()
-keeps the encryption), is rebuilt and decrypted in one write when a
-`Rewrite` stands beside the `Decrypt`; the result is then checked on its
-own — it opens, PDFium reads it as not encrypted, it has `/Size`, no
-warning, and as many pages as QPDF wrote for it — for against the damaged
-input no engine can compare pages. The result of any session with a
-`Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
-input's encryption, written anew (and an encrypted write is never the same
-twice, as recover()'s is). The order of the operations in one session does
-not change the written file. The errors are the operations' own, in their
-order; `max_bytes` holds the input, `max_pages` and `max_objects` the
-result, and `deadline_seconds` counts from the start of `apply()`. An empty
-session writes the file anew as it is, checked as `Rewrite` checks it.
+`EditSession(data, password=None)` collects operations and `apply()` applies
+them to the input in one step and checks the written file
+(`docs/architecture.md`, rules 3 and 4). `Rewrite` is what `recover()` does
+and `Decrypt` what `decrypt()` does: the session runs the code of those
+functions, with their checks, errors and limits. An empty session is one
+`Rewrite`. Neither the order of the operations nor naming one twice changes
+the result.
+
+A session with a `Decrypt` is decrypt(), a `Rewrite` beside it or not: an
+input that is not encrypted is `NotEncryptedError`. The `Rewrite` counts where
+`open()` refuses the input as damaged. Without it that is the session's
+`DamagedFileError`; with it the input is rebuilt first, as recover() rebuilds
+it, and what was rebuilt is opened, decrypted and checked as decrypt() does
+with any input. What QPDF reported while it rebuilt is returned as the
+result's warnings, for pages may be lost there; where the decryption fails
+afterwards, it is a note on the error. A file that `open()` accepts is not
+rebuilt, also where a page of it is damaged: the page's `DamagedFileError`
+stands.
+
+The result of a session with a `Decrypt` is not encrypted; one with
+`Rewrite` alone keeps the input's encryption. The same input gives the same
+bytes again, except where the result is encrypted.
+
+`max_bytes` holds the input, not what is rebuilt from it or written.
+`deadline_seconds` counts from the start of `apply()`, over all steps. The
+other limits hold as in recover() and decrypt(), for a rebuilt file as for any
+input. `apply()` leaves the session as it was: it can be applied again, and an
+operation added later counts from then on.
 
 ## Decryption
 

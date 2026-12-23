@@ -13,19 +13,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from pdfacts.backends import qpdf
-from pdfacts.backends.protocols import EngineFailure
-from pdfacts.core import runtime
-from pdfacts.core.decryption import _check_encrypted, _verify
-from pdfacts.core.document import _deadline, classified, open
-from pdfacts.core.errors import (
-    DamagedFileError,
-    DecryptionFailedError,
-    LimitExceededError,
-)
+from pdfacts.core.decryption import _decrypted
+from pdfacts.core.document import _deadline, _open, classified
+from pdfacts.core.errors import DamagedFileError, PdfactsError
 from pdfacts.core.limits import Limits
-from pdfacts.core.recovery import _recovery_error, _verified
-from pdfacts.core.values import Unknown
+from pdfacts.core.recovery import _check_file, _recovered
+from pdfacts.core.values import _check_str_tuple
 
 __all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
 
@@ -41,18 +34,18 @@ class Edited:
     # What QPDF reported while it read and wrote.
     warnings: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
+        _check_str_tuple("warnings", self.warnings)
+
 
 class EditSession:
-    """Operations on one file, applied in one write when apply() is called.
+    """Operations on one file, applied and checked when apply() is called.
 
-    The input is classified as open() classifies it, with its errors and
-    its limits, when apply() is called. The operations are applied in the
-    order they were given; each is checked against its expected outcome
-    before the written file is returned, and a file that failed a check is
-    never returned. `Rewrite` alone is recover()'s write and check;
-    `Decrypt` alone is decrypt()'s; the two in one session rebuild a
-    damaged encrypted file and decrypt it in one write (measured: one QPDF
-    write equals the two saves one after the other, byte for byte).
+    `Rewrite` is what recover() does and `Decrypt` what decrypt() does: the
+    session runs their code. An empty session is one `Rewrite`. A damaged
+    file is decrypted only with a `Rewrite` beside the `Decrypt`, which
+    rebuilds it first. The order of the operations changes nothing.
     """
 
     def __init__(self, data: bytes, *, password: str | None = None) -> None:
@@ -63,7 +56,7 @@ class EditSession:
         self._operations: list[Rewrite | Decrypt] = []
 
     def add(self, operation: Rewrite | Decrypt) -> EditSession:
-        """One more operation, applied after those given before it."""
+        """One more operation; the order in which they are added changes nothing."""
         if not isinstance(operation, (Rewrite, Decrypt)):
             raise TypeError(
                 f"an operation is a Rewrite or a Decrypt, not {type(operation).__name__}"
@@ -77,114 +70,50 @@ class EditSession:
         limits: Limits | None = None,
         _clock: Callable[[], float] = time.monotonic,
     ) -> Edited:
-        """Write the file with every operation applied, and check each.
+        """The file with every operation applied, checked.
 
-        The errors are the operations' own, in their order: for `Rewrite`
-        RecoveryFailedError, for `Decrypt` NotEncryptedError (from pdfacts)
-        and DecryptionFailedError; LimitExceededError for max_bytes on the
-        input and max_pages and max_objects on the result; EngineError when
-        an engine fails otherwise. deadline_seconds counts from the start of
-        apply(), checked once the file is written and after each operation's
-        check. An empty session writes the file anew as it is, checked as
-        `Rewrite` checks it.
+        Raises what recover() raises for a `Rewrite` and what decrypt()
+        raises for a `Decrypt`. A file that failed a check is not returned.
+        max_bytes holds the input, and deadline_seconds counts from the start
+        of apply(). The session stays as it is and can be applied again.
         """
-        if not self._operations:
-            self._operations.append(Rewrite())
+        operations = tuple(self._operations) or (Rewrite(),)
         started = _clock()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, _clock)
-        decrypting = any(isinstance(operation, Decrypt) for operation in self._operations)
-        if decrypting:
-            self._check_decrypt_input()
-        # The runtime starts before PDFium sees the result.
-        with runtime.engine():
-            try:
-                written = qpdf.rewrite_written(self._data, self._password, decrypting)
-            except EngineFailure as failure:
-                raise self._failure(failure) from failure
-        deadline()
-        if limits.max_pages is not None and written.page_count > limits.max_pages:
-            raise LimitExceededError(
-                limit="max_pages", allowed=limits.max_pages, found=written.page_count
-            )
-        if decrypting:
+        if not any(isinstance(operation, Decrypt) for operation in operations):
+            rewritten = _recovered(self._data, self._password, limits, deadline)
             deadline()
-            self._check_decryption(written, limits, deadline)
-        else:
-            self._check_rewrite(written, limits, deadline)
-        return Edited(data=written.data, page_count=written.page_count, warnings=written.warnings)
-
-    def _failure(self, failure: EngineFailure) -> Exception:
-        decrypting = any(isinstance(operation, Decrypt) for operation in self._operations)
-        from pdfacts.core.decryption import _decryption_error
-
-        if decrypting:
-            return _decryption_error(failure)
-        return _recovery_error(failure, self._password)
-
-    def _check_decrypt_input(self) -> DamagedFileError | None:
-        """The Decrypt operation's reading of its input, as decrypt() reads
-        it: a password that does not open it and a file that is not
-        encrypted are refused here, before anything is written. A damaged
-        input is refused too — unless a Rewrite stands beside the Decrypt,
-        which is there to rebuild it; the DamagedFileError is returned then,
-        and the checks after the write take its shape into account."""
-        try:
-            source = open(self._data, password=self._password)
-        except DamagedFileError as error:
-            if any(isinstance(operation, Rewrite) for operation in self._operations):
-                return error
-            raise
-        with source:
-            _check_encrypted(source)
-        return None
-
-    def _check_rewrite(self, written, limits: Limits, deadline: Callable[[], None]) -> None:
-        object_count = _verified(written, self._password)
-        deadline()
-        if limits.max_objects is not None and object_count > limits.max_objects:
-            raise LimitExceededError(
-                limit="max_objects", allowed=limits.max_objects, found=object_count
+            return Edited(
+                data=rewritten.data,
+                page_count=rewritten.page_count,
+                warnings=rewritten.warnings,
             )
-
-    def _check_decryption(self, written, limits: Limits, deadline: Callable[[], None]) -> None:
         try:
-            source = open(self._data, password=self._password)
+            source = _open(self._data, self._password, limits, deadline)
         except DamagedFileError:
-            # The session holds a Rewrite beside the Decrypt: the input may
-            # be damaged, which is why it is rebuilt. Against an input that
-            # opens, decrypt()'s checks stand whole; against one that does
-            # not, the pages cannot be compared with what no engine reads as
-            # written, and the check falls to what the written file itself
-            # must be: open, not encrypted, with /Size and no warning, its
-            # pages as many as QPDF wrote for it (rule 4: the outcome the
-            # operation names, not more than the input can tell).
-            self._check_written_alone(written)
-            return
-        with source:
-            _verify(source, written.data, limits, deadline)
-
-    def _check_written_alone(self, written) -> None:
-        result = open(written.data)
+            if not any(isinstance(operation, Rewrite) for operation in operations):
+                raise
+        else:
+            with source:
+                decrypted = _decrypted(source, self._data, self._password, limits, deadline)
+            deadline()
+            return Edited(data=decrypted.data, page_count=decrypted.page_count, warnings=())
+        deadline()
+        rebuilt = _recovered(self._data, self._password, limits, deadline)
         try:
-            if result.warnings:
-                raise DecryptionFailedError(
-                    detail=f"the written file gives warnings: {'; '.join(result.warnings)}"
+            with _open(rebuilt.data, self._password, limits, deadline) as source:
+                decrypted = _decrypted(source, rebuilt.data, self._password, limits, deadline)
+            deadline()
+        except PdfactsError as error:
+            if rebuilt.warnings:
+                error.add_note(
+                    f"QPDF reported while it rebuilt the file: {'; '.join(rebuilt.warnings)}"
                 )
-            if isinstance(result.object_count, Unknown):
-                raise DecryptionFailedError(
-                    detail=f"the written file has no usable /Size: {result.object_count.detail}"
-                )
-            if result.page_count != written.page_count:
-                raise DecryptionFailedError(
-                    detail=f"the written file has {result.page_count} pages, "
-                    f"QPDF wrote {written.page_count}"
-                )
-            with result._access() as access:
-                if access.security_handler_revision() is not None:
-                    raise DecryptionFailedError(detail="PDFium reads the written file as encrypted")
-        finally:
-            result.close()
+            raise
+        return Edited(
+            data=decrypted.data, page_count=decrypted.page_count, warnings=rebuilt.warnings
+        )
 
 
 @dataclass(frozen=True, slots=True)
