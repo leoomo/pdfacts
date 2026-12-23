@@ -52,6 +52,7 @@ from pdfacts.backends.protocols import (
     PageContents,
     PageObject,
     Painted,
+    QuietAnnotation,
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
@@ -566,6 +567,39 @@ class QpdfDocument:
                         _other_annotation(item, entry, top, self._kept, self._compressed())
                     )
             return tuple(found)
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None
+    ) -> QuietAnnotation | str:
+        """One /Annots entry's four facts read in `_QuietView` (#190, #202):
+        /Contents and /C as Written, the appearance `_selected_appearance`
+        selects with /BBox and /Matrix as Written, and /P as
+        `(number, generation)`, None, or the detail str where it is not a
+        reference to a dictionary.
+
+        One step per annotation: `read(key, function)` with the annotation's
+        objgen as key, or the page's objgen and `position` for an entry written
+        directly in /Annots, so every reader and every listing of the same
+        annotation shares the answer. Gives the detail str (for a fact of
+        reason unreadable) where QPDF warns in the step or the views are spent.
+        """
+        self._check_open()
+        page_objgen = self._annotated_page(index)
+        key = (
+            ("annotation", objgen)
+            if objgen is not None
+            else ("annotation-direct", page_objgen, position)
+        )
+        with _translated():
+            found = self._quiet_view.read(
+                key,
+                lambda view, at=(page_objgen, position, objgen): _quiet_annotation_step(view, at),
+            )
+        if found is _UNREAD:
+            return _ANNOT_QUIET_UNREAD
+        if found is _SPENT:
+            return _ANNOT_QUIET_SPENT
+        return found
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -2374,6 +2408,14 @@ _GROUP_SPENT = (
     "the /Group was not read: the document has opened the views"
     " it allows for the reads beside the text",
 )
+# Details of the quiet four facts of an annotation (unreadable), and the
+# detail of /P where /P is not a reference to a dictionary (invalid-in-file).
+_ANNOT_QUIET_UNREAD = "QPDF warns while the entries of the annotation are read"
+_ANNOT_QUIET_SPENT = (
+    "the entries of the annotation were not read: the document has opened"
+    " the views it allows for the reads beside the text"
+)
+_ANNOT_P_DETAIL = "the /P of the annotation is not a reference to a dictionary"
 
 # What _QuietView.read gives for a step that failed, and for one that was not
 # begun because the views are spent: never a value of a fact.
@@ -2386,7 +2428,7 @@ _IN_PLACE = object()
 
 class _QuietView:
     """A view of the file for the facts read beside the text: the states of
-    graphics state and a form's /Group.
+    graphics state, a form's /Group and an annotation's quiet facts.
 
     Reading an object can make QPDF warn, and a warning in the view the text
     is read from makes the page's text unknown (page_content_text). So these
@@ -3095,6 +3137,65 @@ def _selected_appearance(annot: pikepdf.Dictionary) -> pikepdf.Stream | str | No
         return wanted
     chosen = states.get(wanted)
     return chosen if isinstance(chosen, pikepdf.Stream) else None
+
+
+def _quiet_annotation_step(view: pikepdf.Pdf, at: tuple) -> QuietAnnotation | object:
+    """The four quiet facts of one annotation from `view`: plain values only.
+
+    Warnings are not drained here: `_QuietView.read` reads this view's own
+    warnings after the step and turns a step that warned into _UNREAD.
+    """
+    page_objgen, position, objgen = at
+    if objgen is not None:
+        item = view.get_object(objgen)
+    else:
+        annots = view.get_object(page_objgen).get("/Annots")
+        item = (
+            annots[position]
+            if isinstance(annots, pikepdf.Array) and 0 <= position < len(annots)
+            else None
+        )
+    if not isinstance(item, pikepdf.Dictionary):
+        return _UNREAD
+
+    kept = _Kept()
+    c = item.get("/Contents")
+    colour = item.get("/C")
+    p = item.get("/P")
+    p_value: tuple[int, int] | None | str
+    if p is None:
+        p_value = None
+    elif getattr(p, "is_indirect", False) and isinstance(p, pikepdf.Dictionary):
+        p_value = (int(p.objgen[0]), int(p.objgen[1]))
+    else:
+        p_value = _ANNOT_P_DETAIL
+
+    # The same selection as annotations() (and appearances()), and the same
+    # /BBox and /Matrix conversion; the stream's data and pattern use are for
+    # the paths reader, not for this fact. A warning anywhere above or below
+    # is this quiet view's, and fails the step for these four facts only.
+    selected = _selected_appearance(item)
+    appearance: SelectedAppearance | str | None
+    if isinstance(selected, pikepdf.Stream):
+        stream_objgen = selected.objgen if selected.is_indirect else None
+        bbox = selected.get("/BBox")
+        matrix = selected.get("/Matrix")
+        appearance = SelectedAppearance(
+            object_number=int(stream_objgen[0]) if stream_objgen else None,
+            generation=int(stream_objgen[1]) if stream_objgen else None,
+            data=None,
+            bbox=None if bbox is None else _written(bbox, 0, kept),
+            matrix=None if matrix is None else _written(matrix, 0, kept),
+            uses_pattern=None,
+        )
+    else:
+        appearance = selected
+    return (
+        None if c is None else _written(c, 0, kept),
+        None if colour is None else _written(colour, 0, kept),
+        appearance,
+        p_value,
+    )
 
 
 def _other_annotation(

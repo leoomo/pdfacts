@@ -347,6 +347,17 @@ class SelectedAppearance:
     uses_pattern: bool | None
 
 
+# One annotation's four quiet facts as plain data: /Contents and /C as Written,
+# the appearance selected (or the str reason it is undecided, or None), and /P
+# as (number, generation), None, or the detail str where it is no dictionary ref.
+type QuietAnnotation = tuple[
+    Written | None,
+    Written | None,
+    SelectedAppearance | str | None,
+    tuple[int, int] | None | str,
+]
+
+
 @dataclass(frozen=True, slots=True)
 class AnnotationAppearance:
     """One entry of a page's /Annots, with the appearance PDFium would draw for it."""
@@ -916,6 +927,12 @@ class ObjectReader(Protocol):
 
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """The page's /Annots entries other than widgets, with their own values."""
+        ...
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None
+    ) -> QuietAnnotation | str:
+        """One /Annots entry's four facts read in the quiet view, or a detail."""
         ...
 
     def field_tree(self) -> FieldTree | None:

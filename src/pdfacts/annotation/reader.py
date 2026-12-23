@@ -8,7 +8,12 @@ colour interface does not answer /C (measured, 2026-10-09).
 from __future__ import annotations
 
 from pdfacts.annotation.model import Annotation, AnnotationAppearance
-from pdfacts.backends.protocols import SelectedAppearance, Written
+from pdfacts.backends.protocols import (
+    AnnotationEntry,
+    QuietAnnotation,
+    SelectedAppearance,
+    Written,
+)
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import DeviceColour
@@ -59,11 +64,31 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
             return Unknown(
                 _DISAGREE, f"QPDF finds {count} annotations on the page, PDFium {theirs}"
             )
-    return tuple(_annotation(entry, page_index) for entry in found)
+        quiet = [
+            access.annotation_quiet(
+                page_index, entry.annotation.index, _objgen_of(entry.annotation)
+            )
+            for entry in found
+        ]
+    return tuple(
+        _annotation(entry, page_index, one_quiet)
+        for entry, one_quiet in zip(found, quiet, strict=True)
+    )
 
 
-def _annotation(entry, page_index: int) -> Annotation:
-    """One annotation's facts from QPDF's plain data, unchecked."""
+def _objgen_of(entry: AnnotationEntry) -> tuple[int, int] | None:
+    """The (number, generation) of an indirect /Annots entry, None for a direct one."""
+    if entry.object_number is None or entry.generation is None:
+        return None
+    return (entry.object_number, entry.generation)
+
+
+def _annotation(entry, page_index: int, quiet: QuietAnnotation | str) -> Annotation:
+    """One annotation's facts from QPDF's plain data, unchecked.
+
+    /Contents, /C and the appearance stay from the main view as before; /P
+    comes from the quiet step (`quiet`, or its unreadable detail str).
+    """
     values = entry.entries
     appearance = _appearance(entry.appearance)
     return Annotation(
@@ -79,7 +104,20 @@ def _annotation(entry, page_index: int) -> Annotation:
         contents=_contents(values.get(b"Contents")),
         colour=_colour(values.get(b"C")),
         appearance=appearance,
+        written_page=(
+            Unknown(_UNREADABLE, quiet) if isinstance(quiet, str) else _written_page(quiet[3])
+        ),
     )
+
+
+def _written_page(value: tuple[int, int] | str | None) -> ObjectRef | None | Unknown:
+    """The fact for the `/P` part of a quiet step's result: an ObjectRef, None
+    or unknown, invalid-in-file, with the detail the step gives."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return Unknown(_INVALID, value)
+    return ObjectRef(object_number=value[0], generation=value[1])
 
 
 def _rect(written: Written | None):

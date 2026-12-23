@@ -55,8 +55,7 @@ class Annotation:
     annotation_flags: int | Unknown
     # /Contents, the text a markup annotation carries, decoded as "Text
     # strings and names" decodes; None where absent, Unknown where it is
-    # not a string or QPDF cannot read it. Widgets read their label from
-    # /TU instead.
+    # not a string or QPDF cannot read it. Read as written on widgets too.
     contents: str | Unknown | None = None
     # /C, the colour to draw the annotation in: 0, 1, 3 or 4 components,
     # each from 0 to 1. None where absent, unknown where it is of another
@@ -68,6 +67,11 @@ class Annotation:
     # unknown where QPDF cannot tell which one PDFium draws or it cannot
     # be read.
     appearance: AnnotationAppearance | Unknown | None = None
+    # /P as the file writes it: the ObjectRef of the dictionary it refers
+    # to (which need not be a page), None where /P is absent, null or refers
+    # to no object, Unknown where it is anything but a reference to a
+    # dictionary. Never compared with the page that lists the annotation.
+    written_page: ObjectRef | None | Unknown = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, AnnotationRef):
@@ -87,6 +91,7 @@ class Annotation:
             ("contents", str),
             ("colour", DeviceColour),
             ("appearance", AnnotationAppearance),
+            ("written_page", ObjectRef),
         ):
             value = getattr(self, name)
             if not (value is None or isinstance(value, (kind, Unknown))):

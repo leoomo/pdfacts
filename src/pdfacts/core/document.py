@@ -39,6 +39,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    QuietAnnotation,
     RawBitmap,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
@@ -271,6 +272,12 @@ class FeatureAccess:
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """QPDF's /Annots entries other than widgets, with their own values."""
         return _qpdf_call(lambda: self._qpdf_ready().annotations_other(index))
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None
+    ) -> QuietAnnotation | str:
+        """One /Annots entry's four quiet facts, or the detail of why unknown."""
+        return _qpdf_call(lambda: self._qpdf_ready().annotation_quiet(index, position, objgen))
 
     def field_tree(self) -> FieldTree | None:
         """QPDF's field tree from /AcroForm /Fields; None without /AcroForm."""
