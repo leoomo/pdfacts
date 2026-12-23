@@ -42,6 +42,7 @@ from pdfacts.core.errors import (
 )
 from pdfacts.core.geometry import PageGeometry
 from pdfacts.core.limits import Limits
+from pdfacts.core.recovery import _check_file
 from pdfacts.core.values import Unknown
 
 # The most pixels the check renders a page at, as Page.render counts them: at
@@ -73,6 +74,9 @@ class Decryption:
     data: bytes = field(repr=False)
     # Pages in the decrypted file, as many as in the input.
     page_count: int
+
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
 
 
 def decrypt(

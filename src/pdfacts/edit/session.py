@@ -24,8 +24,8 @@ from pdfacts.core.errors import (
     LimitExceededError,
 )
 from pdfacts.core.limits import Limits
-from pdfacts.core.recovery import _recovery_error, _verified
-from pdfacts.core.values import Unknown
+from pdfacts.core.recovery import _check_file, _recovery_error, _verified
+from pdfacts.core.values import Unknown, _check_str_tuple
 
 __all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
 
@@ -40,6 +40,10 @@ class Edited:
     page_count: int
     # What QPDF reported while it read and wrote.
     warnings: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _check_file(self.data, self.page_count)
+        _check_str_tuple("warnings", self.warnings)
 
 
 class EditSession:

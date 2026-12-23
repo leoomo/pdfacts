@@ -14,6 +14,22 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
+### Changed
+
+- What a caller may rely on from version 1.0 on, and what a minor version may
+  change, is written out in rule 7 of `docs/architecture.md` (#206).
+- `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse
+  values that cannot be facts, as the other constructors do. The fields of
+  `EngineInfo` are given by name only (#206).
+- `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation above 65535,
+  as `ObjectRef` does (#206).
+- `Matrix.apply()`, `apply_rect()` and `then()` raise `TypeError` for an
+  argument of another type, before `AttributeError` (#206).
+
+### Fixed
+
+- `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified
