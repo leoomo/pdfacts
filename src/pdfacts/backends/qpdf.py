@@ -2410,9 +2410,10 @@ class _QuietView:
     def __init__(self, data: bytes, password: str | None) -> None:
         self._data = data
         self._password = password
-        # The view the next step reads, and all that was opened and is not
-        # closed yet: a view that an interrupt kept from being closed is no
-        # longer read, and is closed with the next one.
+        # The view the next step reads: one whose last step ended without a
+        # warning, never one a step is reading. And all that was opened and is
+        # not closed yet, each view before its input: what an interrupt kept
+        # from being closed is closed with the next one.
         self._view: pikepdf.Pdf | None = None
         self._unclosed: list[pikepdf.Pdf | _Input] = []
         self._kept: dict[object, object] = {}
@@ -2428,7 +2429,11 @@ class _QuietView:
         if self._view is None and self.openings >= self.BOUND:
             return _SPENT
         try:
-            view = self._open() if self._view is None else self._view
+            # Taken away until the step has ended: whatever breaks it off, no
+            # later step reads a view whose warnings are spent.
+            view, self._view = self._view, None
+            if view is None:
+                view = self._open()
             value = function(view)
             if warned_apart:
                 value, warned = value
@@ -2443,25 +2448,23 @@ class _QuietView:
         if warned:
             self.close()
         self._kept[key] = value
+        if not warned:
+            self._view = view
         return value
 
     def _open(self) -> pikepdf.Pdf:
         self.openings += 1
-        sources: list[_Input] = []
-        try:
-            view = _opened(
-                self._data,
-                self._password,
-                sources,
-                attempt_recovery=False,
-                inherit_page_attributes=False,
-            )
-            self._unclosed.append(view)
-        finally:
-            self._unclosed.extend(sources)
+        before = len(self._unclosed)
+        view = _opened(
+            self._data,
+            self._password,
+            self._unclosed,
+            attempt_recovery=False,
+            inherit_page_attributes=False,
+        )
+        self._unclosed.insert(before, view)
         # What QPDF says of the file as it opens is no step's.
         view.get_warnings()
-        self._view = view
         return view
 
     def close(self) -> None:

@@ -1599,7 +1599,7 @@ def test_an_error_closes_the_view_and_the_next_step_opens_another(monkeypatch, s
 
     def opened(data, password, sources, **options):
         view = real_opened(data, password, sources, **options)
-        views.append((view, sources))
+        views.append(sources[-1])
         fail("open")
         return view
 
@@ -1623,7 +1623,8 @@ def test_an_error_closes_the_view_and_the_next_step_opens_another(monkeypatch, s
     assert quiet.read("another", step) == (5, 0)
     assert quiet.openings == 2
     quiet.close()
-    assert all(source.closed for _, sources in views for source in sources)
+    assert len(views) == 2
+    assert all(source.closed for source in views)
 
 
 def test_an_error_in_closing_the_view_changes_no_answer(monkeypatch):
@@ -1686,7 +1687,7 @@ def interrupted_closes(monkeypatch):
 
     def opened(data, password, into, **options):
         view = real_opened(data, password, into, **options)
-        sources.extend(source for source in into if source not in sources)
+        sources.append(into[-1])
         return view
 
     def arm(call: int, first_closed: bool) -> None:
@@ -1743,3 +1744,54 @@ def test_a_view_that_warned_is_not_read_again_when_its_close_is_interrupted(
     assert quiet.read("broken", step) is _UNREAD
     assert quiet.openings == 2
     assert [source.closed for source in sources] == [True] * 2
+
+
+@pytest.mark.parametrize("extgstate", [b"/G 6 0 R", b"/G << /ca 7 0 R >>"], ids=["names", "state"])
+def test_an_interrupt_before_a_warned_view_is_closed_changes_no_answer(monkeypatch, extgstate):
+    """The warning is heard and the view not closed yet: read again, it would
+    give the value QPDF made of the broken object, without a word."""
+    data = page(
+        b"BT /F1 11 Tf /G gs (A) Tj ET",
+        extgstate=extgstate,
+        objects={6: TWICE, 7: b"<< /S 1 /S 2 >>"},
+    )
+    real = _QuietView.close
+
+    def close(quiet):
+        monkeypatch.setattr(_QuietView, "close", real)
+        raise KeyboardInterrupt
+
+    with pdfacts.open(data) as document:
+        monkeypatch.setattr(_QuietView, "close", close)
+        with pytest.raises(KeyboardInterrupt):
+            pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        (glyph,) = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert glyph.fill_alpha == STATE_UNREAD
+        assert openings(document) == 2
+
+
+@pytest.mark.parametrize("line", ["step", "warnings"])
+def test_a_step_that_is_interrupted_leaves_no_view_to_read(monkeypatch, line):
+    quiet = _QuietView(page(b"", objects={6: TWICE}), None)
+    assert quiet.read("sound", lambda view: view.get_object((5, 0)).objgen) == (5, 0)
+    real = pikepdf.Pdf.get_warnings
+
+    def step(view):
+        found = view.get_object((6, 0)).objgen
+        if line == "step":
+            raise KeyboardInterrupt
+        return found
+
+    def get_warnings(view):
+        real(view)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        # The close that follows is interrupted as well, before it does anything.
+        patched.setattr(_QuietView, "close", lambda quiet: 1 / 0)
+        if line == "warnings":
+            patched.setattr(pikepdf.Pdf, "get_warnings", get_warnings)
+        with pytest.raises(KeyboardInterrupt):
+            quiet.read("broken", step)
+    assert quiet.read("broken", lambda view: view.get_object((6, 0)).objgen) is _UNREAD
+    quiet.close()
