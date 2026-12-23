@@ -56,6 +56,33 @@ According to the third-party README shipped in the wheel:
 Linux wheels also carry a software bill of materials at
 `pikepdf-<version>.dist-info/sboms/auditwheel.cdx.json`.
 
+## Components inside the Pillow wheel
+
+Read from the wheels of Pillow 13.0.0 for the three supported platforms on
+2026-12-23. Each wheel's `LICENSE` file holds the notices, and
+`pillow-13.0.0.dist-info/sboms/` the bills of materials.
+
+| Component | License | Where |
+| --- | --- | --- |
+| Brotli, Little CMS | MIT | all platforms |
+| FreeType | FreeType License or GPL-2.0 | all platforms |
+| HarfBuzz | MIT-style ("Old MIT") | all platforms |
+| libavif with AOM, dav1d and libyuv | BSD-2-Clause and BSD-3-Clause | all platforms |
+| libjpeg-turbo | IJG, BSD-3-Clause and Zlib | all platforms |
+| liblzma | public domain | all platforms |
+| libpng | PNG Reference Library License 2 | all platforms |
+| libtiff | libtiff | all platforms |
+| libwebp with libsharpyuv | BSD-3-Clause | all platforms |
+| libxcb, libXau | X11, MIT-style | all platforms |
+| OpenJPEG | BSD-2-Clause | all platforms |
+| Raqm | MIT | all platforms, part of Pillow's own module |
+| zlib-ng | Zlib | all platforms |
+| Zstandard | BSD-3-Clause | a library of its own in the Linux wheels |
+
+They also name libimagequant (GPL-3.0-or-later) and FriBiDi
+(LGPL-2.1-or-later). Neither is in these wheels: `PIL.features.check()` gives
+False for both on all three platforms, and no library of either name is there.
+
 ## What the licenses ask of this project
 
 - MPL-2.0 (pikepdf): changes to pikepdf's own source files have to be published

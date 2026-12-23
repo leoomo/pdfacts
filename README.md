@@ -1,7 +1,7 @@
 # pdfacts
 
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776AB.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-informational.svg)(https://github.com/leoomo/pdfacts/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-informational.svg)](https://github.com/leoomo/pdfacts/blob/main/LICENSE)
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 Structured, verifiable facts from PDF files: text, paths, images,
@@ -23,7 +23,7 @@ jobs belong to the engines it stands on.
 > milestone M5b and proven on a corpus of 104 real documents on three
 > platforms; the writing side holds the edit session. Before 1.0 the
 > interface may change in ways that break callers — see
-> [Versioning](#versioning) and [ROADMAP.md(https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md) for what is
+> [Versioning](#versioning) and [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md) for what is
 > planned and how each step is accepted.
 
 ## Contents
@@ -274,7 +274,7 @@ suite, the repository keeps *gates*: corpus runs over 104 real documents
 whose every fact is digested and compared across the three platforms —
 geometry, glyphs, words, lines, paths, images, annotations, inspection,
 decryption, recovery — with per-file receipts recorded in
-[docs/capabilities.md(https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md). Identical means identical:
+[docs/capabilities.md](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md). Identical means identical:
 same counts, same digests, file by file.
 
 ## Supported platforms
@@ -302,20 +302,20 @@ written for people, not to be parsed.
 ## Versioning
 
 Before version 1.0 the interface may change in ways that break callers;
-every such change is recorded in [CHANGELOG.md(https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). From 1.0
+every such change is recorded in [CHANGELOG.md](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). From 1.0
 on, fact structures only grow, and a change that breaks callers needs a
 new major version.
 
 ## Documentation
 
-- [Architecture(https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
-- [Conventions(https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
-- [Capabilities(https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
-- [Provenance(https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied
-- [Third-party components(https://github.com/leoomo/pdfacts/blob/main/THIRD_PARTY.md)
-- [Changelog(https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md): every change to the interface or to a convention
-- [Roadmap(https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md): what is planned and how each step is accepted
-- [Rules for coding agents(https://github.com/leoomo/pdfacts/blob/main/AGENTS.md)
+- [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
+- [Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
+- [Capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
+- [Provenance](https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied
+- [Third-party components](https://github.com/leoomo/pdfacts/blob/main/THIRD_PARTY.md)
+- [Changelog](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md): every change to the interface or to a convention
+- [Roadmap](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md): what is planned and how each step is accepted
+- [Rules for coding agents](https://github.com/leoomo/pdfacts/blob/main/AGENTS.md)
 
 ## Development and checks
 
@@ -346,14 +346,14 @@ them from a read-only source of the project.
 ## Contributing
 
 One issue, one branch, one pull request; the checks of every change; the
-rules of [AGENTS.md(https://github.com/leoomo/pdfacts/blob/main/AGENTS.md). See
-[CONTRIBUTING.md(https://github.com/leoomo/pdfacts/blob/main/CONTRIBUTING.md) for the short path.
+rules of [AGENTS.md](https://github.com/leoomo/pdfacts/blob/main/AGENTS.md). See
+[CONTRIBUTING.md](https://github.com/leoomo/pdfacts/blob/main/CONTRIBUTING.md) for the short path.
 
 ## Security
 
 Report security problems through GitHub's private vulnerability reporting,
-not a public issue: [SECURITY.md(https://github.com/leoomo/pdfacts/blob/main/SECURITY.md).
+not a public issue: [SECURITY.md](https://github.com/leoomo/pdfacts/blob/main/SECURITY.md).
 
 ## License
 
-[MIT(https://github.com/leoomo/pdfacts/blob/main/LICENSE).
+[MIT](https://github.com/leoomo/pdfacts/blob/main/LICENSE).

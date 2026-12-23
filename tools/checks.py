@@ -162,18 +162,12 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
     return True
 
 
-# The tests of the sdist collect and run with the group "dev" minus ruff:
-# pytest, numpy and scipy. The group "bench", pypdf and PyMuPDF, the gate
-# tests load only where a gate itself needs them.
-SDIST_TEST_DEPS = ("pytest", "numpy", "scipy")
-
-
 def check_sdist(checkout: Path, scratch: Path) -> bool:
     """Unpack the sdist built into scratch/dist into a fresh directory,
     install from it into a fresh environment and collect its tests.
 
-    The collection is what --all runs; the whole suite of the unpacked
-    sdist ran once, and its duration is stated in the pull request (#197).
+    The tests are collected, not run: they are the ones the step "tests" ran,
+    and what can go wrong here is a file that the sdist lacks.
     """
     sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
     if len(sdists) != 1:
@@ -188,11 +182,17 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     environment = scratch / "sdist-env"
     python = environment / "bin" / "python"
     version = (checkout / ".python-version").read_text(encoding="utf-8").strip()
-    for command in (
-        ["uv", "venv", str(environment), "--python", version],
-        ["uv", "pip", "install", "--python", str(python), str(unpacked), *SDIST_TEST_DEPS],
+    # The sdist carries no lock, so the locked versions come from the checkout.
+    locked = scratch / "sdist-requirements.txt"
+    export = ["uv", "export", "--quiet", "--locked", "--no-emit-project", "--output-file"]
+    install = ["uv", "pip", "install", "--python", str(python)]
+    for command, cwd in (
+        ([*export, str(locked)], checkout),
+        (["uv", "venv", str(environment), "--python", version], scratch),
+        ([*install, "--requirements", str(locked)], scratch),
+        ([*install, "--no-deps", str(unpacked)], scratch),
     ):
-        if not _run(command, cwd=scratch):
+        if not _run(command, cwd=cwd):
             return False
     result = subprocess.run(
         [str(python), "-m", "pytest", "--collect-only", "-q"],
@@ -201,12 +201,12 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
         capture_output=True,
         text=True,
     )
-    print(result.stdout, end="")
-    print(result.stderr, end="", file=sys.stderr)
     if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
         return False
-    collected = [line for line in result.stdout.splitlines() if "test" in line]
-    print("; ".join(collected[-1:]))
+    # Without the name of each test, which are thousands.
+    print(result.stdout.splitlines()[-1])
     return True
 
 
