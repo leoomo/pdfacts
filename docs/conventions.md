@@ -257,14 +257,24 @@ positive number that the float holds as 0, and a product of positive
 alphas that the float holds as 0, make the side they paint unreadable, on
 the range; a real 0 stays 0. The states and the `/Group` are read in a
 view of QPDF's own, that the text is not read from, so that a warning of
-theirs never costs a page its text: a read that leaves the view with a
-warning, as an object that does not parse does, gives unknown,
-`unreadable`, for the alphas and for the soft mask it would set, and for
-the alphas of the text in a form whose `/Group` was read so. What was read
-stays for the document, by the object it was read from, on whichever page
-or rule set; what was not read by then is unreadable: a document opens at
-most 8 such views, and after that a state or a `/Group` not read yet gives
-unreadable with a detail that says so. None of this makes the text of the page unknown,
+theirs never costs a page its text: a state that cannot be read gives
+unknown, `unreadable`, for fill, stroke and mask together, and the
+`not-read` of a soft mask is said only where a mask was read. A state
+that failed gives the same under every name that resolves to the same
+object, on whichever page or rule set. What was read — and what failed —
+is kept for the document by object: a view that has warned is closed
+afterwards, and what failed is remembered by the step it failed in (the
+resource holder, the state dictionary, a `/ca`, `/CA` or `/SMask` value,
+or a form's `/Group`), so a holder that failed never marks a state it
+names and a child that failed is the same for every state naming it. A
+document opens at most 8 such views; once they are spent, what was read
+stays, a state still resolves to its object's number through the name
+mapping of a holder already read, and a name whose holder was not read
+before then is `unreadable` with a detail that says so. A positive
+number, or a product of positive numbers, that a float holds as 0 after
+exact multiplication makes the side it paints `unreadable` with a detail
+on the range; a real 0 stays 0, and never overrides an unknown for
+another reason. None of this makes the text of the page unknown,
 and no verdict on whether the text is seen is given: what lies over the
 text is not read.
 

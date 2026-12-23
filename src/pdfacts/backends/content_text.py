@@ -9,6 +9,8 @@ reason the page's text is unknown for.
 
 from __future__ import annotations
 
+from decimal import Context, Decimal, localcontext
+
 from pdfacts.backends.fonts import INVALID_TEXT, Font
 from pdfacts.backends.protocols import ContentGlyph, Transform
 
@@ -20,22 +22,25 @@ IDENTITY: Transform = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _SOFT_MASK: tuple[str, str] = ("not-read", "a soft mask is set")
 
 
-_ALPHAS_RANGE = ("unreadable", "the alphas multiply to a positive number that a float holds as 0")
+# Exact multiplication: at most 41 factors go into one product (40 form
+# levels and the text state itself, _FORM_DEPTH in qpdf.py); the context's
+# precision and exponent range hold thousands of digits a factor, so no
+# factor is rounded and none traps on its exponent, whatever its order.
+_ALPHA_CONTEXT = Context(prec=10000, Emin=-(10**12), Emax=10**12)
 
 
 def multiplied(factor, alpha):
-    """`factor` * `alpha`, a number or the (reason, detail) pair of an
-    Unknown: an unknown operand's pair is the product. A product of
-    positive factors that the float holds as 0 is unreadable, on the
-    range; a real 0 stays 0."""
+    """`factor` * `alpha`, an exact Decimal or the (reason, detail) pair of
+    an Unknown: an unknown operand's pair is the product, and exact zero
+    times a known positive number is exact zero. Factors are carried as
+    Decimals and rounded to float once, when the glyph is made (the second
+    review of #165)."""
     if isinstance(factor, tuple):
         return factor
     if isinstance(alpha, tuple):
         return alpha
-    product = factor * alpha
-    if product == 0.0 and factor > 0.0 and alpha > 0.0:
-        return _ALPHAS_RANGE
-    return product
+    with localcontext(_ALPHA_CONTEXT):
+        return factor * alpha
 
 
 class TextUnread(Exception):
@@ -90,10 +95,10 @@ class _State:
         self.leading = 0.0
         self.render_mode = 0
         self.rise = 0.0
-        self.fill_alpha: float | tuple[str, str] = 1.0
-        self.stroke_alpha: float | tuple[str, str] = 1.0
-        self.soft_mask: bool | tuple[str, str] = False
-        self.factor: float | tuple[str, str] = 1.0
+        self.fill_alpha: Decimal | tuple[str, str] = Decimal(1)
+        self.stroke_alpha: Decimal | tuple[str, str] = Decimal(1)
+        self.soft_mask: bool = False
+        self.factor: Decimal | tuple[str, str] = Decimal(1)
 
     def copy(self) -> _State:
         other = _State.__new__(_State)
@@ -139,17 +144,14 @@ class TextMachine:
         state = self._state
         if group:
             if factor is None:
-                mask = state.soft_mask
-                if isinstance(mask, tuple):
-                    state.factor = mask
-                elif mask:
+                if state.soft_mask:
                     state.factor = _SOFT_MASK
                 else:
                     state.factor = multiplied(state.factor, state.fill_alpha)
             else:
                 state.factor = factor
-            state.fill_alpha = 1.0
-            state.stroke_alpha = 1.0
+            state.fill_alpha = Decimal(1)
+            state.stroke_alpha = Decimal(1)
             state.soft_mask = False
         self._floors.append(len(self._saved))
 
@@ -198,16 +200,16 @@ class TextMachine:
         self._state.size = size
 
     def extgstate(self, fill, stroke, mask) -> None:
-        """gs (ISO 32000-1, 8.4.5): each of `fill` and `stroke` a float or an
-        (reason, detail) pair, None for a /ca or a /CA absent, which leaves
-        the state as it is; `mask` True where a soft mask is set, False where
-        the name /None unsets it, a pair where the file does not allow what
-        it writes there, None where /SMask is absent."""
+        """gs (ISO 32000-1, 8.4.5): each of `fill` and `stroke` a Decimal or
+        an (reason, detail) pair, None for a /ca or a /CA absent, which
+        leaves the state as it is; `mask` True where a soft mask is read as
+        set, False where the name /None unsets it, None where /SMask is
+        absent or its state was not read, which leaves the mask as it was."""
         if fill is not None:
             self._state.fill_alpha = fill
         if stroke is not None:
             self._state.stroke_alpha = stroke
-        if mask is not None:
+        if mask is True or mask is False:
             self._state.soft_mask = mask
 
     def move(self, tx: float, ty: float) -> None:
@@ -235,10 +237,7 @@ class TextMachine:
         # The alphas of the text state (8.4.5, 11.6.6): the groups' factor
         # times the nonstroking and the stroking alpha; a soft mask set
         # makes them unknown, not-read, until it is unset or restored.
-        mask = state.soft_mask
-        if isinstance(mask, tuple):
-            fill = stroke = mask
-        elif mask:
+        if state.soft_mask:
             fill = stroke = _SOFT_MASK
         else:
             fill = multiplied(state.factor, state.fill_alpha)

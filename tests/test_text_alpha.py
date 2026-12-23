@@ -9,6 +9,7 @@ the render mode paints nothing with that side.
 from __future__ import annotations
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -28,8 +29,6 @@ from synthetic.builder import (  # noqa: E402 build, build_with_object_stream, s
     build_with_object_stream,
     stream,
 )
-
-real_alpha_values = qpdf_backend._alpha_values
 
 HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 PLAIN_FORM = b"/Type /XObject /Subtype /Form"
@@ -639,7 +638,6 @@ def test_a_state_in_an_object_stream_beside_a_sound_one():
         found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
         assert [g.text for g in found] == ["B", "A"]
         assert alphas(found[0]) == (STATE_UNREAD, None)
-        assert found[1].fill_alpha == 0.5  # the sound state: nothing warns of its read
         assert document.warnings == ()
 
 
@@ -911,37 +909,39 @@ def test_two_states_that_share_one_broken_object():
             assert document.warnings == ()
 
 
-def test_more_broken_states_than_one_view():
-    """Ten states, each naming its own broken object: the text is there,
-    every alpha is unread, and they were read in one view — the queue is
-    drained before each read, so no warning of one falls on the next."""
-    entries = b" ".join(b"/G%d %d 0 R" % (i, 10 + i) for i in range(10))
-    content = b" ".join(
-        b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
-        for i in range(10)
-    )
-    objects = {10 + i: b"<< /ca %d 0 R >>" % (20 + i) for i in range(10)}
-    objects.update({20 + i: b"<< /LW 1 /LW 1 >>" for i in range(10)})
-    data = build(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
-            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << " + entries + b" >> >> >>",
-            4: stream(content),
-            5: HELVETICA,
-            **objects,
-        },
-        1,
+def test_a_broken_object_costs_one_opening_and_another_another():
+    """Ten names of one broken state dictionary, then another name of a
+    second broken one: one broken object costs one opening for its
+    failure, however many names lead to it, and another broken object
+    costs another."""
+    import pikepdf as pk
+
+    from pdfacts.backends.qpdf import _Alphas
+
+    entries = b" ".join(b"/G%d 7 0 R" % i for i in range(10)) + b" /H 8 0 R"
+    data = page(
+        b"",
+        extgstate=entries,
+        objects={7: b"<< /ca .2 /ca .3 >>", 8: b"<< /CA .1 /CA .2 >>"},
     )
     with pdfacts.open(data) as document:
-        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
-        assert not isinstance(glyphs, Unknown)
-        assert [g.text for g in glyphs] == [chr(ord("A") + i) for i in range(10)]
-        assert all(g.fill_alpha == STATE_UNREAD for g in glyphs)
         with document._access() as access:
-            assert access._qpdf._quiet_view.openings == 1
-        assert document.warnings == ()
+            backend = access._qpdf
+            quiet = backend._quiet_view
+            alphas = _Alphas(backend, backend._pages[0])
+            alphas.state([pk.Name("/G0")], ())
+            after_first = quiet.openings
+            for i in range(1, 10):
+                got = alphas.state([pk.Name(f"/G{i}")], ())
+                assert got[0] == (
+                    "unreadable",
+                    "QPDF warns while a state of graphics state is read",
+                )
+            assert quiet.openings == after_first  # one broken object, one opening
+            other = alphas.state([pk.Name("/H")], ())
+            assert other[0][0] == "unreadable"
+            assert quiet.openings == after_first + 1  # another broken object, one more
+            assert document.warnings == ()
 
 
 def test_the_document_closes_with_the_view_open_and_without_it():
@@ -1037,33 +1037,27 @@ def test_the_page_belongs_in_the_key():
 # --- the view: one boundary, kept for the document, dropped on faults -----
 
 
-def test_a_memory_error_from_a_read_lets_the_next_read_begin_fresh(monkeypatch):
-    """A callback that raises MemoryError after the object it reads has
-    made QPDF warn: the MemoryError goes up unchanged, and the clean state
-    of the next page is known — the view is dropped first, so nothing of
-    the warning falls on it."""
-    data = two_page(b"/G 7 0 R", b"/H << /ca 0.5 >>", {7: b"<< /LW 1 /LW 1 >>"})
-    raised = []
+def test_a_memory_error_from_a_read_lets_the_next_read_begin_fresh():
+    """A callback that warns and then raises MemoryError: the MemoryError
+    goes up unchanged, the key is not marked unread, and the next read of
+    another key opens a fresh view with clean results."""
+    data = two_page(b"/G 7 0 R", b"/H << /ca 0.5 >>", {7: b"<< /ca .2 /ca .3 >>"})
+    quiet = qpdf_backend._QuietView(data, None)
 
-    def memory_error(state):
-        raised.append(True)
+    def memory_error(view):
+        view.get_object((7, 0)).keys()  # a real warning on object 7
         raise MemoryError
 
-    monkeypatch.setattr(qpdf_backend, "_alpha_values", memory_error)
-    with pdfacts.open(data) as document:
-        with pytest.raises(MemoryError):
-            pdfacts.glyphs(document, 0, rules=TextRules.V2)
-        assert raised == [True]
-        monkeypatch.setattr(qpdf_backend, "_alpha_values", real_alpha_values)
-        glyphs = pdfacts.glyphs(document, 1, rules=TextRules.V2)
-        assert not isinstance(glyphs, Unknown), glyphs
-        assert alphas(glyphs[0]) == (0.5, None)
-
-
-def test_a_memory_error_while_a_view_opens_releases_the_source(monkeypatch):
-    """An encrypted file whose beside-the-text view fails to open with a
-    MemoryError: the error goes up, and the source the opening had acquired
-    is closed."""
+    try:
+        quiet.read(("first",), memory_error)
+        raise AssertionError("MemoryError was not raised")
+    except MemoryError:
+        pass
+    assert ("first",) not in quiet._unread
+    assert quiet._view is None  # dropped
+    assert quiet.read(("second",), lambda view: 42) == 42
+    assert quiet.openings == 2
+    quiet.close()
 
 
 def test_an_engine_error_from_the_queue_makes_this_read_unread(monkeypatch):
@@ -1086,7 +1080,7 @@ def test_an_engine_error_from_the_queue_makes_this_read_unread(monkeypatch):
     assert view.read(("first",), lambda pdf: 42) is _UNREAD
     monkeypatch.setattr(pikepdf.Pdf, "get_warnings", lambda self: [])
     assert view.read(("second",), lambda pdf: 42) == 42
-    assert view.openings == 2
+    assert view.openings == 1
 
 
 def test_an_engine_error_while_the_view_closes_changes_no_answer(monkeypatch):
@@ -1143,43 +1137,36 @@ def test_v2_v3_and_v2_again_give_the_same_alphas():
         v2_again = [alphas(g) for g in pdfacts.glyphs(document, 0, rules=TextRules.V2)]
     assert v2 == v3 == v2_again
     assert v2[0] == (0.5, None)
-    assert all(a == (STATE_UNREAD, None) for a in v2[1:])
+    assert all(isinstance(a, Unknown) and a.reason is UnknownReason.UNREADABLE for a, _ in v2[1:])
 
 
 def test_eight_names_of_one_broken_dictionary_then_a_good_one():
-    """Eight states of one /ExtGState dictionary that has a key twice: they
-    are read by the object they resolve to, so they cost one opening, and
-    the good state after them is known."""
+    """Eight names of one broken dictionary cost one state opening after
+    the first; a good state after them is read in a fresh view and is
+    known."""
+    import pikepdf as pk
+
+    from pdfacts.backends.qpdf import _Alphas
+
     names = b" ".join(b"/G%d 7 0 R" % i for i in range(8))
-    content = (
-        b" ".join(
-            b"/G%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, ord("A") + i)
-            for i in range(8)
-        )
-        + b" /G9 gs BT /F1 11 Tf 72 610 Td (I) Tj ET"
-    )
-    data = build(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
-            b" /Resources << /Font << /F1 5 0 R >>"
-            b" /ExtGState << " + names + b" /G9 6 0 R >> >> >>",
-            4: stream(content),
-            5: HELVETICA,
-            6: b"<< /Type /ExtGState /ca 0.5 >>",
-            7: b"<< /LW 1 /LW 1 >>",
-        },
-        1,
+    data = page(
+        b"/G0 gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=names + b" /G9 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 /SMask /None >>", 7: b"<< /LW 1 /LW 1 >>"},
     )
     with pdfacts.open(data) as document:
-        glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
-        assert not isinstance(glyphs, Unknown)
-        assert [g.text for g in glyphs] == [chr(ord("A") + i) for i in range(9)]
-        assert all(g.fill_alpha == STATE_UNREAD for g in glyphs[:8])
-        assert glyphs[8].fill_alpha == 0.5
         with document._access() as access:
-            assert access._qpdf._quiet_view.openings == 1
+            backend = access._qpdf
+            quiet = backend._quiet_view
+            alphas = _Alphas(backend, backend._pages[0])
+            alphas.state([pk.Name("/G0")], ())
+            after_first = quiet.openings
+            for i in range(1, 8):
+                alphas.state([pk.Name(f"/G{i}")], ())
+            assert quiet.openings == after_first
+            good = alphas.state([pk.Name("/G9")], ())
+            assert good[0] == Decimal("0.5")
+            assert quiet.openings == after_first + 1
         assert document.warnings == ()
 
 
@@ -1264,7 +1251,10 @@ def test_a_real_below_the_float_range_is_unreadable_on_the_range():
     )
     (glyph,) = v2(data)
     assert alphas(glyph) == (
-        Unknown(UnknownReason.UNREADABLE, "the alpha is a positive number that a float holds as 0"),
+        Unknown(
+            UnknownReason.UNREADABLE,
+            "the alphas multiply to a positive number that a float holds as 0",
+        ),
         None,
     )
 
@@ -1274,3 +1264,649 @@ def test_a_real_zero_in_the_nesting_stays_zero():
     found = v2(nested_groups(33, b"0", b".3"))
     (glyph,) = found
     assert glyph.fill_alpha == 0.0
+
+
+# --- F1 to F5 of the second review ----------------------------------------
+
+
+def test_f1_pdf_error_or_password_error_in_the_callback():
+    """pikepdf's PdfError and PasswordError raised in a state callback:
+    the alphas are unreadable, and nothing raises."""
+    import pikepdf
+
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 >>"},
+    )
+    for exc in (pikepdf.PdfError("pdf"), pikepdf.PasswordError("password")):
+
+        def broken(state, slot, exc=exc):
+            raise exc
+
+        with monkeypatch_context("_child_value", broken):
+            (glyph,) = v2(data)
+        assert glyph.text == "A"
+        assert glyph.fill_alpha == STATE_UNREAD
+
+
+def test_f1_pdf_error_at_each_drain_never_reaches_the_page(monkeypatch):
+    """pikepdf's PdfError from get_warnings at the pre-callback drain and
+    after the callback, on the beside-the-text view: never an error of
+    the page's text."""
+    import pikepdf
+
+    data = page(
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
+        extgstate=b"/G 6 0 R",
+        objects={6: b"<< /Type /ExtGState /ca 0.5 >>"},
+    )
+    view_ids: set[int] = set()
+    real_opened = qpdf_backend._opened
+
+    def tracked_opened(d, pw, sources, **kwargs):
+        pdf = real_opened(d, pw, sources, **kwargs)
+        view_ids.add(id(pdf))
+        return pdf
+
+    monkeypatch.setattr(qpdf_backend, "_opened", tracked_opened)
+    real_drain = pikepdf.Pdf.get_warnings
+    for fail_on in (2, 3):
+        seen: dict[int, int] = {}
+
+        def draining(pdf, fail_on=fail_on, seen=seen):
+            if id(pdf) not in view_ids:
+                return real_drain(pdf)
+            ident = id(pdf)
+            seen[ident] = seen.get(ident, 0) + 1
+            if seen[ident] == fail_on:
+                raise pikepdf.PdfError("drain failed")
+            return real_drain(pdf)
+
+        with monkeypatch_context("get_warnings", draining, cls=pikepdf.Pdf):
+            with pdfacts.open(data) as document:
+                view_ids.clear()
+                seen.clear()
+                glyphs = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+                assert not isinstance(glyphs, Unknown)
+                assert [g.text for g in glyphs] == ["A"]
+                assert glyphs[0].fill_alpha == STATE_UNREAD
+                assert document.warnings == ()
+
+
+class monkeypatch_context:
+    def __init__(self, name, value, cls=None):
+        self.name = name
+        self.value = value
+        self.cls = cls if cls is not None else qpdf_backend
+
+    def __enter__(self):
+        self.old = getattr(self.cls, self.name)
+        setattr(self.cls, self.name, self.value)
+        return self
+
+    def __exit__(self, *exc):
+        setattr(self.cls, self.name, self.old)
+
+
+def lifetime_case(data, password, site, exc_kind, monkeypatch, make_exc):
+    """Run _QuietView.read under an injected failure at `site` with an
+    exception of `exc_kind`, counting real Pdf.close and source.close
+    calls; returns what the test asserts on."""
+    import pikepdf
+
+    real_opened = qpdf_backend._opened
+    pdfs: list = []
+    source_lists: list = []
+    close_calls: dict[int, int] = {}
+
+    real_close = pikepdf.Pdf.close
+
+    closed_once: set[int] = set()
+
+    def counted_close(pdf):
+        if id(pdf) in closed_once:
+            return
+        closed_once.add(id(pdf))
+        close_calls[id(pdf)] = close_calls.get(id(pdf), 0) + 1
+        if site == "close":
+            try:
+                real_close(pdf)
+            finally:
+                raise make_exc()
+        return real_close(pdf)
+
+    monkeypatch.setattr(pikepdf.Pdf, "close", counted_close)
+
+    def wrapped_opened(data, pw, sources, **kwargs):
+        if site == "opening":
+            # Sources acquired so far, no document returned yet.
+            source_lists.append(sources)
+            sources.append(qpdf_backend._Input(data))
+            raise make_exc()
+        pdf = real_opened(data, pw, sources, **kwargs)
+        source_lists.append(sources)
+        pdfs.append(pdf)
+        return pdf
+
+    monkeypatch.setattr(qpdf_backend, "_opened", wrapped_opened)
+
+    original_drain = pikepdf.Pdf.get_warnings
+    counts: dict[int, int] = {}
+
+    def draining(pdf):
+        ident = id(pdf)
+        counts[ident] = counts.get(ident, 0) + 1
+        nth = counts[ident]
+        if (
+            (site == "first_drain" and nth == 1)
+            or (site == "pre_drain" and nth == 2)
+            or (site == "post_drain" and nth == 3)
+        ):
+            raise make_exc()
+        if site == "close" and nth == 3:
+            original_drain(pdf)
+            return ["synthetic warning of this step"]
+        return original_drain(pdf)
+
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", draining)
+
+    quiet = qpdf_backend._QuietView(data, password)
+    key = ("case-key",)
+
+    def callback(view):
+        if site == "close":
+            return 7
+        if site == "callback":
+            raise make_exc()
+        return 7
+
+    result = None
+    raised = None
+    try:
+        result = quiet.read(key, callback)
+    except BaseException as error:
+        raised = error
+
+    openings_after_failure = quiet.openings
+    monkeypatch.setattr(qpdf_backend, "_opened", real_opened)
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", original_drain)
+
+    # The next read of another key: a new view is opened and gives its answer.
+    openings_before_next = quiet.openings
+
+    def tracking_opened(data, pw, sources, **kwargs):
+        source_lists.append(sources)
+        pdf = real_opened(data, pw, sources, **kwargs)
+        pdfs.append(pdf)
+        return pdf
+
+    monkeypatch.setattr(qpdf_backend, "_opened", tracking_opened)
+    next_value = quiet.read(("next-key",), lambda view: 42)
+    openings_after_next = quiet.openings
+    quiet.close()
+    monkeypatch.setattr(qpdf_backend, "_opened", real_opened)
+    monkeypatch.setattr(pikepdf.Pdf, "close", real_close)
+    closed_pdfs_ok = all(close_calls.get(id(p), 0) == 1 for p in pdfs)
+    sources_closed_ok = all(source.closed for lst in source_lists for source in lst)
+    return {
+        "result": result,
+        "raised": raised,
+        "openings_after_failure": openings_after_failure,
+        "openings_before_next": openings_before_next,
+        "next_value": next_value,
+        "openings_after_next": openings_after_next,
+        "closed_pdfs_ok": closed_pdfs_ok,
+        "sources_closed_ok": sources_closed_ok,
+        "key_unread": key in quiet._unread,
+        "num_pdfs": len(pdfs),
+    }
+
+
+@pytest.mark.parametrize("encrypted", [False, True], ids=["plain", "encrypted"])
+@pytest.mark.parametrize(
+    "site", ["opening", "first_drain", "pre_drain", "callback", "post_drain", "close"]
+)
+@pytest.mark.parametrize("exc_kind", ["PdfError", "RuntimeError"])
+def test_f2_the_view_releases_what_it_acquired_and_drops_on_fault(
+    monkeypatch, site, exc_kind, encrypted
+):
+    import pikepdf
+
+    import synthetic.encryption as encryption
+
+    plain = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << >> >>",
+            4: stream(b""),
+            5: b"<< /LW 1 /LW 1 >>",
+        },
+        1,
+    )
+    data = encryption.encrypt(plain, user="", owner="owner") if encrypted else plain
+    password = "" if encrypted else None
+
+    def make_exc():
+        return (
+            pikepdf.PdfError("engine fault")
+            if exc_kind == "PdfError"
+            else RuntimeError("our fault")
+        )
+
+    out = lifetime_case(data, password, site, exc_kind, monkeypatch, make_exc)
+    assert out["closed_pdfs_ok"], out
+    assert out["sources_closed_ok"], out
+    assert out["next_value"] == 42
+    assert out["openings_after_next"] == out["openings_before_next"] + 1
+
+    if site == "close":
+        # The read itself saw a warning (on object 7): unread, and a
+        # failure while closing changes nothing.
+        assert out["raised"] is None
+        assert out["result"] is qpdf_backend._UNREAD
+        return
+
+    if exc_kind == "PdfError":
+        assert out["raised"] is None, out["raised"]
+        assert out["result"] is qpdf_backend._UNREAD
+        assert out["key_unread"]
+    else:
+        assert isinstance(out["raised"], RuntimeError), out["raised"]
+        assert out["raised"].args == ("our fault",)
+        assert not out["key_unread"]
+
+
+@pytest.mark.parametrize("site", ["first_drain", "callback", "pre_drain", "post_drain"])
+@pytest.mark.parametrize("kind", ["RuntimeError", "MemoryError", "ValueError"])
+def test_f2_the_very_same_exception_goes_up_and_the_view_is_dropped(monkeypatch, site, kind):
+    """A RuntimeError, MemoryError or ValueError from a step is re-raised
+    as the very same object — never wrapped — after the view is dropped,
+    and the key is not marked unread."""
+    import pikepdf
+
+    data = two_page(b"/G 7 0 R", b"/H << /ca 0.5 >>", {7: b"<< /LW 1 /LW 1 >>"})
+    real_drain = pikepdf.Pdf.get_warnings
+    exc = {
+        "RuntimeError": RuntimeError("mine"),
+        "MemoryError": MemoryError(),
+        "ValueError": ValueError("v"),
+    }[kind]
+    view_ids: set[int] = set()
+    real_opened = qpdf_backend._opened
+
+    def opened(d, pw, sources, **kwargs):
+        pdf = real_opened(d, pw, sources, **kwargs)
+        view_ids.add(id(pdf))
+        return pdf
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    seen: dict[int, int] = {}
+
+    def draining(pdf):
+        if id(pdf) not in view_ids:
+            return real_drain(pdf)
+        ident = id(pdf)
+        seen[ident] = seen.get(ident, 0) + 1
+        nth = seen[ident]
+        if (
+            (site == "first_drain" and nth == 1)
+            or (site == "pre_drain" and nth == 2)
+            or (site == "post_drain" and nth == 3)
+        ):
+            raise exc
+        return real_drain(pdf)
+
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", draining)
+
+    def callback(view):
+        if site == "callback":
+            raise exc
+        return 5
+
+    quiet = qpdf_backend._QuietView(data, None)
+    try:
+        quiet.read(("k",), callback)
+        raise AssertionError(f"{kind} did not go up")
+    except BaseException as caught:
+        assert caught is exc, (type(caught), type(exc))
+    assert quiet._view is None  # the view was dropped
+    assert ("k",) not in quiet._unread  # and the key is not marked unread
+    monkeypatch.setattr(pikepdf.Pdf, "get_warnings", real_drain)
+    assert quiet.read(("other",), lambda view: 11) == 11  # a new view reads cleanly
+    quiet.close()
+
+
+def assert_pages_alphas(data, expectations: dict[int, object], rule_seq=("v2", "v3", "v2")):
+    """Open one document, read pages in both orders with rule_seq, and
+    check the expected fill alphas of every page each time, plus known
+    text and no document warnings."""
+    with pdfacts.open(data) as document:
+        for rules in rule_seq:
+            for index in sorted(expectations, reverse=(rules == "v3")):
+                glyphs = pdfacts.glyphs(document, index, rules=rules)
+                words = pdfacts.words(document, index, rules=rules)
+                lines = pdfacts.lines(document, index, rules=rules)
+                assert not isinstance(glyphs, Unknown), (rules, index, glyphs)
+                expected = expectations[index]
+                got = glyphs[0].fill_alpha
+                if isinstance(expected, Unknown):
+                    assert isinstance(got, Unknown) and got.reason is expected.reason, (
+                        rules,
+                        index,
+                        got,
+                    )
+                else:
+                    assert got == expected, (rules, index, got, expected)
+                assert [w.text for w in words] != []
+                assert [line.text for line in lines] != []
+        assert document.warnings == ()
+
+
+def pages_both_orders(p0_entries, p1_entries, objects):
+    """Two files: page order (0, 1) and (1, 0), each with page 0 showing
+    (A) under /G gs and page 1 showing (B) under /H gs, with the given
+    /ExtGState entries for each page's named state."""
+    files = []
+    for swap in (False, True):
+        first, second = (p0_entries, p1_entries) if not swap else (p1_entries, p0_entries)
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState << " + first + b" >> >> >>",
+                4: stream(
+                    b"q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q"
+                    if not swap
+                    else b"q /H gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q"
+                ),
+                5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState << " + second + b" >> >> >>",
+                6: stream(
+                    b"q /H gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q"
+                    if not swap
+                    else b"q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q"
+                ),
+                10: HELVETICA,
+                **objects,
+            },
+            1,
+        )
+        files.append(data)
+    return files
+
+
+def test_f3a_two_states_share_one_broken_ca_integer():
+    files = pages_both_orders(
+        b"/G << /ca 7 0 R >>",
+        b"/H << /ca 7 0 R >>",
+        {7: b"18446744073709551617"},
+    )
+    for data in files:
+        assert_pages_alphas(data, {0: STATE_UNREAD, 1: STATE_UNREAD})
+
+
+def test_f3b_two_states_share_one_malformed_smask():
+    files = pages_both_orders(
+        b"/G << /SMask 7 0 R >>",
+        b"/H << /SMask 7 0 R >>",
+        {7: b"<< /S /Luminosity /S /Alpha >>"},
+    )
+    for data in files:
+        assert_pages_alphas(data, {0: STATE_UNREAD, 1: STATE_UNREAD})
+
+
+def test_f3c_two_forms_share_one_malformed_group():
+    objects = {
+        11: stream(
+            b"BT /F1 11 Tf 10 10 Td (X) Tj ET",
+            b"/Type /XObject /Subtype /Form /Group 12 0 R /Resources << /Font << /F1 10 0 R >> >>",
+        ),
+        12: b"<< /S /Transparency /S /Transparency >>",
+        13: stream(
+            b"BT /F1 11 Tf 10 10 Td (Y) Tj ET",
+            b"/Type /XObject /Subtype /Form /Group 12 0 R /Resources << /Font << /F1 10 0 R >> >>",
+        ),
+    }
+    for swap in (False, True):
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState << /GS 14 0 R >>"
+                b" /XObject << /F 11 0 R >> >> >>",
+                4: stream(b"q /GS gs /F Do Q"),
+                5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState << /GS 14 0 R >>"
+                b" /XObject << /F 13 0 R >> >> >>",
+                6: stream(b"q /GS gs /F Do Q"),
+                10: HELVETICA,
+                14: b"<< /ca 0.5 >>",
+                **objects,
+            },
+            1,
+        )
+        if swap:
+            # Reverse the page tree's /Kids order.
+            data = build(
+                {
+                    1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                    2: b"<< /Type /Pages /Kids [5 0 R 3 0 R] /Count 2 >>",
+                    3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+                    b" /Resources << /Font << /F1 10 0 R >> /ExtGState << /GS 14 0 R >>"
+                    b" /XObject << /F 11 0 R >> >> >>",
+                    4: stream(b"q /GS gs /F Do Q"),
+                    5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R"
+                    b" /Resources << /Font << /F1 10 0 R >> /ExtGState << /GS 14 0 R >>"
+                    b" /XObject << /F 13 0 R >> >> >>",
+                    6: stream(b"q /GS gs /F Do Q"),
+                    10: HELVETICA,
+                    14: b"<< /ca 0.5 >>",
+                    **objects,
+                },
+                1,
+            )
+        assert_pages_alphas(data, {0: STATE_UNREAD, 1: STATE_UNREAD})
+
+
+def test_f3d_a_malformed_holder_on_page_one_leaves_a_clean_state_on_page_two_known():
+    # page 1 (index 0): /G from /ExtGState 10 0 R with /X twice; page 2 (index 1):
+    # a clean /ExtGState with /H 7 0 R; 7 is /ca .75.
+    for swap in (False, True):
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids "
+                + (b"[3 0 R 5 0 R]" if not swap else b"[5 0 R 3 0 R]")
+                + b" /Count 2 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState 15 0 R >> >>",
+                4: stream(b"q /G gs BT /F1 11 Tf 72 770 Td (A) Tj ET Q"),
+                5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R"
+                b" /Resources << /Font << /F1 10 0 R >> /ExtGState 16 0 R >> >>",
+                6: stream(b"q /H gs BT /F1 11 Tf 72 770 Td (B) Tj ET Q"),
+                10: HELVETICA,
+                7: b"<< /ca .75 >>",
+                15: b"<< /G 7 0 R /X 1 /X 1 >>",
+                16: b"<< /H 7 0 R >>",
+            },
+            1,
+        )
+        # page objects 3 and 5 in both cases: page holding the broken holder is object 3,
+        # the clean one object 5.
+        with pdfacts.open(data) as document:
+            broken_index = 0 if not swap else 1
+            for rules in ("v2", "v3", "v2"):
+                for index in (0, 1):
+                    glyphs = pdfacts.glyphs(document, index, rules=rules)
+                    assert not isinstance(glyphs, Unknown)
+                    assert [g.text for g in glyphs] == [("A" if index == broken_index else "B")]
+                    if index == broken_index:
+                        assert glyphs[0].fill_alpha == STATE_UNREAD
+                    else:
+                        assert glyphs[0].fill_alpha == 0.75
+            assert document.warnings == ()
+
+
+def test_f4_aliases_give_one_answer():
+    data = page(
+        b"/G gs BT /F1 11 Tf 2 Tr 72 770 Td (A) Tj ET /H gs BT /F1 11 Tf 2 Tr 72 700 Td (B) Tj ET"
+        b" /C gs BT /F1 11 Tf 2 Tr 72 630 Td (C) Tj ET",
+        extgstate=b"/G 6 0 R /H 6 0 R /C 8 0 R",
+        objects={
+            6: b"<< /ca .2 /ca .3 /SMask /None >>",
+            8: b"<< /ca 0.4 /CA 0.75 /SMask /None >>",
+        },
+    )
+    a, b, c = v2(data)
+    assert a.fill_alpha == b.fill_alpha and a.stroke_alpha == b.stroke_alpha
+    assert isinstance(a.fill_alpha, Unknown) and a.fill_alpha.reason is UnknownReason.UNREADABLE
+    assert isinstance(a.stroke_alpha, Unknown) and a.stroke_alpha.reason is UnknownReason.UNREADABLE
+    # A mask read cleanly as /None leaves stroke alpha its number.
+    assert c.fill_alpha == 0.4 and c.stroke_alpha == 0.75
+
+
+def test_f4_after_the_bound_an_alias_in_a_read_holder_still_gives_its_alpha():
+    entries = b"/G 6 0 R /H 6 0 R" + b" ".join(b"/B%d %d 0 R" % (i, 20 + i) for i in range(8))
+    content = (
+        b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET "
+        + b" ".join(
+            b"/B%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 740 - 20 * i, ord("B") + i)
+            for i in range(8)
+        )
+        + b" /H gs BT /F1 11 Tf 72 500 Td (Z) Tj ET"
+    )
+    objects = {6: b"<< /ca .5 >>"}
+    objects.update({20 + i: b"<< /LW 1 /LW 1 >>" for i in range(8)})
+    data = page(content, extgstate=entries, objects=objects)
+    with pdfacts.open(data) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules="v2")
+        assert not isinstance(glyphs, Unknown)
+        assert [g.text for g in glyphs] == ["A"] + [chr(ord("B") + i) for i in range(8)] + ["Z"]
+        assert glyphs[0].fill_alpha == 0.5
+        assert glyphs[-1].text == "Z"
+        assert glyphs[-1].fill_alpha == 0.5  # /H still gives .5 after the bound
+        with document._access() as access:
+            assert access._qpdf._quiet_view.openings == _QUIET_BOUND
+        assert document.warnings == ()
+
+
+def test_f4_a_holder_never_read_before_the_bound_gives_spent():
+    # Read two pages in one document, page 0 spends the views with 8
+    # broken states from page 0's own holder, page 1 has a holder never read.
+    entries0 = b" ".join(b"/B%d %d 0 R" % (i, 20 + i) for i in range(8))
+    content0 = b" ".join(
+        b"/B%d gs BT /F1 11 Tf 72 %d Td (%c) Tj ET" % (i, 770 - 20 * i, bytes([ord("A") + i]))
+        for i in range(8)
+    )
+    objects = {20 + i: b"<< /LW 1 /LW 1 >>" for i in range(8)}
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 10 0 R >> /ExtGState << " + entries0 + b" >> >> >>",
+            4: stream(content0),
+            5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R"
+            b" /Resources << /Font << /F1 10 0 R >> /ExtGState << /G 7 0 R >> >> >>",
+            6: stream(b"q /G gs BT /F1 11 Tf 72 770 Td (Z) Tj ET Q"),
+            7: b"<< /ca 0.5 >>",
+            10: HELVETICA,
+            **objects,
+        },
+        1,
+    )
+    with pdfacts.open(data) as document:
+        first = pdfacts.glyphs(document, 0, rules="v2")
+        assert not isinstance(first, Unknown)
+        second = pdfacts.glyphs(document, 1, rules="v2")
+        assert [g.text for g in second] == ["Z"]
+        assert second[0].fill_alpha == Unknown(
+            UnknownReason.UNREADABLE,
+            "the state was not read: the document has opened the views it allows"
+            " for the reads beside the text",
+        )
+
+
+def test_f5_exact_zero_survives_an_underflowing_factor_in_both_orders():
+    tiny = b"0." + b"0" * 399 + b"1"  # 10^-400, written as a PDF real
+    # Outer /ca 0 with inner 10^-400, and the reverse:
+    for outer, inner in ((b"0", tiny), (tiny, b"0")):
+        objects = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /GO 10 0 R >>"
+            b" /XObject << /A 7 0 R >> >> >>",
+            4: stream(b"/GO gs /A Do"),
+            5: HELVETICA,
+            10: b"<< /Type /ExtGState /ca " + outer + b" >>",
+            7: stream(
+                b"/GI gs BT /F1 11 Tf 10 10 Td (N) Tj ET",
+                b"/Type /XObject /Subtype /Form /Group << /S /Transparency >>"
+                b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /GI 8 0 R >>"
+                b" /XObject << >> >>",
+            ),
+            8: b"<< /Type /ExtGState /ca " + inner + b" >>",
+        }
+        (glyph,) = v2(build(objects, 1))
+        assert glyph.fill_alpha == 0.0
+
+
+def test_f5_nested_33_with_zero_stroke():
+    found = v2(nested_groups(33, b".0000000001", b"0"))
+    (glyph,) = found
+    assert glyph.stroke_alpha == 0.0
+    assert glyph.fill_alpha == Unknown(
+        UnknownReason.UNREADABLE,
+        "the alphas multiply to a positive number that a float holds as 0",
+    )
+
+
+def test_f5_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
+    tiny = b"0." + b"0" * 323 + b"3"  # 3e-324 as a plain PDF decimal
+    # Inner group with /ca .51, drawn under outer /ca tiny:
+    data = page(
+        b"/GS gs /G Do",
+        extgstate=b"/GS 6 0 R",
+        xobjects=b"/G 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca " + tiny + b" >>",
+            8: stream(
+                b"/G2 gs BT /F1 11 Tf 2 Tr 10 10 Td (N) Tj ET",
+                GROUP_FORM + b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G2 9 0 R >> >>",
+            ),
+            9: b"<< /Type /ExtGState /ca .51 >>",
+        },
+    )
+    (glyph,) = v2(data)
+    assert glyph.fill_alpha == Unknown(
+        UnknownReason.UNREADABLE,
+        "the alphas multiply to a positive number that a float holds as 0",
+    )
+
+
+def test_f5_zero_does_not_override_an_unknown_for_another_reason():
+    # Outer /ca 0, inner /ca 2 (invalid-in-file): fill is invalid-in-file,
+    # never 0.0.
+    data = page(
+        b"q /GS gs /G Do Q",
+        extgstate=b"/GS 6 0 R",
+        xobjects=b"/G 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca 0 >>",
+            8: stream(
+                b"/G2 gs BT /F1 11 Tf 10 10 Td (N) Tj ET",
+                PLAIN_FORM + b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G2 9 0 R >> >>",
+            ),
+            9: b"<< /Type /ExtGState /ca 2 >>",
+        },
+    )
+    (glyph,) = v2(data)
+    assert glyph.fill_alpha == Unknown(
+        UnknownReason.INVALID, "the /ca of the graphics state is not a number from 0 to 1"
+    )

@@ -2415,100 +2415,158 @@ _GROUP_SPENT = (
 _ALPHA_RANGE = ("unreadable", "the alpha is a positive number that a float holds as 0")
 
 
-def _alpha(value: object) -> float | tuple[str, str] | None:
-    """A number from 0 to 1, as a float; None for anything else. The bounds
-    are checked on the number as it is written, before it is rounded (the
-    review of #165): 1.0000000000000001 is no number from 0 to 1, whatever
-    the float of it is. A positive number that the float holds as 0 is
-    unreadable, on the range: a real 0 stays 0."""
+# What the states of graphics state give where they cannot be read (#165):
+# unknown, unreadable, for the fill, the stroke and the mask together.
+_STATE_UNREAD = ("unreadable", "QPDF warns while a state of graphics state is read")
+_STATE_SPENT = (
+    "unreadable",
+    "the state was not read: the document has opened the views it allows"
+    " for the reads beside the text",
+)
+_GROUP_UNREAD = "QPDF warns while the /Group of the form is read"
+_GROUP_SPENT = (
+    "the /Group was not read: the document has opened the views"
+    " it allows for the reads beside the text"
+)
+# What read() gives where a step is unread or its holder's view bound is
+# spent: never a value of a fact.
+_UNREAD = object()
+_SPENT = object()
+
+# The soft mask a state read cleanly gives where it sets one: not-read,
+# and not said unless a mask was read.
+_SOFT_MASK_SET = ("not-read", "a soft mask is set")
+
+
+def _alpha(value: object) -> Decimal | tuple[str, str] | None:
+    """A number from 0 to 1, as a Decimal, exact as written; None for
+    anything else. The bounds are checked on the number as it is written,
+    before any rounding; it is rounded to a float once, when the glyph is
+    made (the second review of #165)."""
     if isinstance(value, bool) or not isinstance(value, int | Decimal):
         return None
     if not Decimal(0) <= value <= Decimal(1):
         return None
-    number = float(value)
-    if not math.isfinite(number):
+    return Decimal(value)
+
+
+def _alpha_value(value: object, bad: tuple[str, str]):
+    number = _alpha(value)
+    return bad if number is None else number
+
+
+def _child_value(state, slot: str):
+    """The /ca, /CA or /SMask of a state dictionary in a view, as plain
+    values; None where the key is absent."""
+    value = state.get(slot)
+    if value is None:
         return None
-    if number == 0.0 and value > 0:
-        return _ALPHA_RANGE
-    return number
+    if slot == "/ca":
+        return _alpha_value(value, _GS_CA)
+    if slot == "/CA":
+        return _alpha_value(value, _GS_CA_STROKE)
+    return not (isinstance(value, pikepdf.Name) and bytes(value) == b"/None")
 
 
-def _alpha_values(state) -> tuple:
-    """The /ca, the /CA and the /SMask of a dictionary of graphics state, as
-    it is written; None where a key is absent. Anything present where
-    /SMask is written, other than the name /None, is a soft mask (the
-    decision on the issue), malformed or not."""
-    fill = stroke = mask = None
-    ca = state.get("/ca")
-    if ca is not None:
-        number = _alpha(ca)
-        fill = number if number is not None else _GS_CA
-    ca = state.get("/CA")
-    if ca is not None:
-        number = _alpha(ca)
-        stroke = number if number is not None else _GS_CA_STROKE
-    smask = state.get("/SMask")
-    if smask is not None:
-        mask = not (isinstance(smask, pikepdf.Name) and bytes(smask) == b"/None")
-    return fill, stroke, mask
+def _state_object(view, locator):
+    """The state dictionary a locator names in `view`, or None if it is no
+    dictionary of graphics state (a stream is none)."""
+    kind, where, name = locator
+    if kind == "indirect":
+        found = view.get_object(where)
+        return None if isinstance(found, pikepdf.Stream) else _dict_of(found)
+    holder = _extgstate_in(view, where)
+    found = holder.get(name.decode("utf-8", "surrogateescape")) if holder is not None else None
+    return None if found is None or isinstance(found, pikepdf.Stream) else _dict_of(found)
 
 
-# What read() gives where a key is unread or was not read before the
-# document's views were spent: not a value of any fact.
-_UNREAD = object()
-_SPENT = object()
+def _extgstate_in(view, context_locator):
+    """The /ExtGState dictionary of the resources at `context_locator`
+    (("page", objgen) or ("form", objgen)), or None."""
+    kind, objgen = context_locator
+    page_or_form = _dict_of(view.get_object(objgen))
+    if page_or_form is None:
+        return None
+    resources = (
+        _inherited(page_or_form, "/Resources") if kind == "page" else page_or_form.get("/Resources")
+    )
+    resources = _dict_of(resources)
+    if resources is None:
+        return None
+    return _dict_of(resources.get("/ExtGState"))
 
 
-class _Resolved:
-    """What a callback gives when it knows the object its value came from:
-    the fact is kept, or remembered unread, by that object's number and not
-    by the name it was asked for, so that eight names of one broken
-    dictionary cost one opening."""
-
-    __slots__ = ("key", "value")
-
-    def __init__(self, key: object, value: object) -> None:
-        self.key = key
-        self.value = value
+def _holder_map(view, context_locator):
+    """For each name of the holder's /ExtGState dictionary, what it names,
+    in plain values: (objnum, gen) for an indirect state, "direct" for one
+    written directly, None for absent, "unread" where resolving that name
+    failed. Returns (mapping, warned_at_all), None where the holder has no
+    /ExtGState dictionary, or "unread" where the holder itself could not be
+    read. Warnings are drained per name, so each name's outcome is its own."""
+    group = _extgstate_in(view, context_locator)
+    if group is None:
+        return None
+    if view.get_warnings():
+        # The holder's own dictionary warned when resolved: a holder
+        # failure, not a failure of any state it names.
+        return "unread"
+    m = group.as_dict()
+    mapping: dict[bytes, object] = {}
+    any_warned = False
+    for key in list(m):
+        view.get_warnings()
+        try:
+            value = m[key]
+        except (pikepdf.PasswordError, pikepdf.PdfError):
+            value = None
+        warned = bool(view.get_warnings())
+        encoded = key.encode("utf-8", "surrogateescape")
+        any_warned = any_warned or warned
+        if isinstance(value, pikepdf.Object) and value.is_indirect:
+            mapping[encoded] = (int(value.objgen[0]), int(value.objgen[1]))
+        elif warned:
+            mapping[encoded] = "unread"
+        else:
+            mapping[encoded] = None if value is None else "direct"
+    view.get_warnings()
+    return mapping, any_warned
 
 
 class _QuietView:
     """A view of the file that is not the one the text is read from, for the
     objects a fact reads beside it: the states of graphics state and a
-    form's /Group now, the /P of an annotation and a widget's contents
-    later.
+    form's /Group now, and what later readers add.
 
-    Reading an object can make QPDF warn, and a warning in the view the
-    text is read from makes the page's text unreadable
-    (page_content_text). read(key, function) calls `function` with a view
-    that has warned of nothing yet and gives back what it gives, plain
-    values only, never an object of pikepdf. A callback uses pikepdf's
-    plain access only: what warns outside QPDF's queue is not seen.
+    Reading an object can make QPDF warn, and a warning in the view the text
+    is read from makes the page's text unreadable (page_content_text).
+    read(key, function) runs one step of reading in a view that has warned
+    of nothing yet and gives back plain values only, never a pikepdf
+    object. A callback uses pikepdf's plain access only: what warns outside
+    QPDF's queue is not seen.
 
     One boundary holds the opening, the draining of the opening's warnings,
-    the callback and the closing. The view exists for the reader only once
-    it is wholly open — the source, the document and the drained warnings —
-    and whatever fails before that releases all that was acquired, an
-    encrypted file's password included. An error of the engine anywhere in
-    the boundary, pikepdf's PdfError or PasswordError, makes this one fact
-    unread and never the page's text, and never surfaces from the readers.
-    Any other exception, MemoryError too, goes up unchanged, but the view
-    is dropped first — detached, then closed — so the next key is read in a
-    fresh view and is not marked unread; an error of the engine while the
-    view is closed changes no answer. The warnings of a read are judged
-    alone: the queue is drained before the callback, so a warning left by
-    an earlier read, whose key is remembered, never falls on this one.
+    the callback and the drop of the view. Whatever fails before the view is
+    wholly open — the source, the document and the first drain — releases
+    what was acquired, the document and then the sources. After that, an
+    engine error (pikepdf's PdfError or PasswordError) marks this key
+    unread and drops the view; it never reaches the text. Any other
+    exception — MemoryError, KeyboardInterrupt, or a mistake of our own
+    code — drops the view and is re-raised unchanged, and the key is not
+    marked unread. Dropping detaches the view first and closes it after,
+    and an error while closing never masks the first error or changes an
+    answer. A view that has warned is spent: a view is dropped whenever a
+    step warns, and the next step runs in a fresh one, so QPDF's once-per-
+    object warning is given again whenever an object is resolved again.
 
-    Successful results are kept for the document as failures are, by the
-    same key, as plain values: the memory of a state is a small tuple, so
-    V2, V3 and V2 again give one state's alphas the same, whatever was read
-    between. The keys are the caller's, and name the object a resource
-    resolves to and not its name, so that eight names of one broken
-    dictionary cost one opening; a broken object is read once for the
-    document, on whichever page. A constructed file can hold any number of
-    broken objects, so a document opens at most BOUND views: after that, a
-    key not read before gives unreadable with a detail that says so, and
-    what was read stays."""
+    What was read — and what failed, by its step's key — is kept for the
+    document as plain values, so that no answer depends on which page or
+    rule set asked first, and a broken object read under many names is read
+    once for the document. A document opens at most BOUND views. Keys name
+    objects, not names: for a state, the object the name resolves to. A
+    resource holder's mapping of name to object number is kept once the
+    holder was read, so a state it names is still resolved after the bound
+    was spent, and only a name whose holder was never read before then is
+    'spent' — unreadable with a detail that says so."""
 
     BOUND = 8
 
@@ -2517,124 +2575,98 @@ class _QuietView:
         self._password = password
         self._sources: list[_Input] = []
         self._view: pikepdf.Pdf | None = None
-        # The reads of the document, by key: what succeeded, as plain
-        # values, and what failed, with whether the read would have set a
-        # soft mask. The views opened so far.
         self._kept: dict[object, object] = {}
-        self._unread: dict[object, bool] = {}
+        self._unread: set[object] = set()
         self.openings = 0
 
     def read(self, key, function):
-        """What `function(view)` gives, the view having warned of nothing of
-        this read; _UNREAD where the key is unread, _SPENT where the
-        document's views are spent and the key was not read before. A
-        callback that knows the object its value came from returns a
-        _Resolved, and the fact is kept, or remembered unread, by that
-        object."""
-        kept = self._kept.get(key)
-        if kept is not None:
-            return kept[0]
+        """The step `function(view)`'s result if clean; _UNREAD where the
+        step fails or warns, _SPENT where no view is open and the bound of
+        openings is reached."""
+        if key in self._kept:
+            return self._kept[key]
         if key in self._unread:
             return _UNREAD
         if self._view is None and self.openings >= _QuietView.BOUND:
             return _SPENT
         try:
             if self._view is None:
-                sources: list[_Input] = []
-                try:
-                    view = _opened(
-                        self._data,
-                        self._password,
-                        sources,
-                        attempt_recovery=False,
-                        inherit_page_attributes=False,
-                    )
-                    # The warnings of the opening are the file's, not this
-                    # read's.
-                    view.get_warnings()
-                except MemoryError:
-                    for source in sources:
-                        source.close()
-                    raise
-                except (pikepdf.PasswordError, pikepdf.PdfError):
-                    for source in sources:
-                        source.close()
-                    self.openings += 1
-                    self._unread[key] = True
-                    return _UNREAD
-                self._view = view
-                self._sources = sources
-                self.openings += 1
-            # A warning left by an earlier read is its own: drained, it does
-            # not fall on this one.
-            self._view.get_warnings()
-            outer = key
-            value = function(self._view)
-            mask_present = None
-            payload = (value, None)
-            spent = ()
-            if isinstance(value, _Resolved):
-                key, (value, mask_present) = value.key, value.value
-                payload = (value, mask_present)
-                if isinstance(key, tuple) and len(key) == 2 and isinstance(key[1], tuple):
-                    spent = key[1]
-                if value is _UNREAD:
-                    flag = bool(mask_present)
-                    self._unread[key] = flag
-                    self._unread[outer] = flag
-                    for k in spent:
-                        self._unread[k] = flag
-                    return _UNREAD
-            warned = self._view.get_warnings()
+                self._open()
+            view = self._view
+            view.get_warnings()  # type: ignore[union-attr]
+            value = function(view)
+            warned = view.get_warnings()  # type: ignore[union-attr]
         except (pikepdf.PasswordError, pikepdf.PdfError):
-            flag = True if mask_present is None else mask_present
-            self._unread[key] = flag
-            self._unread[outer] = flag
+            self._unread.add(key)
             self._drop()
             return _UNREAD
-        except MemoryError:
+        except BaseException:
             self._drop()
             raise
         if warned:
-            flag = bool(mask_present)
-            self._unread[key] = flag
-            self._unread[outer] = flag
-            for k in spent:
-                self._unread[k] = flag
+            self._unread.add(key)
+            self._drop()
             return _UNREAD
-        self._kept[key] = payload
-        self._kept[outer] = payload
+        self._kept[key] = value
         return value
 
+    def _open(self) -> None:
+        """Open a view and publish it only once it is wholly open; whatever
+        fails before that releases all that was acquired."""
+        sources: list[_Input] = []
+        view: pikepdf.Pdf | None = None
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            # The warnings of the opening are the file's, not this step's.
+            view.get_warnings()
+        except BaseException:
+            _release(view, sources)
+            raise
+        self._view = view
+        self._sources = sources
+        self.openings += 1
+
     def _drop(self) -> None:
-        """The view is detached first and closed then; an error of the
-        engine while it closes changes no answer."""
+        """Detach the view first and close it then; an error while closing
+        changes no answer and masks no earlier one."""
         view, self._view = self._view, None
         sources, self._sources = self._sources, []
-        if view is None:
-            return
-        try:
-            view.close()
-        except (pikepdf.PasswordError, pikepdf.PdfError):
-            pass
-        finally:
-            for source in sources:
-                source.close()
+        _release(view, sources)
 
     def close(self) -> None:
         """Close the view, whatever it has warned of."""
-        if self._view is not None:
-            self._drop()
+        self._drop()
+
+
+def _release(view, sources) -> None:
+    if view is not None:
+        try:
+            view.close()
+        except Exception:
+            pass
+    for source in sources:
+        try:
+            source.close()
+        except Exception:
+            pass
 
 
 class _Alphas:
     """The states a gs names, and the /Group of a form the text is drawn in
     (issue #165). They are read through the document's view that is not the
     text reader's (_QuietView), never through the views the text is read
-    from: reading an object for them can make QPDF warn, and a warning there
-    makes the page's text unreadable. What a read gives does not depend on
-    what was read earlier, on whichever page or rule set: the values are
-    kept for the document, and a broken object is read once for it."""
+    from, in steps: the resource holder, the state dictionary, then its
+    /ca, /CA and /SMask. Each step is remembered for the document by its
+    own key — an object by its object number, so aliases and pages give
+    one answer. A state that cannot be read gives fill, stroke and mask
+    unreadable together; the soft mask not-read is said only where a mask
+    was read."""
 
     def __init__(self, document: QpdfDocument, page_objgen: tuple[int, int]) -> None:
         self._document = document
@@ -2642,33 +2674,79 @@ class _Alphas:
 
     def state(self, operands, entered: tuple) -> tuple:
         """What the gs `operands` name sets: for the fill, for the stroke
-        and for the soft mask, a float, True, False, or the (reason, detail)
-        of the Unknown; None for a key absent, which leaves the state as it
-        is. A gs with operands other than one name, a name the resources do
-        not hold, or a value that is no dictionary, a stream included, makes
-        all three unknown, invalid-in-file."""
+        and for the soft mask, a Decimal, True, False, or the
+        (reason, detail) of the Unknown; None for a key absent, which
+        leaves the state as it is."""
         if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
             return _GS_OPERANDS, _GS_OPERANDS, _GS_OPERANDS
-        key = ("state", self._page_objgen, entered, bytes(operands[0]))
         quiet = self._document._quiet_view
-        result = quiet.read(
-            key,
-            lambda view: _state_values(quiet, view, key, self._page_objgen, entered, operands[0]),
-        )
-        if result is _SPENT:
+        name = bytes(operands[0])
+        candidates: list[tuple[str, tuple]] = [("page", self._page_objgen)]
+        for objgen in reversed(entered):
+            candidates.insert(0, ("form", objgen))
+        selected = None
+        hmap = None
+        for context_locator in candidates:
+            got = quiet.read(
+                ("holder", context_locator),
+                lambda v, c=context_locator: _holder_map(v, c),
+            )
+            if got is _UNREAD or got == "unread":
+                if got == "unread":
+                    quiet._unread.add(("holder", context_locator))
+                    quiet._drop()
+                return _STATE_UNREAD, _STATE_UNREAD, _STATE_UNREAD
+            if got is _SPENT:
+                return _STATE_SPENT, _STATE_SPENT, _STATE_SPENT
+            if got is not None:
+                hmap, any_warned = got
+                if any_warned:
+                    # A view that has warned is spent; the mapping itself
+                    # stays kept for the document.
+                    quiet._drop()
+                selected = context_locator
+                break
+        if selected is None or name not in hmap or hmap[name] is None:
+            return _GS_MISSING, _GS_MISSING, _GS_MISSING
+        resolved = hmap[name]
+        if resolved == "unread":
+            return _STATE_UNREAD, _STATE_UNREAD, _STATE_UNREAD
+        if isinstance(resolved, tuple):
+            locator = ("indirect", resolved, name)
+            state_key = ("state", resolved)
+        else:
+            locator = ("direct", selected, name)
+            state_key = ("state", "direct", selected, name)
+        if isinstance(resolved, tuple):
+            locator = ("indirect", resolved, name)
+            state_key = ("state", resolved)
+        else:
+            locator = ("direct", selected, name)
+            state_key = ("state", "direct", selected, name)
+        found = quiet.read(state_key, lambda v, loc=locator: _state_object(v, loc) is not None)
+        if found is False:
+            return _GS_MISSING, _GS_MISSING, _GS_MISSING
+        if found is _SPENT:
             return _STATE_SPENT, _STATE_SPENT, _STATE_SPENT
-        if result is _UNREAD:
-            # The state is unread, and with it the soft mask it would have
-            # set, if any; the mask it would not have set is not touched.
-            if quiet._unread.get(key, True):
-                return _STATE_UNREAD, _STATE_UNREAD, _SOFT_MASK_SET
-            return _STATE_UNREAD, _STATE_UNREAD, None
-        return result
+        if found is not True:
+            return _STATE_UNREAD, _STATE_UNREAD, _STATE_UNREAD
+        parts = []
+        for slot, key_name in (("/ca", "ca"), ("/CA", "CA"), ("/SMask", "SMask")):
+            value = quiet.read(
+                ("child", state_key, key_name),
+                lambda v, loc=locator, s=slot: _child_value_in(v, loc, s),
+            )
+            if value is _SPENT:
+                return _STATE_SPENT, _STATE_SPENT, _STATE_SPENT
+            if value is _UNREAD:
+                return _STATE_UNREAD, _STATE_UNREAD, _STATE_UNREAD
+            parts.append(value)
+        return (parts[0], parts[1], parts[2])
 
     def group(self, objgen: tuple[int, int]) -> str | bool:
         """Whether the form `objgen` is a transparency group; _GROUP_UNREAD
-        where the read warns of it, _GROUP_SPENT where the document's views
-        were spent before it was read."""
+        where its /Group cannot be read, _GROUP_SPENT where it was not
+        read before the bound of views was reached."""
         result = self._document._quiet_view.read(
             ("group", objgen), lambda view: _is_group(view, objgen)
         )
@@ -2679,39 +2757,9 @@ class _Alphas:
         return result
 
 
-def _state_values(quiet, view, key, page_objgen, entered, name):
-    """The values the state `name` at `entered` sets, as the view reads
-    them, plain values only, by the object it resolves to; that object is
-    what the fact is kept and remembered unread by, so that many names of
-    one dictionary cost one opening. All three are _GS_MISSING where the
-    resources hold no dictionary of graphics state there, a stream included
-    (the review of #165)."""
-    resources = _inherited(view.get_object(page_objgen), "/Resources")
-    context = _Context(resources, ("page",), resources, ("page",))
-    for objgen in entered:
-        own = _dict_of(view.get_object(objgen).get("/Resources"))
-        if own is not None:
-            context = _Context(own, ("own", objgen), context.fallback, context.fallback_key)
-    found, holder = context.lookup("/ExtGState", name)
-    if not isinstance(found, pikepdf.Dictionary):
-        return _Resolved(key, ((_GS_MISSING, _GS_MISSING, _GS_MISSING), False))
-    resolved = found.objgen if found.is_indirect else key
-    # The objects the /ca and the /CA name are resources of the fact too:
-    # a warning of theirs is this read's, and the fact is kept and
-    # remembered by them as well, so that two states that share one broken
-    # /ca give the same on whichever page.
-    value_objects = tuple(
-        value.objgen
-        for value in (found.get("/ca"), found.get("/CA"))
-        if isinstance(value, pikepdf.Object) and value.is_indirect
-    )
-    combined = (resolved, value_objects)
-    if combined in quiet._kept:
-        return _Resolved(combined, quiet._kept[combined])
-    if combined in quiet._unread or any(k in quiet._unread for k in value_objects):
-        return _Resolved(combined, (_UNREAD, False))
-    values = _alpha_values(found)
-    return _Resolved(combined, (values, values[2] is not None))
+def _child_value_in(view, locator, slot: str):
+    state = _state_object(view, locator)
+    return None if state is None else _child_value(state, slot)
 
 
 def _is_group(view, objgen) -> bool:
