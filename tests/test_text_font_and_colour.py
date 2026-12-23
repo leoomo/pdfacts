@@ -11,6 +11,8 @@ import math
 import os
 import subprocess
 import sys
+import tracemalloc
+import zlib
 from pathlib import Path
 
 import pytest
@@ -567,6 +569,39 @@ def test_a_comment_at_the_end_of_one_stream_of_several():
     assert colours(file(b"", objects=objects)) == [BLUE]
     objects[11] = stream(b"0 1 0 rg (100%) pop")
     assert colours(file(b"", objects=objects)) == [BLUE]
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [stream(zlib.compress(b""), b"/Filter /FlateDecode"), stream(b">", b"/Filter /ASCIIHexDecode")],
+    ids=["flate", "hex"],
+)
+def test_a_part_that_nothing_comes_out_of(empty):
+    """PDFium reads what is in the file in its place, so it finds other tokens."""
+    drawn = {21: b"[11 0 R 12 0 R 13 0 R]", 7: DRAWN_RED, 8: DRAWN_BLUE}
+    drawn[11] = stream(b"BI")
+    drawn[13] = stream(b"/W 112 /H 1 /IM true ID Z EI /Y Do [ \x01 EI /X Do")
+    assert reasons(file(b"", objects={**drawn, 12: empty})) == {UNREADABLE}
+    # One that is empty in the file, or holds a space, is nothing for both.
+    for nothing in (stream(b""), stream(zlib.compress(b" "), b"/Filter /FlateDecode")):
+        assert colours(file(b"", objects={**drawn, 12: nothing})) == [RED]
+
+
+def test_a_part_whose_code_pdfium_reads():
+    drawn = {21: b"[11 0 R 12 0 R]", 7: DRAWN_RED, 8: DRAWN_BLUE, 12: stream(b"/X Do")}
+    drawn[11] = stream(b"> /Y Do %", b"/Filter /ASCIIHexDecode")
+    assert reasons(file(b"", objects=drawn)) == {UNREADABLE}
+
+
+def test_the_header_of_an_image_is_read_to_its_second_key_only():
+    content = b"BI " + b"/Width 100000000 " * 100_000 + b"/H 1 ID x EI "
+    start = len(content) - 5
+    tracemalloc.start()
+    try:
+        assert not qpdf_backend._ends_alike(content, 0, start, start + 2)
+        assert tracemalloc.get_traced_memory()[1] < 20_000
+    finally:
+        tracemalloc.stop()
 
 
 def test_words_and_lines_do_not_look_at_the_content_again(monkeypatch):

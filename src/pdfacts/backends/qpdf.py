@@ -3812,7 +3812,8 @@ _IMAGE_ENTRY = (
     % (_BLANK, _BLANK)
 )
 _IMAGE_ENTRIES = re.compile(_IMAGE_ENTRY)
-_IMAGE_HEADER = re.compile(rb"BI(?:%b*+%b)++%b++ID%b" % (_BLANK, _IMAGE_ENTRY, _BLANK, _BLANK))
+# Six entries at most: no key may come twice.
+_IMAGE_HEADER = re.compile(rb"BI(?:%b*+%b){1,6}+%b++ID%b" % (_BLANK, _IMAGE_ENTRY, _BLANK, _BLANK))
 _IMAGE_KEYS = {b"W": b"W", b"Width": b"W", b"H": b"H", b"Height": b"H"}
 _IMAGE_KEYS |= {b"IM": b"IM", b"ImageMask": b"IM", b"D": b"D", b"Decode": b"D"}
 _IMAGE_KEYS |= {b"BPC": b"BPC", b"BitsPerComponent": b"BPC"}
@@ -3888,8 +3889,15 @@ def _read_alike(
     streams = owner if isinstance(owner, pikepdf.Stream) else owner.get("/Contents")
     if not isinstance(streams, pikepdf.Array):
         streams = [streams]
+    parts = []
+    for one in streams:
+        if isinstance(one, pikepdf.Stream):
+            part = one.read_bytes()
+            # Where nothing comes out of a filter, PDFium reads what went in (measured).
+            if not part and "/Filter" in one:
+                return False
+            parts.append(part)
     # As _page_content joins them.
-    parts = [one.read_bytes() for one in streams if isinstance(one, pikepdf.Stream)]
     return _split_alike(b" ".join(parts), images)
 
 

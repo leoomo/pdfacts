@@ -307,8 +307,13 @@ engines may read the content of the page, or of a form it draws, differently:
   form;
 - an inline image, unless its header holds nothing but a width, a height and what
   does not change its length (`/ImageMask`, `/BitsPerComponent`, `/Decode`,
-  `/Interpolate`), each spelled without `#`, and its data is as long as that size
-  needs. The engines look for the end of an image in different ways.
+  `/Interpolate`), and its data is as long as that size needs. The engines look for
+  the end of an image in different ways. Each key may come once and is spelled
+  without `#`, a number has digits only, nine at most, an array holds `0`, `1` and
+  spaces, no comment stands between them, and white space stands on both sides of
+  `ID`;
+- a content stream, or one of several, with a filter that nothing comes out of:
+  PDFium reads the encoded bytes in its place.
 
 One case is not seen: a reference whose generation is not the object's, which
 QPDF reads as null and PDFium follows (#220). Where the resources of a form are
