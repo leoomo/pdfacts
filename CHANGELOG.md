@@ -100,6 +100,25 @@ may break callers.
   empty one (#203).
 - `deadline_seconds` of `decrypt()` counts from its start also for the reads
   that check the result, which had the time a second time (#203).
+- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
+  five vulnerabilities a crafted file could reach through pdfacts, one critical
+  ([SECURITY.md](SECURITY.md)): among them, `inspect()`, `recover()` and
+  `glyphs()` with `TextRules.V2` no longer crash the process on a long chain of
+  streams, the `/Length` of each a reference to the next. What else differs:
+  - `recover()` and `Rewrite` can lose the objects of an object stream whose
+    `/N`, `/First` or `/Filter` is in another object stream, with a warning in
+    the result ("Damaged files").
+  - An encrypted file whose `/O` or `/U` is a reference can be read, decrypted
+    and recovered.
+  - A stream whose `/Filter` is an array of one `/FlateDecode` is rewritten as it
+    is, no longer decoded and compressed again.
+  - A dictionary that repeats a key very often: `recover()` gives the file with
+    warnings, where it failed, and the text of `TextRules.V2` is unknown as
+    `unreadable`, no longer as `engines-disagree`.
+  - Finding the broken state among the graphics states of a dictionary takes one
+    more of the 8 views a document has for them. In a file with several such
+    dictionaries an alpha that was known can be `unreadable`; so can the text
+    after a `gs` that sets a font, and with it the page's.
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
