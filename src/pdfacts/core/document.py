@@ -76,6 +76,13 @@ OBJECT_STREAMS = (
 )
 
 
+def _not_copyable(kind: str, operation: str) -> TypeError:
+    return TypeError(
+        f"cannot {operation} '{kind}' object: it wraps open engine handles; "
+        "open the bytes where they are needed"
+    )
+
+
 class Page:
     """One page of a Document: its geometry and its reference.
 
@@ -89,6 +96,15 @@ class Page:
         self._document = document
         self._geometry = geometry
         self._ref = ref
+
+    def __copy__(self):
+        raise _not_copyable("Page", "copy")
+
+    def __deepcopy__(self, memo):
+        raise _not_copyable("Page", "deepcopy")
+
+    def __reduce_ex__(self, protocol):
+        raise _not_copyable("Page", "pickle")
 
     @property
     def index(self) -> int:
@@ -181,6 +197,15 @@ class Pages:
 
     def __init__(self, document: Document) -> None:
         self._document = document
+
+    def __copy__(self):
+        raise _not_copyable("Pages", "copy")
+
+    def __deepcopy__(self, memo):
+        raise _not_copyable("Pages", "deepcopy")
+
+    def __reduce_ex__(self, protocol):
+        raise _not_copyable("Pages", "pickle")
 
     def __len__(self) -> int:
         return self._document.page_count
@@ -374,6 +399,15 @@ class Document:
         self._finalizer = weakref.finalize(
             self, runtime.close_soon, _quiet_close(opened.pdfium, opened.qpdf)
         )
+
+    def __copy__(self):
+        raise _not_copyable("Document", "copy")
+
+    def __deepcopy__(self, memo):
+        raise _not_copyable("Document", "deepcopy")
+
+    def __reduce_ex__(self, protocol):
+        raise _not_copyable("Document", "pickle")
 
     @property
     def page_count(self) -> int:

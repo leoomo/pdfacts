@@ -14,6 +14,20 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
+### Changed
+
+- `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
+  `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
+  a second handle on the same document and `pickle` failed with a
+  `ValueError` from `ctypes`) (#205).
+- `close()` lets go of the document's references to the input bytes and
+  password, as well as closing the engines' handles; it promises no erasing
+  of memory (#205).
+- `fork()` now runs with the engine lock held over the fork, so a process
+  forked while other threads are reading gets a child whose engine lock is
+  free and whose engines are at rest, instead of a child that hangs in
+  engine calls (#205).
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified

@@ -328,9 +328,16 @@ class PdfiumDocument:
         twice.
         """
         self._closed = True
+        # The bytes and the password of the input are let go of with the
+        # document: closing releases them, not only the engine handles.
+        self._data = b""
+        self._secret = None
         with _translated():
             if self._drawing is not None:
-                self._drawing.close()
+                try:
+                    self._drawing.close()
+                finally:
+                    self._drawing = None
             self._document.close()
 
     def _check_open(self) -> None:

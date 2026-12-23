@@ -164,6 +164,23 @@ and it must not be called from several threads at once. The runtime therefore
 allows one font policy per process and serializes calls. Callers that need
 isolation between documents should use separate processes.
 
+**Threads.** Any number of threads may read a document, the same document as
+well. One engine call runs at a time under the process-wide lock, so threads
+make reading no faster; processes do. `close()` while another thread reads:
+that read ends with its result, or with `ClosedError` when it had not begun.
+An `EditSession` belongs to one thread: `add()` and `apply()` are not
+synchronised against another thread on the same session.
+
+**Processes.** `spawn`, `forkserver` and `fork` work. A document cannot be
+sent to another process — copying and pickling refuse it; send the bytes and
+open them there. A forked child can read a document it inherited from its
+parent, but this is not promised; open the bytes in the child. The runtime
+holds the engine lock over a `fork()` through `os.register_at_fork`, so a
+fork waits for an engine call running in another thread, no engine call is
+under way when the process is copied, and the child gets the lock unheld.
+`subprocess` is not affected: it does not run these functions unless a
+`preexec_fn` is given.
+
 ## Enforcement
 
 `tools/check_architecture.py` checks three rules on every test run:

@@ -1034,6 +1034,11 @@ class QpdfDocument:
             finally:
                 for source in self._sources:
                     source.close()
+                self._sources = []
+        # Let go of the input's bytes and password with the handles: a
+        # closed document no longer needs either.
+        self._data = b""
+        self._password = None
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle

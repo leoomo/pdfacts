@@ -927,6 +927,23 @@ What each entry raises (measured, 2026-10-06):
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 
+A `Document`, a `Page` and a `Pages` are not copied and not pickled:
+`copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
+would share the engine handles and go on claiming `closed` is False after
+the original was closed.
+
+`close()` lets go of the document's references to the input's bytes and to
+its password together with the engines' handles. It erases nothing: the
+caller's own bytes and strings are the caller's, and what an engine copied
+while the document was open lives by the engine's own rules.
+
+`close()` from one thread while another thread reads: the read ends with
+its result, or with `ClosedError` where it had not begun. Reads check that
+the document is open under the engine lock, which `close()` takes as well.
+A fork holds that lock across the fork, so a fork in one thread waits for an
+engine call running in another; what a child may do after a fork is stated
+in `docs/architecture.md`, "Process-wide constraints".
+
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not
 open the file and the text is not ASCII, as PDFium converts it for the file's

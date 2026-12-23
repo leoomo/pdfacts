@@ -9,6 +9,7 @@ between documents is the caller's job.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -27,6 +28,17 @@ class FontPolicy(StrEnum):
 # backends do not take it; the core does, once per operation, through engine().
 # start() takes it directly.
 engine_lock = threading.RLock()
+
+# A fork takes a copy of the lock as it is: if another thread holds it at
+# that instant, the child has the lock held and never lets it go (#205).
+# Holding it across the fork means no engine call is under way when the
+# process is copied and the child gets an unheld lock.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=engine_lock.acquire,
+        after_in_parent=engine_lock.release,
+        after_in_child=engine_lock.release,
+    )
 
 # Closes that a finalizer could not run because another thread held the lock.
 _deferred: list[Callable[[], None]] = []
