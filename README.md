@@ -37,6 +37,7 @@ jobs belong to the engines it stands on.
   [the edit session](#the-edit-session)
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
+- [Limits](#limits)
 - [Every value identical on every platform](#every-value-identical-on-every-platform)
 - [Supported platforms](#supported-platforms)
 - [Interface](#interface)
@@ -283,6 +284,57 @@ Never a default that looks like a real value, never an empty result in
 place of a failure, never mock or placeholder data. The text of an
 `Unknown`'s reason is written for people, not to be parsed; the reason
 itself is a stable enum value.
+
+## Limits
+
+`pdfacts.open()` takes `limits=Limits(...)`. No limit is set by default: every
+field of `Limits` defaults to `None` and its check does not run. A service that
+takes files from strangers should set them itself.
+
+With the first five of these set and `max_forms_per_page` left `None`, every
+openable file of both project corpora passes — 104 forms files (467 pages) and
+64 general files (1099 pages); 3 general files raise `DamagedFileError` on
+`open()` with or without limits:
+
+| Limit | Value for a service | Largest in those files |
+| --- | --- | --- |
+| `max_bytes` | `20971520` (20 MiB) | 5,280,066 bytes |
+| `max_pages` | `500` | 171 pages |
+| `max_objects` | `100000` | 20,770 objects |
+| `max_items_per_page` | `50000` | 10,611 glyphs on one page |
+| `deadline_seconds` | `180` | 71.00 s wall from `open()` through all page reads of one file |
+
+They pass `open()` and, on every one of the 1566 pages, `glyphs` (V1, V2, V3),
+`words` and `lines` (V2, V3) and `paths` with the same answers as with no limits.
+Setting `max_forms_per_page=5000` as well (largest counted page: 1,016) still
+lets all 168 files open, and passes all but 16 pages of one general file whose
+streams QPDF cannot count without warning of a mis-read object; those 16 pages
+raise `LimitUncheckedError` (their text is `Unknown`, `unreadable`, without the
+limit).
+
+What they do not hold:
+
+- `max_bytes` bounds file size, not decoded content: a single array of 8 MiB
+  decoded takes about 1 GiB in QPDF before any callback runs (issue #213), and
+  no limit bounds one token, string, array or stream's decoded size.
+- `max_items_per_page` and `max_forms_per_page` bound items and parsed content
+  streams per page, not operators in a stream. pdfacts's content parser keeps
+  no instruction list, at most seven operands per operator and a bounded name
+  lookup cache, so repeating operators does not grow its parser memory; one
+  large array before callbacks is the gap above.
+- `max_objects` is checked after object streams are decoded at `open()`.
+- Time and memory inside a running engine call cannot be stopped from inside
+  pdfacts. Also run documents from strangers in a separate process ended from
+  outside above a memory cap.
+
+`deadline_seconds` counts from the start of `open()` and is checked between
+steps (before a page not yet read is loaded, when a feature read starts, and
+after counting forms). It does not end a step that runs: a running engine call
+or parse finishes first. `180` above is a budget that passed the listed reads on
+every openable corpus file (slowest file 71.00 s); choose your own budget for
+your work per document. The "Limits" section of
+[Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
+gives exact check points and counts.
 
 ## Every value identical on every platform
 

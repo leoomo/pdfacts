@@ -1333,6 +1333,69 @@ identity") the count can miss what PDFium parses.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
+For a service that takes files from strangers, set `Limits` at `open()` rather
+than leaving every field at `None`: no limit is set by default. These values
+were measured on the corpus (104 openable forms files, 467 pages; 64 openable
+general files, 1099 pages; 3 general files raise `DamagedFileError` at `open()`
+with or without limits):
+
+| Limit | Value for a service | Largest value in those corpus files |
+| --- | --- | --- |
+| `max_bytes` | `20971520` (20 MiB) | 5,280,066 bytes |
+| `max_pages` | `500` | 171 pages |
+| `max_objects` | `100000` | 20,770 objects |
+| `max_items_per_page` | `50000` | 10,611 glyphs on one page |
+| `deadline_seconds` | `180` | 71.00 s wall time from `open()` through all the page reads below for one file |
+
+With the first five set and `max_forms_per_page` left `None`, every one of the
+168 openable files and every one of their 1566 pages gives exactly what it
+gives with `limits=None` — no `LimitExceededError`, no `LimitUncheckedError` —
+for `open()` and, on each page, `glyphs` in V1, V2 and V3, `words` and `lines`
+in V2 and V3, and `paths` (compared per page on this tree; `paths` checks the
+`/Annots` cap of `max_items_per_page` too). The right-hand column gives the
+largest values measured in those files, each well below its value here.
+
+With `max_forms_per_page` also set to `5000` (the largest count of streams on a
+counted page is 1,016), all 168 files still open, 1550 of the 1566 pages give
+the same answers as with `limits=None` on every reader listed, and 16 pages
+raise `LimitUncheckedError` for `max_forms_per_page` instead (all 16 × 8 = 128
+page-reader answers on those 16 pages differ, and no other answer does). Those
+16 pages belong to one general file where QPDF warns of an object it mis-read,
+so `parsed_streams` returns `None` for them; without the limit their text is
+`Unknown` with reason `unreadable` (measured on all 16). A limit refusing what
+QPDF cannot count is `LimitUncheckedError`, as stated above.
+
+What these limits do not hold:
+
+- `max_bytes` bounds the file's bytes, not what its streams decode to. One
+  array of 8 MiB decoded takes about 1 GiB in QPDF before any callback runs
+  (measured, issue #213); no field of `Limits` bounds a single token, string,
+  array or stream's decoded size.
+- `max_items_per_page` bounds items of text, annotations and drawings read or
+  reported for a page, and `max_forms_per_page` bounds the content streams
+  PDFium parses for it; neither bounds the number of operators in a content
+  stream. pdfacts's own parser reads tokens through one `StreamParser` without
+  keeping an instruction list, holds at most seven operands per operator and
+  looks a name up once per context, so repeating operators does not grow that
+  parser's memory; what can still grow before callbacks is a single large
+  object as named above.
+- `max_objects` is checked after `open()` has decoded the object streams the
+  cross-reference names (the gap stated above).
+- Counting for `max_forms_per_page` joins a page's content and reads its
+  tokens, so it still takes time and memory with that content (above), and
+  `deadline_seconds` is checked after it, not during it.
+
+`deadline_seconds` is a budget in seconds from the start of `open()`. It is
+checked between steps — before a page not yet read is loaded, when a feature
+read enters its access, and after the count of forms — and does not end a step
+that runs: an engine call or parse already running finishes before the next
+check. `180` above is a budget that passes the listed reads on every page of
+every openable corpus file in that measurement (the slowest file took 71.00 s);
+a service chooses its budget for the work it does per document. Memory and
+time inside an engine call cannot be enforced from here; a separate process
+per document, ended from outside above a memory cap, holds what these limits
+do not.
+
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
 `widgets()` or `fields()` begins.

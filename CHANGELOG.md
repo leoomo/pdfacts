@@ -22,6 +22,20 @@ may break callers.
 
 ### Changed
 
+- All four readers of QPDF content (text of `TextRules.V2` and `V3`, the
+  stream count of `max_forms_per_page`, the pattern colour check and
+  painted paths) read instructions one at a time through one parser on
+  `StreamParser` and no longer keep a list of a stream's instructions; a
+  name is looked up once per context. Repeated `q Q` or `0 g` of 8 MiB
+  decoded no longer grows text memory above 200 MiB (#212).
+- Two malformed contents give `Unknown` with reason `invalid-in-file` in
+  place of raising `EngineError`: an inline image's `EI` before its `ID`
+  and image data (`BI EI`), and an operator token in an array operand,
+  `[1 0 R] TJ`. Other strictness answers are unchanged (#212).
+- README and "Limits" of `docs/conventions.md` say which limits a service
+  that takes files from strangers should set, with values measured
+  against the corpus, what those limits do not hold and that
+  `deadline_seconds` is checked between steps (#212).
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured

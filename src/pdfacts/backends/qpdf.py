@@ -1717,7 +1717,7 @@ def _content_name(name: pikepdf.Name) -> pikepdf.Name:
     offset, not an object in the form that rule looks for (measured), so that
     rule does not see it by itself.
     """
-    if _name_bytes(name) is None:
+    if b"\x00" in bytes(name):
         raise _CannotCount(f"{_STRAY_NAME} in a content stream")
     return name
 
@@ -2094,7 +2094,6 @@ def _inherited_from(page: pikepdf.Dictionary, key: str) -> tuple[object, pikepdf
 # can only count more.
 _FORM_DEPTH = 40
 # The operators after which PDFium parses another content stream.
-_PARSING_OPERATORS = "Do gs scn SCN Tf"
 
 
 # A warning of QPDF's parser about one object: "(object 12 0, offset 345)".
@@ -2165,13 +2164,17 @@ class _Context:
     key that names it, for the counts kept per context.
     """
 
-    __slots__ = ("resources", "key", "fallback", "fallback_key")
+    __slots__ = ("resources", "key", "fallback", "fallback_key", "_lookups")
 
     def __init__(self, resources, key, fallback, fallback_key) -> None:
         self.resources = resources
         self.key = key
         self.fallback = fallback
         self.fallback_key = fallback_key
+        # Names already looked up here, by kind and name bytes; bounded so
+        # that a stream of millions of distinct names does not fill memory
+        # either (issue #212).
+        self._lookups: dict[tuple[str, bytes], tuple[object, tuple | None]] = {}
 
     def drawing(self, stream: pikepdf.Stream) -> _Context:
         """The context of a form drawn here: its own /Resources, else these."""
@@ -2180,8 +2183,25 @@ class _Context:
             return _Context(own, ("own", stream.objgen), self.fallback, self.fallback_key)
         return self
 
-    def lookup(self, kind: str, name: pikepdf.Name) -> tuple[object, tuple | None]:
-        """The object `name` stands for, and the key of the resources it is in."""
+    def lookup(
+        self, kind: str, name: pikepdf.Name, raw: bytes | None = None
+    ) -> tuple[object, tuple | None]:
+        """The object `name` stands for, and the key of the resources it is in.
+
+        A name looked up once in this context is not looked up again for
+        each operator (#212). `raw` is `bytes(name)` where the caller already
+        has it."""
+        cache_key = (kind, bytes(name) if raw is None else raw)
+        try:
+            return self._lookups[cache_key]
+        except KeyError:
+            pass
+        found, holder = self._lookup(kind, name)
+        if len(self._lookups) < 4096:
+            self._lookups[cache_key] = (found, holder)
+        return found, holder
+
+    def _lookup(self, kind: str, name: pikepdf.Name) -> tuple[object, tuple | None]:
         resources = _dict_of(self.resources)
         group = resources.get(kind) if resources is not None else None
         dictionary = _dict_of(group)
@@ -2194,6 +2214,150 @@ class _Context:
             if dictionary is not None:
                 return dictionary.get(name), self.fallback_key
         return None, None
+
+
+_OPERATOR = pikepdf.ObjectType.operator
+_INLINE_IMAGE = pikepdf.ObjectType.inlineimage
+# No operator a content reader looks at takes more than six operands (cm,
+# Tm, c). The parser keeps the last seven — one more — and counts them all,
+# so an operator with more is always known to have too many and no more
+# operands than that are held (#212).
+_MAX_OPERANDS = 7
+_PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
+_PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
+
+
+class _ContentParser(pikepdf.StreamParser):
+    """The one parser of content streams of pdfacts (issue #212).
+
+    QPDF's tokenizer hands each object to handle_object as it comes to it.
+    This groups the operands before an operator and calls `read(op,
+    operands, count)` as each operator is reached: `op` is the operator's
+    name (`None` once for an inline image, when QPDF delivers the image
+    itself), `operands` holds the last 7 operands and `count` their number
+    altogether. `ops_map` maps the byte operators to report to their names
+    (None: all operators); with `strict` an operator token of non-ASCII
+    bytes outside `ops_map` is decoded first so bytes that are not UTF-8
+    raise UnicodeDecodeError as they did before. No list of a stream's
+    instructions is ever made, and operators `ops_map` skips are never
+    handed to `read`. A callback returning true stops reporting to it; QPDF
+    still reads to the end of the stream, so QPDF's warnings and the
+    end-of-stream warning are those of a full read.
+
+    Header tokens between `BI` and `ID` are not reported. Everything from
+    the inline image object through `EI` is left out, and an inline image
+    that QPDF never finishes is left out to the end of the stream. An `EI`
+    before an `ID` — an end with no image data — sets `bad_inline` (the
+    caller decides what it means) and ends the inline header.
+
+    Like pikepdf's grouped reader, it gives a UserWarning ("Unexpected end
+    of stream") at the end of the stream when operands are left on the
+    operand stack with no operator after them, so a caller whose warnings
+    are errors refuses what pikepdf's grouped reader refused.
+    """
+
+    __slots__ = (
+        "_read",
+        "_ops_map",
+        "_strict",
+        "_operands",
+        "_count",
+        "_has_operands",
+        "_inline",
+        "_stopped",
+        "bad_inline",
+    )
+
+    def __init__(self, read, ops_map=None, *, strict: bool = False) -> None:
+        super().__init__()
+        self._read = read
+        self._ops_map = ops_map
+        self._strict = strict
+        self._operands: list = []
+        self._count = 0
+        # Whether any item sits on the operand stack after the last
+        # operator: an operator clears the stack, so operands remain at EOF
+        # iff the last token since the last operator was no operator.
+        # Header and broken tokens count as well, as in the grouped reader.
+        self._has_operands = False
+        # 0 outside an inline image; 1 in its header after BI; 2 after ID,
+        # waiting for the image itself; 3 after the image, waiting for EI.
+        self._inline = 0
+        self._stopped = False
+        self.bad_inline = False
+
+    def handle_object(self, item, offset, length) -> None:
+        is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
+        self._has_operands = not is_operator
+        if self._stopped:
+            return
+        if is_operator:
+            op = bytes(item)
+            inline = self._inline
+            if inline:
+                if inline == 1:
+                    if op == b"EI":
+                        self.bad_inline = True
+                        self._inline = 0
+                    elif op == b"ID":
+                        self._inline = 2
+                elif inline == 3 and op == b"EI":
+                    self._inline = 0
+                return
+            if op == b"BI":
+                self._operands = []
+                self._count = 0
+                self._inline = 1
+                return
+            ops_map = self._ops_map
+            if ops_map is not None:
+                name = ops_map.get(op)
+                if name is None:
+                    if self._strict and not op.isascii():
+                        op.decode()
+                    self._operands = []
+                    self._count = 0
+                    return
+            else:
+                name = op.decode()
+            operands, self._operands = self._operands, []
+            count = self._count
+            self._count = 0
+            if self._read(name, operands, count):
+                self._stopped = True
+            return
+        inline = self._inline
+        if inline:
+            if inline == 2 and type(item) is pikepdf.Object and item._type_code == _INLINE_IMAGE:
+                self._inline = 3
+                if self._read(None, [], 0):
+                    self._stopped = True
+            return
+        self._count += 1
+        operands = self._operands
+        operands.append(item)
+        if len(operands) > _MAX_OPERANDS:
+            operands.pop(0)
+
+    def handle_eof(self) -> None:
+        if self._has_operands:
+            warnings.warn("Unexpected end of stream", stacklevel=2)
+
+
+def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> bool:
+    """Read `owner` on `_ContentParser` and return whether an inline image's
+    `EI` came before its `ID`. A reader's callback returning true stops
+    reporting further instructions to it, not QPDF's read of the stream."""
+    parser = _ContentParser(read, ops_map, strict=strict)
+    # pikepdf.Object._parse_stream is private, and is used because
+    # pikepdf's public StreamParser entry point, Page.parse_contents,
+    # reads pages (it gives nothing on a plain content stream without
+    # /Subtype /Form, such as the joined page stream or a Type 3
+    # procedure) and Object has no public per-object parser for a bare
+    # stream; pikepdf is pinned exactly, and a test names this reason
+    # and guards it (issue #212, item 4).
+    pikepdf.Object._parse_stream(owner, parser)
+    return parser.bad_inline
 
 
 class _ParsedStreams:
@@ -2214,7 +2378,6 @@ class _ParsedStreams:
         # document, which a count must not change.
         self._scratch = pikepdf.new()
         self._compressed = compressed
-        self._instructions: dict[tuple[int, int], list[tuple[str, pikepdf.Name]]] = {}
         self._counted: dict[tuple, int] = {}
         # Patterns, soft mask groups and Type 3 fonts already counted, and
         # where each font was counted.
@@ -2229,7 +2392,7 @@ class _ParsedStreams:
         resources = _dict_of(_inherited(page, "/Resources"))
         top = _Context(resources, ("page",), resources, ("page",))
         try:
-            total = self._content(self._page_content(page), None, top, 0)
+            total = self._content(self._page_content(page), top, 0)
             annots = page.get("/Annots")
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
                 for appearance in _normal_appearances(annot, self._compressed):
@@ -2261,10 +2424,30 @@ class _ParsedStreams:
         # runs on into the next (measured, C1).
         return pikepdf.Stream(self._scratch, b" ".join(part.read_bytes() for part in parts))
 
-    def _content(self, owner, key, context: _Context, depth: int) -> int:
-        """What parsing `owner` at `depth` makes PDFium parse besides it."""
+    def _content(self, owner, context: _Context, depth: int) -> int:
+        """What parsing `owner` at `depth` makes PDFium parse besides it,
+        read instruction by instruction without keeping them (#212)."""
         total = 0
-        for operator, name in self._read(owner, key):
+
+        def read(op: str | None, operands: list, count: int) -> None:
+            nonlocal total
+            if op is None:
+                return
+            if not _operands_groupable(operands):
+                # As pikepdf's grouped reader refuses an operator token in an
+                # array or a dictionary operand of a stream it looks at.
+                raise _CannotCount("an operator inside an array or dictionary operand")
+            # PDFium takes operands counted from the operator: the name is
+            # the last operand of Do, gs and scn, the one before the size of
+            # Tf. `operands` holds the last 7, so those are exact.
+            operator = op
+            at = 2 if operator == "Tf" else 1
+            if count < at:
+                return
+            name = operands[-at]
+            if not isinstance(name, pikepdf.Name):
+                return
+            name = _content_name(name)
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
@@ -2311,6 +2494,8 @@ class _ParsedStreams:
                     total += self._type3(
                         font, (holder, name) if not font.is_indirect else font.objgen, context
                     )
+
+        _parse_content(owner, read, _PARSE_OPS_MAP)
         return total
 
     def _first(self, key) -> bool:
@@ -2329,7 +2514,7 @@ class _ParsedStreams:
         if counted is None:
             # A stream that draws itself does so one level deeper, under
             # another key, so the recursion ends at _FORM_DEPTH.
-            counted = 1 + self._content(stream, stream.objgen, context, depth)
+            counted = 1 + self._content(stream, context, depth)
             self._counted[key] = counted
         return counted
 
@@ -2358,25 +2543,6 @@ class _ParsedStreams:
             else:
                 _read_otherwise(proc, self._compressed)
         return total
-
-    def _read(self, owner, key) -> list[tuple[str, pikepdf.Name]]:
-        """The instructions of `owner` that make PDFium parse more, each stream read once."""
-        if key is not None and key in self._instructions:
-            return self._instructions[key]
-        found: list[tuple[str, pikepdf.Name]] = []
-        for operands, operator in pikepdf.parse_content_stream(owner, _PARSING_OPERATORS):
-            op = str(operator)
-            # PDFium takes operands counted from the operator: the name is the
-            # last operand of Do, gs and scn, the one before the size of Tf.
-            at = 2 if op == "Tf" else 1
-            if len(operands) < at:
-                continue
-            name = operands[-at]
-            if isinstance(name, pikepdf.Name):
-                found.append((op, _content_name(name)))
-        if key is not None:
-            self._instructions[key] = found
-        return found
 
 
 # The operators of text and of the graphics state the text depends on, with
@@ -2658,13 +2824,18 @@ def _is_group(view: pikepdf.Pdf, form: tuple[int, int]) -> bool:
     return isinstance(kind, pikepdf.Name) and bytes(kind) == b"/Transparency"
 
 
-def _operands(op: str, operands) -> list:
+def _operands(op: str, operands, count: int | None = None) -> list:
     """The operands of `op` as plain values: floats, ints, bytes, names, and
     for TJ a list of bytes and floats; TextUnread where they are not what
-    ISO 32000-1 has the operator take."""
+    ISO 32000-1 has the operator take. `count` is how many operands the
+    operator had where the parser kept only some of them (all of them when
+    the count is small)."""
     kinds = _TEXT_OPERATORS[op]
+    total = len(operands) if count is None else count
+    if total == 0 and not kinds:
+        return []
     values: list = []
-    if len(operands) == len(kinds):
+    if total == len(kinds):
         for kind, operand in zip(kinds, operands, strict=True):
             if kind == "n":
                 value = _number(operand)
@@ -2704,6 +2875,13 @@ def _shown_items(operand: object) -> list | None:
     return items
 
 
+# The operators _read_text's callback is called for: text operators and gs.
+# Other ASCII operators never reach it; non-ASCII operator tokens of non-UTF-8
+# bytes are decoded in the parser (strict=True) so they fail as they did before.
+_TEXT_OPS_MAP = {k.encode("ascii"): k for k in _TEXT_OPERATORS}
+_TEXT_OPS_MAP[b"gs"] = "gs"
+
+
 def _read_text(
     owner: pikepdf.Stream,
     context: _Context,
@@ -2714,19 +2892,23 @@ def _read_text(
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
-    for instruction in pikepdf.parse_content_stream(owner):
-        if isinstance(instruction, pikepdf.ContentStreamInlineImage):
-            continue
-        op = str(instruction.operator)
+
+    def read(op: str | None, operands: list, count: int) -> None:
+        if op is None:
+            return
         if op == "gs":
             # Outside the strict rule of the text operators: the alphas are
-            # never worth the text of the page (issue #165). Read in the
-            # view of their own, never here.
-            machine.extgstate(*alphas.state(instruction.operands, context))
-            continue
-        if op not in _TEXT_OPERATORS:
-            continue
-        values = _operands(op, instruction.operands)
+            # never worth the text of the page (issue #165).
+            machine.extgstate(*alphas.state(operands, context))
+            return
+        if op == "q" and count == 0:
+            machine.save()
+            return
+        if op == "Q" and count == 0:
+            machine.restore()
+            return
+        values = _operands(op, operands, count)
+
         if op == "q":
             machine.save()
         elif op == "Q":
@@ -2775,6 +2957,9 @@ def _read_text(
                     machine.adjust(item)
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, alphas, entered)
+
+    if _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
+        raise TextUnread("invalid-in-file", "an inline image's EI before its ID and image data")
 
 
 def _draw_form(
@@ -3221,12 +3406,14 @@ _DEFAULTS = {
 }
 
 
-def _colour_space(name: pikepdf.Name, context: _Context):
+def _colour_space(name: pikepdf.Name, context: _Context, raw: bytes | None = None):
     """The colour space the resources give for `name`, None for none: for a
     device colour space, the default colour space given in its place."""
-    if bytes(name) in _DEFAULTS:
-        name = pikepdf.Name(_DEFAULTS[bytes(name)])
-    space, _ = context.lookup("/ColorSpace", name)
+    raw = bytes(name) if raw is None else raw
+    if raw in _DEFAULTS:
+        name = pikepdf.Name(_DEFAULTS[raw])
+        raw = bytes(name)
+    space, _ = context.lookup("/ColorSpace", name, raw)
     return space
 
 
@@ -3239,9 +3426,10 @@ def _pattern_space(name: pikepdf.Name, context: _Context) -> bool:
     space even where no pattern is ever set (the review of the G2 draft,
     2026-10-01).
     """
-    if bytes(name) == b"/Pattern":
+    raw = bytes(name)
+    if raw == b"/Pattern":
         return True
-    space = _colour_space(name, context)
+    space = _colour_space(name, context, raw)
     if isinstance(space, pikepdf.Name):
         return bytes(space) == b"/Pattern"
     if not isinstance(space, pikepdf.Array) or len(space) == 0:
@@ -3262,15 +3450,23 @@ def _pattern_in(
     Names are looked up as PDFium looks them up (_Context); a form is read once
     for each level and context it is drawn in, as _ParsedStreams counts it.
     """
-    for operands, operator in pikepdf.parse_content_stream(owner, "Do scn SCN cs CS"):
+    found = False
+
+    def read(op: str | None, operands: list, count: int) -> bool:
+        nonlocal found
+        if op is None:
+            return False
+        if not _operands_groupable(operands):
+            raise _CannotCount("an operator inside an array or dictionary operand")
         name = operands[-1] if operands else None
         if not isinstance(name, pikepdf.Name):
-            continue
+            return False
         name = _content_name(name)
-        op = str(operator)
         if op in ("scn", "SCN"):
+            found = True
             return True
         if op in ("cs", "CS") and _pattern_space(name, context):
+            found = True
             return True
         drawn, _ = context.lookup("/XObject", name)
         if isinstance(drawn, pikepdf.Dictionary) and _subtype_is(drawn.get("/Subtype"), b"Form"):
@@ -3286,8 +3482,12 @@ def _pattern_in(
             if key not in seen:
                 seen[key] = _pattern_in(drawn, inner, depth + 1, seen, compressed)
             if seen[key]:
+                found = True
                 return True
-    return False
+        return False
+
+    _parse_content(owner, read, _PATTERN_OPS_MAP)
+    return found
 
 
 # The painting operators after which PDFium makes a path object, where the
@@ -3377,19 +3577,56 @@ def _numbers(operands, count: int) -> bool:
     )
 
 
-def _well_formed(op: str, operands) -> bool:
+def _groupable_operand(value) -> bool:
+    """Whether pikepdf's grouped content reader takes `value` as an operand:
+    scalars, and arrays and dictionaries without an operator token among
+    their items (it raises TypeError on `[1 0 R]`, whose `R` QPDF tokenizes
+    as an operator)."""
+    if not isinstance(value, pikepdf.Object):
+        return True
+    kind = value._type_code
+    if kind == pikepdf.ObjectType.array:
+        for item in value:
+            if not _groupable_operand(item):
+                return False
+        return True
+    if kind == pikepdf.ObjectType.dictionary:
+        for item in value.as_dict().values():
+            if not _groupable_operand(item):
+                return False
+        return True
+    return kind not in (
+        pikepdf.ObjectType.operator,
+        pikepdf.ObjectType.inlineimage,
+        pikepdf.ObjectType.stream,
+    )
+
+
+def _operands_groupable(operands) -> bool:
+    """Whether every operand an operator was given is a groupable operand."""
+    for operand in operands:
+        if not _groupable_operand(operand):
+            return False
+    return True
+
+
+def _well_formed(op: str, operands, count: int | None = None) -> bool:
     """Whether `operands` are what PDFium takes for `op`, among the operators
     _paint reads: elsewhere it can read the content otherwise than QPDF
-    (measured in review, C1). True for the other operators."""
+    (measured in review, C1). True for the other operators. `count` is how
+    many operands `op` has where `operands` holds only the last 7 of them."""
+    total = len(operands) if count is None else count
     if op in _BARE:
-        return not operands
+        return total == 0
     if op in _COUNTS:
-        return _numbers(operands, _COUNTS[op])
+        return total == _COUNTS[op] and _numbers(operands, total)
     if op in ("cs", "CS", "Do"):
-        return len(operands) == 1 and isinstance(operands[0], pikepdf.Name)
+        return total == 1 and isinstance(operands[0], pikepdf.Name)
     if op in ("sc", "SC"):
-        return 1 <= len(operands) <= 4 and _numbers(operands, len(operands))
+        return 1 <= total <= 4 and _numbers(operands, total)
     if op in ("scn", "SCN"):
+        if total > _MAX_OPERANDS:
+            return False
         named = bool(operands) and isinstance(operands[-1], pikepdf.Name)
         numbers = operands[:-1] if named else operands
         return (
@@ -3397,6 +3634,12 @@ def _well_formed(op: str, operands) -> bool:
             and len(numbers) <= 4
             and (not numbers or _numbers(numbers, len(numbers)))
         )
+    # The branches above already refuse operands of any other kind (numbers
+    # or names only); for the others, groupability is checked as grouped
+    # parsing did.
+    for o in operands:
+        if not _groupable_operand(o):
+            return False
     return True
 
 
@@ -3447,15 +3690,16 @@ def _paint(
     # segment.
     point: tuple[float, float] | None = None
     first: tuple[float, float] | None = None
-    for instruction in pikepdf.parse_content_stream(owner):
-        if isinstance(instruction, pikepdf.ContentStreamInlineImage):
+
+    def read(op: str | None, operands: list, count: int) -> None:
+        nonlocal fill, stroke, point, first
+        if op is None:
             raise _CannotCount("an inline image, which the engines may end at different places")
-        operands, op = instruction.operands, str(instruction.operator)
         if op not in _OPERATORS:
             raise _CannotCount(f"{op}, which QPDF takes for an operator and PDFium may not")
         if op in ("BI", "ID", "EI"):
             raise _CannotCount("an inline image, which the engines may end at different places")
-        if not _well_formed(op, operands):
+        if not _well_formed(op, operands, count):
             raise _CannotCount(f"{op} with operands PDFium may read otherwise")
         if op == "m":
             point = (float(operands[0]), float(operands[1]))
@@ -3521,6 +3765,9 @@ def _paint(
                 out.extend(_drawn_from(path, fill, stroke) for path in seen[key])
                 if len(out) > cap:
                     raise _CannotCount("QPDF reads more paths than PDFium makes")
+
+    if _parse_content(owner, read):
+        raise _CannotCount("an inline image's EI before its ID and image data")
 
 
 def _drawn_from(path: Painted, fill: Components | None, stroke: Components | None) -> Painted:
