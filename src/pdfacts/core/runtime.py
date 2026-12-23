@@ -91,8 +91,8 @@ def _close_the_gone() -> None:
     if not _gone or (_run is not None and _run() is not None):
         return
     run = _Run()
-    _run = weakref.ref(run)
     try:
+        _run = weakref.ref(run)
         while _gone:
             close = _closes.get(_gone[0])
             if close is not None:
