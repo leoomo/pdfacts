@@ -20,6 +20,7 @@ import pdfacts
 from pdfacts import PasswordRequiredError
 from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.backends.qpdf import QpdfDocument
+from pdfacts.core.values import Unknown
 from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
 
@@ -286,3 +287,57 @@ def test_an_ascii_password_is_given_once(monkeypatch):
         QpdfDocument.open(data, "wrong")
     assert raised.value.kind is FailureKind.PASSWORD
     assert tried == ["", "wrong"]
+
+
+@pytest.mark.parametrize("revision", [2, 3, 4])
+@pytest.mark.parametrize("length", [31, 32, 33, 128])
+def test_low_byte_passwords_of_31_to_128_bytes(revision, length):
+    """Below revision 5 only the first 32 bytes of the low-byte conversion
+    count (ISO 32000-1, 7.6.3.3), and the conversion handed to QPDF is cut
+    to them: passwords of 31, 32, 33 and 128 bytes open in both engines,
+    also where the conversion is longer than the 32 bytes or holds a NUL
+    past them."""
+    written = "à" * length  # à has the low byte 0xE0: the conversion is length bytes
+    options = {"R": revision, "aes": False, "metadata": False} if revision < 4 else {"R": 4}
+    opened_by_both(encrypted(written, options), written)
+
+
+@pytest.mark.parametrize("revision", [5, 6])
+@pytest.mark.parametrize("length", [31, 32, 33])
+def test_passwords_of_31_to_33_bytes(revision, length):
+    """From revision 5 on the UTF-8 text is handed whole, and passwords of
+    31 to 33 bytes are under the 127 QPDF takes: they open in both
+    engines."""
+    written = "a" * length
+    with pytest.warns(UserWarning) if revision == 5 else contextlib.nullcontext():
+        data = encrypted(written, {"R": revision})
+    opened_by_both(data, written)
+
+
+@pytest.mark.parametrize("revision", [2, 3, 4, 5, 6])
+def test_a_password_of_128_bytes_at_every_revision(revision):
+    """A password of 128 bytes at every revision: below 5 it opens, its
+    first 32 bytes being all that count; from revision 5 on QPDF cuts it to
+    127, PDFium takes it whole, and the file that opens only by the cut is
+    refused (measured)."""
+    written = "a" * 128
+    options = {"R": revision, "aes": False, "metadata": False} if revision < 4 else {"R": revision}
+    with pytest.warns(UserWarning) if revision == 5 else contextlib.nullcontext():
+        data = encrypted(written, options)
+    if revision < 5:
+        # The first 32 bytes of the low-byte conversion are all that count
+        # (ISO 32000-1, 7.6.3.3), handed to QPDF cut to them.
+        opened_by_both(data, written)
+    else:
+        with pytest.raises(EngineFailure) as raised:
+            QpdfDocument.open(data, written)
+        assert raised.value.kind is FailureKind.PASSWORD
+        # From revision 5 on QPDF cuts the password to 127 bytes and PDFium
+        # takes it whole: the file opens in PDFium alone, every value from
+        # QPDF unknown, and recover() refuses the password (measured,
+        # docs/conventions.md, "Errors").
+        with pdfacts.open(data, password=written) as document:
+            assert document.warnings
+            assert isinstance(document.object_count, Unknown)
+        with pytest.raises(PasswordRequiredError):
+            pdfacts.recover(data, password=written)

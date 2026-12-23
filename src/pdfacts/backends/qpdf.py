@@ -222,16 +222,22 @@ def _opened(
             return pdf
         raise pikepdf.PasswordError(_TOO_LONG)
     for converted, below_5 in _password_conversions(password):
-        # Below revision 5 a password's first 32 bytes are all that count.
-        if b"\x00" in (converted[:32] if below_5 else converted):
+        # Below revision 5 a password's first 32 bytes are all that count
+        # (ISO 32000-1, 7.6.3.3), so only they are handed over — a longer
+        # conversion would be refused by pikepdf 10.18 and later for a NUL
+        # anywhere, where the bytes beyond the 32 do not count in any
+        # engine. Above revision 5 the whole conversion counts, and a NUL
+        # anywhere keeps it back.
+        handed = converted[:32] if below_5 else converted
+        if b"\x00" in handed:
             continue
         source = _Input(data)
         sources.append(source)
         try:
-            pdf = pikepdf.open(source, password=converted, **options)
+            pdf = pikepdf.open(source, password=handed, **options)
         except pikepdf.PasswordError:
             continue
-        if _kept(pdf, _fit(converted, below_5)):
+        if _kept(pdf, _fit(handed, below_5)):
             return pdf
     raise refused
 
