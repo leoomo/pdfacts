@@ -117,8 +117,10 @@ version:
 - the values of the enumerations, and the strings a function accepts in their
   place;
 - the classes of the errors, what they derive from, and their attributes;
-- facts and references are equal where their fields are. An `Unknown`'s detail
-  is one of them, and its text may change: compare reasons;
+- facts and references are equal where their fields are, and hash by the same
+  fields: one that can be a key of a dictionary stays one. The number a hash
+  gives is no promise. An `Unknown`'s detail is one of the fields, and its text
+  may change: compare reasons;
 - what a fact means: its unit, its space, when it is None and when it is
   `Unknown`, as [conventions.md](conventions.md) says.
 
@@ -127,8 +129,8 @@ A minor version may:
 - add a name, a parameter with a default, a field with a default, a member of an
   enumeration, a reason of `Unknown`, a limit that is off by default. A caller
   that tells members or reasons apart needs a case for those it does not know. A
-  field added to a reference takes no part in its equality, so that a stored
-  reference still equals the one read again;
+  field added to a reference takes no part in its equality or its hash, so that
+  a stored reference equals the one read again where the older fields do;
 - give a value where an `Unknown` stood;
 - correct a value that was wrong, or give `Unknown` in its place;
 - raise an engine's version, which can change facts. The changelog says which
