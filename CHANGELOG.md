@@ -112,6 +112,8 @@ may break callers.
   callbacks retain length-based spans; source validation and budget fees are
   unchanged. This does not expand supported source geometry.
 
+- Installing pdfacts now requires Pillow 13.0.0 or later. The version pins
+  for pypdfium2 and pikepdf are unchanged.
 - The package is licensed under MIT, and the repository is public; the
   `Private :: Do Not Upload` classifier is gone (decision of the maintainer,
   2026-10-11, #162).
