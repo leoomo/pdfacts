@@ -1,5 +1,6 @@
 """The rule sets of glyphs(), words() and lines() (docs/conventions.md,
-"Glyphs, words and lines")."""
+"Glyphs, words and lines"). In core because a GlyphRef names the one its glyph
+was counted with."""
 
 from __future__ import annotations
 

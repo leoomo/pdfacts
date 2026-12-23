@@ -33,6 +33,7 @@ from pdfacts.core.recovery import Recovery, recover
 from pdfacts.core.refs import AnnotationRef, FieldRef, GlyphRef, GraphicRef, ObjectRef, PageRef
 from pdfacts.core.runtime import FontPolicy, configure
 from pdfacts.core.strings import Name, NameEncoding
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.edit import Decrypt, Edited, EditSession, Rewrite
 from pdfacts.forms.model import (
@@ -82,7 +83,6 @@ from pdfacts.inspection.scripts import Script, scripts
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
-from pdfacts.text.rules import TextRules
 
 # The version of the installed distribution, which pyproject.toml gives.
 __version__ = _metadata.version("pdfacts")

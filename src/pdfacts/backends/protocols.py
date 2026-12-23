@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
@@ -346,6 +347,18 @@ class SelectedAppearance:
     uses_pattern: bool | None
 
 
+# Values of an annotation that are read apart, so that a warning about one costs
+# nothing else: /Contents and /C as written; the appearance selected, the reason
+# it is undecided, or None; and the object /P refers to, None, or the detail
+# where it is no reference to a dictionary.
+type QuietAnnotation = tuple[
+    Written | None,
+    Written | None,
+    SelectedAppearance | str | None,
+    tuple[int, int] | None | str,
+]
+
+
 @dataclass(frozen=True, slots=True)
 class AnnotationAppearance:
     """One entry of a page's /Annots, with the appearance PDFium would draw for it."""
@@ -552,6 +565,11 @@ class ContentGlyph:
     heights_invalid: str | None
     # As Tr sets it; ISO 32000-1 allows 0 to 7.
     render_mode: int
+    # The nonstroking and the stroking alpha, each times that of the groups the
+    # content is drawn in (ISO 32000-1, 8.4.5, 11.6.6), not yet rounded to a
+    # float; the (reason, detail) of the Unknown where it cannot be known.
+    fill_alpha: Decimal | tuple[str, str]
+    stroke_alpha: Decimal | tuple[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -931,6 +949,12 @@ class ObjectReader(Protocol):
 
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """The page's /Annots entries other than widgets, with their own values."""
+        ...
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """These values of one entry of /Annots, or why they are unreadable."""
         ...
 
     def field_tree(self) -> FieldTree | None:

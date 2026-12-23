@@ -9,7 +9,7 @@ from enum import StrEnum
 # constructor here, not in the module of Annotation.
 from pdfacts.annotation.model import Annotation, AnnotationAppearance  # noqa: F401
 from pdfacts.core.geometry import DeviceColour, Rect, _finite_float  # noqa: F401
-from pdfacts.core.refs import AnnotationRef, FieldRef  # noqa: F401
+from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef  # noqa: F401
 from pdfacts.core.strings import Name
 from pdfacts.core.values import Unknown, _check_str_tuple
 

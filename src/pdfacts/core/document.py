@@ -39,6 +39,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    QuietAnnotation,
     RawBitmap,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
@@ -258,6 +259,11 @@ class FeatureAccess:
         """Whether QPDF has warned that it mis-read an object."""
         return _qpdf_call(self._qpdf_ready().misread)
 
+    def lost_a_value(self) -> bool:
+        """Whether QPDF has warned of an object it mis-read, a name with a stray
+        # apart, which it keeps."""
+        return _qpdf_call(self._qpdf_ready().lost_a_value)
+
     def encryption_entries(self) -> EncryptionEntries:
         """The encryption dictionary as QPDF reads it, where it reads one."""
         return _qpdf_call(self._qpdf_ready().encryption_entries)
@@ -277,6 +283,17 @@ class FeatureAccess:
     def annotations_other(self, index: int) -> tuple[OtherAnnotation, ...]:
         """QPDF's /Annots entries other than widgets, with their own values."""
         return _qpdf_call(lambda: self._qpdf_ready().annotations_other(index))
+
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """The values of QuietAnnotation for one entry of /Annots, or why they
+        are unreadable."""
+        return _qpdf_call(
+            lambda: self._qpdf_ready().annotation_quiet(
+                index, position, objgen, page_only=page_only
+            )
+        )
 
     def field_tree(self) -> FieldTree | None:
         """QPDF's field tree from /AcroForm /Fields; None without /AcroForm."""

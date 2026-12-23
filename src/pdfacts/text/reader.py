@@ -18,10 +18,10 @@ from dataclasses import replace
 
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.glyphs import Glyph, content_glyphs_of, glyphs_of
 from pdfacts.text.layout import Line, Word, words_and_lines
-from pdfacts.text.rules import TextRules
 
 __all__ = ["glyphs", "lines", "words"]
 

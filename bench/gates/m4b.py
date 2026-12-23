@@ -80,9 +80,14 @@ MANIFEST = ROOT / "bench" / "corpus" / "manifest.csv"
 sys.path.insert(0, str(ROOT / "bench"))
 
 # _objects is m4a's walk of the page objects, forms expanded.
-from m4a import GLYPH_VALUES, INVISIBLE, _objects, commit_argument, digest_page  # noqa: E402
+from m4a import GLYPH_VALUES as _M4A_GLYPH_VALUES  # noqa: E402
+from m4a import INVISIBLE, _objects, commit_argument, digest_page  # noqa: E402
 
 from digest import Digest  # noqa: E402
+
+# The values of a glyph this gate digests: the M4a gate's, and the alphas of
+# the text state (issue #165).
+GLYPH_VALUES = (*_M4A_GLYPH_VALUES, "fill_alpha", "stroke_alpha")
 
 # Pixels per point of the rendering, and the opacity, of 255, from which a pixel is ink.
 SCALE = 4
@@ -682,7 +687,7 @@ def read_file(data: bytes) -> dict:
             pages_unknown.append(str(index))
             continue
         found, made, joined = facts
-        digest_page(digests, found, made, joined)
+        digest_page(digests, found, made, joined, values=GLYPH_VALUES)
         totals.update(glyphs=len(found), words=len(made), lines=len(joined))
         tally_unknown(unknown, found, made, joined)
         characters = pdfium[index]

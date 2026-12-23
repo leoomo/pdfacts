@@ -323,7 +323,7 @@ def test_b9_the_widget_listed_twice_in_the_cross_reference():
     ],
 )
 def test_b10_a1_plus_f4_the_check_fails(file, change, detail, monkeypatch):
-    with pdfacts.open(a1_file(b"/F 4")) as document:
+    with pdfacts.open(a1_file()) as document:
         document.pages[0]
         with_views(monkeypatch, document, 0, change)
         widgets = pdfacts.widgets(document, 0)
@@ -344,7 +344,7 @@ def test_b10_flags_one_without_f(monkeypatch):
 
 
 def test_b10_the_view_replaced_by_none(monkeypatch):
-    with pdfacts.open(a1_file(b"/F 4")) as document:
+    with pdfacts.open(a1_file()) as document:
         document.pages[0]
         with_views(monkeypatch, document, 0, lambda view: None)
         (widget_,) = pdfacts.widgets(document, 0)
@@ -376,7 +376,7 @@ def test_b10_as_and_parent_of_a2(monkeypatch):
 
 
 def test_b10_unchanged_views_pass(monkeypatch):
-    with pdfacts.open(a1_file(b"/F 4")) as document:
+    with pdfacts.open(a1_file()) as document:
         document.pages[0]
         (widget_,) = pdfacts.widgets(document, 0)
     assert widget_.field.name == "a"
