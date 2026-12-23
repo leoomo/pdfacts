@@ -77,8 +77,11 @@ One rule holds for all of them:
 - An asterisk marks an answer the library has no call for, which the adapter
   put together from entries of the file's objects, from the operators of a
   content, or with a function of a C interface.
-- Left out are ways that change the file, that need another program, or that
-  would have the adapter interpret fonts or colour spaces itself.
+- A library's own reading of a damaged file counts, also where it is a step
+  of its own that writes the file anew.
+- Left out are ways that take away or switch off content to see what is left,
+  in the file or in memory, that need another program, or that would have the
+  adapter interpret fonts or colour spaces itself.
 
 The cases were chosen by the authors of pdfacts, from facts that pdfacts sets
 out to give. They show what each library says in these cases, not which one is

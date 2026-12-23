@@ -3,6 +3,8 @@ interface, which it publishes as `pypdfium2.raw`."""
 
 import ctypes
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pypdfium2
 import pypdfium2.raw as c
@@ -36,9 +38,19 @@ def done(result: int, function: str) -> None:
 
 def known_text(path: str) -> str:
     textpage = page_of(path).get_textpage()
-    if any(c.FPDFText_HasUnicodeMapError(textpage, i) for i in range(textpage.count_chars())):
+    marks = [c.FPDFText_HasUnicodeMapError(textpage, i) for i in range(textpage.count_chars())]
+    if -1 in marks:
+        raise Failed("FPDFText_HasUnicodeMapError returns -1")
+    if 1 in marks:
         raise NotKnown("FPDFText_HasUnicodeMapError")
     return textpage.get_text_range()
+
+
+def render_mode(path: str) -> int:
+    mode = c.FPDFTextObj_GetTextRenderMode(objects(path, c.FPDF_PAGEOBJ_TEXT)[0])
+    if mode == c.FPDF_TEXTRENDERMODE_UNKNOWN:
+        raise Failed("FPDFTextObj_GetTextRenderMode returns FPDF_TEXTRENDERMODE_UNKNOWN")
+    return mode
 
 
 def objects(path: str, kind: int) -> list[pypdfium2.PdfObject]:
@@ -95,17 +107,44 @@ def wide(function, *arguments) -> str:
     return buffer.raw[: size - 2].decode("utf-16-le")
 
 
-def entry(page: pypdfium2.PdfPage, key: bytes) -> str:
-    return wide(c.FPDFAnnot_GetStringValue, c.FPDFPage_GetAnnot(page, 0), key)
-
-
-def field_value(page: pypdfium2.PdfPage) -> str:
-    return wide(c.FPDFAnnot_GetFormFieldValue, page.formenv, c.FPDFPage_GetAnnot(page, 0))
-
-
-def contradiction(path: str) -> list[str]:
+@contextmanager
+def annotation(path: str) -> Iterator[tuple]:
+    """The document's form environment and the first annotation of its page."""
     page = page_of(path)
-    return [entry(page, b"V"), entry(page, b"AS")]
+    found = c.FPDFPage_GetAnnot(page, 0)
+    if not found:
+        raise Failed("FPDFPage_GetAnnot returns NULL")
+    try:
+        yield page.formenv, found
+    finally:
+        c.FPDFPage_CloseAnnot(found)
+
+
+def entries(*keys: bytes):
+    """The strings or names the annotation's own dictionary holds."""
+
+    def ask(path: str) -> list[str]:
+        with annotation(path) as (_, found):
+            return [wide(c.FPDFAnnot_GetStringValue, found, key) for key in keys]
+
+    return ask
+
+
+def field_value(path: str) -> str:
+    with annotation(path) as (forms, found):
+        return wide(c.FPDFAnnot_GetFormFieldValue, forms, found)
+
+
+def partial_names(path: str) -> list[str]:
+    """The full name without the field's own /T; what is left is one name where it holds
+    no period."""
+    with annotation(path) as (forms, found):
+        full = wide(c.FPDFAnnot_GetFormFieldName, forms, found)
+        own = wide(c.FPDFAnnot_GetStringValue, found, b"T")
+    parent = full.removesuffix("." + own)
+    if parent == full or not parent or "." in parent:
+        raise Failed(f"{full!r} cannot be told apart with {own!r}")
+    return [parent, own]
 
 
 answer(
@@ -116,21 +155,19 @@ answer(
         "words-turned-90": words,
         "words-turned-30": words,
         "text-twice": lambda path: page_of(path).get_textpage().count_chars(),
-        "text-invisible": LowLevel(
-            lambda path: c.FPDFTextObj_GetTextRenderMode(objects(path, c.FPDF_PAGEOBJ_TEXT)[0])
-        ),
+        "text-invisible": LowLevel(render_mode),
         "text-in-form": LowLevel(first_letters("S")),
         "text-rotated-page": LowLevel(lambda path: first_letters("H")(path)[0]),
         "text-no-unicode": LowLevel(known_text),
-        "field-inherited": LowLevel(lambda path: field_value(page_of(path))),
-        "field-period": None,
+        "field-inherited": LowLevel(field_value),
+        "field-period": LowLevel(partial_names),
         "field-options": None,
-        "field-contradiction": LowLevel(contradiction),
+        "field-contradiction": LowLevel(entries(b"V", b"AS")),
         "rectangle-turned": LowLevel(rectangle),
         "line-width": LowLevel(line_width),
         "colour-cmyk": None,
         "image-placed": image_boxes,
-        "annotation-text": LowLevel(lambda path: entry(page_of(path), b"Contents")),
+        "annotation-text": LowLevel(lambda path: entries(b"Contents")(path)[0]),
         "annotation-colour": None,
         "file-startxref": words,
         "file-cut": words,
@@ -145,7 +182,8 @@ answer(
         "field-options": "PDFium gives the text shown, not the export value",
         "colour-cmyk": "PDFium gives the colour converted to RGB",
         "annotation-colour": "PDFium gives the colour converted to RGB",
-        "field-period": "PDFium gives the full name, in which the period is ambiguous",
+        "field-period": "the full name without the field's own; a third level above it could "
+        "not be told apart",
     },
     (pypdfium2.PdfiumError,),
 )

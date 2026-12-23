@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from asking import NeedsPassword, NotKnown, answer
+from asking import Failed, NeedsPassword, NotKnown, answer
 
 import pdfacts
 
@@ -16,6 +16,14 @@ def known(value):
     return value
 
 
+def read(facts):
+    """The facts of a page. Where the page could not be read, that says nothing of the
+    fact the case asks for."""
+    if isinstance(facts, pdfacts.Unknown):
+        raise Failed(str(facts))
+    return facts
+
+
 def opened(path: str) -> pdfacts.Document:
     data = Path(path).read_bytes()
     try:
@@ -25,7 +33,7 @@ def opened(path: str) -> pdfacts.Document:
 
 
 def glyphs(path: str):
-    return known(pdfacts.glyphs(opened(path), 0, rules=RULES))
+    return read(pdfacts.glyphs(opened(path), 0, rules=RULES))
 
 
 def locked(path: str) -> list[str]:
@@ -36,7 +44,7 @@ def locked(path: str) -> list[str]:
 
 
 def words(path: str) -> list[str]:
-    return [known(w.text) for w in known(pdfacts.words(opened(path), 0, rules=RULES))]
+    return [known(w.text) for w in read(pdfacts.words(opened(path), 0, rules=RULES))]
 
 
 def text(path: str) -> str:
@@ -57,12 +65,12 @@ def page_size(path: str) -> list[float]:
 
 
 def widget(path: str) -> pdfacts.Widget:
-    (found,) = known(pdfacts.widgets(opened(path), 0))
+    (found,) = read(pdfacts.widgets(opened(path), 0))
     return found
 
 
 def path_of(path: str) -> pdfacts.Path:
-    (found,) = known(pdfacts.paths(opened(path), 0))
+    (found,) = read(pdfacts.paths(opened(path), 0))
     return found
 
 
@@ -73,7 +81,7 @@ def rectangle(path: str) -> list:
 
 def images(path: str) -> list:
     boxes = []
-    for image in known(pdfacts.images(opened(path), 0)):
+    for image in read(pdfacts.images(opened(path), 0)):
         corners = known(image.corners)
         points = (corners.p1, corners.p2, corners.p3, corners.p4)
         xs, ys = [p.x for p in points], [p.y for p in points]
@@ -82,7 +90,7 @@ def images(path: str) -> list:
 
 
 def annotation(path: str) -> pdfacts.Annotation:
-    (found,) = known(pdfacts.annotations(opened(path), 0))
+    (found,) = read(pdfacts.annotations(opened(path), 0))
     return found
 
 

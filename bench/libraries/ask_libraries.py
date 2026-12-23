@@ -133,8 +133,11 @@ def well_formed(said: object) -> bool:
     """One of the three answers of adapters/asking.py, and only one."""
     if not isinstance(said, dict) or len(said.keys() & {"value", "refused", "no interface"}) != 1:
         return False
+    if not isinstance(said.get("low level", True), bool):
+        return False
     if "refused" in said:
-        return said["refused"] in ("password", "not known", "error")
+        why = said.get("why")
+        return said["refused"] in ("password", "not known", "error") and isinstance(why, str)
     return "value" in said or said["no interface"] is True
 
 

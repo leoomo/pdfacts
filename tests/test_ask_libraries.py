@@ -73,6 +73,10 @@ def test_where_a_refusal_is_right_it_has_to_give_that_reason(reason):
         ({"value": 1, "refused": "error"}, False),
         ({"refused": False}, False),
         ({"no interface": False}, False),
+        ({"refused": "not known"}, False),
+        ({"refused": "password", "why": None}, False),
+        ({"value": 1, "low level": True}, True),
+        ({"value": 1, "low level": "no"}, False),
     ],
 )
 def test_an_answer_holds_one_outcome(said, good):
@@ -181,3 +185,42 @@ def test_the_environment_of_the_caller_does_not_reach_an_adapter(
     file = tmp_path / "case.pdf"
     file.write_bytes(CASES["words-space"].data)
     assert asking.ask("pdfacts V2", "words-space", file)["value"] == ["Hello", "world"]
+
+
+@pytest.mark.parametrize("rules", ["V1", "V2", "V3"])
+def test_a_page_that_cannot_be_read_is_not_an_unknown_letter(tmp_path, this_environment, rules):
+    """The font says what its codes are; it is the page that QPDF warns of."""
+    file = tmp_path / "case.pdf"
+    content = b"BT /F1 10 Tf 50 100 Td (ABC) Tj ET"
+    file.write_bytes(cases.page(content, entries=b"/PieceInfo <ZZ>"))
+    said = asking.ask(f"pdfacts {rules}", "text-no-unicode", file)
+    if rules == "V1":  # read by PDFium alone
+        assert said == {"value": "ABC"}
+    else:
+        assert said["refused"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("case", "function"),
+    [
+        ("text-no-unicode", "FPDFText_HasUnicodeMapError"),
+        ("text-invisible", "FPDFTextObj_GetTextRenderMode"),
+    ],
+)
+def test_a_status_of_failure_is_no_value(tmp_path, case, function):
+    """Both functions return -1 where they fail."""
+    file = tmp_path / "case.pdf"
+    file.write_bytes(CASES[case].data)
+    adapters = LIBRARIES / "adapters"
+    code = (
+        "import runpy, sys, pypdfium2.raw as c\n"
+        f"c.{function} = lambda *arguments: -1\n"
+        f"sys.path.insert(0, {str(adapters)!r})\n"
+        f"sys.argv = ['', {case!r}, {str(file)!r}]\n"
+        f"runpy.run_path({str(adapters / 'pypdfium2_.py')!r})\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-E", "-s", "-c", code], capture_output=True, text=True, check=True
+    )
+    said = json.loads(ran.stdout.splitlines()[-1])
+    assert said["refused"] == "error" and function in said["why"]
