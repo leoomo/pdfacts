@@ -25,13 +25,15 @@ __all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Edited:
-    """A file written by the edit session, checked against its operations."""
+    """A file written by the edit session, checked against its operations.
 
-    # The written file.
+    - `data`: The written file.
+    - `page_count`: Pages in the written file.
+    - `warnings`: What QPDF reported while it read and wrote.
+    """
+
     data: bytes = field(repr=False)
-    # Pages in the written file.
     page_count: int
-    # What QPDF reported while it read and wrote.
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:

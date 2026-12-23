@@ -8,10 +8,16 @@ from enum import StrEnum
 
 
 class TextRules(StrEnum):
-    # M4a's rules: the characters PDFium's text interface reads.
+    """The rule sets of `glyphs()`, `words()` and `lines()`.
+
+    - `V1`: The characters PDFium's text interface reads, which leaves out part of
+      the white space.
+    - `V2`: The codes the page's content shows, white space included, read on
+      QPDF's tokens.
+    - `V3`: The glyphs of V2, and words and lines that take the rotated ones too,
+      each line holding one direction.
+    """
+
     V1 = "v1"
-    # M4b's rules: the codes the content shows, read on QPDF's tokens.
     V2 = "v2"
-    # M5b's rules: V2's glyphs, and its words and lines take the rotated
-    # ones too, each line holding one direction.
     V3 = "v3"

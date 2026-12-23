@@ -67,11 +67,13 @@ OTHERWISE = {
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decryption:
-    """An encrypted file written anew without encryption, and checked."""
+    """An encrypted file written anew without encryption, and checked.
 
-    # The decrypted file.
+    - `data`: The decrypted file.
+    - `page_count`: Pages in the decrypted file, as many as in the input.
+    """
+
     data: bytes = field(repr=False)
-    # Pages in the decrypted file, as many as in the input.
     page_count: int
 
     def __post_init__(self) -> None:

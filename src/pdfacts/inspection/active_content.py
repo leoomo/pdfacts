@@ -19,34 +19,41 @@ from pdfacts.core.values import Unknown, UnknownReason
 
 
 class ActionPlace(StrEnum):
-    """Where an entry names an action to run (ISO 32000-2, 12.6.3)."""
+    """Where an entry names an action to run (ISO 32000-2, 12.6.3).
 
-    # The catalog's /OpenAction, and the events WC, WS, DS, WP and DP of its /AA.
+    - `DOCUMENT`: The catalog's /OpenAction, and the events WC, WS, DS, WP and
+      DP of its /AA.
+    - `DOCUMENT_JAVASCRIPT`: An entry of the catalog's JavaScript name tree,
+      run when the document opens.
+    - `PAGE`: The events O and C of a page's /AA.
+    - `ANNOTATION`: An annotation's /A, but a Movie annotation's, which is no
+      action, and the events E, X, D, U, Fo, Bl, PO, PC, PV and PI of its /AA,
+      also where a field no page lists writes them.
+    - `FIELD`: The events K, F, V and C of a field's /AA.
+    - `OUTLINE_ITEM`: An outline item's /A.
+    """
+
     DOCUMENT = "document"
-    # An entry of the catalog's JavaScript name tree, run when the document opens.
     DOCUMENT_JAVASCRIPT = "document-javascript"
-    # The events O and C of a page's /AA.
     PAGE = "page"
-    # An annotation's /A, but a Movie annotation's, which is no action, and the
-    # events E, X, D, U, Fo, Bl, PO, PC, PV and PI of its /AA, also where a
-    # field no page lists writes them.
     ANNOTATION = "annotation"
-    # The events K, F, V and C of a field's /AA.
     FIELD = "field"
-    # An outline item's /A.
     OUTLINE_ITEM = "outline-item"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Action:
-    """An action dictionary, or a stream read as its dictionary."""
+    """An action dictionary, or a stream read as its dictionary.
 
-    # /S; None where absent; unknown, invalid, where it is no name.
+    - `kind`: /S; None where absent; unknown, invalid, where it is no name.
+    - `ref`: The object the dictionary is written in: its own, or the one that
+      holds it.
+    - `next`: The actions its /Next names, as an index into
+      ActiveContent.sequences; None where /Next names none.
+    """
+
     kind: Name | None | Unknown
-    # The object the dictionary is written in: its own, or the one that holds it.
     ref: ObjectRef
-    # The actions its /Next names, as an index into ActiveContent.sequences;
-    # None where /Next names none.
     next: int | None
 
     def __post_init__(self) -> None:
@@ -58,23 +65,28 @@ class Action:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ActionTrigger:
-    """An entry that names an action to run."""
+    """An entry that names an action to run.
+
+    - `place`: An `ActionPlace`, which says what holds the entry.
+    - `owner`: The object the dictionary that holds the entry is written in:
+      the catalog, a page, an annotation, a field or an outline item, also
+      where its /AA is an object of its own; a node of the name tree; or the
+      object that holds it, where it is written in another.
+    - `page_index`, `annotation_index`: The first page that lists the
+      annotation, and its index in that page's `/Annots`, where the entry is
+      an annotation's, or a field's that is an annotation a page lists; the
+      page alone for PAGE; None otherwise.
+    - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
+      None for an entry of the name tree, whose key is a string.
+    - `action`: The action the entry names, as an index into
+      ActiveContent.actions.
+    """
 
     place: ActionPlace
-    # The object the dictionary that holds the entry is written in: the
-    # catalog, a page, an annotation, a field or an outline item, also where
-    # its /AA is an object of its own; a node of the name tree; or the object
-    # that holds it, where it is written in another.
     owner: ObjectRef
-    # The first page that lists the annotation, and its index in that page's
-    # /Annots, where the entry is an annotation's, or a field's that is an
-    # annotation a page lists; the page alone for PAGE; None otherwise.
     page_index: int | None
     annotation_index: int | None
-    # The entry's key as text: "OpenAction", "A", or an event of /AA; None
-    # for an entry of the name tree, whose key is a string.
     event: str | None
-    # The action the entry names, as an index into ActiveContent.actions.
     action: int
 
     def __post_init__(self) -> None:
@@ -124,11 +136,14 @@ _PLACED = {
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EmbeddedFile:
-    """A file specification whose /EF names its embedded file streams."""
+    """A file specification whose /EF names its embedded file streams.
 
-    # The object the file specification is written in.
+    - `specification`: The object the file specification is written in.
+    - `streams`: The streams its /EF names, as an index into
+      ActiveContent.embedded_streams.
+    """
+
     specification: ObjectRef
-    # The streams its /EF names, as an index into ActiveContent.embedded_streams.
     streams: int
 
     def __post_init__(self) -> None:
@@ -143,22 +158,26 @@ class ActiveContent:
     Every index points into its list: Action.next and ActionTrigger.action
     into `sequences` and `actions`, the entries of `sequences` into
     `actions`, EmbeddedFile.streams into `embedded_streams`.
+
+    - `actions`: Every action, each once, in the order docs/conventions.md
+      states.
+    - `sequences`: The actions each /Next names, in order, as indices into
+      `actions`.
+    - `triggers`: Every entry that names an action, each once.
+    - `xfa`: The streams of /AcroForm's /XFA, in order; None where it has no
+      /XFA; unknown, invalid, where /XFA is neither a stream nor an array of
+      pairs of a packet's name and its stream.
+    - `embedded_files`: The file specifications whose /EF is a dictionary, in
+      object order, also where it names no stream.
+    - `embedded_streams`: The streams each /EF names, in the order of their
+      keys' bytes, each once.
     """
 
-    # Every action, each once, in the order docs/conventions.md states.
     actions: tuple[Action, ...] | Unknown
-    # The actions each /Next names, in order, as indices into `actions`.
     sequences: tuple[tuple[int, ...], ...] | Unknown
-    # Every entry that names an action, each once.
     triggers: tuple[ActionTrigger, ...] | Unknown
-    # The streams of /AcroForm's /XFA, in order; None where it has no /XFA;
-    # unknown, invalid, where /XFA is neither a stream nor an array of pairs of
-    # a packet's name and its stream.
     xfa: tuple[ObjectRef, ...] | None | Unknown
-    # The file specifications whose /EF is a dictionary, in object order,
-    # also where it names no stream.
     embedded_files: tuple[EmbeddedFile, ...]
-    # The streams each /EF names, in the order of their keys' bytes, each once.
     embedded_streams: tuple[tuple[ObjectRef, ...], ...]
 
     def __post_init__(self) -> None:

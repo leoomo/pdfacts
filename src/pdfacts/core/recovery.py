@@ -29,13 +29,15 @@ from pdfacts.core.values import Unknown, _check_str_tuple
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Recovery:
-    """A damaged file rebuilt, written anew and checked."""
+    """A damaged file rebuilt, written anew and checked.
 
-    # The recovered file.
+    - `data`: The recovered file.
+    - `page_count`: Pages in the recovered file.
+    - `warnings`: What QPDF reported while it read the damaged file.
+    """
+
     data: bytes = field(repr=False)
-    # Pages in the recovered file.
     page_count: int
-    # What QPDF reported while it read the damaged file.
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:

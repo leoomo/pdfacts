@@ -13,32 +13,38 @@ from dataclasses import dataclass, fields
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Limits:
-    """None means no limit. Each is checked as early as it can be."""
+    """None means no limit. Each is checked as early as it can be.
 
-    # The size of the input; checked before anything else.
+    - `max_bytes`: The size of the input; checked before anything else.
+    - `max_pages`: The page count; checked as soon as PDFium has opened the
+      file.
+    - `max_objects`: The object count: the trailer's /Size, or the number of
+      objects QPDF's cross-reference holds where that is larger, since QPDF
+      reads any of them whatever /Size says; checked as soon as QPDF has
+      opened the file. When the count is unknown, open() raises
+      LimitUncheckedError.
+    - `deadline_seconds`: Seconds from the start of open() or recover().
+      open() checks it before each page is read; recover() once the file is
+      rebuilt and once the result is checked.
+    - `max_render_pixels`: Pixels of one rendering, counted from the region
+      and the scale; checked before the engine is called. Memory grows with
+      the square of the scale, and a running engine call cannot be stopped.
+    - `max_items_per_page`: Entries of a page's /Annots; checked before any is
+      read.
+    - `max_forms_per_page`: Content streams PDFium parses for one page: each
+      form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
+      the normal appearances of each annotation. Counted by QPDF before PDFium
+      loads the page, since the parsing is one engine call that cannot be
+      stopped. When QPDF cannot count them, the page is refused with
+      LimitUncheckedError.
+    """
+
     max_bytes: int | None = None
-    # The page count; checked as soon as PDFium has opened the file.
     max_pages: int | None = None
-    # The object count: the trailer's /Size, or the number of objects QPDF's
-    # cross-reference holds where that is larger, since QPDF reads any of
-    # them whatever /Size says; checked as soon as QPDF has opened the file.
-    # When the count is unknown, open() raises LimitUncheckedError.
     max_objects: int | None = None
-    # Seconds from the start of open() or recover(). open() checks it before
-    # each page is read; recover() once the file is rebuilt and once the
-    # result is checked.
     deadline_seconds: int | float | None = None
-    # Pixels of one rendering, counted from the region and the scale; checked
-    # before the engine is called. Memory grows with the square of the scale,
-    # and a running engine call cannot be stopped.
     max_render_pixels: int | None = None
-    # Entries of a page's /Annots; checked before any is read.
     max_items_per_page: int | None = None
-    # Content streams PDFium parses for one page: each form each time it is
-    # drawn, patterns, soft masks and Type 3 glyphs once, the normal
-    # appearances of each annotation. Counted by QPDF before PDFium loads the
-    # page, since the parsing is one engine call that cannot be stopped. When
-    # QPDF cannot count them, the page is refused with LimitUncheckedError.
     max_forms_per_page: int | None = None
 
     def __post_init__(self) -> None:

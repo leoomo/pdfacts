@@ -92,16 +92,19 @@ class Page:
 
     @property
     def index(self) -> int:
+        """The page's place in the document, from 0."""
         self._document._check_open()
         return self._geometry.index
 
     @property
     def geometry(self) -> PageGeometry:
+        """The visible box, the rotation and the transforms to display space."""
         self._document._check_open()
         return self._geometry
 
     @property
     def ref(self) -> PageRef:
+        """The page's index and its object in the file."""
         self._document._check_open()
         return self._ref
 
@@ -388,6 +391,7 @@ class Document:
 
     @property
     def pages(self) -> Pages:
+        """The pages, each read when it is first asked for."""
         self._check_open()
         return self._pages
 
@@ -410,6 +414,7 @@ class Document:
 
     @property
     def closed(self) -> bool:
+        """Whether close() was called; it can be asked of a closed document."""
         return self._closed
 
     def close(self) -> None:

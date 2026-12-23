@@ -54,11 +54,15 @@ class InputError(PdfactsError):
 
 
 class EmptyInputError(InputError):
+    """The input has no byte."""
+
     def __init__(self) -> None:
         super().__init__("the input is empty: 0 bytes")
 
 
 class NotPdfError(InputError):
+    """The input has no `%PDF-` header where both engines look for one."""
+
     def __init__(self) -> None:
         super().__init__(
             f"not a PDF file: no %PDF- header in the first {HEADER_SEARCH_BYTES} bytes"
@@ -66,6 +70,13 @@ class NotPdfError(InputError):
 
 
 class DamagedFileError(InputError):
+    """The file has a PDF header and cannot be read as it is written.
+
+    `recover()` can rebuild many such files.
+
+    - `detail`: What failed, for people.
+    """
+
     detail: str
 
     def __init__(self, *, detail: str) -> None:
@@ -75,6 +86,11 @@ class DamagedFileError(InputError):
 
 
 class PasswordRequiredError(PdfactsError):
+    """The file is encrypted, and the password is missing or wrong.
+
+    - `password_was_given`: Whether there was one, which then is wrong.
+    """
+
     password_was_given: bool
 
     def __init__(self, *, password_was_given: bool) -> None:
@@ -83,7 +99,11 @@ class PasswordRequiredError(PdfactsError):
 
 
 class LimitError(PdfactsError):
-    """A limit set by the caller was exceeded or could not be checked."""
+    """A limit set by the caller was exceeded or could not be checked.
+
+    - `limit`: The name of the field of `Limits`.
+    - `allowed`: The value the caller gave it.
+    """
 
     limit: str
     allowed: int | float
@@ -93,6 +113,11 @@ class LimitError(PdfactsError):
 
 
 class LimitExceededError(LimitError):
+    """A limit set by the caller was exceeded.
+
+    - `found`: What was found when it was, which can be less than the whole.
+    """
+
     found: int | float
 
     def __init__(self, *, limit: str, allowed: int | float, found: int | float) -> None:
@@ -105,7 +130,10 @@ class LimitExceededError(LimitError):
 
 
 class LimitUncheckedError(LimitError):
-    """A limit was set and could not be checked; it does not count as passed."""
+    """A limit was set and could not be checked; it does not count as passed.
+
+    - `reason`: The `Unknown` that stands for the value to check.
+    """
 
     reason: Unknown
 
@@ -122,6 +150,11 @@ class LimitUncheckedError(LimitError):
 
 
 class RecoveryFailedError(PdfactsError):
+    """`recover()` could not rebuild the file, or the result failed a check.
+
+    - `detail`: What failed, for people.
+    """
+
     detail: str
 
     def __init__(self, *, detail: str) -> None:
@@ -129,11 +162,18 @@ class RecoveryFailedError(PdfactsError):
 
 
 class NotEncryptedError(PdfactsError):
+    """`decrypt()` was given a file without encryption."""
+
     def __init__(self) -> None:
         super().__init__("the file is not encrypted: there is nothing to decrypt")
 
 
 class DecryptionFailedError(PdfactsError):
+    """`decrypt()` could not write the file, or the result failed a check.
+
+    - `detail`: What failed, for people.
+    """
+
     detail: str
 
     def __init__(self, *, detail: str) -> None:
@@ -141,6 +181,11 @@ class DecryptionFailedError(PdfactsError):
 
 
 class UnsupportedError(PdfactsError):
+    """This version of pdfacts does not have the capability.
+
+    - `capability`: Which `Capability`.
+    """
+
     capability: Capability
 
     def __init__(self, *, capability: Capability | str) -> None:
@@ -150,6 +195,8 @@ class UnsupportedError(PdfactsError):
 
 
 class ClosedError(PdfactsError):
+    """A document, or something of it, was used after `close()`."""
+
     def __init__(self) -> None:
         super().__init__("the document or page was used after it was closed")
 

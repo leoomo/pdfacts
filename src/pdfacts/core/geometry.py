@@ -47,7 +47,10 @@ def _coordinate(value: float, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Point:
-    """A point of user space or of display space."""
+    """A point of user space or of display space.
+
+    - `x`, `y`: The coordinates, finite floats.
+    """
 
     x: float
     y: float
@@ -59,7 +62,11 @@ class Point:
 
 @dataclass(frozen=True, slots=True)
 class DeviceColour:
-    """A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1."""
+    """A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
+
+    - `components`: One for grey, three for red, green and blue, four for cyan,
+      magenta, yellow and black; an empty tuple for transparent.
+    """
 
     components: tuple[float, ...]
 
@@ -77,7 +84,11 @@ class DeviceColour:
 
 @dataclass(frozen=True, slots=True)
 class Rect:
-    """A rectangle with x0 <= x1 and y0 <= y1; the corners are put in order."""
+    """A rectangle with x0 <= x1 and y0 <= y1; the corners are put in order.
+
+    - `x0`, `y0`: The lower left corner, where y points upwards.
+    - `x1`, `y1`: The upper right corner.
+    """
 
     x0: float
     y0: float
@@ -94,16 +105,21 @@ class Rect:
 
     @property
     def width(self) -> float:
+        """x1 - x0."""
         return self.x1 - self.x0
 
     @property
     def height(self) -> float:
+        """y1 - y0."""
         return self.y1 - self.y0
 
 
 @dataclass(frozen=True, slots=True)
 class Quad:
-    """Four corners, in the order the fact that holds them states."""
+    """Four corners, in the order the fact that holds them states.
+
+    - `p1`, `p2`, `p3`, `p4`: The corners, each a `Point`.
+    """
 
     p1: Point
     p2: Point
@@ -126,7 +142,11 @@ class Quad:
 
 @dataclass(frozen=True, slots=True)
 class Matrix:
-    """A PDF matrix: x' = a*x + c*y + e, y' = b*x + d*y + f."""
+    """A PDF matrix: x' = a*x + c*y + e, y' = b*x + d*y + f.
+
+    - `a`, `b`, `c`, `d`, `e`, `f`: The six numbers of the matrix, in the
+      order a PDF writes them.
+    """
 
     a: float
     b: float
@@ -187,14 +207,20 @@ class Matrix:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PageGeometry:
-    """Where a page is visible, how it is turned, and the transforms to show it."""
+    """Where a page is visible, how it is turned, and the transforms to show it.
+
+    - `index`: The page's index, from 0.
+    - `visible_box`: The media box intersected with the crop box, in user
+      space.
+    - `rotation`: Clockwise: 0, 90, 180 or 270.
+    - `user_unit`: The file's `/UserUnit`, the size of a user space unit in
+      1/72 inch; 1.0 where the file does not state it. It does not scale
+      display space.
+    """
 
     index: int
-    # Media box intersected with crop box, in user space.
     visible_box: Rect
-    # Clockwise: 0, 90, 180 or 270.
     rotation: int
-    # 1.0 when the file does not state it. It does not scale display space.
     user_unit: float | Unknown
 
     def __post_init__(self) -> None:
@@ -221,11 +247,13 @@ class PageGeometry:
 
     @property
     def width(self) -> float:
+        """The width of the page as displayed, its rotation applied."""
         box = self.visible_box
         return box.width if self.rotation in (0, 180) else box.height
 
     @property
     def height(self) -> float:
+        """The height of the page as displayed, its rotation applied."""
         box = self.visible_box
         return box.height if self.rotation in (0, 180) else box.width
 

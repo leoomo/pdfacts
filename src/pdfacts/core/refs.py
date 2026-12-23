@@ -42,7 +42,12 @@ def _check_object(ref: object, *, none: bool, unknown: bool) -> None:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PageRef:
-    """Which page: its index, and its object in the file when that is known."""
+    """Which page: its index, and its object in the file when that is known.
+
+    - `page_index`: From 0.
+    - `object_number`, `generation`: The page's object, from 1, and its
+      generation, from 0 to 65535.
+    """
 
     page_index: int
     object_number: int | Unknown
@@ -58,14 +63,20 @@ class PageRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AnnotationRef:
-    """Which annotation: its page and place in /Annots, and its object."""
+    """Which annotation: its page and place in /Annots, and its object.
 
-    page_index: int  # from 0
-    annotation_index: int  # position in the page's /Annots, from 0
-    kind: str  # the /Subtype as text, not empty
-    # From 1; None for an annotation written directly into /Annots.
+    - `page_index`: From 0.
+    - `annotation_index`: The position in the page's `/Annots`, from 0.
+    - `kind`: The `/Subtype` as text, not empty.
+    - `object_number`, `generation`: The annotation's object, from 1, and its
+      generation, from 0 to 65535; both None for an annotation written
+      directly into `/Annots`.
+    """
+
+    page_index: int
+    annotation_index: int
+    kind: str
     object_number: int | None | Unknown
-    # From 0 to 65535; None exactly when object_number is None.
     generation: int | None | Unknown
 
     def __post_init__(self) -> None:
@@ -84,14 +95,19 @@ class AnnotationRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FieldRef:
-    """Which field: its object in the file, or its place where it has none."""
+    """Which field: its object in the file, or its place where it has none.
 
-    # None for a field written directly into /Fields, a /Kids or an /Annots.
+    - `object_number`, `generation`: The field's object, from 1, and its
+      generation, from 0 to 65535; both None for a field written directly into
+      `/Fields`, a `/Kids` or an `/Annots`.
+    - `path`: The way to a field without an object number: its index in
+      `/Fields`, then one index for each `/Kids`. Unknown for one a widget
+      holds directly, for nothing tells where the field tree has it. None for
+      every other field.
+    """
+
     object_number: int | None | Unknown
     generation: int | None | Unknown
-    # The way to a field without an object number: its index in /Fields, then
-    # one index for each /Kids. Unknown for one a widget holds directly, for
-    # nothing tells where the field tree has it. None for every other field.
     path: tuple[int, ...] | None | Unknown
 
     def __post_init__(self) -> None:
@@ -112,10 +128,13 @@ class FieldRef:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ObjectRef:
-    """An object of the file: its number and its generation."""
+    """An object of the file: its number and its generation.
 
-    object_number: int  # from 1
-    generation: int  # from 0 to 65535
+    - `object_number`, `generation`: From 1, and from 0 to 65535.
+    """
+
+    object_number: int
+    generation: int
 
     def __post_init__(self) -> None:
         _check_object(self, none=False, unknown=False)
@@ -128,11 +147,16 @@ class GraphicRef:
     The drawing order counts the paths and images of a page together: first
     the page's content, forms drawn where they are drawn, then the normal
     appearance of each annotation in /Annots order.
+
+    - `page_index`: From 0.
+    - `annotation`: The `AnnotationRef` of the annotation whose appearance
+      draws it; None for the page's content.
+    - `drawing_index`: The place in the drawing order, from 0.
     """
 
-    page_index: int  # from 0
-    annotation: AnnotationRef | None  # None for the page's content
-    drawing_index: int  # from 0
+    page_index: int
+    annotation: AnnotationRef | None
+    drawing_index: int
 
     def __post_init__(self) -> None:
         for name in ("page_index", "drawing_index"):
@@ -156,11 +180,15 @@ class GlyphRef:
     `rules` names the rule set that numbers the glyphs, for V1 and V2 do not
     read the same ones. V3 reads the glyphs of V2, so theirs are the same
     references and say V2; V3 never stands here.
+
+    - `page_index`: From 0.
+    - `glyph_index`: The place in the content order, from 0.
+    - `rules`: `TextRules.V1` or `V2`.
     """
 
-    page_index: int  # from 0
-    glyph_index: int  # from 0
-    rules: TextRules  # V1 or V2
+    page_index: int
+    glyph_index: int
+    rules: TextRules
 
     def __post_init__(self) -> None:
         for name in ("page_index", "glyph_index"):
