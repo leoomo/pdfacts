@@ -114,7 +114,10 @@ print(pdfacts.engine_info())  # the versions the facts depend on
 ```
 
 `open()` repairs nothing. A damaged file is recovered in a step of its own,
-which writes new bytes:
+which writes new bytes. Both engines are native code, and a crafted file can
+end the process that reads them: read files from sources you do not trust in
+a process of their own, and see [SECURITY.md](SECURITY.md) for the known
+vulnerabilities of the pinned engines.
 
 ```python
 try:
