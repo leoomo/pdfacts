@@ -28,7 +28,9 @@ may break callers.
 - Reading a page's content no longer takes memory for each of its operators, nor
   looks a name up each time it is used. 1 MiB of `q Q`, for one, took 200 MiB
   with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
-  than one second (measured on macOS arm64, #212).
+  than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
+  and `V3` costs less work: `lines()` takes a tenth less processor time on the
+  project's forms, with the same values.
 - With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
   and an operand that holds an operator, as in `[1 0 R] TJ`, leave the text of
   the page unknown, `invalid-in-file`. Before, some raised `EngineError`, and an
