@@ -1,0 +1,235 @@
+"""The Python blocks of the README, run as written, one test each.
+
+The file they read is built here, and what they print is compared with what it
+was built from. The installation and the quick start run with nothing given; the
+blocks after them are given `pdfacts` and `data`, as the README says.
+"""
+
+import re
+from importlib import metadata
+from pathlib import Path
+
+import pytest
+
+import pdfacts
+from pdfacts import DisplayColour, Matrix, Name, NameEncoding, Point, Quad, Rect
+from synthetic.builder import build, stream, truncate
+from synthetic.encryption import encrypt
+
+README = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+BLOCKS = re.findall(r"^```python\n(.*?)^```$", README, flags=re.DOTALL | re.MULTILINE)
+
+# Every glyph is 500 units of 1000 wide; the font reaches from -200 to 800.
+SIZE, WIDTH, TOP, BOTTOM = 10, 5.0, 8.0, -2.0
+TEXT, AT = "Hi all", (20, 60)
+TURNED, TURNED_AT = "up", (130, 40)  # by 90 degrees, to the left
+PAGE = (0, 0, 200, 100)
+PATH = (60, 45, 40, 10)
+FIELD, LINK = (20, 20, 80, 32), (20, 58, 50, 70)
+BOX = (90, 20, 100, 30)
+IMAGE_WIDTH, IMAGE_HEIGHT, IMAGE_AT = 30, 20, (150, 10)
+
+
+def numbers(values) -> bytes:
+    return " ".join(str(value) for value in values).encode()
+
+
+OBJECTS = {
+    1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 10 0 R] >> >>",
+    2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    3: b"<< /Type /Page /Parent 2 0 R /MediaBox [%s] /Rotate 180 /Contents 4 0 R"
+    b" /Annots [8 0 R 9 0 R 10 0 R]"
+    b" /Resources << /Font << /F1 5 0 R >> /XObject << /Im 7 0 R >> >> >>" % numbers(PAGE),
+    4: stream(
+        b"BT /F1 %d Tf %s Td (%s) Tj 0 1 -1 0 %s Tm (%s) Tj ET"
+        b" 1 0 0 RG 2 w %s re S q %d 0 0 %d %s cm /Im Do Q"
+        % (
+            SIZE,
+            numbers(AT),
+            TEXT.encode(),
+            numbers(TURNED_AT),
+            TURNED.encode(),
+            numbers(PATH),
+            IMAGE_WIDTH,
+            IMAGE_HEIGHT,
+            numbers(IMAGE_AT),
+        )
+    ),
+    5: b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Made /Encoding /WinAnsiEncoding"
+    b" /FirstChar 32 /LastChar 126 /Widths [%s] /FontDescriptor 6 0 R >>" % numbers([500] * 95),
+    6: b"<< /Type /FontDescriptor /FontName /ABCDEF+Made /Flags 32 /FontBBox [0 -200 1000 800]"
+    b" /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+    7: stream(
+        b"\x00\xff",
+        b"/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray"
+        b" /BitsPerComponent 8",
+    ),
+    8: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /F 4 /Rect [%s] >>"
+    % numbers(FIELD),
+    9: b"<< /Type /Annot /Subtype /Link /Contents (a link) /F 4 /Rect [%s] >>" % numbers(LINK),
+    10: b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /F 4 /Rect [%s]"
+    b" /AP << /N << /Yes 11 0 R /Off 11 0 R >> >> >>" % numbers(BOX),
+    11: stream(b"", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"),
+}
+DATA = build(OBJECTS, 1)
+
+
+def printed(*rows) -> str:
+    return "".join(" ".join(str(item) for item in row) + "\n" for row in rows)
+
+
+def text_box(first: int, last: int) -> Rect:
+    """The box of the characters `first` to `last` of TEXT."""
+    x, y = AT
+    return Rect(x + first * WIDTH, y + BOTTOM, x + (last + 1) * WIDTH, y + TOP)
+
+
+def text() -> str:
+    glyphs = (
+        (letter, Point(AT[0] + index * WIDTH, AT[1]), 0.0, float(SIZE))
+        for index, letter in enumerate(TEXT)
+    )
+    x, y = TURNED_AT
+    turned_box = Rect(x - TOP, y, x - BOTTOM, y + len(TURNED) * WIDTH)
+    turned = (
+        (letter, Point(x, y + index * WIDTH), 90.0, float(SIZE))
+        for index, letter in enumerate(TURNED)
+    )
+    return printed(
+        ("Hi", text_box(0, 1)),
+        ("all", text_box(3, 5)),
+        (TURNED, turned_box),
+        (TEXT, text_box(0, 5)),
+        (TURNED, turned_box),
+        *glyphs,
+        *turned,
+    )
+
+
+def quick_start() -> str:
+    # The region of the example, 50 to 110 by 40 to 60, at 3 pixels per unit. The page is
+    # shown upside down, so there the region reaches from 90 to 150 and from 40 to 60.
+    return printed(
+        (0, Rect(*PAGE), 180, 3),
+        ((),),
+        (180, 60, 180, Matrix(3, 0, 0, -3, -270, 180)),
+        (pdfacts.engine_info(),),
+    )
+
+
+def fields() -> str:
+    yes, off = (Name(name.encode(), name, NameEncoding.UTF8) for name in ("Yes", "Off"))
+    return printed(
+        ("name", "Ada", Rect(*FIELD)),
+        ("text", None, None),
+        ("agree", yes, Rect(*BOX)),
+        ("checkbox", yes, (off, yes)),
+    )
+
+
+def drawings() -> str:
+    red = DisplayColour(255, 0, 0, 255)
+    return printed((red, 2.0, 1), (2, 1, image_corners()))
+
+
+def image_corners() -> Quad:
+    (x, y), w, h = IMAGE_AT, IMAGE_WIDTH, IMAGE_HEIGHT
+    return Quad(Point(x, y), Point(x + w, y), Point(x + w, y + h), Point(x, y + h))
+
+
+INSTALLATION = "# the versions your facts depend on"
+QUICK_START = 'data = Path("form.pdf").read_bytes()'
+# The blocks that read the file: a line that only this block has, and what it
+# prints, asked for after it ran.
+READING = [
+    (QUICK_START, quick_start),
+    ("pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
+    ("pdfacts.widgets(document, 0)", fields),
+    ("pdfacts.paths(document, 0)", drawings),
+    (
+        "pdfacts.annotations(document, 0)",
+        lambda: printed(("Link", Rect(*LINK), "a link")),
+    ),
+    ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
+]
+RECOVERY = "except pdfacts.DamagedFileError:"
+DECRYPTION = "pdfacts.decrypt(data)"
+EDITING = "pdfacts.EditSession(data)"
+
+
+def run(block: str, given: dict | None = None) -> dict:
+    """The names the block leaves behind."""
+    names = dict(given or {})
+    exec(compile(block, "README.md", "exec"), names)
+    return names
+
+
+def continued(block: str, data: bytes) -> dict:
+    """The same, for a block that continues the quick start."""
+    return run(block, {"pdfacts": pdfacts, "data": data})
+
+
+def block_with(line: str) -> str:
+    (block,) = [block for block in BLOCKS if line in block]
+    return block
+
+
+def test_every_block_has_its_test():
+    lines = [INSTALLATION, *(line for line, _ in READING), RECOVERY, DECRYPTION, EDITING]
+    assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
+
+
+def test_the_block_on_the_installation(capsys):
+    run(block_with(INSTALLATION))
+    shown = capsys.readouterr().out
+    assert shown.startswith("EngineInfo(") and shown.count("\n") == 1
+    for package in ("pdfacts", "pypdfium2", "pikepdf"):
+        assert f"{package}='{metadata.version(package)}'" in shown
+
+
+@pytest.mark.parametrize(("line", "expected"), READING, ids=[line for line, _ in READING])
+def test_a_block_prints_what_the_file_was_built_from(line, expected, tmp_path, monkeypatch, capsys):
+    (tmp_path / "form.pdf").write_bytes(DATA)
+    monkeypatch.chdir(tmp_path)
+    if line == QUICK_START:
+        names = run(block_with(line))
+        assert names["data"] == DATA
+    else:
+        names = continued(block_with(line), DATA)
+    assert capsys.readouterr().out == expected()
+    assert names["document"].closed
+
+
+def test_the_block_on_damaged_files_opens_one_that_is_not(capsys):
+    names = continued(block_with(RECOVERY), DATA)
+    assert capsys.readouterr().out == "1\n"
+    assert "recovery" not in names and names["document"].closed
+
+
+def test_the_block_on_damaged_files_recovers_one(capsys):
+    cut = truncate(DATA, before=b"xref")
+    with pytest.raises(pdfacts.DamagedFileError):
+        pdfacts.open(cut)
+    names = continued(block_with(RECOVERY), cut)
+    warnings = names["recovery"].warnings
+    assert warnings
+    assert capsys.readouterr().out == printed((1, warnings), (1,))
+    assert names["data"] == names["recovery"].data != cut
+    assert names["document"].closed
+
+
+def test_the_block_on_decryption(capsys):
+    names = continued(block_with(DECRYPTION), encrypt(DATA, user="", owner="owner"))
+    assert capsys.readouterr().out == "1\n"
+    with pdfacts.open(names["data"]) as document:
+        assert pdfacts.inspect(document).encryption is None
+
+
+def test_the_block_on_the_edit_session(capsys):
+    names = continued(block_with(EDITING), DATA)
+    edited = names["edited"]
+    assert isinstance(edited, pdfacts.Edited)
+    assert edited.data != DATA
+    assert capsys.readouterr().out == f"1 {len(edited.data)}\n"
+    with pdfacts.open(edited.data) as document:
+        assert [w.field.value for w in pdfacts.widgets(document, 0)][0] == "Ada"
