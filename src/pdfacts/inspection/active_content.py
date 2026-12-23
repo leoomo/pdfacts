@@ -14,7 +14,7 @@ from enum import StrEnum
 
 from pdfacts.backends import protocols
 from pdfacts.core.refs import ObjectRef, _is_int
-from pdfacts.core.strings import Name, decode_name
+from pdfacts.core.strings import Name, decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 
 
@@ -48,12 +48,34 @@ class Action:
     # The actions its /Next names, as an index into ActiveContent.sequences;
     # None where /Next names none.
     next: int | None
+    # For /S ResetForm and SubmitForm: /Fields as written, each text string
+    # decoded as "Text strings and names" decodes and each reference as the
+    # ObjectRef it names; None where absent; unknown, invalid, where not an
+    # array or holding an entry of another kind. None for every other kind.
+    fields: tuple[str | ObjectRef, ...] | None | Unknown = None
+    # /Flags of a ResetForm or SubmitForm action as an int (not compared or
+    # defaulted to 0); None where absent; unknown, invalid, where it is not
+    # an integer. None for every other kind.
+    flags: int | None | Unknown = None
 
     def __post_init__(self) -> None:
         if not (self.kind is None or isinstance(self.kind, (Name, Unknown))):
             raise TypeError(f"kind must be a Name, None or Unknown, not {type(self.kind).__name__}")
         _check_ref("ref", self.ref)
         _check_index("next", self.next, optional=True)
+        if self.fields is not None and not isinstance(self.fields, Unknown):
+            if not isinstance(self.fields, tuple) or not all(
+                isinstance(item, (str, ObjectRef)) for item in self.fields
+            ):
+                raise TypeError(
+                    "fields must be a tuple of str and ObjectRef, None or Unknown, "
+                    f"not {type(self.fields).__name__}"
+                )
+        if self.flags is not None and not isinstance(self.flags, Unknown):
+            if not _is_int(self.flags):
+                raise TypeError(
+                    f"flags must be an int, None or Unknown, not {type(self.flags).__name__}"
+                )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -222,6 +244,8 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 kind=kind_of(one.kind),
                 ref=ref_of(one.written_in),
                 next=one.next,
+                fields=_fields(one.fields, ref_of),
+                flags=_flags(one.flags),
             )
             for one in found.actions
         )
@@ -286,6 +310,27 @@ def _kind(written: bytes | str | None) -> Name | None | Unknown:
     if isinstance(written, str):
         return Unknown(UnknownReason.INVALID, written)
     return None if written is None else decode_name(written)
+
+
+def _fields(
+    written: tuple[bytes | tuple[int, int], ...] | str | None,
+    ref_of: Callable[[tuple[int, int]], ObjectRef],
+) -> tuple[str | ObjectRef, ...] | None | Unknown:
+    if written is None:
+        return None
+    if isinstance(written, str):
+        return Unknown(UnknownReason.INVALID, written)
+    return tuple(
+        decode_text_string(item) if isinstance(item, bytes) else ref_of(item) for item in written
+    )
+
+
+def _flags(written: int | str | None) -> int | None | Unknown:
+    if written is None:
+        return None
+    if isinstance(written, str):
+        return Unknown(UnknownReason.INVALID, written)
+    return written
 
 
 def _xfa(

@@ -13,6 +13,15 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+- `fields` and `flags` of `Action`: `/Fields` and `/Flags` of `ResetForm`
+  and `SubmitForm` actions as written (None for every other kind and where
+  absent, each alone unknown, `invalid-in-file`, where malformed), and
+  `scripts(document, max_bytes)` with `Script`, both exported from
+  `pdfacts`: each action of kind `JavaScript`, its index in
+  `inspect()`'s actions, where its `/JS` is written, and its script read
+  under `max_bytes` (no filter or one `/FlateDecode` without a predictor
+  above 1; never decoded past the bound and one byte). A script is
+  untrusted text, never executed ("Inspection", #191).
 
 ### Changed
 
