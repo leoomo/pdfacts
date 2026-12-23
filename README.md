@@ -238,8 +238,9 @@ session = pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply()
 print(session.page_count, len(session.data))  # written anew, then checked
 ```
 
-`Decrypt()` beside `Rewrite()` rebuilds *and* decrypts a damaged encrypted
-file in one write — which neither `recover()` nor `decrypt()` can do alone.
+`Decrypt()` beside `Rewrite()` rebuilds a damaged encrypted file and then
+decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
+do alone.
 
 ## Two engines, one answer
 

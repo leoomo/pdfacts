@@ -9,11 +9,12 @@ expressible here beside them.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from pdfacts.core.decryption import _check_encrypted, _decrypted_checked
+from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, classified, open
 from pdfacts.core.errors import DamagedFileError
 from pdfacts.core.limits import Limits
@@ -35,7 +36,7 @@ class Edited:
 
 
 class EditSession:
-    """Operations on one file, applied in one write when apply() is called.
+    """Operations on one file, applied and checked when apply() is called.
 
     The input is classified as open() classifies it, with its errors and
     its limits, when apply() is called. The operations are applied in the
@@ -43,10 +44,9 @@ class EditSession:
     before the written file is returned, and a file that failed a check is
     never returned. The session shares the functions of the operations it
     names: `Rewrite` alone, and an empty session, is recover()'s write and
-    its checks; a `Decrypt` on an intact input is decrypt()'s write and its
-    whole check; a `Decrypt` with a `Rewrite` beside it on a damaged input
-    rebuilds as recover() does, refuses the rebuilt file that is not
-    encrypted, and then decrypts what was rebuilt, checked as decrypt()
+    its checks; a `Decrypt` is decrypt()'s write and its whole check; a
+    `Decrypt` with a `Rewrite` beside it on a damaged input rebuilds as
+    recover() does and then decrypts what was rebuilt, checked as decrypt()
     checks it.
     """
 
@@ -77,67 +77,58 @@ class EditSession:
         The session itself is left as it is: apply() works on a snapshot of
         the operations, and an empty session stays empty.
 
-        The errors are the operations' own, in their order: for `Rewrite`
-        RecoveryFailedError, for `Decrypt` NotEncryptedError (from pdfacts)
-        and DecryptionFailedError; a password that does not open a damaged
-        encrypted input is PasswordRequiredError, as for `Rewrite` alone;
-        EngineError when an engine fails otherwise. LimitExceededError for
-        max_bytes on the input and max_pages and max_objects on the result,
-        and for deadline_seconds, which counts from the start of apply() and
-        is checked after the last check and the closing of the result, as
-        the shared functions check it on the way. An empty session writes
-        the file anew as it is, checked as `Rewrite` checks it.
+        The errors are the operations' own, in the order the steps run: for
+        `Rewrite` RecoveryFailedError, for `Decrypt` NotEncryptedError (from
+        pdfacts) and DecryptionFailedError; a password that does not open a
+        damaged encrypted input is PasswordRequiredError, as for `Rewrite`
+        alone; EngineError when an engine fails otherwise. LimitExceededError
+        for max_bytes on the input and max_pages and max_objects on the
+        result, and for deadline_seconds, which counts from the start of
+        apply() and is checked after the last check and the closing of the
+        result, as the shared functions check it on the way. An empty
+        session writes the file anew as it is, checked as `Rewrite` checks it.
         """
         operations = tuple(self._operations) or (Rewrite(),)
         started = _clock()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, _clock)
-        decrypting = any(isinstance(operation, Decrypt) for operation in operations)
-        rewriting = any(isinstance(operation, Rewrite) for operation in operations)
-        if decrypting:
-            damaged = self._check_decrypt_input(rewriting)
-        else:
-            # `Rewrite` alone is recover()'s write and its checks.
+        if not any(isinstance(operation, Decrypt) for operation in operations):
             rewritten = _recovered(self._data, self._password, limits, deadline)
+            deadline()
             return Edited(
                 data=rewritten.data,
                 page_count=rewritten.page_count,
                 warnings=rewritten.warnings,
             )
-        if damaged is not None:
-            # A damaged input is rebuilt first, by recover()'s write and its
-            # checks; a rebuilt file that is not encrypted is refused before
-            # the decryption writes anything. What was rebuilt opens, so
-            # decrypt()'s write and its whole check apply to it: this
-            # sequence, not a write of its own, is what the session adds.
-            rebuilt = _recovered(self._data, self._password, limits, deadline)
-            source_data, source_password = rebuilt.data, self._password
-        else:
-            source_data, source_password = self._data, self._password
-        with _decrypted_checked(source_data, source_password, limits, deadline) as (
-            written,
-            source,
-        ):
-            found = (written.data, source.page_count, written.warnings)
-        deadline()
-        return Edited(data=found[0], page_count=found[1], warnings=found[2])
-
-    def _check_decrypt_input(self, rewriting: bool) -> DamagedFileError | None:
-        """The Decrypt operation's reading of its input: a password that does
-        not open it and a file that is not encrypted are refused before
-        anything is written. A damaged input is refused too — unless a
-        Rewrite stands beside the Decrypt, which is there to rebuild it; the
-        DamagedFileError is returned then, and the damaged path takes its
-        shape."""
         try:
-            source = open(self._data, password=self._password)
-        except DamagedFileError as error:
-            if rewriting:
-                return error
-            raise
-        with source:
-            _check_encrypted(source)
-        return None
+            decrypted = _decrypted(self._data, self._password, limits, deadline)
+        except DamagedFileError:
+            if not (
+                any(isinstance(operation, Rewrite) for operation in operations)
+                and _input_opens(self._data, self._password, limits) is False
+            ):
+                raise
+            rebuilt = _recovered(self._data, self._password, limits, deadline)
+            # The rebuilt bytes are not the input: max_bytes holds the input.
+            decrypted = _decrypted(
+                rebuilt.data,
+                self._password,
+                dataclasses.replace(limits, max_bytes=None),
+                deadline,
+            )
+        deadline()
+        return Edited(data=decrypted.data, page_count=decrypted.page_count, warnings=())
+
+
+def _input_opens(data: bytes, password: str | None, limits: Limits) -> bool:
+    """Whether open() accepts the input itself, as opposed to a page of it:
+    DamagedFileError from a page of a file open() accepted is the page's,
+    not the input's, and is never rebuilt on the session's own account."""
+    try:
+        with open(data, password=password, limits=limits):
+            return True
+    except DamagedFileError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)

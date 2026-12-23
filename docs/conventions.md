@@ -1052,46 +1052,45 @@ it rebuild the table, and the file counts as damaged.
 
 ## The edit session
 
-`EditSession(data, password=None)` collects operations and `apply()` writes
-the file with all of them applied in one step, reopening the result and
-checking every operation against its expected outcome
-(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay
-as they are: each is one operation applied alone, and what they do is
-expressible here beside them — `Rewrite` is recover()'s write and check,
-`Decrypt` is decrypt()'s. A `Decrypt` alone refuses what decrypt() refuses
-— an input that is not encrypted (`NotEncryptedError`), a password that
-does not open it, a damaged file (`DamagedFileError`) — reading the input
-through `open()` before anything is written. A damaged encrypted file, which
-neither function can handle alone (decrypt() refuses the damage, recover()
-keeps the encryption), is rebuilt by recover()'s write and then decrypted,
-decrypt()'s write and its whole check applied to what was rebuilt — it
-opens, so it stands in for the damaged input, which no engine can compare
-pages of; where the rebuilt file is not encrypted, `NotEncryptedError`
-comes before anything more is written. The result of any session with a
-`Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
-input's encryption, written anew (and an encrypted write is never the same
-twice, as recover()'s is — a write without encryption gives the same bytes
-twice; only an encrypted output differs from run to run). The order of the operations in one session does
-not change the written file. A repeated operation is the one operation it
-is: naming it twice does not change the written file, and a second apply()
-writes the file anew and checks it as the first did — for an unencrypted
-input the same bytes again, for an encrypted one a write of its own, never
-the same twice. `Decrypt` with `Rewrite` on an intact input is decrypt()
-with the write fused, its result and its errors decrypt()'s; on an
-unencrypted input it is NotEncryptedError before anything is written.
-apply() works on a snapshot of the operations and leaves the session as it
-was: an empty session stays empty after it, also where it failed, and a
-`Decrypt` added afterwards stands alone. The errors come in the
-order of the steps: the input's first — max_bytes, then
-NotEncryptedError, a password that does not open it, a damaged input
-where no `Rewrite` stands to rebuild it — then the engine's while it
-writes (a password that does not open a damaged encrypted input is
-PasswordRequiredError, as for `Rewrite` alone), then the checks of the
-result, then its limits, max_pages before the checks and max_objects
-after them. `max_bytes` holds
-the input, `max_pages` and `max_objects` the result, and `deadline_seconds`
-counts from the start of `apply()`. An empty session writes the file anew
-as it is, checked as `Rewrite` checks it.
+`EditSession(data, password=None)` collects operations and `apply()` applies
+them to the input in one step and checks the written file
+(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay as
+they are: each is one operation applied alone, and the session runs the
+functions themselves — a session with no `Decrypt` (including an empty
+one) runs recover()'s write and its checks (`Rewrite`), and a session with
+a `Decrypt` runs decrypt()'s write and its whole check (`Decrypt`). A
+`Decrypt` alone refuses what decrypt() refuses: an input that is not
+encrypted (`NotEncryptedError`), a password that does not open it
+(`PasswordRequiredError`), a damaged file (`DamagedFileError`).
+
+A damaged input, when a `Rewrite` stands beside the `Decrypt`, is rebuilt
+by recover()'s write and then decrypted by decrypt()'s write and its whole
+check: what was rebuilt opens, so it stands in for the damaged input in
+the check. Where what was rebuilt is not encrypted, `NotEncryptedError`
+comes before the decryption is written; where an `open()`-accepted input
+only has a damaged page, that page's `DamagedFileError` is not rebuilt.
+
+The result of any session with a `Decrypt` is never encrypted; one with
+`Rewrite` alone keeps the input's encryption. An unencrypted write gives
+the same bytes from the same input twice, and an encrypted write is never
+the same twice, as recover()'s is. The order of the operations in one
+session does not change the result. A repeated operation is the one
+operation it is: naming it twice changes nothing. apply() works on a
+snapshot of the operations and leaves the session as it was: an empty
+session stays empty after it, also where it failed, and a second apply()
+runs the same steps again. A `Decrypt` added to a session afterwards
+stands alone: on an unencrypted input with or without a `Rewrite` in the
+session it raises `NotEncryptedError` before anything is written.
+
+The errors come in the order of the steps: the input's first — max_bytes,
+then NotEncryptedError, a password that does not open it, a damaged input
+where no `Rewrite` stands to rebuild it — then the write's, then the
+checks of the result and its limits. A password that does not open a
+damaged encrypted input is PasswordRequiredError, as for recover()'s
+rebuild. `max_bytes` holds the input (on the damaged path not the rebuilt
+bytes), `max_pages` and `max_objects` the result, and `deadline_seconds`
+counts from the start of `apply()`, checked by the shared functions on the
+way and once more at the end of `apply()`.
 
 ## Decryption
 

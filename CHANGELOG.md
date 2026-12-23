@@ -19,10 +19,15 @@ may break callers.
 - The written file of a damaged encrypted input, with a `Decrypt` and a
   `Rewrite` in one session, was not held to `max_objects` and `max_pages`;
   it is now, as an intact input's is ("The edit session", #203).
-- The check of an intact input's result opened it with the caller's
-  `max_bytes`, which holds the input only: a result larger than its input
-  could be refused for its size. The check opens it without `max_bytes`
-  now (#203).
+- The check of an input's result opened it with the caller's `max_bytes`,
+  which holds the input only: a result larger than its input could be
+  refused for its size, and on the damaged path the rebuilt file, which
+  is larger still, was held to it. The result is checked without
+  `max_bytes` now on both paths (#203).
+- A session with `Rewrite` or `Decrypt` now runs recover()'s and
+  decrypt()'s own code: what QPDF reports while it writes and every check
+  of `decrypt()` apply in the session too, and a rebuilt file that is
+  not encrypted is refused with `NotEncryptedError` (#203).
 - A password that does not open a damaged encrypted input, with a `Decrypt`
   and a `Rewrite` in one session, is `PasswordRequiredError` with
   `password_was_given`, as for a `Rewrite` alone, not `EngineError`

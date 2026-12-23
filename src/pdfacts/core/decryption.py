@@ -12,14 +12,12 @@ import dataclasses
 import hashlib
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from pdfacts.backends import qpdf
 from pdfacts.backends.protocols import (
     AnnotationView,
-    DecryptedBytes,
     DecryptedOtherwise,
     EncryptionEntries,
     EngineFailure,
@@ -129,20 +127,17 @@ def decrypt(
     started = _clock()
     limits = classified(data, password, limits)
     deadline = _deadline(limits.deadline_seconds, started, _clock)
-    with _decrypted_checked(data, password, limits, deadline) as (written, source):
-        return Decryption(data=written.data, page_count=source.page_count)
+    return _decrypted(data, password, limits, deadline)
 
 
-@contextmanager
-def _decrypted_checked(
+def _decrypted(
     data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
-) -> Iterator[tuple[DecryptedBytes, Document]]:
-    """decrypt()'s write and its whole check, shared with the session's
-    `Decrypt` on an intact input. The input is opened under `limits` and
-    yielded open — the caller closes it, and checks its deadline after; the
-    file is written anew without encryption (the runtime started in
-    open()), QPDF's warnings refuse it, and the result is verified against
-    the input under all the limits but max_bytes, which holds the input."""
+) -> Decryption:
+    """decrypt()'s write and its whole check, shared with the edit session:
+    the input is opened under `limits` and checked as decrypt() checks it,
+    the file is written anew without encryption, and the result is verified
+    against the input under all the limits but max_bytes, which holds the
+    input."""
     with open(data, password=password, limits=limits) as source:
         _check_encrypted(source)
         # The runtime started in open().
@@ -151,13 +146,13 @@ def _decrypted_checked(
                 written = qpdf.rewrite_decrypted(data, password)
             except EngineFailure as failure:
                 raise _decryption_error(failure) from failure
+        deadline()
         if written.warnings:
             raise DecryptionFailedError(
                 detail=f"QPDF reported while it decrypted the file: {'; '.join(written.warnings)}"
             )
-        deadline()
         _verify(source, written.data, dataclasses.replace(limits, max_bytes=None), deadline)
-        yield written, source
+        return Decryption(data=written.data, page_count=source.page_count)
 
 
 def _check_encrypted(source: Document) -> None:

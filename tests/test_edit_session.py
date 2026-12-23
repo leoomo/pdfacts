@@ -314,7 +314,7 @@ def test_a_result_that_does_not_open_is_decryption_failed(monkeypatch):
 
     def open_recording(data, *, password=None, limits=None):
         calls.append(1)
-        if len(calls) >= 2:  # the second open of the shared code: the result
+        if len(calls) >= 3:  # the result open inside _verify
             raise pdfacts.PasswordRequiredError(password_was_given=False)
         return real_open(data, password=password, limits=limits)
 
@@ -376,3 +376,118 @@ def test_the_session_decrypts_as_decrypt_does(name, data, password):
     assert the_kind(
         lambda: EditSession(data, password=password).add(Decrypt()).apply()
     ) == the_kind(lambda: decrypt(data, password=password))
+
+
+# --- the second review: no limit of the result's on the damaged input ---
+
+
+def broken_startxref(data: bytes) -> bytes:
+    """The last startxref's offset replaced by 7 on bytes already written."""
+    at = data.rindex(b"startxref\n") + len(b"startxref\n")
+    end = data.index(b"\n", at)
+    return data[:at] + b"7\n" + data[end + 1 :]
+
+
+def damaged_larger_result() -> bytes:
+    """wider_result()'s construction encrypted with a user password, its
+    startxref then set to 7 on the written bytes: recover() can rebuild it,
+    open() cannot."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Extra ["
+        + b" ".join(b"%d 0 R" % n for n in range(4, 34))
+        + b"] >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R"
+        b" /Resources << >> >>",
+        4: stream(b"0 0 m 20 20 l S"),
+    }
+    for number in range(5, 34):
+        objects[number] = stream(b"x")
+    encrypted_wide = encrypt(
+        build(objects, 1), user="u", owner="o", R=2, aes=False, metadata=False, compress=False
+    )
+    return broken_startxref(encrypted_wide)
+
+
+def test_max_bytes_holds_the_damaged_input_not_the_result():
+    """A damaged encrypted input is rebuilt before it is decrypted: the
+    rebuilt bytes are not the input, so max_bytes is not held to them."""
+    data = damaged_larger_result()
+    with pytest.raises(pdfacts.DamagedFileError):
+        pdfacts.open(data, password="u")
+    result = decrypt(pdfacts.recover(data, password="u").data, password="u").data
+    assert len(data) < len(result)  # the construction: the result grows
+    session = EditSession(data, password="u").add(Rewrite()).add(Decrypt())
+    found = session.apply(limits=pdfacts.Limits(max_bytes=len(data)))
+    assert len(found.data) == len(result) > len(data)
+    with pytest.raises(pdfacts.LimitExceededError) as raised:
+        session.apply(limits=pdfacts.Limits(max_bytes=len(data) - 1))
+    assert (raised.value.limit, raised.value.found) == ("max_bytes", len(data))
+
+
+def test_a_damaged_page_of_an_openable_input_is_not_rebuilt(monkeypatch):
+    """An encrypted input open() accepts whose second page is damaged raises
+    DamagedFileError from the page check; that is not a damaged input to
+    rebuild, even with a Rewrite in the session."""
+    two_pages = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R"
+            b" /Resources << >> >>",
+            4: stream(b"0 0 m 10 10 l S"),
+            5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+            b" /CropBox [10 10 10 60] /Contents 4 0 R /Resources << >> >>",
+        },
+        1,
+    )
+    data = encrypted(two_pages)
+    with pdfacts.open(data) as document:
+        assert document.page_count == 2  # open() itself accepts it
+    import pdfacts.edit.session as session_module
+
+    rebuilt_calls = []
+    real_recovered = session_module._recovered
+
+    def recorded_recovered(data, password, limits, deadline):
+        rebuilt_calls.append(len(data))
+        return real_recovered(data, password, limits, deadline)
+
+    monkeypatch.setattr(session_module, "_recovered", recorded_recovered)
+    for order in ((Rewrite(), Decrypt()), (Decrypt(), Rewrite()), (Decrypt(),)):
+        session = EditSession(data)
+        for operation in order:
+            session.add(operation)
+        with pytest.raises(pdfacts.DamagedFileError):
+            session.apply()
+    assert rebuilt_calls == []  # the input was never rebuilt
+
+
+def test_the_deadline_precedes_the_refusal_of_qpdfs_warnings(monkeypatch):
+    """decrypt()'s order: the deadline is checked before QPDF's warnings are
+    refused — a test on the shared decryption function."""
+    import pdfacts.core.decryption as decryption
+    from pdfacts.backends import qpdf
+    from pdfacts.backends.protocols import DecryptedBytes
+
+    real = qpdf.rewrite_decrypted
+    now = [0.0]
+
+    def slow_and_warned(data, password):
+        found = real(data, password)
+        now[0] = 10.0
+        return DecryptedBytes(data=found.data, warnings=("a warning",))
+
+    monkeypatch.setattr(qpdf, "rewrite_decrypted", slow_and_warned)
+    deadline = lambda: (  # noqa: E731
+        None
+        if now[0] <= 5
+        else (_ for _ in ()).throw(
+            pdfacts.LimitExceededError(limit="deadline_seconds", allowed=5, found=10.0)
+        )
+    )
+    shared = getattr(decryption, "_decrypted", None)
+    assert callable(shared), "_decrypted is not a function"
+    with pytest.raises(pdfacts.LimitExceededError) as raised:
+        shared(encrypted(PLAIN), None, pdfacts.Limits(deadline_seconds=5), deadline)
+    assert raised.value.limit == "deadline_seconds"
