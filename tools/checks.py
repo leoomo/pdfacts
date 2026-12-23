@@ -10,6 +10,8 @@ These are the checks that decide whether a change may be merged:
   build                             uv build
   wheel                             install the built wheel into a fresh environment
                                     outside the checkout and call pdfacts.engine_info()
+  sdist                             unpack the built sdist, install from it into a fresh
+                                    environment and collect its tests
 
 A failing check does not stop the checks after it, so one run shows every
 problem.
@@ -39,6 +41,7 @@ import argparse
 import io
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -62,6 +65,10 @@ CONTAINER_IMAGES = {
 }
 LINUX_ARCHITECTURES = tuple(CONTAINER_IMAGES)
 SCRATCH = "{scratch}"
+# The files of the root that the sdist does not carry: the first only points to
+# AGENTS.md, and the lock is for work in the repository. In a worktree, .git is
+# a file too.
+NOT_IN_SDIST = {"CLAUDE.md", "uv.lock", ".git"}
 PLATFORM_REPORT = (
     "import platform, sys; "
     "print(platform.platform()); print(platform.machine()); print(sys.version.split()[0])"
@@ -161,6 +168,61 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
     return True
 
 
+def check_sdist(checkout: Path, scratch: Path) -> bool:
+    """Unpack the sdist built into scratch/dist into a fresh directory,
+    install from it into a fresh environment and collect its tests.
+
+    The tests are collected, not run: they are the ones the step "tests" ran,
+    and what can go wrong here is a file that the sdist lacks. A file that a
+    test imports is missed when the tests are collected; the files of the root,
+    which some tests read while they run, are looked for by name.
+    """
+    sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
+    if len(sdists) != 1:
+        print(f"expected one sdist in {scratch / 'dist'}, found {len(sdists)}")
+        return False
+    source = scratch / "sdist"
+    shutil.rmtree(source, ignore_errors=True)
+    source.mkdir()
+    with tarfile.open(sdists[0]) as archive:
+        archive.extractall(source, filter="data")
+    unpacked = next(p for p in source.iterdir() if p.is_dir())
+    missing = {p.name for p in checkout.iterdir() if p.is_file()} - NOT_IN_SDIST
+    missing -= {p.name for p in unpacked.iterdir()}
+    if missing:
+        print("the sdist lacks " + ", ".join(sorted(missing)))
+        return False
+    environment = scratch / "sdist-env"
+    python = environment / "bin" / "python"
+    version = (checkout / ".python-version").read_text(encoding="utf-8").strip()
+    # The sdist carries no lock, so the locked versions come from the checkout.
+    locked = scratch / "sdist-requirements.txt"
+    export = ["uv", "export", "--quiet", "--locked", "--no-emit-project", "--output-file"]
+    install = ["uv", "pip", "install", "--python", str(python)]
+    for command, cwd in (
+        ([*export, str(locked)], checkout),
+        (["uv", "venv", str(environment), "--python", version], scratch),
+        ([*install, "--requirements", str(locked)], scratch),
+        ([*install, "--no-deps", str(unpacked)], scratch),
+    ):
+        if not _run(command, cwd=cwd):
+            return False
+    result = subprocess.run(
+        [str(python), "-m", "pytest", "--collect-only", "-q"],
+        cwd=unpacked,
+        env=clean_environment(os.environ),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return False
+    # Without the name of each test, which are thousands.
+    print(result.stdout.splitlines()[-1])
+    return True
+
+
 def steps() -> tuple[Step, ...]:
     return (
         Step("install the locked dependencies", ("uv", "sync", "--locked")),
@@ -174,6 +236,7 @@ def steps() -> tuple[Step, ...]:
         Step("tests", ("uv", "run", "--locked", "pytest")),
         Step("build", ("uv", "build", "--out-dir", f"{SCRATCH}/dist")),
         Step("wheel", action=check_wheel),
+        Step("sdist", action=check_sdist),
     )
 
 

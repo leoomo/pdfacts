@@ -222,16 +222,20 @@ def _opened(
             return pdf
         raise pikepdf.PasswordError(_TOO_LONG)
     for converted, below_5 in _password_conversions(password):
-        # Below revision 5 a password's first 32 bytes are all that count.
-        if b"\x00" in (converted[:32] if below_5 else converted):
+        # Below revision 5 a password's first 32 bytes are all that count
+        # (ISO 32000-1, 7.6.3.3), so no more are handed over: pikepdf from
+        # 10.18 on refuses a password with a NUL anywhere in it. From
+        # revision 5 on all of them are, and _fit checks the length.
+        handed = converted[:32] if below_5 else converted
+        if b"\x00" in handed:
             continue
         source = _Input(data)
         sources.append(source)
         try:
-            pdf = pikepdf.open(source, password=converted, **options)
+            pdf = pikepdf.open(source, password=handed, **options)
         except pikepdf.PasswordError:
             continue
-        if _kept(pdf, _fit(converted, below_5)):
+        if _kept(pdf, _fit(handed, below_5)):
             return pdf
     raise refused
 
@@ -2858,11 +2862,11 @@ def _other_annotation(
 def _state_text(value: object, where: str) -> bytes | str:
     """What PDFium reads as the name of a state: b"" where it reads nothing.
 
-    The bytes of a name or a string, true or false, the digits of an integer
-    wrapped to PDFium's 32 bits — 2147483648 names the state -2147483648
-    (measured, issue G2) — and 5.0 names the state 5, but a real number's own
-    spelling QPDF cannot tell. A str where QPDF cannot tell at all: a name
-    without bytes (_name_bytes), or a real number.
+    The bytes of a name or a string, true or false. A str where QPDF cannot
+    tell: a name without bytes (_name_bytes), and any number. PDFium names the
+    state by the number as it reads it: of an integer the first 256 bytes,
+    zeros in front among them, and beyond 32 bits by whether a sign is written
+    (measured on PDFium 161.0.8216.0, #199). QPDF gives the value alone.
     """
     if isinstance(value, pikepdf.Name):
         data = _name_bytes(value)
@@ -2871,10 +2875,8 @@ def _state_text(value: object, where: str) -> bytes | str:
         return bytes(value)
     if isinstance(value, bool):
         return b"true" if value else b"false"
-    if isinstance(value, int):
-        return b"%d" % (((value + 2**31) % 2**32) - 2**31)
-    if isinstance(value, Decimal):
-        return f"{where} is a number PDFium writes out in its own way to name a state"
+    if isinstance(value, int | Decimal):
+        return f"{where} is a number, which PDFium reads by its spelling to name a state"
     return b""
 
 

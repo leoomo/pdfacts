@@ -21,6 +21,27 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
+### Changed
+
+- pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
+  153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
+  `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
+  statements of the conventions follow the new build (consent of the
+  maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
+  the nearest float, no longer as 0 ("Damaged files"); and an image in a
+  pattern colour space, which no image may have, is `unreadable` in its
+  colour space and bits per pixel, where the colour space was
+  `invalid-in-file` and the bits per pixel a number ("Paths and images").
+- Where a number and not a name selects the state of an appearance (`/AS 1`,
+  or `/V` in its place), `Annotation.appearance` and the paths and images of
+  the annotation are `unreadable`. Before, an integer was taken for the name
+  of a state, which was wrong for one of more than 256 bytes and, with the
+  new build, for some beyond 32 bits (#199).
+- The new build reads some `/F` beyond 32 bits otherwise, so whether the
+  engines agree on one can change. With `/F 4294967296`, for example,
+  `widgets()` and `paths()` give `engines-disagree` for all facts of the
+  annotation, where only its flags were `invalid-in-file` (#199).
+
 ## 0.3.0 (2026-12-23)
 
 This release adds two opt-in text rule sets, annotation reading and verified
