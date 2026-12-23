@@ -390,7 +390,8 @@ class Document(_InThisProcess):
         self._max_render_pixels = opened.max_render_pixels
         self._max_items_per_page = opened.max_items_per_page
         self._max_forms_per_page = opened.max_forms_per_page
-        # Pages whose count passed max_forms_per_page; QPDF counts each once.
+        self._max_content_bytes_per_page = opened.max_content_bytes_per_page
+        # Pages that passed the pre-load check; each page is checked once.
         self._forms_passed: set[int] = set()
         self._read: dict[int, Page] = {}
         # The text reader's last page: the page and the rule set, and its
@@ -572,37 +573,82 @@ class Document(_InThisProcess):
             return _pdfium_call(lambda: self._pdfium.render(index, scale=scale, crop=crop, rgb=rgb))
 
     def _check_forms(self, index: int) -> None:
-        """Before PDFium loads page `index`: what it would parse, against max_forms_per_page.
+        """Before PDFium loads page `index`: what it would parse, against the pre-load limits.
 
         Called with the engine held. open() has refused a document whose QPDF
-        values are all unknown when the limit is set.
+        values are all unknown when one of the limits is set.
         """
-        limit = self._max_forms_per_page
-        if limit is None or index in self._forms_passed:
+        forms_limit = self._max_forms_per_page
+        bytes_limit = self._max_content_bytes_per_page
+        if (forms_limit is None and bytes_limit is None) or index in self._forms_passed:
             return
         if self._qpdf is None or self._qpdf_unknown is not None:
             # Raised, not asserted: python -O removes an assert.
             raise AssertionError("open() lets no document without QPDF's values take this limit")
-        try:
-            found = self._qpdf.parsed_streams(index)
-        except EngineFailure as failure:
-            if failure.kind is not FailureKind.FORMAT:
-                raise EngineError(engine="qpdf", detail=failure.detail) from failure
-            found = Unknown(UnknownReason.UNREADABLE, failure.detail)
-        if found is None:
-            found = Unknown(
-                UnknownReason.UNREADABLE,
-                f"QPDF cannot read a content stream of page {index}, or warns that it"
-                " misread an object of the file, or reads a name without bytes in one",
-            )
-        if isinstance(found, Unknown):
-            raise LimitUncheckedError(limit="max_forms_per_page", allowed=limit, reason=found)
-        if found > limit:
-            raise LimitExceededError(limit="max_forms_per_page", allowed=limit, found=found)
+        if bytes_limit is not None:
+            self._check_content_bytes(index, forms_limit, bytes_limit)
+        else:
+            assert forms_limit is not None
+            try:
+                found = self._qpdf.parsed_streams(index)
+            except EngineFailure as failure:
+                if failure.kind is not FailureKind.FORMAT:
+                    raise EngineError(engine="qpdf", detail=failure.detail) from failure
+                found = Unknown(UnknownReason.UNREADABLE, failure.detail)
+            if found is None:
+                found = Unknown(
+                    UnknownReason.UNREADABLE,
+                    f"QPDF cannot read a content stream of page {index}, or warns that it"
+                    " misread an object of the file, or reads a name without bytes in one",
+                )
+            if isinstance(found, Unknown):
+                raise LimitUncheckedError(
+                    limit="max_forms_per_page", allowed=forms_limit, reason=found
+                )
+            if found > forms_limit:
+                raise LimitExceededError(
+                    limit="max_forms_per_page", allowed=forms_limit, found=found
+                )
         # Counting takes time with the size of the content and the places a
         # stream without /Resources is drawn; the deadline is checked after it.
         self._deadline()
         self._forms_passed.add(index)
+
+    def _check_content_bytes(self, index: int, forms_limit: int | None, bytes_limit: int) -> None:
+        """The one walk for pages with max_content_bytes_per_page set."""
+        assert self._qpdf is not None
+        unreadable_page = (
+            f"QPDF cannot read a content stream of page {index}, or warns that it"
+            " misread an object of the file, or reads a name without bytes in one"
+        )
+        try:
+            walk = self._qpdf.parsed_content(index, forms_limit, bytes_limit)
+        except EngineFailure as failure:
+            if failure.kind is not FailureKind.FORMAT:
+                raise EngineError(engine="qpdf", detail=failure.detail) from failure
+            walk = None
+        detail = walk.detail if walk is not None else None
+        if walk is not None and walk.exceeded == "max_content_bytes_per_page":
+            raise LimitExceededError(
+                limit="max_content_bytes_per_page", allowed=bytes_limit, found=bytes_limit + 1
+            )
+        if walk is not None and walk.exceeded == "max_forms_per_page" and forms_limit is not None:
+            found = walk.found if walk.found is not None else forms_limit + 1
+            raise LimitExceededError(limit="max_forms_per_page", allowed=forms_limit, found=found)
+        if walk is None or walk.detail is not None or walk.forms is None:
+            raise LimitUncheckedError(
+                limit="max_content_bytes_per_page",
+                allowed=bytes_limit,
+                reason=Unknown(UnknownReason.UNREADABLE, detail or unreadable_page),
+            )
+        if forms_limit is not None and walk.forms > forms_limit:
+            raise LimitExceededError(
+                limit="max_forms_per_page", allowed=forms_limit, found=forms_limit + 1
+            )
+        if walk.content_bytes is not None and walk.content_bytes > bytes_limit:
+            raise LimitExceededError(
+                limit="max_content_bytes_per_page", allowed=bytes_limit, found=bytes_limit + 1
+            )
 
 
 class _Opened:
@@ -621,6 +667,7 @@ class _Opened:
         max_render_pixels: int | None,
         max_items_per_page: int | None,
         max_forms_per_page: int | None,
+        max_content_bytes_per_page: int | None,
     ) -> None:
         self.pdfium = pdfium
         self.page_count = page_count
@@ -634,6 +681,7 @@ class _Opened:
         self.max_render_pixels = max_render_pixels
         self.max_items_per_page = max_items_per_page
         self.max_forms_per_page = max_forms_per_page
+        self.max_content_bytes_per_page = max_content_bytes_per_page
 
 
 @contextmanager
@@ -674,8 +722,9 @@ def open(
     not a readable PDF, PasswordRequiredError when a password is needed or
     wrong, LimitExceededError when a limit is exceeded, LimitUncheckedError
     when max_objects is set and the object count is unknown or
-    max_forms_per_page is set and QPDF cannot count, and EngineError
-    when an engine fails otherwise. MemoryError passes unchanged.
+    max_forms_per_page or max_content_bytes_per_page is set and QPDF cannot
+    count, and EngineError when an engine fails otherwise. MemoryError passes
+    unchanged.
 
     `_clock` is for tests: the deadline counts from the start of open().
     """
@@ -742,14 +791,15 @@ def _open(
                     raise LimitExceededError(
                         limit="max_objects", allowed=limits.max_objects, found=found
                     )
-            if limits.max_forms_per_page is not None and qpdf_unknown is not None:
-                # QPDF counts what PDFium parses for a page; without it no
-                # page could be checked.
-                raise LimitUncheckedError(
-                    limit="max_forms_per_page",
-                    allowed=limits.max_forms_per_page,
-                    reason=qpdf_unknown,
-                )
+            if qpdf_unknown is not None:
+                for name, allowed in (
+                    ("max_forms_per_page", limits.max_forms_per_page),
+                    ("max_content_bytes_per_page", limits.max_content_bytes_per_page),
+                ):
+                    if allowed is not None:
+                        # QPDF walks what PDFium parses for a page; without
+                        # QPDF no page could be checked.
+                        raise LimitUncheckedError(limit=name, allowed=allowed, reason=qpdf_unknown)
             return Document(
                 _Opened(
                     pdfium=pdfium,
@@ -762,6 +812,7 @@ def _open(
                     max_render_pixels=limits.max_render_pixels,
                     max_items_per_page=limits.max_items_per_page,
                     max_forms_per_page=limits.max_forms_per_page,
+                    max_content_bytes_per_page=limits.max_content_bytes_per_page,
                 )
             )
         except BaseException:

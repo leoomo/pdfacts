@@ -24,9 +24,10 @@ class Limits:
     # them whatever /Size says; checked as soon as QPDF has opened the file.
     # When the count is unknown, open() raises LimitUncheckedError.
     max_objects: int | None = None
-    # Seconds from the start of open() or recover(). open() checks it before
-    # each page is read; recover() once the file is rebuilt and once the
-    # result is checked.
+    # Seconds from the start of open() (docs/conventions.md, "Limits").
+    # Checked between pages: before a page is loaded, when a reader begins
+    # and after the forms are counted; a step that runs is not ended.
+    # decrypt() and apply() count from their own start.
     deadline_seconds: int | float | None = None
     # Pixels of one rendering, counted from the region and the scale; checked
     # before the engine is called. Memory grows with the square of the scale,
@@ -40,6 +41,14 @@ class Limits:
     # page, since the parsing is one engine call that cannot be stopped. When
     # QPDF cannot count them, the page is refused with LimitUncheckedError.
     max_forms_per_page: int | None = None
+    # Decoded bytes of the content streams max_forms_per_page counts and of
+    # the page's own content, summed as the same walk visits them. Zero is a
+    # valid limit. Checked by QPDF before PDFium loads the page, each stream
+    # before QPDF parses it and Flate in pieces that are not held, stopping at
+    # the first stream that passes what is left. LimitExceededError.found is
+    # the limit plus one; when a size cannot be determined, open() or the page
+    # raises LimitUncheckedError.
+    max_content_bytes_per_page: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -52,5 +61,8 @@ class Limits:
                 raise TypeError(f"{field.name} must be {kinds} or None, not {type(value).__name__}")
             if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError(f"{field.name} must be finite, not {value}")
-            if value <= 0:
+            if field.name == "max_content_bytes_per_page":
+                if value < 0:
+                    raise ValueError(f"{field.name} must not be negative, not {value}")
+            elif value <= 0:
                 raise ValueError(f"{field.name} must be greater than 0, not {value}")

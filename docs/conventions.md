@@ -1057,12 +1057,12 @@ What each entry raises (measured, 2026-10-06):
 
 | Entry | Errors |
 | --- | --- |
-| `open()` | `TypeError` for `data` that is not `bytes`, a `password` that is not a string or None, `limits` that are not `Limits` or None; `ValueError` for a password holding a NUL or not writable as UTF-8; `EmptyInputError`, `NotPdfError`, `DamagedFileError`, `PasswordRequiredError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`; `LimitUncheckedError` for `max_objects` and `max_forms_per_page` where they cannot be checked; `EngineError` otherwise, for example for a security handler PDFium does not support |
+| `open()` | `TypeError` for `data` that is not `bytes`, a `password` that is not a string or None, `limits` that are not `Limits` or None; `ValueError` for a password holding a NUL or not writable as UTF-8; `EmptyInputError`, `NotPdfError`, `DamagedFileError`, `PasswordRequiredError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`; `LimitUncheckedError` for `max_objects`, `max_forms_per_page` and `max_content_bytes_per_page` where they cannot be checked; `EngineError` otherwise, for example for a security handler PDFium does not support |
 | `recover()` | the argument errors of `open()`; `EmptyInputError`, `NotPdfError`, `PasswordRequiredError`; `RecoveryFailedError` where QPDF cannot rebuild the file or the result fails a check, never `DamagedFileError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`, `deadline_seconds`; `EngineError` |
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
 | `EditSession()`, `add()` | `TypeError` for `data` that is not `bytes`, and for an operation that is neither a `Rewrite` nor a `Decrypt` |
 | `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
-| `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
+| `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds`, `max_forms_per_page` and `max_content_bytes_per_page`; `LimitUncheckedError` for `max_forms_per_page` and `max_content_bytes_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
@@ -1510,6 +1510,126 @@ outside beyond a time and a memory.
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
 `widgets()` or `fields()` begins.
+
+`max_content_bytes_per_page` bounds the decoded bytes of the content streams
+of one page. It is `None` by default and is not checked when it is `None`.
+When it is `None` no stream is decoded for it and no walk runs that does not
+run without it. When it is set, a page whose counted content bytes go over the
+limit is refused with `LimitExceededError` before PDFium loads the page, at
+the same points and on the same entries as `max_forms_per_page`. On that
+error `limit` is `max_content_bytes_per_page`, `allowed` is the limit and
+`found` is the limit plus one, because the walk stops at the first stream
+that passes what is left of the limit and does not count the bytes after it.
+
+What is counted is the decoded content of the streams that the walk of
+`max_forms_per_page` visits, in that walk and as often:
+
+- The page's own content, summing the decoded bytes of all stream parts of
+  `/Contents`. The separator spaces added when parts are joined for operator
+  parsing are not part of any stream and are not counted.
+- Each form each time it is drawn, down to the 40 levels below the content
+  that draws it. A form drawn deeper than 40 levels is not parsed by PDFium,
+  and its bytes are not counted.
+- A tiling pattern, a soft mask group and the glyph procedures of a Type 3
+  font once, under the same rules of first use as `max_forms_per_page`.
+- Every stream of the normal appearance of each annotation once for each
+  annotation, so two annotations that share one appearance stream each add
+  its bytes.
+
+This number bounds both the largest single content stream and the sum of all
+of them on a page. Images, fonts and every other stream outside this walk are
+not counted, and the number of forms is not bounded by it.
+
+The size of one stream is taken before QPDF parses its content into operators
+and arrays. Each form's own size is kept per stream object for the walk, so a
+form drawn many times is inflated once and its size is added each time it is
+drawn. The raw data read first is decrypted in the file and not filter-decoded,
+and its size is bounded by the file's size:
+
+- With no `/Filter` or an empty `/Filter` array, the size is the length of the
+  decrypted raw bytes.
+- With `/FlateDecode`, the data is inflated in pieces of at most 64 KiB that
+  are counted and dropped, never holding the decoded content, and never
+  inflating more than what is left of the limit plus one byte. With a
+  predictor in `/DecodeParms`, the bytes before the predictor is removed are
+  counted. Flate data is damaged for this limit when zlib raises an error on
+  it, when its end is missing, or when bytes follow the end of the Flate
+  stream. Damaged Flate data leaves the size undetermined when it happens
+  before the limit is passed, and gives `LimitExceededError` when the limit
+  is already passed.
+- `/ASCIIHexDecode` and `/ASCII85Decode` are accepted alone, together in a
+  filter list of them, and before a single `/FlateDecode` at the end of a
+  list. They are decoded whole in the order the list gives for decoding, and
+  the length of the result is counted. When `/FlateDecode` is last in the
+  list, what follows their decoding is inflated in pieces as above.
+- Every other filter (such as `/LZWDecode`, `/RunLengthDecode`, an image
+  filter, `/Crypt` or an unknown name) leaves the size undetermined. A filter
+  list that puts `/FlateDecode` anywhere but last, or two of them, leaves the
+  size undetermined too, and so do a `/Filter` that is not a name or an array
+  of names and an entry of `/Filter` that is not a name. A stream with `/F`
+  also leaves the size undetermined, because its data is in another file.
+
+When a size is undetermined the page fails with `LimitUncheckedError`. For a
+page walk that has `max_content_bytes_per_page` set, `LimitUncheckedError`
+has `limit` equal to `max_content_bytes_per_page` and `allowed` equal to that
+limit, whatever its detail says. The detail of its `reason` says which cause
+applied. When QPDF cannot count the page, or warns that it mis-read an object
+in the way described above for `max_forms_per_page`, or an operator names a
+name without bytes, a page with `max_content_bytes_per_page` set fails with
+`LimitUncheckedError` in the same way. At `open()` when every value from QPDF
+is unknown, `LimitUncheckedError` is raised if either limit is set, with
+`limit` naming `max_forms_per_page` when that limit is set and
+`max_content_bytes_per_page` otherwise.
+
+Either limit alone starts this pre-load walk, and when both are set one walk
+checks both and stops at whichever is passed first. With only
+`max_content_bytes_per_page` set, the count of forms never refuses a page.
+With only `max_forms_per_page` set, counting is unchanged and `found` on
+`LimitExceededError` is the full count. When the walk stops early on
+`max_forms_per_page` with both limits set, `found` is `allowed` plus one as
+well. Zero is a valid value of `max_content_bytes_per_page` and lets through
+only pages whose counted bytes sum to 0. The limit takes an `int` or `None`.
+Any other type, a `bool` or a `float` among them, raises `TypeError`, and a
+negative `int` raises `ValueError`. Large values such as `sys.maxsize` and
+`2**128` are accepted and clamped inside the inflater so they never overflow.
+A file that is warning-free and whose page has counted bytes exactly equal to
+`max_content_bytes_per_page` passes the check. Its pages are given and its
+text, paths, images, annotations and renderings are read as without the limit.
+
+What the limit does not bound is what remains per byte of content that fits.
+While pdfacts sizes one stream it holds that stream's raw decrypted bytes
+once, which are at most the size of the file, and it holds decoded Flate bytes
+only in pieces of at most 64 KiB. ASCIIHex and ASCII85 data is decoded whole
+before Flate, and its size never exceeds the raw size. After a stream's size
+fits, QPDF still parses its operators and arrays and PDFium still parses the
+page. QPDF builds an array in content whole before it hands operators out, at
+about 130 bytes of memory for each byte of content in an array (measured in
+#213: an array of about 8 MiB of content took about 1 GiB). The limit bounds
+that memory only by bounding the content bytes it is multiplied from. It
+does not bound the memory of images, fonts or other streams, the number of
+distinct names an array or a content uses, or the time any step takes, and an
+outer memory and time bound on a separate process remains necessary.
+
+The largest value needed by one page was measured on 2026-12-24 on the two
+corpora, where the value a page needs is the sum of its counted bytes and the
+largest value is the largest of those sums over the pages whose size is
+determined. On the forms corpus it is 1,746,566 bytes. All 104 files there
+opened without a password, all 467 of their pages had a determined size and
+none was undetermined. On the general corpus it is 2,664,256 bytes. There 57
+of the 67 files opened without a password and 10 were refused by `open()`
+(7 with `PasswordRequiredError` and 3 with `DamagedFileError`). The 1,092 pages
+of the 57 files that opened have 1,057 pages with a determined size and 35
+pages with an undetermined size. Those 35 undetermined pages count by cause as
+19 pages whose Flate content data has one newline byte after the end of the
+Flate stream and 16 pages of one file where QPDF's counting is refused, which
+are the same 16 pages of that file that already raise `LimitUncheckedError`
+with `max_forms_per_page`. With `max_content_bytes_per_page` set, each of those
+35 pages raises `LimitUncheckedError` whenever the walk reaches its
+undetermined stream before a stream passes the byte limit. A service value of
+`4 * 2**20` (4 MiB) lies above both largest determined values, and the README
+lists it among the limits for a service. It is not in the table above because
+it does not let through every page of both corpora that opens, given those 35
+pages, and because the values in that table are unchanged.
 
 ## Rendering
 

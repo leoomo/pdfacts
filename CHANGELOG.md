@@ -8,6 +8,13 @@ may break callers.
 
 ### Added
 
+- `max_content_bytes_per_page` in `Limits`: the decoded bytes of the content
+  streams of one page (`max_forms_per_page`'s content plus the page's own
+  content), checked before PDFium loads the page in the same walk, stopping at
+  the first stream that passes what is left. `LimitExceededError.found` is the
+  limit plus one, and an undetermined size raises `LimitUncheckedError`. Off
+  by default and zero allowed ("Limits", #213).
+
 - `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
   also where one of them holds a period, which `name` refuses; the Unknown
   of `partial_names` where that is unknown. It equals `name` where `name`

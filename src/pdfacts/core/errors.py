@@ -93,6 +93,10 @@ class LimitError(PdfactsError):
 
 
 class LimitExceededError(LimitError):
+    """`found` is the value found, or `allowed` plus one where reading stops at
+    the first stream beyond the limit (`max_content_bytes_per_page`, or
+    `max_forms_per_page` when both are checked in one walk)."""
+
     found: int | float
 
     def __init__(self, *, limit: str, allowed: int | float, found: int | float) -> None:

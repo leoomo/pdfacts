@@ -313,6 +313,7 @@ limits = pdfacts.Limits(
     max_objects=100_000,
     max_items_per_page=50_000,
     max_forms_per_page=5_000,
+    max_content_bytes_per_page=4 * 2**20,
     deadline_seconds=180,
 )
 with pdfacts.open(data, limits=limits) as document:
@@ -322,7 +323,10 @@ with pdfacts.open(data, limits=limits) as document:
 
 A file that goes beyond one raises `LimitExceededError`, when it is opened or
 when the page that goes beyond is read. A page whose forms cannot be counted
-raises `LimitUncheckedError`. The values are
+raises `LimitUncheckedError`. `max_content_bytes_per_page` bounds the decoded
+bytes of the page's content streams together, checked before PDFium loads the
+page. A page whose content size cannot be determined raises
+`LimitUncheckedError` too. The values are
 well above what the project's two corpora need; "Limits" in
 [docs/conventions.md](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
 has the numbers.

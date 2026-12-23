@@ -14,7 +14,7 @@ COUNTS = ["max_bytes", "max_pages", "max_objects", "max_render_pixels", "max_for
 
 def test_every_limit_is_off_by_default():
     limits = Limits()
-    assert [getattr(limits, field.name) for field in dataclasses.fields(limits)] == [None] * 7
+    assert [getattr(limits, field.name) for field in dataclasses.fields(limits)] == [None] * 8
     assert [field.name for field in dataclasses.fields(limits)] == [
         "max_bytes",
         "max_pages",
@@ -23,6 +23,7 @@ def test_every_limit_is_off_by_default():
         "max_render_pixels",
         "max_items_per_page",
         "max_forms_per_page",
+        "max_content_bytes_per_page",
     ]
 
 
@@ -70,7 +71,7 @@ def test_a_deadline_that_is_not_finite_is_refused(value):
         Limits(deadline_seconds=value)
 
 
-@pytest.mark.parametrize("field", COUNTS)
+@pytest.mark.parametrize("field", [*COUNTS, "max_content_bytes_per_page"])
 @pytest.mark.parametrize("value", [1.5, 2.0, "10", True])
 def test_a_count_that_is_not_a_whole_number_is_refused(field, value):
     with pytest.raises(TypeError, match=field):
