@@ -15,7 +15,9 @@ Say what you found with:
 
 Both engines pdfacts builds on, PDFium and QPDF, are native code. A crafted
 file can crash the process that reads it, and the memory errors below may
-allow more than that. `Limits` bounds what pdfacts reads; it does not contain
+allow more than that. `Limits` bounds what pdfacts reads, but none of its
+limits is set by default, they do not bound the memory a page's content takes
+([#212](https://github.com/leoomo/pdfacts/issues/212)), and they do not contain
 a fault inside an engine. Read files from untrusted sources in a process of
 their own, with few rights and with limits on its memory and its time.
 
