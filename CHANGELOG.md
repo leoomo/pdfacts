@@ -59,6 +59,13 @@ may break callers.
   empty one (#203).
 - `deadline_seconds` of `decrypt()` counts from its start also for the reads
   that check the result, which had the time a second time (#203).
+- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1. It fixes five
+  vulnerabilities a crafted file could reach through pdfacts, one critical
+  ([SECURITY.md](SECURITY.md)): among them, `inspect()`, `recover()` and
+  `glyphs()` with `TextRules.V2` no longer crash the process on streams that name
+  one another as `/Length`. With `TextRules.V2`, a page whose content has a `BI`
+  that reaches its `EI` without an image is read; before, it raised
+  `EngineError` (#198).
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
