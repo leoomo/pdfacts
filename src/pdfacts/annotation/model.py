@@ -83,3 +83,13 @@ class Annotation:
                 raise ValueError(
                     f"annotation_flags is a 32-bit flag field, not {self.annotation_flags}"
                 )
+        for name, kind in (
+            ("contents", str),
+            ("colour", DeviceColour),
+            ("appearance", AnnotationAppearance),
+        ):
+            value = getattr(self, name)
+            if not (value is None or isinstance(value, (kind, Unknown))):
+                raise TypeError(
+                    f"{name} must be a {kind.__name__}, None or Unknown, not {type(value).__name__}"
+                )

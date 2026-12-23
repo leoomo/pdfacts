@@ -34,6 +34,7 @@ _OBJECT_UNKNOWN = 0
 _OBJECT_STRING = 3
 _OBJECT_NULLOBJ = 8
 _OBJECT_REFERENCE = 9
+_LOST = Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
 
 
 def _invalid(detail: str) -> Unknown:
@@ -586,6 +587,8 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
             return page.ref.object_number
         count = access.annotation_count(page_index)
         if count is None:
+            if access.lost_a_value():
+                return _LOST
             return Unknown(_INVALID, "/Annots is not an array")
         theirs = access.pdfium_annotation_count(page_index)
         if access.max_items_per_page is not None and max(count, theirs) > access.max_items_per_page:
@@ -597,7 +600,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
         annotations = access.annotations(page_index)
         nodes = _nodes(access.field_tree())
         if access.lost_a_value():
-            return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
+            return _LOST
         if count != theirs:
             return Unknown(
                 UnknownReason.ENGINES_DISAGREE,

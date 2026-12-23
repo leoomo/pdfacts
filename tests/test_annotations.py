@@ -767,6 +767,54 @@ def test_a_normal_state_name_selects_its_stream():
     )
 
 
+LOST = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+
+
+def two_pages(annots: bytes, second: bytes, fourteen: bytes) -> bytes:
+    """Page 0 lists `annots`, page 1 has the entry `second`; object 14 is `fourteen`."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots " + annots + b" >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] " + second + b" >>",
+            5: b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] >>",
+            6: b"<< /Type /Annot /Subtype /Widget /Rect [20 20 60 40] /FT /Tx /T (a) >>",
+            14: fourteen,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
+@pytest.mark.parametrize("asked", [False, True], ids=["warnings not asked for", "asked for"])
+def test_asking_for_the_warnings_changes_no_fact(read, asked):
+    """open() walks the pages, and QPDF then warns of the integer page 1 names
+    as its /Annots. The answer for page 0 is the same before and after the
+    caller has seen that warning."""
+    data = two_pages(b"[5 0 R 6 0 R]", b"/Annots 14 0 R", b"18446744073709551617")
+    with pdfacts.open(data) as document:
+        if asked:
+            assert any("object 14 0" in warning for warning in document.warnings)
+        assert read(document, 0) == LOST
+        assert document.warnings
+        assert read(document, 0) == LOST
+
+
+@pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
+def test_annots_that_are_no_array_in_an_object_qpdf_mis_read(read):
+    """/Annots is a dictionary that writes a key twice: the first page asked is
+    as unknown as the other."""
+    data = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 /Foo 4 >>")
+    with pdfacts.open(data) as document:
+        assert read(document, 0) == LOST
+        assert read(document, 1) == LOST
+    sound = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 >>")
+    with pdfacts.open(sound) as document:
+        assert read(document, 0) == Unknown(UnknownReason.INVALID, "/Annots is not an array")
+        assert not isinstance(read(document, 1), Unknown)
+
+
 # --- the sweep over malformed values, each key once in its dictionary -----
 
 

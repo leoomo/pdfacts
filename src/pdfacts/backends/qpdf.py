@@ -57,7 +57,6 @@ from pdfacts.backends.protocols import (
     StateKeys,
     WidgetEntry,
     Written,
-    WrittenBytes,
 )
 
 # How far from the end QPDF looks for startxref (measured: it finds one that
@@ -468,10 +467,9 @@ class QpdfDocument:
         """misread(), a stray # in a name apart: QPDF keeps such a name as it is
         written, and its bytes say what it is (_name_bytes)."""
         self._check_open()
-        with _translated():
-            self._misread()
         return any(
-            not _countable(message) and not _KEPT_NAME.search(message) for message in self._warnings
+            not _countable(message) and not _KEPT_NAME.search(message)
+            for message in self.warnings()
         )
 
     def decrypted_otherwise(self) -> tuple[DecryptedOtherwise, ...]:
@@ -950,15 +948,10 @@ class QpdfDocument:
     def _misread(self) -> bool:
         """Whether QPDF's parser has warned that it mis-read an object of the file.
 
-        The unwalked view's queue is drained into the collected warnings, so
-        the answer covers warnings raised before this call too (issue #62).
+        Every warning so far counts, those of the walk in open() too, whether
+        or not the caller has asked for them (issues #62 and #201).
         """
-        fresh = [str(message) for message in self._unwalked.get_warnings()]
-        for message in fresh:
-            if message not in self._known_warnings:
-                self._warnings.append(message)
-                self._known_warnings.add(message)
-        return any(not _countable(message) for message in (*fresh, *self._warnings))
+        return any(not _countable(message) for message in self.warnings())
 
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
@@ -1110,53 +1103,6 @@ def _readable_offset(data: bytes, at: int) -> int | None:
         return None
     digits = match.group(1).lstrip(b"0") or b"0"
     return None if len(digits) > _OFFSET_DIGITS else int(digits)
-
-
-def rewrite_written(data: bytes, password: str | None, decrypting: bool) -> WrittenBytes:
-    """The file `data`, written anew by QPDF for the edit session: rebuilt
-    with recovery on where `decrypting` is true — a damaged file is opened
-    for the session as recover() opens it, an intact one as decrypt() does
-    (measured: one such write of a damaged encrypted file equals rebuilding
-    it and writing it again without encryption, byte for byte) — and written
-    without its encryption where `decrypting` is true, keeping it otherwise.
-
-    A FORMAT failure when QPDF cannot open or write the file; the /Size and
-    /ID rules are rewrite_recovered's and rewrite_decrypted's."""
-    sources: list[_Input] = []
-    try:
-        with _translated():
-            pdf = _opened(
-                data,
-                password,
-                sources,
-                attempt_recovery=decrypting,
-                inherit_page_attributes=False,
-            )
-            try:
-                page_count = len(pdf.pages)
-                if decrypting and _lost_encryption(pdf):
-                    raise EngineFailure(
-                        FailureKind.FORMAT,
-                        "the file is encrypted, and QPDF did not find the trailer that names "
-                        "its encryption dictionary",
-                    )
-                # Any value: QPDF writes the number of objects it writes.
-                pdf.trailer["/Size"] = 1
-                written = io.BytesIO()
-                encrypted = pdf.is_encrypted if not decrypting else False
-                pdf._save(
-                    written,
-                    encryption=encrypted,
-                    deterministic_id=not encrypted,
-                    fix_metadata_version=False,
-                )
-                reported = tuple(str(message) for message in pdf.get_warnings())
-            finally:
-                pdf.close()
-    finally:
-        for source in sources:
-            source.close()
-    return WrittenBytes(data=written.getvalue(), page_count=page_count, warnings=reported)
 
 
 def rewrite_recovered(data: bytes, password: str | None) -> RecoveredBytes:

@@ -22,6 +22,7 @@ __all__ = ["annotations"]
 _INVALID = UnknownReason.INVALID
 _UNREADABLE = UnknownReason.UNREADABLE
 _DISAGREE = UnknownReason.ENGINES_DISAGREE
+_LOST = Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
 
 
 def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] | Unknown:
@@ -41,6 +42,8 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
             return page.ref.object_number
         count = access.annotation_count(page_index)
         if count is None:
+            if access.lost_a_value():
+                return _LOST
             return Unknown(_INVALID, "/Annots is not an array")
         theirs = access.pdfium_annotation_count(page_index)
         if access.max_items_per_page is not None and max(count, theirs) > access.max_items_per_page:
@@ -51,7 +54,7 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
             )
         found = access.annotations_other(page_index)
         if access.lost_a_value():
-            return Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
+            return _LOST
         if count != theirs:
             return Unknown(
                 _DISAGREE, f"QPDF finds {count} annotations on the page, PDFium {theirs}"
