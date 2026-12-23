@@ -9,17 +9,16 @@ the construction (AGENTS.md, rule 2). No script is executed or judged here.
 from __future__ import annotations
 
 import dataclasses
-import io
+import re
 import subprocess
 import sys
 import zlib
 
-import pikepdf
 import pytest
 
 import pdfacts
 from pdfacts import ObjectRef, Unknown, UnknownReason
-from pdfacts.core.strings import decode_text_string
+from pdfacts.backends import qpdf as qpdf_backend
 from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
 
@@ -347,9 +346,20 @@ def test_script_exactly_max_bytes_and_one_more(source):
         (b"caf\xe9", "café"),
         (b"\xfe\xff\x00", "\ufffd"),
         (b"\xef\xbb\xbf\xff", "\ufffd"),
-        (bytes(range(256)), decode_text_string(bytes(range(256)))),
+        # Of PDFDocEncoding, ISO 32000-1, D.2: the first and the last code that
+        # differ from Latin-1, and three it leaves undefined.
+        (b"\x18\x92\xa0", "\u02d8\u2122\u20ac"),
+        (b"a\x7f\x9f\xadb", "a\ufffd\ufffd\ufffdb"),
     ],
-    ids=["utf-16be bom", "utf-8 bom", "pdfdoc", "odd utf-16", "bad utf-8", "all byte values"],
+    ids=[
+        "utf-16be bom",
+        "utf-8 bom",
+        "pdfdoc",
+        "odd utf-16",
+        "bad utf-8",
+        "pdfdoc codes",
+        "undefined",
+    ],
 )
 def test_script_bytes_decoded_as_text_string(raw, expected_text):
     s = one_script(js_openaction(b"/JS " + hexstr(raw)), len(raw))
@@ -453,7 +463,7 @@ def test_max_bytes_zero_clean_cases():
                 zlib.compress(raw),
                 b"/Filter [/FlateDecode] /DecodeParms [<< /Predictor 1 >>]",
             ),
-            False,
+            True,
         ),
     ],
     ids=[
@@ -628,13 +638,13 @@ def test_encrypted_script_raw_bytes_decrypt_and_do_not_filter(aes):
     assert text_plain.encode() not in enc_bytes
     assert comp not in enc_bytes, "compressed script bytes should also be encrypted"
 
-    # The object numbers /JS names in the encrypted file (encryption rewrites numbering).
-    with pikepdf.open(io.BytesIO(enc_bytes), password="u") as pdf:
-        expected_refs = []
-        holders = [pdf.Root.get("/OpenAction"), pdf.Root.get("/AA").get("/WC")]
-        for holder in holders:
-            objgen = holder.get("/JS").objgen
-            expected_refs.append(ref(objgen[0], objgen[1]))
+    # Encryption numbers the objects anew, and writes the dictionaries in the
+    # clear: the actions the two entries name, and what those name.
+    expected_refs = []
+    for entry in (rb"/OpenAction", rb"/WC"):
+        action = re.search(entry + rb" (\d+) 0 R", enc_bytes)[1]
+        script = re.search(rb"\n%s 0 obj\n<< /JS (\d+) 0 R" % action, enc_bytes)[1]
+        expected_refs.append(ref(int(script)))
 
     with pdfacts.open(enc_bytes, password="u") as document:
         found = pdfacts.scripts(document, 1000)
@@ -718,6 +728,63 @@ def test_the_bound_holds_for_all_scripts_together():
     # 5 of 10 are taken; 6 more do not fit, the 3 and the 2 after them do.
     assert at_10 == ["12345", BEYOND_BOUND, "xyz", "67"]
     assert at_16 == ["12345", "abcdef", "xyz", "67"]
+
+
+@pytest.mark.parametrize(
+    ("entries", "script"),
+    [
+        (b"/Filter []", "bad"),
+        (b"/Filter null", "bad"),
+        (b"/Filter [null]", None),
+        # An object of another generation than the reference names: null.
+        (b"/Filter [21 1 R]", None),
+        (b"/Filter [[/FlateDecode]]", None),
+        (b"/Filter (FlateDecode)", None),
+    ],
+)
+def test_a_filter_written_otherwise(entries, script):
+    data = with_actions(
+        [b"/S /JavaScript /JS 20 0 R", b"/S /JavaScript /JS (ok)"],
+        {20: stream(b"bad", entries), 21: b"/FlateDecode"},
+    )
+    refused = Unknown(
+        NOT_READ, "the stream has a filter other than one /FlateDecode without a predictor"
+    )
+    with pdfacts.open(data) as document:
+        first, second = pdfacts.scripts(document, 5 if script else 2)
+    assert first.script == (script or refused)
+    # What is refused leaves the bound to the others.
+    assert second.script == "ok"
+
+
+@pytest.mark.parametrize("bound", [sys.maxsize - 1, sys.maxsize, 2**128])
+def test_a_bound_beyond_what_a_size_holds(bound):
+    assert one_script(js_openaction(b"/JS 20 0 R", {20: flate(b"a")}), bound).script == "a"
+
+
+@pytest.mark.parametrize("written", [b"42", b"1.2", b"false", b"/N", b"[1]", b"<< /A 1 >>"])
+def test_a_reference_is_given_whatever_it_names(written):
+    data = with_actions(
+        [b"/S /ResetForm /Fields [20 0 R]", b"/S /JavaScript /JS 20 0 R"], {20: written}
+    )
+    with pdfacts.open(data) as document:
+        actions = pdfacts.inspect(document).active_content.actions
+        (script,) = pdfacts.scripts(document, 9)
+    assert actions[0].fields == (ref(20),)
+    assert (script.ref, script.script) == (ref(20), Unknown(INVALID, JS_NOT_STRING_OR_STREAM))
+
+
+def test_a_filter_name_many_streams_share_is_read_once(monkeypatch):
+    calls = []
+    real = qpdf_backend._filter
+    monkeypatch.setattr(qpdf_backend, "_filter", lambda value: calls.append(1) or real(value))
+    data = with_actions(
+        [b"/S /JavaScript /JS %d 0 R" % (30 + n) for n in range(9)],
+        {20: b"/" + b"A" * 100, **{30 + n: stream(b"x", b"/Filter 20 0 R") for n in range(9)}},
+    )
+    with pdfacts.open(data) as document:
+        assert len(pdfacts.scripts(document, 10)) == 9
+    assert len(calls) == 1
 
 
 def test_a_script_several_actions_name_counts_once():

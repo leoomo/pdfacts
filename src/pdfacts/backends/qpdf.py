@@ -9,6 +9,7 @@ import io
 import json
 import math
 import re
+import sys
 import warnings
 import zlib
 from collections import Counter
@@ -775,16 +776,18 @@ class QpdfDocument:
             pdf.get_warnings()
             left = max_bytes
             read: dict[tuple[int, int], ActionScript] = {}
+            filters: dict[tuple[int, int], object] = {}
             rows: list[ActionScript] = []
             for index, action in enumerate(actions):
                 if action.kind != b"JavaScript":
                     continue
-                value = walk.dictionaries[index].get("/JS")
-                named = isinstance(value, pikepdf.Object) and value.is_indirect
-                at = _objgen(value) if named else None
+                with pikepdf.explicit_conversion():
+                    # A number too as an object, which knows its reference.
+                    value = walk.dictionaries[index].get("/JS")
+                at = _objgen(value) if value is not None and value.is_indirect else None
                 script = read.get(at) if at is not None else None
                 if script is None:
-                    data, reason, detail = _script(value, left)
+                    data, reason, detail = _script(value, left, filters)
                     if pdf.get_warnings():
                         data, reason, detail = None, "unreadable", _SCRIPT_WARNED
                     script = ActionScript(
@@ -3994,9 +3997,12 @@ def _action_fields(value: object) -> tuple[bytes | tuple[int, int], ...] | str |
         return None
     if not isinstance(value, pikepdf.Array):
         return _FIELDS_NO_ARRAY
+    with pikepdf.explicit_conversion():
+        # Numbers too as objects, which know their reference.
+        items = list(value)
     entries: list[bytes | tuple[int, int]] = []
-    for entry in value:
-        if isinstance(entry, pikepdf.Object) and entry.is_indirect:
+    for entry in items:
+        if entry is not None and entry.is_indirect:
             entries.append(_objgen(entry))
         elif isinstance(entry, pikepdf.String):
             entries.append(bytes(entry))
@@ -4012,43 +4018,58 @@ def _action_flags(value: object) -> int | str | None:
     return _FLAGS_NO_INTEGER if number is None else number
 
 
-def _script(value: object, bound: int) -> _Bounded:
+def _script(value: object, bound: int, filters: dict[tuple[int, int], object]) -> _Bounded:
     """The bytes of an action's /JS, no more than `bound`."""
     if isinstance(value, pikepdf.Stream):
-        return _stream_under_bound(value, bound)
+        return _stream_under_bound(value, bound, filters)
     if isinstance(value, pikepdf.String):
         data = bytes(value)
         return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
     return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
 
 
-def _stream_under_bound(stream: pikepdf.Stream, bound: int) -> _Bounded:
+def _filter(value: object) -> bool | None:
+    """Whether a /Filter names one filter, /FlateDecode, alone; None for no
+    filter: no entry or an empty array."""
+    if isinstance(value, pikepdf.Array):
+        if len(value) == 0:
+            return None
+        value = value[0] if len(value) == 1 else False
+    elif value is None:
+        return None
+    return isinstance(value, pikepdf.Name) and bytes(value) == b"/FlateDecode"
+
+
+def _stream_under_bound(
+    stream: pikepdf.Stream, bound: int, filters: dict[tuple[int, int], object]
+) -> _Bounded:
     """The data of a stream, decrypted and decoded, no more than `bound`
     bytes: one byte more than that is the most that is decoded. Only a stream
     without a filter, or with one /FlateDecode without a predictor, is read;
     with another the bound could not be held. Bytes after the end of the Flate
-    data are passed over, as the engines do."""
+    data are passed over, as the engines do. `filters` holds what each /Filter
+    that is an object of its own says, for the streams that share it."""
     if stream.get("/F") is not None:
         return None, "not-read", _STREAM_ELSEWHERE
-    names = stream.get("/Filter")
-    if isinstance(names, pikepdf.Array) and len(names) == 1:
-        names = names[0]
-    if names is not None:
+    flate = _read_once(stream.get("/Filter"), filters, _filter)
+    if flate is not None:
         parameters = stream.get("/DecodeParms")
+        if isinstance(parameters, pikepdf.Array) and len(parameters) == 1:
+            parameters = parameters[0]
         plain = parameters is None or (
             isinstance(parameters, pikepdf.Dictionary)
             and _integer(parameters.get("/Predictor", 1)) == 1
         )
-        if not (isinstance(names, pikepdf.Name) and bytes(names) == b"/FlateDecode" and plain):
+        if not (flate and plain):
             return None, "not-read", _STREAM_FILTER
     try:
         data = stream.read_raw_bytes()
     except pikepdf.PdfError:
         return None, "unreadable", _STREAM_UNREAD
-    if names is not None:
+    if flate:
         inflater = zlib.decompressobj()
         try:
-            data = inflater.decompress(data, bound + 1)
+            data = inflater.decompress(data, min(bound + 1, sys.maxsize))
         except zlib.error:
             return None, "unreadable", _STREAM_DAMAGED
         if len(data) <= bound and not inflater.eof:
