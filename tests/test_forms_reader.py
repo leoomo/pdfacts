@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from pdfacts import Unknown
+from pdfacts.backends.protocols import FieldEntry, FieldNode, FieldTree
 from pdfacts.backends.qpdf import QpdfDocument
 from pdfacts.core.strings import decode_name
 from pdfacts.forms import reader
@@ -786,3 +787,79 @@ def test_a21_fields():
     six = widgets_of(data)[0]
     (field,) = fields_of(data)
     assert field == six.field
+
+
+# --- the references of fields (#204) ---------------------------------------------------
+
+
+def test_a_field_without_an_object_number_is_named_by_its_path():
+    """Two of one name in /Fields, and two more beneath a node that has a number."""
+    direct = b"<< /FT /Tx /T (a) >>"
+    fields = fields_of(
+        forms_file(
+            {},
+            fields=b"[" + direct + b" 8 0 R " + direct + b"]",
+            objects={
+                8: b"<< /T (g) /Kids [<< /FT /Tx /T (a) /Parent 8 0 R >> 9 0 R"
+                b" << /T (h) /Parent 8 0 R /Kids [<< /FT /Tx /T (a) >>] >>] >>",
+                9: b"<< /FT /Tx /T (b) /Parent 8 0 R >>",
+            },
+        )
+    )
+    assert [(field.ref.object_number, field.ref.path) for field in fields] == [
+        (None, (0,)),
+        (None, (1, 0)),
+        (9, None),
+        (None, (1, 2, 0)),
+        (None, (2,)),
+    ]
+    assert len({field.ref for field in fields}) == 5
+
+
+def test_the_path_of_a_field_a_widget_holds_directly_is_not_read():
+    """Its place is not looked for, also where /Fields lists the same array."""
+    merged = b"<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /FT /Tx /T (a) >>"
+    data = plain_file({}, annots=b"[" + merged + b"]", acroform=b"<< /Fields [" + merged + b"] >>")
+    ref = one_widget(data).field.ref
+    assert ref.object_number is None
+    assert not_read(ref.path)
+    assert fields_of(data)[0].ref.path == (0,)
+    data = plain_file({8: b"[" + merged + b"]"}, annots=b"8 0 R", acroform=b"<< /Fields 8 0 R >>")
+    assert not_read(one_widget(data).field.ref.path)
+    assert fields_of(data)[0].ref.path == (0,)
+
+
+def test_an_array_of_kids_many_nodes_hold_is_looked_at_once():
+    """A small file can have n fields that all name one array of n kids."""
+    looks = 0
+
+    class Kids(tuple):
+        def __iter__(self):
+            nonlocal looks
+            looks += 1
+            return super().__iter__()
+
+        def __getitem__(self, index):
+            nonlocal looks
+            looks += 1
+            return super().__getitem__(index)
+
+    def node(kids, parent):
+        entry = FieldEntry(
+            object_number=None, generation=None, entries={}, kids=bool(kids), subtype_widget=False
+        )
+        return FieldNode(
+            entry=entry, kids=kids, parent=parent, parent_matches=True, reached_twice=False
+        )
+
+    count = 50
+    shared = Kids(range(count, 2 * count))
+    tree = FieldTree(
+        nodes=(*(node(shared, None) for _ in range(count)), *(node((), 0) for _ in range(count))),
+        roots=tuple(range(count)),
+        invalid=False,
+        cut=False,
+    )
+    nodes = reader._nodes(tree)
+    assert looks <= count + 10
+    assert nodes.path(2 * count - 1) == (0, count - 1)

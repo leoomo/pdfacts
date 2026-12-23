@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 import pdfacts
-from pdfacts import GlyphRef, Point, Quad, Rect, Unknown, UnknownReason
+from pdfacts import GlyphRef, Point, Quad, Rect, TextRules, Unknown, UnknownReason
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench" / "gates"))
@@ -141,7 +141,7 @@ NO_BREAKS = dict.fromkeys(WRITTEN_BREAKS, 0)
 # A value of each field of each fact, other than written()'s first fact holds.
 OTHER = {
     "glyphs": {
-        "ref": GlyphRef(page_index=0, glyph_index=99),
+        "ref": GlyphRef(page_index=0, glyph_index=99, rules=TextRules.V1),
         "text": "Z",
         "origin": Point(1.0, 2.0),
         "direction": 1.0,
@@ -215,8 +215,14 @@ def test_3_a_new_line_is_a_step_of_0_8_or_more(content, breaks):
 )
 def test_4_each_digest_holds_every_value(monkeypatch, name, kind):
     """Each field of the page's first fact changed in turn: its digest changes,
-    and no other."""
-    assert set(OTHER[name]) == {field.name for field in dataclasses.fields(kind)}
+    and no other. A glyph's digest holds the fields of GLYPH_VALUES; the
+    alphas, which this gate does not digest, are the M4b gate's (#165)."""
+    digested = (
+        set(m4a.GLYPH_VALUES) | {"ref"}
+        if kind is pdfacts.Glyph
+        else {field.name for field in dataclasses.fields(kind)}
+    )
+    assert set(OTHER[name]) == digested
     before = m4a.read_file(written())
     real = getattr(pdfacts, name)
     for field, other in OTHER[name].items():

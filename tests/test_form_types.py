@@ -34,7 +34,7 @@ def annotation_ref(**changes) -> AnnotationRef:
 
 
 def field_ref(**changes) -> FieldRef:
-    data = dict(object_number=8, generation=0)
+    data = dict(object_number=8, generation=0, path=None)
     data.update(changes)
     return FieldRef(**data)
 
@@ -116,11 +116,24 @@ def test_annotation_ref_accepts_both_none_and_both_unknown():
         ({"generation": -1}, ValueError),
         ({"generation": False}, TypeError),
         ({"object_number": 5, "generation": None}, ValueError),
+        ({"path": (0,)}, ValueError),
+        ({"path": Unknown("unreadable")}, ValueError),
+        ({"object_number": Unknown("unreadable"), "path": (0,)}, ValueError),
+        ({"object_number": None, "generation": None}, ValueError),
+        ({"object_number": None, "generation": None, "path": ()}, ValueError),
+        ({"object_number": None, "generation": None, "path": (0, -1)}, ValueError),
+        ({"object_number": None, "generation": None, "path": [0]}, TypeError),
+        ({"object_number": None, "generation": None, "path": (True,)}, TypeError),
     ],
 )
 def test_field_ref_refuses(changes, error):
     with pytest.raises(error):
         field_ref(**changes)
+
+
+@pytest.mark.parametrize("path", [(0,), (2, 0, 1), Unknown("unreadable")])
+def test_a_field_without_an_object_number_has_a_path(path):
+    assert field_ref(object_number=None, generation=None, path=path).path == path
 
 
 def test_annotation_refuses_a_rect_that_is_no_rect():

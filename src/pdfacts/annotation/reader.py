@@ -13,7 +13,7 @@ from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import DeviceColour
 from pdfacts.core.refs import AnnotationRef, ObjectRef
-from pdfacts.core.strings import decode_text_string
+from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.core.written import flags_of, matrix_of, rect_of
 
@@ -70,7 +70,7 @@ def _annotation(entry, page_index: int) -> Annotation:
         ref=AnnotationRef(
             page_index=page_index,
             annotation_index=entry.annotation.index,
-            kind=entry.annotation.subtype.decode("ascii", "replace"),
+            kind=decode_name(entry.annotation.subtype).text,
             object_number=entry.annotation.object_number,
             generation=entry.annotation.generation,
         ),
