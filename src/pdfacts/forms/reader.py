@@ -16,6 +16,7 @@ from pdfacts.core.geometry import Rect
 from pdfacts.core.refs import AnnotationRef, FieldRef
 from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.core.written import flags_of, rect_of
 from pdfacts.forms.model import (
     BorderStyle,
     ChoiceOption,
@@ -33,6 +34,7 @@ _OBJECT_UNKNOWN = 0
 _OBJECT_STRING = 3
 _OBJECT_NULLOBJ = 8
 _OBJECT_REFERENCE = 9
+_LOST = Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
 
 
 def _invalid(detail: str) -> Unknown:
@@ -493,25 +495,12 @@ def _export_value(entry: WidgetEntry, terminal: int, chain, facts, nodes, node_i
 
 
 def _rect(written: Written | None) -> Rect | Unknown:
-    if written is None or written.kind != "array" or len(written.data) != 4:
-        return _invalid("the /Rect of the widget is not an array of four numbers")
-    numbers = []
-    for item in written.data:
-        if item.kind not in ("integer", "real"):
-            return _invalid("the /Rect of the widget is not an array of four numbers")
-        numbers.append(float(item.data))
-    try:
-        return Rect(*numbers)
-    except (ValueError, TypeError):
-        return _invalid("the /Rect of the widget is not usable")
+    detail = "the /Rect of the widget is not an array of four numbers"
+    return rect_of(written, absent=detail, detail=detail)
 
 
 def _flags(written: Written | None) -> int | Unknown:
-    if written is None:
-        return 0
-    if written.kind == "integer" and 0 <= written.data <= 2**32 - 1:
-        return written.data
-    return _invalid("the /F of the widget is not a 32-bit integer")
+    return flags_of(written, absent=0, detail="the /F of the widget is not a 32-bit integer")
 
 
 def _states(entry: WidgetEntry) -> tuple | None | Unknown:
@@ -598,6 +587,8 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
             return page.ref.object_number
         count = access.annotation_count(page_index)
         if count is None:
+            if access.lost_a_value():
+                return _LOST
             return Unknown(_INVALID, "/Annots is not an array")
         theirs = access.pdfium_annotation_count(page_index)
         if access.max_items_per_page is not None and max(count, theirs) > access.max_items_per_page:
@@ -606,14 +597,16 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 allowed=access.max_items_per_page,
                 found=max(count, theirs),
             )
+        annotations = access.annotations(page_index)
+        nodes = _nodes(access.field_tree())
+        if access.lost_a_value():
+            return _LOST
         if count != theirs:
             return Unknown(
                 UnknownReason.ENGINES_DISAGREE,
                 f"QPDF finds {count} annotations on the page, PDFium {theirs}",
             )
-        annotations = access.annotations(page_index)
         views = access.annotation_views(page_index)
-        nodes = _nodes(access.field_tree())
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
         for k, view in enumerate(views):
