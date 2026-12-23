@@ -13,6 +13,12 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+- `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
+  the alpha constants of the content's `gs`, times those of the transparency
+  groups the glyph is drawn in; None where the render mode does not paint that
+  side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
+  of the text on the page. A Glyph pickled by an earlier version has to be
+  read anew ("Glyphs, words and lines", #165).
 
 ### Changed
 

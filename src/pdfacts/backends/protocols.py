@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
@@ -552,6 +553,11 @@ class ContentGlyph:
     heights_invalid: str | None
     # As Tr sets it; ISO 32000-1 allows 0 to 7.
     render_mode: int
+    # The nonstroking and the stroking alpha, each times that of the groups the
+    # content is drawn in (ISO 32000-1, 8.4.5, 11.6.6), not yet rounded to a
+    # float; the (reason, detail) of the Unknown where it cannot be known.
+    fill_alpha: Decimal | tuple[str, str]
+    stroke_alpha: Decimal | tuple[str, str]
 
 
 @dataclass(frozen=True, slots=True)

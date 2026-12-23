@@ -215,8 +215,14 @@ def test_3_a_new_line_is_a_step_of_0_8_or_more(content, breaks):
 )
 def test_4_each_digest_holds_every_value(monkeypatch, name, kind):
     """Each field of the page's first fact changed in turn: its digest changes,
-    and no other."""
-    assert set(OTHER[name]) == {field.name for field in dataclasses.fields(kind)}
+    and no other. A glyph's digest holds the fields of GLYPH_VALUES; the
+    alphas, which this gate does not digest, are the M4b gate's (#165)."""
+    digested = (
+        set(m4a.GLYPH_VALUES) | {"ref"}
+        if kind is pdfacts.Glyph
+        else {field.name for field in dataclasses.fields(kind)}
+    )
+    assert set(OTHER[name]) == digested
     before = m4a.read_file(written())
     real = getattr(pdfacts, name)
     for field, other in OTHER[name].items():

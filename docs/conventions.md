@@ -148,6 +148,7 @@ its values:
 | box | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes |
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
+| fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
 
 The direction, size, render mode and font of a glyph of several characters
 are its first character's; its box holds all their loose boxes along the
@@ -235,6 +236,39 @@ list.
 | upright | as for `TextRules.V1` |
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
+| fill alpha, stroke alpha | the nonstroking and the stroking alpha constant, times those of the transparency groups the glyph is drawn in, as below; None where the render mode does not fill (1, 3, 5, 7) or not stroke (0, 3, 4, 7), whatever the content sets; unknown as the render mode where that is unknown |
+
+The alphas are those the `gs` of the content set: `/ca` and `/CA` of the
+graphics state dictionary, 1 at the start of a page, saved and restored by
+`q` and `Q` (ISO 32000-1, 8.4.5). A form takes them from where it is drawn. A
+form that is a transparency group, whose `/Group` is a dictionary with the
+`/S` `/Transparency`, is drawn with the nonstroking alpha: its content starts
+from alphas of 1 and no soft mask, and that alpha multiplies all of its
+glyphs' alphas, those of strokes too (11.6.6). The numbers are kept and
+multiplied with 50 digits and rounded to a float at the end. They are not the
+opacity of the text on the page: a pattern, `/AIS`, the content of a Type 3
+glyph and what lies over the text are not looked at.
+
+| Content | Alphas |
+| --- | --- |
+| a soft mask is set, `/SMask` other than `/None` | both unknown, `not-read`, until a `gs` or a `Q` takes it away |
+| a `/ca` or a `/CA` that is not written as a number from 0 to 1 | that one unknown, `invalid-in-file`, until a `gs` or a `Q` sets it |
+| a `gs` that takes no name, or whose name stands for no dictionary; a state QPDF warns of | both unknown, `invalid-in-file` for the first two and `unreadable` for the last, and whether a soft mask is set as well: until a `Q`, or a `gs` that sets the alphas and says that there is no mask |
+| a form whose `/Group` QPDF warns of, drawn where the alphas are not 1 or a soft mask is set | both unknown, `unreadable`, in the form |
+| a product, of 50 digits, above 0 and below 1e-300, near what a float holds as 0 | unknown, `unreadable`; 0 where a factor is 0 |
+
+A form without `/Resources` takes the states where it is drawn. One whose
+`/Resources` have no `/ExtGState` takes the page's; one whose `/ExtGState` lacks
+the name has no such state. So the text finds its fonts. Where QPDF makes null
+of an object that an `/ExtGState` names and warns of it, a name the dictionary
+lacks cannot be told from it and is `unreadable`. QPDF reads an object stream as
+a whole: a state that lies in one with a broken object is `unreadable` as well.
+
+An alpha that is unknown leaves the text of the page known: the states and the
+`/Group` are read in a view of the file of their own, whose warnings are not
+among the document's. A view that has warned is closed, and a document opens at most 8.
+What was read stays; a state or a `/Group` that would need a ninth view is
+`unreadable`, and the detail says so.
 
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
