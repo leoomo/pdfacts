@@ -420,7 +420,7 @@ WHY = Unknown(UnknownReason.UNREADABLE, "PDFium gives none")
 
 def glyph(**changes) -> Glyph:
     values = dict(
-        ref=GlyphRef(page_index=0, glyph_index=0),
+        ref=GlyphRef(page_index=0, glyph_index=0, rules=TextRules.V1),
         text="A",
         origin=Point(100, 100),
         direction=0.0,

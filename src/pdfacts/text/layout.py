@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from pdfacts.core.geometry import Point, Rect
 from pdfacts.core.made import made, point, rect
 from pdfacts.core.refs import _is_int
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 from pdfacts.text.angles import unit_of
 from pdfacts.text.glyphs import UPRIGHT_DEGREES, Glyph, _text
-from pdfacts.text.rules import TextRules
 
 # In units of the glyph's size: a gap forward from SPACE on ends a word; a step
 # of LINE or more forward or back, or a baseline off by LINE or more, begins a

@@ -166,10 +166,12 @@ with pdfacts.open(data) as document:
         print(glyph.text, glyph.origin, glyph.direction, glyph.size)
 ```
 
-`V1` (the default) reads PDFium's characters, which leave out about 12% of
-the space glyphs; `V2` reads the codes the content itself shows, white
-space included; `V3` is `V2` with the rotated glyphs held in lines. The
-rule set is a stated choice, and the three are comparable glyph by glyph.
+`V1` (the default) reads PDFium's characters. They leave out space glyphs,
+about 12% of them in the corpus of forms, and with an `/ActualText` that is not
+empty PDFium can replace or omit the text the page shows. `V2` reads the codes
+the content itself shows, white space included; `V3` is `V2` with the rotated glyphs held in
+lines. `V1` and `V2` give two lists: a glyph's index in one says nothing
+about the other.
 
 ### Forms
 

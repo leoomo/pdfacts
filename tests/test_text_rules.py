@@ -16,6 +16,7 @@ import pytest
 from pdfacts.backends.protocols import TextCharacter
 from pdfacts.core.geometry import Point, Quad, Rect
 from pdfacts.core.refs import GlyphRef
+from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.glyphs import UPRIGHT_DEGREES, glyphs_of
 from pdfacts.text.layout import LINE, SPACE, words_and_lines
@@ -77,7 +78,7 @@ def test_the_thresholds():
 
 def test_a_character_is_a_glyph():
     (glyph,) = glyphs_of(3, 0, [char("A", 100)])
-    assert glyph.ref == GlyphRef(page_index=3, glyph_index=0)
+    assert glyph.ref == GlyphRef(page_index=3, glyph_index=0, rules=TextRules.V1)
     assert (glyph.text, glyph.origin, glyph.direction, glyph.size) == (
         "A",
         Point(100, 100),
