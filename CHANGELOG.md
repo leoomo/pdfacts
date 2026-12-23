@@ -16,6 +16,18 @@ may break callers.
 
 ### Changed
 
+- `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
+  `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
+  a second handle on the same document and `pickle` failed with a
+  `ValueError` from `ctypes`) (#205).
+- `close()` also lets go of the input's bytes and of the password. A close that
+  was interrupted, or in which one engine failed, still closes the rest (#205).
+- A document dropped without `close()` is closed by the next call that asks an
+  engine after the garbage collector found it; before, by the garbage collector
+  itself where no other thread was in an engine (#205).
+- A process forked while another thread reads can use pdfacts; before, it could
+  hang at its first call. The fork waits for the engine call that is running
+  (#205).
 - What a caller may rely on from version 1.0 on, and what a minor version may
   change, is written out in rule 7 of `docs/architecture.md` (#206).
 - `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse

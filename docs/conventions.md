@@ -930,6 +930,21 @@ What each entry raises (measured, 2026-10-06):
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
 
+A `Document`, a `Page` and a `Pages` are not copied and not pickled:
+`copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
+would share the engines' handles with the original.
+
+`close()` closes the engines' documents and then lets go of the input's bytes
+and of its password. It erases nothing: the caller's own bytes and strings are
+the caller's, and what an engine copied is the engine's. An interrupt goes up,
+and a further `close()` finishes what it left open; only one that strikes inside
+pypdfium2, just before PDFium is called, leaves PDFium's copy of the document in
+memory. A document dropped without `close()` stays in memory until Python's
+garbage collector has found it and a call follows that asks an engine, such as
+`open()`, which closes it. A read that runs in another thread meanwhile gives
+its result, or `ClosedError` where it still had to ask an engine. Threads and processes are described in
+`docs/architecture.md`, "Process-wide constraints".
+
 A password is given to both engines as PDFium takes it (decision of the
 maintainer, 2026-10-04): first as the UTF-8 of its text; where that does not
 open the file and the text is not ASCII, as PDFium converts it for the file's
