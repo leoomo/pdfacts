@@ -379,13 +379,13 @@ class Document(_InThisProcess):
         self._closed = False
         # Whether a close() ran to its end; one that was interrupted did not.
         self._close_done = False
-        # A document dropped without close() is closed under the engine lock,
-        # or handed to the next holder of the lock (runtime.close_soon).
+        # A document dropped without close() is closed under the engine lock
+        # by the next operation that takes it (runtime.close_later).
         # Otherwise pypdfium2 would close it whenever the garbage collector
         # runs, in whichever thread, while another thread may be in PDFium.
         # At interpreter exit pypdfium2's own handler may come first.
         self._finalizer = weakref.finalize(
-            self, runtime.close_soon, _quiet_close(opened.pdfium, opened.qpdf)
+            self, runtime.close_later, _quiet_close(opened.pdfium, opened.qpdf)
         )
 
     @property

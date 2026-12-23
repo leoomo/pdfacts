@@ -934,9 +934,10 @@ would share the engines' handles with the original.
 `close()` closes the engines' documents and then lets go of the input's bytes
 and of its password. It erases nothing: the caller's own bytes and strings are
 the caller's, and what an engine copied is the engine's. An interrupt goes up,
-and a further `close()`, or the collection of the document, finishes what it
-left open; only one that strikes inside pypdfium2, just before PDFium is
-called, leaves PDFium's copy of the document in memory. A read that runs in
+and a further `close()` finishes what it left open; only one that strikes inside
+pypdfium2, just before PDFium is called, leaves PDFium's copy of the document in
+memory. A document dropped without `close()` stays in memory until the next
+operation of the library, which closes it. A read that runs in
 another thread meanwhile gives its result, or `ClosedError` where it still had
 to ask an engine. Threads and processes are described in
 `docs/architecture.md`, "Process-wide constraints".

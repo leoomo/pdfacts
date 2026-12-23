@@ -23,6 +23,7 @@ import pytest
 import pdfacts
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.core import runtime
+from pdfium_handles import collect
 from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
 
@@ -144,7 +145,9 @@ ENGINES = pytest.mark.parametrize(
 
 
 def native_closes(monkeypatch) -> list[bool]:
-    """For each document PDFium frees, whether the engine lock was held."""
+    """For each document PDFium frees from here on, whether the engine lock was
+    held. What earlier tests dropped is closed first."""
+    collect()
     held: list[bool] = []
     real = pdfium_c.FPDF_CloseDocument
 
@@ -234,29 +237,49 @@ def test_what_pdfium_did_not_close_is_closed_under_the_lock_when_the_document_go
     assert freed == []
     assert _contains(document._pdfium, data)
     del document
-    gc.collect()
+    collect()
     assert freed == [True]
 
 
-def test_a_close_handed_over_and_interrupted_is_run_again(monkeypatch):
-    """Another thread is in an engine when a document is dropped, so that the
-    next operation closes it; that one is interrupted before PDFium closes."""
+def test_the_garbage_collector_closes_nothing_and_takes_no_lock(monkeypatch):
+    """An interrupt between taking the lock and letting it go would leave it
+    taken; so the finalizer only hands the close over."""
     document = pdfacts.open(PLAIN)
     freed = native_closes(monkeypatch)
-    held, dropped = threading.Event(), threading.Event()
+    with monkeypatch.context() as patched:
+        patched.setattr(runtime, "engine_lock", None)
+        del document
+        gc.collect()
+    assert freed == []
+    pdfacts.open(PLAIN)
+    assert freed == [True]
 
-    def hold():
-        with runtime.engine():
-            held.set()
-            dropped.wait(timeout=30)
 
-    thread = threading.Thread(target=hold)
-    thread.start()
-    held.wait(timeout=30)
+def test_a_close_that_uses_the_library_itself_is_run_and_done():
+    """As a signal handler might in the middle of it."""
+    runs: list[int] = []
+
+    def close():
+        runs.append(len(runs))
+        if len(runs) == 1:
+            with runtime.engine():
+                pass
+
+    runtime.close_later(close)
+    with runtime.engine():
+        assert runs == [0, 1]
+        assert runtime._deferred == []
+    with runtime.engine():
+        assert runs == [0, 1]
+
+
+def test_a_close_handed_over_and_interrupted_is_run_again(monkeypatch):
+    """The operation that closes a dropped document is interrupted before PDFium
+    closes; the next one closes it."""
+    document = pdfacts.open(PLAIN)
+    freed = native_closes(monkeypatch)
     del document
     gc.collect()
-    dropped.set()
-    thread.join(timeout=30)
     assert freed == []
     with monkeypatch.context() as patched:
 

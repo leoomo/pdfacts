@@ -9,7 +9,6 @@ by the builder; one that lists an object twice is written byte by byte.
 
 from __future__ import annotations
 
-import gc
 import re
 
 import pytest
@@ -21,6 +20,7 @@ from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.backends.qpdf import QpdfDocument
+from pdfium_handles import collect
 from synthetic.builder import append_update, build, build_with_object_stream, stream
 from synthetic.encryption import encrypt
 
@@ -243,7 +243,7 @@ def test_a_set_limit_unchecked_where_the_engines_disagree(limits, limit):
     ids=["QPDF's", "PDFium's"],
 )
 def test_a_failure_reading_a_revision_closes_what_is_open(monkeypatch, failing, closed):
-    gc.collect()
+    collect()
     closes: list[str] = []
     for cls in (qpdf_backend.QpdfDocument, pdfium_backend.PdfiumDocument):
         original = cls.close

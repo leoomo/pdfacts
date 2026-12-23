@@ -36,7 +36,7 @@ from pdfacts.backends import pdfium
 from pdfacts.backends.protocols import EngineFailure, FailureKind
 from pdfacts.core import document as document_module
 from pdfacts.core import runtime
-from pdfium_handles import watch
+from pdfium_handles import collect, watch
 from synthetic import builder, cases
 
 # PDFium accepts at most this many bytes before the header (measured).
@@ -577,7 +577,7 @@ def test_a_document_nobody_closed_is_closed_under_the_engine_lock(monkeypatch):
     held = handles.seen
     document = pdfacts.open(cases.plain_page().data)
     del document
-    gc.collect()
+    collect()
     assert held == [True]
 
 
@@ -598,7 +598,7 @@ def test_the_finalizer_does_not_wait_for_the_lock_and_the_next_holder_closes(mon
         assert taken.wait(timeout=10)
         del document
         gc.collect()
-        # The finalizer returned without closing: the lock was taken.
+        # The finalizer returned without closing.
         assert held == []
     finally:
         # A failure above must not keep the lock from the tests that follow.
@@ -651,7 +651,7 @@ def test_close_interrupted_while_waiting_for_the_lock_leaves_the_document_open(m
 
 
 def test_close_interrupted_while_the_engine_closes_is_closed_and_finished_later(monkeypatch):
-    gc.collect()  # no document of an earlier test is closed while this one runs
+    collect()  # no document of an earlier test is closed while this one runs
     document = pdfacts.open(cases.plain_page().data)
     calls = []
     original = pdfium.PdfiumDocument.close
@@ -671,24 +671,6 @@ def test_close_interrupted_while_the_engine_closes_is_closed_and_finished_later(
         _ = document.page_count
     document.close()
     assert len(calls) == 2
-
-
-def test_a_close_is_handed_over_before_the_lock_is_tried(monkeypatch):
-    """Else a holder that lets go between the two would leave it to the next operation."""
-    closes = []
-
-    class Lock:
-        def acquire(self, blocking=True):
-            assert len(runtime._deferred) == 1
-            return True
-
-        def release(self):
-            assert closes == ["closed"]
-
-    monkeypatch.setattr(runtime, "engine_lock", Lock())
-    runtime.close_soon(lambda: closes.append("closed"))
-    assert closes == ["closed"]
-    assert runtime._deferred == []
 
 
 def test_a_failure_while_making_the_document_closes_the_engine_document(monkeypatch):
@@ -711,7 +693,7 @@ def recording_closes(monkeypatch, *, raising: BaseException | None = None) -> li
     The garbage of earlier tests is collected first: its documents would be
     closed by their finalizers during this test and counted.
     """
-    gc.collect()
+    collect()
     closed: list[object] = []
     original = pdfium.PdfiumDocument.close
 

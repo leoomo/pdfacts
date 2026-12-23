@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from enum import StrEnum
 
 from pdfacts.backends import pdfium
@@ -40,7 +40,7 @@ if hasattr(os, "register_at_fork"):
         after_in_child=engine_lock.release,
     )
 
-# Closes that a finalizer could not run because another thread held the lock.
+# The closes of documents that were dropped without close().
 _deferred: list[Callable[[], None]] = []
 
 
@@ -48,35 +48,26 @@ _deferred: list[Callable[[], None]] = []
 def engine() -> Iterator[None]:
     """Hold the engine lock; first run the closes finalizers handed over."""
     with engine_lock:
-        _run_deferred()
+        while _deferred:
+            close = _deferred[0]
+            close()
+            # Only now: one that was interrupted is run again. A signal handler
+            # that used pdfacts meanwhile may have run and removed it.
+            with suppress(ValueError):
+                _deferred.remove(close)
         yield
 
 
-def close_soon(close: Callable[[], None]) -> None:
-    """Run `close` under the engine lock now if it is free, or hand it over.
+def close_later(close: Callable[[], None]) -> None:
+    """Have the next holder of engine() run `close`.
 
-    For finalizers, which must not wait for a lock: the garbage collector may
-    run them in any thread, and at exit a daemon thread may hold the lock for
-    ever. The next holder of engine() runs what was handed over. `close` can be
-    repeated and raises only an interrupt or a MemoryError; these surface in
-    whichever call runs it, and the next holder runs it again.
+    For finalizers. The garbage collector runs them in any thread and at any
+    point, so they must not wait for the lock; nor do they take it when it is
+    free, for an interrupt that comes just then would leave it taken for ever.
+    `close` can be repeated. It raises only an interrupt or a MemoryError,
+    which go up from the operation that runs it.
     """
     _deferred.append(close)
-    if engine_lock.acquire(blocking=False):
-        try:
-            _run_deferred()
-        finally:
-            engine_lock.release()
-
-
-def _run_deferred() -> None:
-    while _deferred:
-        close = _deferred.pop()
-        try:
-            close()
-        except BaseException:
-            _deferred.append(close)
-            raise
 
 
 _requested = FontPolicy.EMBEDDED_ONLY
