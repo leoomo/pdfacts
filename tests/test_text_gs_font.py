@@ -155,6 +155,22 @@ def test_a_step_that_moves_no_text_needs_no_font(between):
     assert pairs(data) == [IN_HELVETICA]
 
 
+def test_a_step_at_size_zero_needs_no_font():
+    data = page(b"BT 10 100 Td /G gs [1000] TJ /F1 10 Tf (ii) Tj ET", b"/Font [7 0 R 0]", VERTICAL)
+    assert pairs(data) == [IN_HELVETICA]
+
+
+def test_the_font_of_a_gs_is_asked_for_once_for_many_steps(monkeypatch):
+    asked = []
+    font = qpdf_backend._font_of_state
+    monkeypatch.setattr(
+        qpdf_backend, "_font_of_state", lambda at, fonts: asked.append(at) or font(at, fonts)
+    )
+    data = page(b"BT 10 100 Td /G gs [" + b"1 " * 1000 + b"] TJ /F1 10 Tf (ii) Tj ET")
+    assert pairs(data) == [IN_HELVETICA]
+    assert asked == [(7, 0)]
+
+
 def test_a_step_with_the_font_of_a_gs_that_shows_no_text_itself():
     glyphs = read(page(b"BT 10 100 Td /G gs [-1000] TJ /F1 10 Tf (i) Tj ET"))
     assert [glyph.origin.x for glyph in glyphs] == [30.0]
