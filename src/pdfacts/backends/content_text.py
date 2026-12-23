@@ -14,6 +14,21 @@ from pdfacts.backends.protocols import ContentGlyph, Transform
 
 IDENTITY: Transform = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
+# A value the file does not allow, or that pdfacts cannot know, is kept in
+# the state as the (reason, detail) of the Unknown a glyph's alpha becomes.
+# A soft mask makes the alphas of the glyphs drawn under it unknown, not-read.
+_SOFT_MASK: tuple[str, str] = ("not-read", "a soft mask is set")
+
+
+def multiplied(factor, alpha):
+    """`factor` * `alpha`, a number or the (reason, detail) pair of an
+    Unknown: an unknown operand's pair is the product."""
+    if isinstance(factor, tuple):
+        return factor
+    if isinstance(alpha, tuple):
+        return alpha
+    return factor * alpha
+
 
 class TextUnread(Exception):
     """The page's text cannot be read: `reason` is "not-read",
@@ -44,10 +59,18 @@ def then(m: Transform, n: Transform) -> Transform:
 
 
 class _State:
-    """The parts of the graphics state the text depends on."""
+    """The parts of the graphics state the text depends on.
+
+    `fill_alpha` and `stroke_alpha` are the nonstroking and the stroking
+    alpha a `gs` sets (ISO 32000-1, 8.4.4); `soft_mask` whether one is set;
+    `factor` the alpha of the transparency groups the content is drawn in
+    (11.6.6), 1.0 on the page. An alpha that cannot be known is the
+    (reason, detail) of the Unknown in place of the number.
+    """
 
     __slots__ = ("ctm", "font", "size", "char_spacing", "word_spacing", "scale", "leading")
     __slots__ += ("render_mode", "rise")
+    __slots__ += ("fill_alpha", "stroke_alpha", "soft_mask", "factor")
 
     def __init__(self) -> None:
         self.ctm: Transform = IDENTITY
@@ -59,6 +82,10 @@ class _State:
         self.leading = 0.0
         self.render_mode = 0
         self.rise = 0.0
+        self.fill_alpha: float | tuple[str, str] = 1.0
+        self.stroke_alpha: float | tuple[str, str] = 1.0
+        self.soft_mask: bool | tuple[str, str] = False
+        self.factor: float | tuple[str, str] = 1.0
 
     def copy(self) -> _State:
         other = _State.__new__(_State)
@@ -94,10 +121,24 @@ class TextMachine:
     def concat(self, matrix: Transform) -> None:
         self._state.ctm = then(matrix, self._state.ctm)
 
-    def begin_form(self, matrix: Transform) -> None:
-        """Do: the state saved, then the form's /Matrix (8.10.1)."""
+    def begin_form(self, matrix: Transform, group: bool = False) -> None:
+        """Do: the state saved, then the form's /Matrix (8.10.1). A form that
+        is a transparency group is drawn with the nonstroking alpha of where
+        it is drawn; its content starts from 1 and no soft mask (11.6.6)."""
         self.save()
         self.concat(matrix)
+        state = self._state
+        if group:
+            mask = state.soft_mask
+            if isinstance(mask, tuple):
+                state.factor = mask
+            elif mask:
+                state.factor = _SOFT_MASK
+            else:
+                state.factor = multiplied(state.factor, state.fill_alpha)
+            state.fill_alpha = 1.0
+            state.stroke_alpha = 1.0
+            state.soft_mask = False
         self._floors.append(len(self._saved))
 
     def end_form(self) -> None:
@@ -133,6 +174,19 @@ class TextMachine:
         self._state.font = font
         self._state.size = size
 
+    def extgstate(self, fill, stroke, mask) -> None:
+        """gs (ISO 32000-1, 8.4.4): each of `fill` and `stroke` a float or an
+        (reason, detail) pair, None for a /ca or a /CA absent, which leaves
+        the state as it is; `mask` True where a soft mask is set, False where
+        the name /None unsets it, a pair where the file does not allow what
+        it writes there, None where /SMask is absent."""
+        if fill is not None:
+            self._state.fill_alpha = fill
+        if stroke is not None:
+            self._state.stroke_alpha = stroke
+        if mask is not None:
+            self._state.soft_mask = mask
+
     def move(self, tx: float, ty: float) -> None:
         """Td: the start of the next line, offset from the start of this one."""
         self._line = then((1.0, 0.0, 0.0, 1.0, tx, ty), self._line)
@@ -155,6 +209,17 @@ class TextMachine:
         if font is None:
             raise TextUnread("invalid-in-file", "the content shows text before Tf sets a font")
         size, scale = state.size, state.scale
+        # The alphas of the text state (8.4.4, 11.6.6): the groups' factor
+        # times the nonstroking and the stroking alpha; a soft mask set
+        # makes them unknown, not-read, until it is unset or restored.
+        mask = state.soft_mask
+        if isinstance(mask, tuple):
+            fill = stroke = mask
+        elif mask:
+            fill = stroke = _SOFT_MASK
+        else:
+            fill = multiplied(state.factor, state.fill_alpha)
+            stroke = multiplied(state.factor, state.stroke_alpha)
         for code in font.codes(data):
             width = font.width(code)
             if width is None:
@@ -176,6 +241,8 @@ class TextMachine:
                     descent=font.descent,
                     heights_invalid=font.heights_invalid,
                     render_mode=state.render_mode,
+                    fill_alpha=fill,
+                    stroke_alpha=stroke,
                 )
             )
             if self._cap is not None and len(self.glyphs) > self._cap:

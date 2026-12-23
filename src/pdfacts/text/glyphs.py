@@ -24,6 +24,16 @@ UPRIGHT_DEGREES = 1.0
 
 _UNREADABLE = UnknownReason.UNREADABLE
 _INVALID = UnknownReason.INVALID
+_NOT_READ = UnknownReason.NOT_READ
+
+# The alphas where the glyph's rule set does not read them (TextRules.V1):
+# one Unknown object, shared by every glyph of the rule set.
+_ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
+
+# The render modes that fill nothing, and that stroke nothing (ISO 32000-1,
+# Table 53).
+_NO_FILL = (1, 3, 5, 7)
+_NO_STROKE = (0, 3, 4, 7)
 
 
 def _known(value: object, kinds: tuple[type, ...], name: str) -> None:
@@ -55,7 +65,10 @@ class Glyph:
     direction and the size are. `upright` is true where the baseline runs left
     to right as the page is shown, within one degree; it is known only where
     the direction is. `render_mode` is 0 to 7 as Tr sets it; 3 and 7 paint
-    nothing.
+    nothing. `fill_alpha` and `stroke_alpha` are how opaque the fill and the
+    stroke paint the glyph, from 0 to 1, None where the render mode paints
+    nothing with that side; from the `gs` of the content with `TextRules.V2`
+    and `V3`. They do not say whether the text is seen.
     """
 
     ref: GlyphRef
@@ -67,6 +80,12 @@ class Glyph:
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
+    # How opaque the fill and the stroke paint the glyph, from 0 to 1, None
+    # where the render mode paints nothing with that side; unknown with the
+    # reason the state could not be read where it cannot be known. They do
+    # not say whether the text is seen.
+    fill_alpha: float | None | Unknown = _ALPHAS_NOT_READ
+    stroke_alpha: float | None | Unknown = _ALPHAS_NOT_READ
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, GlyphRef):
@@ -91,6 +110,28 @@ class Glyph:
                 )
             if not 0 <= self.render_mode <= 7:
                 raise ValueError(f"render_mode is 0 to 7, not {self.render_mode}")
+        for name in ("fill_alpha", "stroke_alpha"):
+            value = getattr(self, name)
+            if value is None or isinstance(value, Unknown):
+                continue
+            alpha = _finite_float(value, name)
+            if not 0 <= alpha <= 1:
+                raise ValueError(f"{name} is from 0 to 1, not {alpha}")
+            object.__setattr__(self, name, alpha)
+        if not isinstance(self.render_mode, Unknown):
+            for name, paints in (
+                ("fill_alpha", self.render_mode not in _NO_FILL),
+                ("stroke_alpha", self.render_mode not in _NO_STROKE),
+            ):
+                value = getattr(self, name)
+                if paints and value is None:
+                    raise ValueError(
+                        f"{name} is None only where the render mode paints nothing with it"
+                    )
+                if not paints and isinstance(value, float):
+                    raise ValueError(
+                        f"{name} is a number only where the render mode paints with it"
+                    )
         if isinstance(self.direction, Unknown) and not isinstance(self.upright, Unknown):
             raise ValueError("upright follows from the direction, which is unknown")
         if not isinstance(self.box, Unknown) and any(
@@ -182,6 +223,8 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         upright=upright,
         render_mode=render_mode,
         hyphen=hyphen,
+        fill_alpha=_ALPHAS_NOT_READ,
+        stroke_alpha=_ALPHAS_NOT_READ,
     )
 
 
@@ -288,6 +331,8 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
     render_mode: int | Unknown = code.render_mode
     if not 0 <= code.render_mode <= 7:
         render_mode = Unknown(_INVALID, "Tr sets a render mode ISO 32000-1 does not allow")
+    fill = _glyph_alpha(code.fill_alpha, render_mode, render_mode not in _NO_FILL)
+    stroke = _glyph_alpha(code.stroke_alpha, render_mode, render_mode not in _NO_STROKE)
     return made(
         Glyph,
         ref=made(GlyphRef, page_index=page_index, glyph_index=index),
@@ -299,7 +344,23 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
         upright=upright,
         render_mode=render_mode,
         hyphen=False,
+        fill_alpha=fill,
+        stroke_alpha=stroke,
     )
+
+
+def _glyph_alpha(
+    value: float | tuple[str, str], mode: int | Unknown, paints: bool
+) -> float | None | Unknown:
+    """A glyph's alpha from the content's: where the render mode is unknown,
+    so is the alpha, with its reason; a (reason, detail) pair of the state
+    becomes that Unknown; where the render mode paints nothing with the
+    side, None."""
+    if isinstance(mode, Unknown):
+        return mode
+    if isinstance(value, tuple):
+        return Unknown(UnknownReason(value[0]), value[1])
+    return value if paints else None
 
 
 def _content_box(

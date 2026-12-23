@@ -148,6 +148,7 @@ its values:
 | box | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes |
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
+| fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
 
 The direction, size, render mode and font of a glyph of several characters
 are its first character's; its box holds all their loose boxes along the
@@ -235,6 +236,24 @@ list.
 | upright | as for `TextRules.V1` |
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
+| fill alpha, stroke alpha | how opaque the fill and the stroke paint the glyph, from 0 to 1: the alpha of the groups the content is drawn in, times the nonstroking and the stroking alpha of the text state (the paragraph below); None where the render mode paints nothing with the side, 1, 3, 5 and 7 filling nothing, 0, 3, 4 and 7 stroking nothing; where the render mode is unknown, so are both, with its reason; unknown, `not-read`, while a soft mask is set. They do not say whether the text is seen |
+
+The `gs` of the content sets the alphas the file writes: `/ca` the
+nonstroking, `/CA` the stroking, a number from 0 to 1, saved and restored
+by `q` and `Q`, inherited by a form. A form that is a transparency group
+(`/Group` a dictionary whose `/S` is the name `/Transparency`, ISO
+32000-1, 11.6.6) is drawn with the nonstroking alpha of where it is drawn:
+on entry its alphas start at 1 again, and its glyphs' alphas are that alpha
+times the group's, its strokes' included; any other form inherits all of
+it. A soft mask (`/SMask` other than the name `/None`) makes both alphas
+unknown, `not-read`, until it is unset or restored. A `gs` with operands
+other than one name, naming a dictionary of graphics states the resources
+do not hold, or naming a value that is no dictionary, makes both alphas and
+the soft mask unknown, `invalid-in-file`, until a later `gs` sets them or
+`Q` restores them; so does a `/ca` or a `/CA` that is no number from 0 to
+1, for the alpha it would set. None of this makes the text of the page
+unknown, and no verdict on whether the text is seen is given: what lies
+over the text is not read.
 
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as

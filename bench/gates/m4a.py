@@ -77,11 +77,13 @@ def commit_argument(value: str) -> str:
 
 
 def _put(digest: Digest, value: object) -> None:
-    """One value of a fact: an unknown by its reason and detail, a bool as a
-    word, a text by its length and code points, a point or a box by its
-    numbers."""
+    """One value of a fact: an unknown by its reason and detail, a None as
+    the word for absent, a bool as a word, a text by its length and code
+    points, a point or a box by its numbers."""
     if isinstance(value, Unknown):
         digest.update(f"unknown {value.reason.value}", value.detail)
+    elif value is None:
+        digest.update("none")
     elif isinstance(value, bool):
         digest.update("true" if value else "false")
     elif isinstance(value, str):
@@ -104,9 +106,11 @@ def digest_page(
     found: tuple[Glyph, ...] | Unknown,
     made: tuple[Word, ...] | Unknown,
     joined: tuple[Line, ...] | Unknown,
+    values: tuple[str, ...] = GLYPH_VALUES,
 ) -> None:
     """Adds one page's glyphs, words and lines to their digests, every value
-    of every fact in order."""
+    of every fact in order. A gate that digests more values of a glyph than
+    the M4a gate does passes them as `values`."""
     for key, facts in (("glyphs", found), ("words", made), ("lines", joined)):
         digest = digests[key]
         digest.update("page")
@@ -117,7 +121,7 @@ def digest_page(
         for fact in facts:
             if isinstance(fact, Glyph):
                 digest.update(fact.ref.page_index, fact.ref.glyph_index)
-                for name in GLYPH_VALUES:
+                for name in values:
                     _put(digest, getattr(fact, name))
             elif isinstance(fact, Word):
                 digest.update(fact.page_index, len(fact.glyphs), *fact.glyphs)

@@ -884,6 +884,7 @@ class QpdfDocument:
             misread = self._misread()
             machine = TextMachine(cap)
             fonts = _PageFonts(self._fonts, self._heard)
+            states: dict = {}
             try:
                 # pikepdf repeats some of QPDF's warnings about the content as
                 # Python warnings; QPDF's queue, read below, holds them too.
@@ -891,7 +892,7 @@ class QpdfDocument:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     try:
-                        _read_text(joined._page_content(page), top, 0, machine, fonts, ())
+                        _read_text(joined._page_content(page), top, 0, machine, fonts, states, ())
                     except TooMany:
                         return ContentText(tuple(machine.glyphs[:cap]), True, None)
                     except TextUnread as unread:
@@ -2373,6 +2374,70 @@ _TEXT_OPERATORS = {
     "TJ": "a", "Do": "/",
 }  # fmt: skip
 
+# A gs whose state pdfacts cannot read (#165): the (reason, detail) of the
+# Unknown each of the two alphas and the soft mask becomes, until a later gs
+# sets them or Q restores them. It never makes the page's text unknown.
+_GS_OPERANDS = ("invalid-in-file", "the gs of the content does not take one name")
+_GS_MISSING = (
+    "invalid-in-file",
+    "the gs names no dictionary of graphics state the resources hold",
+)
+_GS_CA = ("invalid-in-file", "the /ca of the graphics state is not a number from 0 to 1")
+_GS_CA_STROKE = ("invalid-in-file", "the /CA of the graphics state is not a number from 0 to 1")
+_GS_SMASK = (
+    "invalid-in-file",
+    "the /SMask of the graphics state is neither the name /None nor a dictionary",
+)
+
+
+def _extgstate(operands, context: _Context, states: dict) -> tuple:
+    """The gs `operands` name: for the fill, for the stroke and for the soft
+    mask, the value it sets — a float, True, False — or the (reason, detail)
+    of the Unknown where the file does not allow what it writes; None for a
+    key absent, which leaves the state as it is. A gs with operands other
+    than one name, a name the resources do not hold, or a value that is no
+    dictionary makes all three unknown, invalid-in-file. An ExtGState is
+    read once per page and resources."""
+    if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
+        return _GS_OPERANDS, _GS_OPERANDS, _GS_OPERANDS
+    name = operands[0]
+    found, holder = context.lookup("/ExtGState", name)
+    dictionary = _dict_of(found)
+    if dictionary is None:
+        return _GS_MISSING, _GS_MISSING, _GS_MISSING
+    # The key of an indirect dictionary is its object number and generation,
+    # two ints; that of a direct one, the key of the resources that hold it
+    # and its name, as for a font (_font).
+    key = dictionary.objgen if dictionary.is_indirect else (holder, bytes(name))
+    values = states.get(key)
+    if values is None:
+        values = _extgstate_values(dictionary)
+        states[key] = values
+    return values
+
+
+def _extgstate_values(dictionary) -> tuple:
+    """The /ca, the /CA and the /SMask of a dictionary of graphics state, as
+    it is written; None where a key is absent."""
+    fill = stroke = mask = None
+    ca = dictionary.get("/ca")
+    if ca is not None:
+        number = _number(ca)
+        fill = number if number is not None and 0.0 <= number <= 1.0 else _GS_CA
+    ca = dictionary.get("/CA")
+    if ca is not None:
+        number = _number(ca)
+        stroke = number if number is not None and 0.0 <= number <= 1.0 else _GS_CA_STROKE
+    smask = dictionary.get("/SMask")
+    if smask is not None:
+        if isinstance(smask, pikepdf.Name) and bytes(smask) == b"/None":
+            mask = False
+        elif isinstance(smask, pikepdf.Dictionary):
+            mask = True
+        else:
+            mask = _GS_SMASK
+    return fill, stroke, mask
+
 
 def _operands(op: str, operands) -> list:
     """The operands of `op` as plain values: floats, ints, bytes, names, and
@@ -2426,6 +2491,7 @@ def _read_text(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
+    states: dict,
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
@@ -2433,6 +2499,11 @@ def _read_text(
         if isinstance(instruction, pikepdf.ContentStreamInlineImage):
             continue
         op = str(instruction.operator)
+        if op == "gs":
+            # Outside the strict rule of the text operators: the alphas are
+            # never worth the text of the page (issue #165).
+            machine.extgstate(*_extgstate(instruction.operands, context, states))
+            continue
         if op not in _TEXT_OPERATORS:
             continue
         values = _operands(op, instruction.operands)
@@ -2483,7 +2554,7 @@ def _read_text(
                 else:
                     machine.adjust(item)
         elif op == "Do":
-            _draw_form(values[0], context, depth, machine, fonts, entered)
+            _draw_form(values[0], context, depth, machine, fonts, states, entered)
 
 
 def _draw_form(
@@ -2492,6 +2563,7 @@ def _draw_form(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
+    states: dict,
     entered: tuple,
 ) -> None:
     """Do: a form's text, where it is drawn; any other XObject has none."""
@@ -2511,8 +2583,16 @@ def _draw_form(
         values = [None]
     if any(value is None for value in values):
         raise TextUnread("invalid-in-file", "a form whose /Matrix is not six numbers")
-    machine.begin_form(tuple(values))
-    _read_text(drawn, context.drawing(drawn), depth + 1, machine, fonts, (*entered, drawn.objgen))
+    group = drawn.get("/Group")
+    machine.begin_form(
+        tuple(values),
+        isinstance(group, pikepdf.Dictionary)
+        and isinstance(group.get("/S"), pikepdf.Name)
+        and bytes(group.get("/S")) == b"/Transparency",
+    )
+    _read_text(
+        drawn, context.drawing(drawn), depth + 1, machine, fonts, states, (*entered, drawn.objgen)
+    )
     machine.end_form()
 
 

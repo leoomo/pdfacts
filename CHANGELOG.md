@@ -19,6 +19,11 @@ may break callers.
   it the rotated glyphs take part in the words and lines, each line holding
   one direction; its glyphs are V2's. V1 and V2 are unchanged (decision of
   the maintainer, 2026-10-09, #137).
+- `fill_alpha` and `stroke_alpha` of `Glyph`: how opaque the fill and the
+  stroke paint the glyph, from 0 to 1, with `TextRules.V2` and `V3`, from
+  the `gs` of the content; None where the render mode paints nothing with
+  that side. `TextRules.V1` gives both unknown, `not-read`. They do not say
+  whether the text is seen (#165).
 - `EditSession(data, password=None)`, its operations `Rewrite` and
   `Decrypt`, and the `Edited` result: operations collected and applied in
   one verified write, as the convention "The edit session" states. A damaged
@@ -70,6 +75,10 @@ may break callers.
   checked against PDFium's characters on the corpus at the gate of M4b, not
   at run time. The text probe of M4b decided this; decisions of the
   maintainer, 2026-10-07.
+- "Glyphs, words and lines": `fill_alpha` and `stroke_alpha` of a glyph,
+  from the `gs` of the content, the transparency groups it is drawn in and
+  its soft masks; `TextRules.V1` does not read them, and no verdict on
+  whether the text is seen is given (#165).
 
 ## 0.2.0 (2026-10-06)
 
