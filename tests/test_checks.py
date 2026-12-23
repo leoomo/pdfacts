@@ -179,15 +179,13 @@ def sdist_setup(tmp_path, monkeypatch):
     (scratch / "dist").mkdir(parents=True)
     monkeypatch.setattr(checks, "_run", lambda command, cwd: True)
 
-    def add_sdist(count: int) -> None:
+    def add_sdist(count: int, names=("tests/test_one.py", ".python-version")) -> None:
         for number in range(count):
             name = f"pdfacts-0.0.{number}"
             archive = scratch / "dist" / f"{name}.tar.gz"
-            content = b'"""placeholder test module"""\n'
             with tarfile.open(archive, "w:gz") as bundle:
-                info = tarfile.TarInfo(f"{name}/tests/test_one.py")
-                info.size = len(content)
-                bundle.addfile(info, io.BytesIO(content))
+                for member in names:
+                    bundle.addfile(tarfile.TarInfo(f"{name}/{member}"), io.BytesIO())
 
     def fake_python(*, prints: str, status: int) -> None:
         program = scratch / "sdist-env" / "bin" / "python"
@@ -211,6 +209,16 @@ def test_the_sdist_check_fails_when_the_collection_fails(sdist_setup):
     add_sdist(1)
     fake_python(prints="no tests ran", status=1)
     assert not checks.check_sdist(checkout, scratch)
+
+
+def test_the_sdist_check_fails_when_a_file_of_the_root_is_missing(sdist_setup, capsys):
+    checkout, scratch, add_sdist, fake_python = sdist_setup
+    fake_python(prints="3 tests collected", status=0)
+    for name in ("uv.lock", "CLAUDE.md", "SECURITY.md"):
+        (checkout / name).touch()
+    add_sdist(1)
+    assert not checks.check_sdist(checkout, scratch)
+    assert "the sdist lacks SECURITY.md\n" in capsys.readouterr().out
 
 
 def test_the_sdist_check_passes_when_the_tests_are_collected(sdist_setup):

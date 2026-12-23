@@ -65,11 +65,12 @@ Read from the wheels of Pillow 13.0.0 for the three supported platforms on
 | Component | License | Where |
 | --- | --- | --- |
 | Brotli, Little CMS | MIT | all platforms |
-| FreeType | FreeType License or GPL-2.0 | all platforms |
+| bzip2 1.0.8 | bzip2 | inside FreeType in the Linux wheels |
+| FreeType | FreeType License or GPL-2.0-or-later | all platforms |
 | HarfBuzz | MIT-style ("Old MIT") | all platforms |
 | libavif with AOM, dav1d and libyuv | BSD-2-Clause and BSD-3-Clause | all platforms |
 | libjpeg-turbo | IJG, BSD-3-Clause and Zlib | all platforms |
-| liblzma | public domain | all platforms |
+| liblzma 5.8.4 | 0BSD; the text in Pillow's `LICENSE` is that of an older version, public domain | all platforms |
 | libpng | PNG Reference Library License 2 | all platforms |
 | libtiff | libtiff | all platforms |
 | libwebp with libsharpyuv | BSD-3-Clause | all platforms |
@@ -80,8 +81,10 @@ Read from the wheels of Pillow 13.0.0 for the three supported platforms on
 | Zstandard | BSD-3-Clause | a library of its own in the Linux wheels |
 
 They also name libimagequant (GPL-3.0-or-later) and FriBiDi
-(LGPL-2.1-or-later). Neither is in these wheels: `PIL.features.check()` gives
-False for both on all three platforms, and no library of either name is there.
+(LGPL-2.1-or-later). Neither is in these wheels: no library of either name is
+there, and `PIL.features.check()` gave False for both in the three environments
+of the checks. Pillow would load a FriBiDi of the system through a small file
+of its own, `fribidi-shim`, under Pillow's license.
 
 ## What the licenses ask of this project
 

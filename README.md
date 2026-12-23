@@ -279,7 +279,9 @@ same counts, same digests, file by file.
 
 ## Supported platforms
 
-Python 3.13 or newer. pdfacts supports the platforms the checks of every
+Python 3.13 or newer. The wheels of the pinned dependencies need macOS 15 or
+newer, or glibc 2.27 or newer; the checks run on newer systems, not
+on the oldest of these. pdfacts supports the platforms the checks of every
 change cover:
 
 | Platform | Support |

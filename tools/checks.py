@@ -10,6 +10,8 @@ These are the checks that decide whether a change may be merged:
   build                             uv build
   wheel                             install the built wheel into a fresh environment
                                     outside the checkout and call pdfacts.engine_info()
+  sdist                             unpack the built sdist, install from it into a fresh
+                                    environment and collect its tests
 
 A failing check does not stop the checks after it, so one run shows every
 problem.
@@ -63,6 +65,10 @@ CONTAINER_IMAGES = {
 }
 LINUX_ARCHITECTURES = tuple(CONTAINER_IMAGES)
 SCRATCH = "{scratch}"
+# The files of the root that the sdist does not carry: the first only points to
+# AGENTS.md, and the lock is for work in the repository. In a worktree, .git is
+# a file too.
+NOT_IN_SDIST = {"CLAUDE.md", "uv.lock", ".git"}
 PLATFORM_REPORT = (
     "import platform, sys; "
     "print(platform.platform()); print(platform.machine()); print(sys.version.split()[0])"
@@ -167,7 +173,9 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     install from it into a fresh environment and collect its tests.
 
     The tests are collected, not run: they are the ones the step "tests" ran,
-    and what can go wrong here is a file that the sdist lacks.
+    and what can go wrong here is a file that the sdist lacks. A file that a
+    test imports is missed when the tests are collected; the files of the root,
+    which some tests read while they run, are looked for by name.
     """
     sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
     if len(sdists) != 1:
@@ -179,6 +187,11 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     with tarfile.open(sdists[0]) as archive:
         archive.extractall(source, filter="data")
     unpacked = next(p for p in source.iterdir() if p.is_dir())
+    missing = {p.name for p in checkout.iterdir() if p.is_file()} - NOT_IN_SDIST
+    missing -= {p.name for p in unpacked.iterdir()}
+    if missing:
+        print("the sdist lacks " + ", ".join(sorted(missing)))
+        return False
     environment = scratch / "sdist-env"
     python = environment / "bin" / "python"
     version = (checkout / ".python-version").read_text(encoding="utf-8").strip()

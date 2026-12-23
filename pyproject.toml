@@ -69,6 +69,8 @@ include = [
     "/AGENTS.md",
     "/.python-version",
 ]
+# Files of the corpora, in whatever directory they lie.
+exclude = ["*.pdf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
