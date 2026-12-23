@@ -750,6 +750,7 @@ def test_it_implements_the_object_reader():
         "annotation_count",
         "annotations",
         "annotations_other",
+        "annotation_quiet",
         "field_tree",
         "page_count",
         "object_count",

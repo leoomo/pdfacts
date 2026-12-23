@@ -6,7 +6,18 @@ them. Facts (glyphs, words, a page's geometry) are made with the constructors.
 
 from __future__ import annotations
 
-from pdfacts import Glyph, GlyphRef, PageGeometry, Point, Quad, Rect, Unknown, UnknownReason, Word
+from pdfacts import (
+    Glyph,
+    GlyphRef,
+    PageGeometry,
+    Point,
+    Quad,
+    Rect,
+    TextRules,
+    Unknown,
+    UnknownReason,
+    Word,
+)
 from synthetic.builder import build, stream
 
 HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
@@ -94,7 +105,7 @@ def glyph(text, x=100.0, y=200.0, *, mode=0, index=0) -> Glyph:
     """A glyph fact at (x, y): a text that may be unknown, an origin that may be
     unknown (x None)."""
     return Glyph(
-        ref=GlyphRef(page_index=0, glyph_index=index),
+        ref=GlyphRef(page_index=0, glyph_index=index, rules=TextRules.V1),
         text=text,
         origin=UNKNOWN if x is None else Point(x, y),
         direction=0.0,
@@ -113,7 +124,7 @@ def quad_of(x0, y0, x1, y1) -> Quad:
 def upright(text, x0, y0, x1, y1, *, index=0, mode=0, size=10.0, direction=0.0) -> Glyph:
     """A glyph fact with the box (x0, y0, x1, y1), its origin at the box's lower left."""
     return Glyph(
-        ref=GlyphRef(page_index=0, glyph_index=index),
+        ref=GlyphRef(page_index=0, glyph_index=index, rules=TextRules.V1),
         text=text,
         origin=Point(x0, y0),
         direction=direction,

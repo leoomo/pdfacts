@@ -8,12 +8,17 @@ colour interface does not answer /C (measured, 2026-10-09).
 from __future__ import annotations
 
 from pdfacts.annotation.model import Annotation, AnnotationAppearance
-from pdfacts.backends.protocols import SelectedAppearance, Written
+from pdfacts.backends.protocols import (
+    AnnotationEntry,
+    QuietAnnotation,
+    SelectedAppearance,
+    Written,
+)
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import DeviceColour
 from pdfacts.core.refs import AnnotationRef, ObjectRef
-from pdfacts.core.strings import decode_text_string
+from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.core.written import flags_of, matrix_of, rect_of
 
@@ -59,18 +64,38 @@ def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] |
             return Unknown(
                 _DISAGREE, f"QPDF finds {count} annotations on the page, PDFium {theirs}"
             )
-    return tuple(_annotation(entry, page_index) for entry in found)
+        quiet = [
+            access.annotation_quiet(
+                page_index,
+                entry.annotation.index,
+                _objgen_of(entry.annotation),
+                page_only=True,
+            )
+            for entry in found
+        ]
+    return tuple(
+        _annotation(entry, page_index, one_quiet)
+        for entry, one_quiet in zip(found, quiet, strict=True)
+    )
 
 
-def _annotation(entry, page_index: int) -> Annotation:
-    """One annotation's facts from QPDF's plain data, unchecked."""
+def _objgen_of(entry: AnnotationEntry) -> tuple[int, int] | None:
+    """The (number, generation) of an indirect /Annots entry, None for a direct one."""
+    if entry.object_number is None or entry.generation is None:
+        return None
+    return (entry.object_number, entry.generation)
+
+
+def _annotation(entry, page_index: int, quiet: QuietAnnotation | str) -> Annotation:
+    """One annotation's facts from QPDF's plain data, unchecked. Of `quiet`
+    only /P is taken, or why it is unreadable."""
     values = entry.entries
     appearance = _appearance(entry.appearance)
     return Annotation(
         ref=AnnotationRef(
             page_index=page_index,
             annotation_index=entry.annotation.index,
-            kind=entry.annotation.subtype.decode("ascii", "replace"),
+            kind=decode_name(entry.annotation.subtype).text,
             object_number=entry.annotation.object_number,
             generation=entry.annotation.generation,
         ),
@@ -79,7 +104,36 @@ def _annotation(entry, page_index: int) -> Annotation:
         contents=_contents(values.get(b"Contents")),
         colour=_colour(values.get(b"C")),
         appearance=appearance,
+        written_page=(
+            Unknown(_UNREADABLE, quiet) if isinstance(quiet, str) else _written_page(quiet[3])
+        ),
     )
+
+
+def _quiet_facts(quiet: QuietAnnotation | str, made: dict[tuple, tuple]) -> tuple:
+    """The contents, the colour, the appearance and the written page of a
+    widget. `made` holds the facts of the page's other widgets: a value they
+    share is one object, and is decoded once."""
+    if isinstance(quiet, str):
+        return (Unknown(_UNREADABLE, quiet),) * 4
+    *shared, page = quiet
+    facts = []
+    for decode, value in zip((_contents, _colour, _appearance), shared, strict=True):
+        key = (decode, id(value))
+        if key not in made:
+            # With the value, whose id holds for as long as it is there.
+            made[key] = decode(value), value
+        facts.append(made[key][0])
+    return (*facts, _written_page(page))
+
+
+def _written_page(value: tuple[int, int] | str | None) -> ObjectRef | None | Unknown:
+    """The fact for the /P of a QuietAnnotation."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return Unknown(_INVALID, value)
+    return ObjectRef(object_number=value[0], generation=value[1])
 
 
 def _rect(written: Written | None):

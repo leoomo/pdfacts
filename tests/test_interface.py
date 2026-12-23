@@ -138,6 +138,7 @@ def test_every_reference_has_the_same_range_of_generations(kind):
     others = {
         PageRef: {"page_index": 0},
         AnnotationRef: {"page_index": 0, "annotation_index": 0, "kind": "Link"},
+        FieldRef: {"path": None},
     }.get(kind, {})
     assert kind(**others, object_number=1, generation=65535).generation == 65535
     with pytest.raises(ValueError, match="65535"):
