@@ -167,9 +167,9 @@ with pdfacts.open(data) as document:
 ```
 
 `V1` (the default) reads PDFium's characters. They leave out space glyphs,
-about 12% of them in the corpus of forms, and where the file gives an
-`/ActualText`, they follow it and not the text the page shows. `V2` reads the codes the content itself
-shows, white space included; `V3` is `V2` with the rotated glyphs held in
+about 12% of them in the corpus of forms, and with an `/ActualText` that is not
+empty PDFium can replace or omit the text the page shows. `V2` reads the codes
+the content itself shows, white space included; `V3` is `V2` with the rotated glyphs held in
 lines. `V1` and `V2` give two lists: a glyph's index in one says nothing
 about the other.
 

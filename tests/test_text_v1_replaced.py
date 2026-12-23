@@ -90,6 +90,11 @@ def test_v1_has_one_glyph_for_spaces_one_after_another(shown):
     data = page(b"BT /F1 10 Tf 100 700 Td " + shown + b" ET")
     assert glyphs(data, TextRules.V1) == ["a", " ", "b"]
     assert glyphs(data, TextRules.V2) == ["a", " ", " ", " ", "b"]
+    # It is the first of them: an "a" is 0.556 of the size wide.
+    with pdfacts.open(data) as document:
+        for rules in (TextRules.V1, TextRules.V2):
+            space = pdfacts.glyphs(document, 0, rules=rules)[1]
+            assert space.origin.x == pytest.approx(105.56, abs=0.001)
 
 
 def test_an_empty_replacement_replaces_nothing():

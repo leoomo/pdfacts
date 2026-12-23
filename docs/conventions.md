@@ -139,7 +139,7 @@ codes as shown (measured, PDFium 161.0.8216.0):
 | The content | `TextRules.V1` |
 | --- | --- |
 | shows text in a marked-content sequence with an `/ActualText` that is not empty | not the text shown, but what PDFium makes of the replacement: `x` for `x`, however long the text is; nothing for a tab, or for a character beyond U+FFFF; a space for a tab between two letters |
-| shows several spaces one after another | one glyph, of the first |
+| shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
 | sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
 | shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
 
