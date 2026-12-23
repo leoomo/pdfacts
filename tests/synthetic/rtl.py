@@ -55,7 +55,7 @@ _DESCENDANT = (
 )
 _TO_UNICODE = (
     b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-    b"1 begincodespacerange\n<0015> <0045>\nendcodespacerange\n"
+    b"1 begincodespacerange\n<0003> <0045>\nendcodespacerange\n"
     b"7 beginbfchar\n"
     b"<0003> <0020>\n<0015> <0623>\n<0020> <062E>\n<0028> <062F>\n<0032> <0631>\n"
     b"<0041> <0628>\n<0045> <0639>\n"
