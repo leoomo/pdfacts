@@ -18,7 +18,7 @@ may break callers.
 
 - "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
   something else than the text a page shows: a replacement from `/ActualText`,
-  a space left out, a ligature spelled out. `TextRules.V2` has the text as
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
   shown. No rule changes (#211).
 - `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
   and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place

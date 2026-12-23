@@ -132,15 +132,18 @@ policy installed, in a font 1000 thousandths wide unless named:
 | a text object with the codes of one of the five text objects before it | "AB" 7.5 to the right; "ABCDE" 8.9 to the right or 5.5 up; Helvetica's "i" 0.6 to the right; at one place, with four text objects between, or eight paths | "AB" 8 to the right; "ABCDE" 9.5 to the right or 6 up; Helvetica's "i" 0.8 to the right; five text objects between |
 | a character with the code and font of one of the six characters before it | the "A" of "AC" 0.6 to the right of "AB"; the "A" of "AX" at the place of "ABCDEF"; the "H" of "Hello" at the place of an "H" at size 12 | the "A" of "AC" 0.8 to the right, or in another font; the "A" of "AX" at the place of "ABCDEFG" |
 
-PDFium's characters are also not always those the page shows. In three cases
-`TextRules.V1` has something else, without a sign, where `TextRules.V2` has
-the codes as shown:
+PDFium's characters are also not always those the page shows. In these cases
+`TextRules.V1` has something else, without a sign, where `TextRules.V2` has the
+codes as shown (measured, PDFium 161.0.8216.0):
 
-| The content | `TextRules.V1` | `TextRules.V2` |
-| --- | --- | --- |
-| shows text in a marked-content sequence with an `/ActualText` that is not empty | the replacement, whatever is shown: a whole sentence is a tab where the file says so | the text shown; the replacement is not given |
-| sets a space apart from the glyph before it: measured with Helvetica, 0.15 of the size, not 0.12 | no glyph for that space; the two words are one where the step between them is less than 0.15 of the size | the space, which ends the word |
-| shows a ligature the font maps to one character, as U+FB01 | its letters, `fi` | the character, U+FB01 |
+| The content | `TextRules.V1` |
+| --- | --- |
+| shows text in a marked-content sequence with an `/ActualText` that is not empty | not the text shown, but what PDFium makes of the replacement: `x` for `x`, however long the text is; nothing for a tab, or for a character beyond U+FFFF; a space for a tab between two letters |
+| shows several spaces one after another | one glyph, of the first |
+| sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
+| shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
+
+Right-to-left text is another case ([capabilities.md](capabilities.md)).
 
 A glyph is one character of the content, or several one after another at one
 origin, as PDFium gives the characters of a ligature it expanded, an accent
