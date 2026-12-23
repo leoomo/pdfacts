@@ -2260,6 +2260,7 @@ class _ContentParser(pikepdf.StreamParser):
         "_headers",
         "_operands",
         "_count",
+        "_broken",
         "_has_operands",
         "_inline",
         "_stopped",
@@ -2275,6 +2276,8 @@ class _ContentParser(pikepdf.StreamParser):
         self._headers = ops_map is None or strict
         self._operands: list = []
         self._count = 0
+        # Whether the first of the operands kept is known to hold an operator.
+        self._broken = False
         # Whether an item has come since the last operator.
         self._has_operands = False
         # 0 outside an inline image; 1 in its header after BI; 2 after ID,
@@ -2303,7 +2306,7 @@ class _ContentParser(pikepdf.StreamParser):
                 return
             operands, count = self._operands, self._count
             if count:
-                self._operands, self._count = [], 0
+                self._operands, self._count, self._broken = [], 0, False
             if op == b"BI" and self._headers:
                 self._inline = 1
                 return
@@ -2334,7 +2337,9 @@ class _ContentParser(pikepdf.StreamParser):
         operands = self._operands
         operands.append(item)
         if len(operands) > _MAX_OPERANDS:
-            del operands[0 if _groupable_operand(operands[0]) else 1]
+            if not self._broken and not _operands_groupable(operands[:1]):
+                self._broken = True
+            del operands[1 if self._broken else 0]
 
     def _give(self, name: str | None, operands: list, count: int) -> None:
         try:
@@ -2353,15 +2358,22 @@ class _ContentParser(pikepdf.StreamParser):
 
 def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
-    raised, if it did. Gives the parser's `fault`."""
+    raised, if it did; a failure of the reading itself comes before it. Gives
+    the parser's `fault`."""
     parser = _ContentParser(read, ops_map, strict=strict)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
     # guards this.
     pikepdf.Object._parse_stream(owner, parser)
-    if parser.raised is not None:
-        raise parser.raised
+    raised, parser.raised = parser.raised, None
+    if raised is not None:
+        try:
+            raise raised
+        finally:
+            # An exception holds the frames it went through, which would hold
+            # it in turn, and all that was read, until Python looks for cycles.
+            del raised
     return parser.fault
 
 
@@ -3665,20 +3677,26 @@ def _numbers(operands, count: int) -> bool:
     )
 
 
-def _groupable_operand(value) -> bool:
-    """Whether no operator lies in `value`: in [1 0 R], QPDF takes the R for one."""
-    if not isinstance(value, pikepdf.Object):
-        return True
-    kind = value._type_code
-    if kind == pikepdf.ObjectType.array:
-        return _operands_groupable(value)
-    if kind == pikepdf.ObjectType.dictionary:
-        return _operands_groupable(value.as_dict().values())
-    return kind not in (_OPERATOR, pikepdf.ObjectType.stream)
-
-
 def _operands_groupable(operands) -> bool:
-    return all(_groupable_operand(operand) for operand in operands)
+    """Whether no operator lies in `operands`: in [1 0 R], QPDF takes the R for
+    one. Without recursion, for arrays lie in one another as deep as QPDF reads."""
+    inside = [iter(operands)]
+    while inside:
+        for value in inside[-1]:
+            if not isinstance(value, pikepdf.Object):
+                continue
+            kind = value._type_code
+            if kind == pikepdf.ObjectType.array:
+                inside.append(iter(value))
+                break
+            if kind == pikepdf.ObjectType.dictionary:
+                inside.append(iter(value.as_dict().values()))
+                break
+            if kind in (_OPERATOR, pikepdf.ObjectType.stream):
+                return False
+        else:
+            inside.pop()
+    return True
 
 
 def _well_formed(op: str, operands, count: int | None = None) -> bool:
