@@ -464,6 +464,15 @@ class QpdfDocument:
         with _translated():
             return self._misread()
 
+    def lost_a_value(self) -> bool:
+        """misread(), a stray # in a name apart: QPDF keeps such a name as it is
+        written, and its bytes say what it is (_name_bytes)."""
+        self._check_open()
+        return any(
+            not _countable(message) and not _KEPT_NAME.search(message)
+            for message in self.warnings()
+        )
+
     def decrypted_otherwise(self) -> tuple[DecryptedOtherwise, ...]:
         """The objects the document refers to that QPDF and PDFium decrypt
         otherwise (_decrypted_otherwise); only where QPDF reads the file as
@@ -545,7 +554,13 @@ class QpdfDocument:
             found: list[OtherAnnotation] = []
             for position, item in enumerate(annots):
                 entry = _annotation_entry(position, item)
-                if isinstance(entry.subtype, bytes) and entry.subtype != b"Widget":
+                if (
+                    isinstance(entry.subtype, bytes)
+                    and entry.subtype != b"Widget"
+                    and entry.subtype != b""
+                ):
+                    # A name of no bytes, such as a bare /, is not a name
+                    # the convention lists (issue #201).
                     found.append(
                         _other_annotation(item, entry, top, self._kept, self._compressed())
                     )
@@ -934,15 +949,10 @@ class QpdfDocument:
     def _misread(self) -> bool:
         """Whether QPDF's parser has warned that it mis-read an object of the file.
 
-        The unwalked view's queue is drained into the collected warnings, so
-        the answer covers warnings raised before this call too (issue #62).
+        Every warning so far counts, those of the walk in open() too, whether
+        or not the caller has asked for them (issues #62 and #201).
         """
-        fresh = [str(message) for message in self._unwalked.get_warnings()]
-        for message in fresh:
-            if message not in self._known_warnings:
-                self._warnings.append(message)
-                self._known_warnings.add(message)
-        return any(not _countable(message) for message in (*fresh, *self._warnings))
+        return any(not _countable(message) for message in self.warnings())
 
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
@@ -1010,9 +1020,7 @@ class QpdfDocument:
         with _translated():
             walked = [str(message) for message in self._walked.get_warnings()]
             unwalked = [str(message) for message in self._unwalked.get_warnings()]
-        self._warnings.extend(walked)
-        self._known_warnings.update(walked)
-        for message in unwalked:
+        for message in (*walked, *unwalked):
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
@@ -2041,6 +2049,7 @@ _PARSING_OPERATORS = "Do gs scn SCN Tf"
 # content stream name no object, and a stream cut short gives no such warning,
 # so those stay countable; the corpus gives none of them.
 _MISREAD = re.compile(r"\(object \d+ \d+, offset \d+\)")
+_KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$")
 
 
 def _countable(message: str) -> bool:
