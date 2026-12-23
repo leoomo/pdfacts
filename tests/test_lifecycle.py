@@ -44,7 +44,7 @@ def test_a_document_and_its_pages_cannot_be_copied(kind, operation):
         target = {"Document": document, "Page": document.pages[0], "Pages": document.pages}[kind]
         with pytest.raises(TypeError) as raised:
             operation(target)
-        assert "copy" in str(raised.value).lower()
+        assert "neither copied nor pickled" in str(raised.value)
 
 
 @pytest.mark.parametrize("kind", ["Document", "Page", "Pages"])
@@ -53,7 +53,7 @@ def test_a_document_and_its_pages_cannot_be_pickled(kind):
         target = {"Document": document, "Page": document.pages[0], "Pages": document.pages}[kind]
         with pytest.raises(TypeError) as raised:
             pickle.dumps(target)
-        assert "pickle" in str(raised.value).lower()
+        assert "neither copied nor pickled" in str(raised.value)
 
 
 @pytest.mark.parametrize("rendered", [False, True], ids=["no render", "after render"])
