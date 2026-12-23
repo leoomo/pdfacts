@@ -4,7 +4,11 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
-## Unreleased
+## 0.3.0 (2026-12-23)
+
+This release adds two opt-in text rule sets, annotation reading and verified
+edit sessions. Existing calls to `glyphs()`, `words()` and `lines()` still
+use `TextRules.V1`.
 
 ### Added
 
@@ -27,12 +31,12 @@ may break callers.
 - `annotations(document, page_index)`: the annotations of a page other than
   widgets, with their `/Rect`, `/F`, `/Contents`, `/C` colour and the
   appearance their `/AP` selects, as the convention "Annotations" states.
-  The types `Annotation` gains `contents`, `colour` and `appearance`
-  (fields with defaults; `Widget` unchanged in what it fills), the new
-  `AnnotationAppearance`, and the capability `ANNOTATIONS`. `DeviceColour`
-  moved from `pdfacts.forms.model` to `pdfacts.core.geometry`; the name
-  `pdfacts.DeviceColour` and `pdfacts.forms.model.DeviceColour` are as
-  before.
+  `Annotation` gains `contents`, `colour` and `appearance` (fields with
+  defaults; `Widget` unchanged in what it fills). The type
+  `AnnotationAppearance` and the capability `ANNOTATIONS` are new.
+  `DeviceColour` moved from `pdfacts.forms.model` to
+  `pdfacts.core.geometry`; the names `pdfacts.DeviceColour` and
+  `pdfacts.forms.model.DeviceColour` are as before.
 
 ### Changed
 
