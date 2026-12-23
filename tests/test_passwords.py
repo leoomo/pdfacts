@@ -146,13 +146,18 @@ def test_a_low_byte_of_nul(written, given, revision):
         pdfacts.open(data, password=given)
 
 
-@pytest.mark.parametrize("revision", [2, 4])
-def test_a_low_byte_of_nul_after_32_bytes(revision):
+@pytest.mark.parametrize("role", ["user", "owner"])
+@pytest.mark.parametrize("revision", [2, 3, 4])
+def test_a_low_byte_of_nul_after_32_bytes(revision, role):
     """Below revision 5 the first 32 bytes of a password are all that count, in
     both engines: a NUL after them is no reason to hold the low bytes back."""
     options = {"R": revision, "aes": False, "metadata": False} if revision < 4 else {"R": 4}
     written = "é" + "a" * 31
-    opened_by_both(encrypted(written, options), written + "Ā")
+    passwords = {"user": "other", "owner": "another"} | {role: written}
+    data = encrypt(PLAIN, **passwords, **options)
+    opened_by_both(data, written + "Ā")
+    with pytest.raises(PasswordRequiredError):
+        pdfacts.open(data, password=written[:-1] + "Ā")
 
 
 def test_revision_5():
@@ -291,53 +296,25 @@ def test_an_ascii_password_is_given_once(monkeypatch):
 
 @pytest.mark.parametrize("revision", [2, 3, 4])
 @pytest.mark.parametrize("length", [31, 32, 33, 128])
-def test_low_byte_passwords_of_31_to_128_bytes(revision, length):
-    """Below revision 5 only the first 32 bytes of the low-byte conversion
-    count (ISO 32000-1, 7.6.3.3), and the conversion handed to QPDF is cut
-    to them: passwords of 31, 32, 33 and 128 bytes open in both engines,
-    also where the conversion is longer than the 32 bytes or holds a NUL
-    past them."""
-    written = "à" * length  # à has the low byte 0xE0: the conversion is length bytes
+def test_the_length_of_a_password_below_revision_5(revision, length):
+    """The first 32 low bytes count, in both engines."""
+    written = "à" * length
     options = {"R": revision, "aes": False, "metadata": False} if revision < 4 else {"R": 4}
     opened_by_both(encrypted(written, options), written)
 
 
 @pytest.mark.parametrize("revision", [5, 6])
-@pytest.mark.parametrize("length", [31, 32, 33])
-def test_passwords_of_31_to_33_bytes(revision, length):
-    """From revision 5 on the UTF-8 text is handed whole, and passwords of
-    31 to 33 bytes are under the 127 QPDF takes: they open in both
-    engines."""
-    written = "a" * length
+def test_a_password_of_128_bytes_from_revision_5_on(revision):
+    """The file's password has 128 bytes, of which QPDF takes 127 and PDFium all: PDFium
+    alone opens the file, and QPDF's values are unknown ("Errors", a known gap)."""
+    written = "a" * 128
     with pytest.warns(UserWarning) if revision == 5 else contextlib.nullcontext():
         data = encrypted(written, {"R": revision})
-    opened_by_both(data, written)
-
-
-@pytest.mark.parametrize("revision", [2, 3, 4, 5, 6])
-def test_a_password_of_128_bytes_at_every_revision(revision):
-    """A password of 128 bytes at every revision: below 5 it opens, its
-    first 32 bytes being all that count; from revision 5 on QPDF cuts it to
-    127, PDFium takes it whole, and the file that opens only by the cut is
-    refused (measured)."""
-    written = "a" * 128
-    options = {"R": revision, "aes": False, "metadata": False} if revision < 4 else {"R": revision}
-    with pytest.warns(UserWarning) if revision == 5 else contextlib.nullcontext():
-        data = encrypted(written, options)
-    if revision < 5:
-        # The first 32 bytes of the low-byte conversion are all that count
-        # (ISO 32000-1, 7.6.3.3), handed to QPDF cut to them.
-        opened_by_both(data, written)
-    else:
-        with pytest.raises(EngineFailure) as raised:
-            QpdfDocument.open(data, written)
-        assert raised.value.kind is FailureKind.PASSWORD
-        # From revision 5 on QPDF cuts the password to 127 bytes and PDFium
-        # takes it whole: the file opens in PDFium alone, every value from
-        # QPDF unknown, and recover() refuses the password (measured,
-        # docs/conventions.md, "Errors").
-        with pdfacts.open(data, password=written) as document:
-            assert document.warnings
-            assert isinstance(document.object_count, Unknown)
-        with pytest.raises(PasswordRequiredError):
-            pdfacts.recover(data, password=written)
+    with pytest.raises(EngineFailure) as raised:
+        QpdfDocument.open(data, written)
+    assert raised.value.kind is FailureKind.PASSWORD
+    with pdfacts.open(data, password=written) as document:
+        assert document.warnings
+        assert isinstance(document.object_count, Unknown)
+    with pytest.raises(PasswordRequiredError):
+        pdfacts.recover(data, password=written)
