@@ -120,10 +120,13 @@ def source_ledger(
         if objgen in seen:
             raise UnsupportedExactSource("duplicate_stream_identity")
         seen.add(objgen)
-    bank.reserve(1024 + total + 256 * len(parts))
-    bank.charge(2 * total)
+    # A sole stream is already exact immutable bytes. Hash every member,
+    # paying for an additional copy and byte pass only when joining streams.
+    single = len(parts) == 1
+    bank.reserve(1024 + 256 * len(parts) + (0 if single else total))
+    bank.charge(total if single else 2 * total)
     identity = tuple((objgen, sha256(data).hexdigest()) for objgen, data in parts)
-    raw = b"".join(item[1] for item in parts)
+    raw = parts[0][1] if single else b"".join(item[1] for item in parts)
     # Source-state allocations survive removal of the scratch QPDF parser.
     # Prepay records/emissions, local class/functions, instance dictionaries,
     # operand/state/path lists and the ExactTextState before creating them.

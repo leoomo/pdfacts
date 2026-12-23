@@ -4578,6 +4578,9 @@ def _exact_bounded_decoded_stream(provider, stream, source_size, bank, limits):
     bank.charge()
     if decoder.unused_data:
         raise UnsupportedExactSource("trailing_flate")
+    if len(pieces) == 1:
+        bank.charge()
+        return pieces[0]
     bank.reserve(size)
     bank.charge(len(pieces))
     return b"".join(pieces)
