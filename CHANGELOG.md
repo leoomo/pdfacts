@@ -29,6 +29,20 @@ may break callers.
   (#203).
 - `apply()` works on a snapshot of the operations and leaves the session as
   it was, so that an operation added afterwards keeps its meaning (#203).
+- A session with a `Decrypt` on a damaged unencrypted input returned the
+  file rewritten; it is `NotEncryptedError`, found before anything more is
+  written (#203).
+- `Rewrite` alone and an empty session read as recover() reads: a file
+  whose `startxref` is off gives what recover() gives
+  (`PasswordRequiredError`, or the rebuilt file) where the session refused
+  it or failed (#203).
+- A `Decrypt` on an intact input refuses what QPDF reports while it writes
+  the file, as decrypt() does; the session returned a result carrying the
+  warnings (#203).
+- On the damaged path, a written file that does not open was reported as
+  if the input had failed (`PasswordRequiredError`, `DamagedFileError`);
+  it is `DecryptionFailedError`, as decrypt() reports its result, and a
+  deadline that passes during the last checks is noticed (#203).
 
 ## 0.3.0 (2026-12-23)
 

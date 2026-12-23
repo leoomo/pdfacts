@@ -1063,14 +1063,15 @@ expressible here beside them — `Rewrite` is recover()'s write and check,
 does not open it, a damaged file (`DamagedFileError`) — reading the input
 through `open()` before anything is written. A damaged encrypted file, which
 neither function can handle alone (decrypt() refuses the damage, recover()
-keeps the encryption), is rebuilt and decrypted in one write when a
-`Rewrite` stands beside the `Decrypt`; the result is then checked on its
-own — it opens, PDFium reads it as not encrypted, it has `/Size`, no
-warning, and as many pages as QPDF wrote for it — for against the damaged
-input no engine can compare pages. The result of any session with a
+keeps the encryption), is rebuilt by recover()'s write and then decrypted,
+decrypt()'s write and its whole check applied to what was rebuilt — it
+opens, so it stands in for the damaged input, which no engine can compare
+pages of; where the rebuilt file is not encrypted, `NotEncryptedError`
+comes before anything more is written. The result of any session with a
 `Decrypt` is never encrypted; of one with `Rewrite` alone it keeps the
 input's encryption, written anew (and an encrypted write is never the same
-twice, as recover()'s is). The order of the operations in one session does
+twice, as recover()'s is — a write without encryption gives the same bytes
+twice; only an encrypted output differs from run to run). The order of the operations in one session does
 not change the written file. A repeated operation is the one operation it
 is: naming it twice does not change the written file, and a second apply()
 writes the file anew and checks it as the first did — for an unencrypted
@@ -1080,10 +1081,14 @@ with the write fused, its result and its errors decrypt()'s; on an
 unencrypted input it is NotEncryptedError before anything is written.
 apply() works on a snapshot of the operations and leaves the session as it
 was: an empty session stays empty after it, also where it failed, and a
-`Decrypt` added afterwards stands alone. The errors are the operations'
-own, in their order; for a damaged encrypted input, which QPDF rebuilds
-before it decrypts, a password that does not open it is
-PasswordRequiredError, as for `Rewrite` alone. `max_bytes` holds
+`Decrypt` added afterwards stands alone. The errors come in the
+order of the steps: the input's first — max_bytes, then
+NotEncryptedError, a password that does not open it, a damaged input
+where no `Rewrite` stands to rebuild it — then the engine's while it
+writes (a password that does not open a damaged encrypted input is
+PasswordRequiredError, as for `Rewrite` alone), then the checks of the
+result, then its limits, max_pages before the checks and max_objects
+after them. `max_bytes` holds
 the input, `max_pages` and `max_objects` the result, and `deadline_seconds`
 counts from the start of `apply()`. An empty session writes the file anew
 as it is, checked as `Rewrite` checks it.
