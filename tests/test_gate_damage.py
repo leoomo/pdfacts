@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import hashlib
 import json
 import random
@@ -70,82 +71,142 @@ def test_a_value_that_fits_leaves_the_offsets():
     assert 60 < kept < 100
 
 
+def test_no_variant_is_the_sound_file():
+    """Number 214 put back what it had replaced."""
+    assert all(damage.variant(FILES, 1, n)[1] != FILES[n % 2][1] for n in range(400))
+
+
 def test_a_sound_file_is_read():
     reading = damage.read(cases.three_pages().data)
     assert reading.failed == []
     assert reading.opened == 1
-    # decrypt() of a file that is not encrypted, and the calls beyond a small limit.
-    assert set(reading.tally) == {"given", "NotEncryptedError"}
+    # decrypt() of a file that is not encrypted, twice, and the 16 readers that
+    # come after the deadline.
+    assert reading.tally["NotEncryptedError"] == 2
+    assert reading.tally["LimitExceededError"] == 16
+    assert set(reading.tally) == {"given", "NotEncryptedError", "LimitExceededError"}
     assert reading.hexdigest() == damage.read(cases.three_pages().data).hexdigest()
     assert reading.hexdigest() != damage.read(cases.verdana_text().data).hexdigest()
 
 
-def test_an_error_of_another_kind_is_a_fault(monkeypatch):
-    def fields(document):
+def test_every_reader_is_called(monkeypatch):
+    names = ["inspect", "scripts", "fields", "widgets", "annotations", "paths", "images"]
+    names += ["glyphs", "words", "lines", "recover", "decrypt"]
+    for name in names:
+        monkeypatch.setattr(pdfacts, name, broken(name))
+    failed = damage.read(cases.three_pages().data).failed
+    for name in names:
+        assert any(f"{name}: KeyError" in one or f"{name} v" in one for one in failed), name
+    for rules in ("v1", "v2", "v3"):
+        for name in ("glyphs", "words", "lines"):
+            for label in ("", "small limits, ", "late, "):
+                assert any(one.startswith(f"{label}{name} {rules}: KeyError") for one in failed)
+    assert "text of" not in "".join(failed)
+
+
+def broken(name: str):
+    def reader(*given, **named):
         raise KeyError("a text of the document")
 
-    monkeypatch.setattr(pdfacts, "fields", fields)
-    reading = damage.read(cases.three_pages().data)
-    # Without limits, with small ones and with the late deadline.
-    assert len(reading.failed) == 3
-    assert reading.failed[0].startswith("fields: KeyError at test_gate_damage.py:")
-    assert "text of" not in "".join(reading.failed)
+    reader.__name__ = name
+    return reader
+
+
+def test_a_deadline_that_is_not_held_is_a_fault(monkeypatch):
+    monkeypatch.setattr(pdfacts, "words", lambda *given, **named: ())
+    pdfacts.words.__name__ = "words"
+    failed = damage.read(cases.three_pages().data).failed
+    assert failed == [f"late, words v{n}: given after the deadline" for n in (1, 2, 3)]
+
+
+def test_other_pixels_are_another_digest():
+    with pdfacts.open(cases.red_rectangle().data) as document:
+        bitmap = document.pages[0].render()
+    other = dataclasses.replace(bitmap, data=bytes(len(bitmap.data)))
+    assert repr(bitmap) == repr(other)
+    assert damage.told_by(bitmap) != damage.told_by(other)
 
 
 CHILD = """
-import argparse, json, os, signal, sys, time
-parser = argparse.ArgumentParser()
-parser.add_argument("--child", action="store_true")
-for name in ("first", "step", "count", "seed"):
-    parser.add_argument("--" + name, type=int)
-parser.add_argument("--corpus")
-given = parser.parse_args()
-for number in range(given.first, given.count, given.step):
-    print(json.dumps({"begun": number}), flush=True)
+import json, os, signal, sys, time
+for line in sys.stdin:
+    number = int(line)
+    answer = {"number": number, "source": "ab"[number % 2], "failed": []}
     if number == 4:
         BODY
-    print(json.dumps({"done": number, "result": {"failed": []}}), flush=True)
+    print(json.dumps(answer), flush=True)
+END
 """
 
 
-def run(arguments: argparse.Namespace, monkeypatch, tmp_path, script: str) -> dict[int, dict]:
-    """What run_child gathers with this script in place of the gate's own child."""
+def run(monkeypatch, tmp_path, body: str = "pass", end: str = "") -> dict[int, list[str]]:
+    """What the gate finds with this child in place of its own, for each number."""
+    script = CHILD.replace("BODY", body).replace("END", end)
     (tmp_path / "child.py").write_text(script)
     monkeypatch.setattr(damage, "__file__", str(tmp_path / "child.py"))
-    results: dict[int, dict] = {}
-    damage.run_child(arguments, 0, 2, results)
-    return results
-
-
-@pytest.fixture
-def arguments():
-    return argparse.Namespace(count=9, seed=1, corpus=Path("nowhere"))
+    arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"))
+    results = damage.read_variants(arguments, "ab", [0, 2, 4, 6])
+    return {number: result["failed"] for number, result in results.items()}
 
 
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
+        ("pass", None),
         ("os.kill(os.getpid(), signal.SIGSEGV)", f"ended: {-signal.SIGSEGV}"),
-        (f"sys.exit({damage.TOO_LARGE})", f"took more than {damage.MEMORY} bytes"),
+        ("sys.exit(0)", "ended: 0"),
+        (f"os._exit({damage.TOO_LARGE})", f"took more than {damage.MEMORY} bytes"),
         ("time.sleep(60)", "took longer than 3 s"),
+        ("os.close(1); time.sleep(60)", "took longer than 3 s"),
+        ("print('{')", "answered something else"),
+        ("answer['number'] = 6", "answered something else"),
+        ("answer['source'] = 'b'", "answered something else"),
     ],
-    ids=["signal", "memory", "time"],
 )
-def test_a_child_that_ends_is_a_fault_of_its_file(arguments, monkeypatch, tmp_path, body, reason):
+def test_a_child_that_ends_is_a_fault_of_its_file(monkeypatch, tmp_path, body, reason):
     monkeypatch.setattr(damage, "SECONDS", 3)
-    results = run(arguments, monkeypatch, tmp_path, CHILD.replace("BODY", body))
-    assert {number: result["failed"] for number, result in results.items()} == {
-        0: [],
-        2: [],
-        4: [reason],
-        6: [],
-        8: [],
-    }
+    assert run(monkeypatch, tmp_path, body) == {0: [], 2: [], 4: [reason] if reason else [], 6: []}
 
 
-def test_a_child_that_cannot_begin_is_an_error(arguments, monkeypatch, tmp_path):
-    with pytest.raises(RuntimeError, match="status 3 between two files"):
-        run(arguments, monkeypatch, tmp_path, "raise SystemExit(3)")
+@pytest.mark.parametrize(
+    ("end", "reason"),
+    [
+        ("os.kill(os.getpid(), signal.SIGKILL)", f"ended: {-signal.SIGKILL}"),
+        ("sys.exit(3)", "ended: 3"),
+        ("time.sleep(60)", "took longer than 3 s"),
+        ("print('{', flush=True)", "answered without a question"),
+    ],
+)
+def test_a_child_that_ends_badly_after_its_last_file(monkeypatch, tmp_path, end, reason):
+    monkeypatch.setattr(damage, "SECONDS", 3)
+    found = run(monkeypatch, tmp_path, end=end)
+    assert found == {0: [], 2: [], 4: [], 6: [f"after it the child {reason}"]}
+
+
+def test_a_child_that_cannot_begin(monkeypatch, tmp_path):
+    found = run(monkeypatch, tmp_path, "import nothing_of_this_name")
+    assert found[4] == ["ended: 1"]
+
+
+def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path):
+    """The largest size counts, though no one looks at the moment it is reached."""
+    (tmp_path / "small.py").write_text(
+        f"import sys; sys.path.insert(0, {str(ROOT / 'bench' / 'gates')!r})\n"
+        "import damage, argparse\n"
+        "damage.sources = lambda corpus: iter([('a', b'x')])\n"
+        "damage.variant = lambda files, seed, number: ('a', b'x')\n"
+        "damage.time.sleep = lambda seconds, real=damage.time.sleep: real(3600)\n"
+        "def read(data):\n"
+        "    bytearray(200 << 20)\n"
+        "    return damage.Reading()\n"
+        "damage.read = read\n"
+        "damage.MEMORY = damage.peak() + (50 << 20)\n"
+        "sys.exit(damage.child(argparse.Namespace(corpus=None, seed=1)))\n"
+    )
+    monkeypatch.setattr(damage, "__file__", str(tmp_path / "small.py"))
+    arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"))
+    results = damage.read_variants(arguments, "a", [0])
+    assert results[0]["failed"] == [f"took more than {damage.MEMORY} bytes"]
 
 
 def corpus_of(folder: Path, monkeypatch) -> Path:
@@ -164,7 +225,9 @@ def corpus_of(folder: Path, monkeypatch) -> Path:
 def test_the_sources(monkeypatch, tmp_path):
     corpus = corpus_of(tmp_path, monkeypatch)
     names = [name for name, _ in damage.sources(corpus)]
-    assert names == ["a.pdf", "a.pdf decompressed", *damage.CONSTRUCTED]
+    assert names[:2] == ["a.pdf", "a.pdf decompressed"]
+    assert names[2::2] == list(damage.CONSTRUCTED)
+    assert names[3::2] == [f"{name} decompressed" for name in damage.CONSTRUCTED]
     assert list(damage.sources(corpus)) == list(damage.sources(corpus))
     (corpus / "a.pdf").write_bytes(b"other")
     with pytest.raises(SystemExit, match="SHA-256"):
@@ -186,12 +249,11 @@ def test_when_it_fails():
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
 def test_a_run_and_its_comparison(monkeypatch, tmp_path, capsys):
-    """The children read the project's own manifest, so this run has the names of
-    the constructed files alone."""
     monkeypatch.setattr(damage, "sources", lambda corpus: iter(FILES))
 
-    def children(arguments, first, step, results):
-        for number in range(first, arguments.count, step):
+    def children(arguments, names, numbers):
+        results = {}
+        for number in numbers:
             _, data = damage.variant(FILES, arguments.seed, number)
             reading = damage.read(data)
             results[number] = {
@@ -201,8 +263,9 @@ def test_a_run_and_its_comparison(monkeypatch, tmp_path, capsys):
                 "calls": reading.tally,
                 "failed": reading.failed,
             }
+        return results
 
-    monkeypatch.setattr(damage, "run_child", children)
+    monkeypatch.setattr(damage, "read_variants", children)
     paths = [str(tmp_path / name) for name in ("one.json", "two.json", "other.json")]
     for path, seed in zip(paths, ("1", "1", "2"), strict=True):
         given = ["--commit", "a" * 40, "--out", path, "--count", "20", "--seed", seed]
@@ -213,6 +276,21 @@ def test_a_run_and_its_comparison(monkeypatch, tmp_path, capsys):
     assert sum(one["variant_count"] for one in receipt["files"].values()) == 20
     assert compare.main(paths[:2]) == 0
     assert compare.main([paths[0], paths[2]]) == 1
+    receipt["files"]["text"]["failed"] = ["1 ended: -11"]
+    Path(paths[2]).write_text(json.dumps(receipt))
+    assert compare.main([paths[0], paths[2]]) == 1
+
+
+def test_a_worker_that_raises_ends_the_run(monkeypatch, tmp_path):
+    def raising(arguments, names, numbers):
+        raise OSError("no process could be started")
+
+    monkeypatch.setattr(damage, "sources", lambda corpus: iter(FILES))
+    monkeypatch.setattr(damage, "read_variants", raising)
+    out = tmp_path / "one.json"
+    with pytest.raises(OSError, match="no process"):
+        damage.main(["--commit", "a" * 40, "--out", str(out), "--count", "3"])
+    assert not out.exists()
 
 
 def test_one_variant_is_written(monkeypatch, tmp_path, capsys):

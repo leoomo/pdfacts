@@ -117,7 +117,7 @@ GATES = {
         digests=("made", "facts"),
         columns=(
             ("the files made", ("variant_count", "made")),
-            ("what was read", ("opened_count", "calls", "facts")),
+            ("what was read", ("opened_count", "calls", "facts", "failed")),
         ),
         failed=("failed", str, "faults"),
         tallies=("calls",),

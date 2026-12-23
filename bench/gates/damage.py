@@ -4,17 +4,21 @@ Files are made from the corpus and from tests/synthetic, each as it is and with
 its streams decompressed, and changed by a seed: the value of a known key
 replaced, bytes overwritten, removed or cut off, a word of a content or a font
 replaced. Every public reader, recover(), decrypt() and an edit session run on
-each file, without limits, with small ones and with a deadline that has passed.
+each file without limits and with small ones, and every reader again after its
+deadline.
 
 No damaged file is stored: the seed and the number of a variant make it again
-(--variant N --write PATH). The files run in child processes, so that a crash
-ends one of them and not the gate. The receipt holds, for each source, what the
+(--variant N --write PATH). The files are read in child processes, one question
+and one answer for each file, so that a crash ends a child and not the gate, and
+is told of its file. What a child writes to its standard error is dropped: it may
+hold a text of a document. The receipt holds, for each source, what the
 readers gave as counts and one digest; it holds no value and no text of a
 document.
 
-Exit status 1 when a call raises what is not a PdfactsError, when a child ends
-by a signal, takes longer than SECONDS over a file or more than MEMORY, or when
-no damaged file could be opened, which would show nothing; 0 otherwise. A pass
+Exit status 1 when a call raises what is not a PdfactsError, when a reader gives
+an answer after its deadline, when a child ends before its answer, takes longer
+than SECONDS over a file or more than MEMORY, or when no damaged file could be
+opened, which would show nothing; 0 otherwise. A pass
 says that these files found no fault, not that none exists. Run from the
 repository root:
 
@@ -41,6 +45,7 @@ import time
 import traceback
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -123,6 +128,7 @@ def sources(corpus: Path) -> Iterator[tuple[str, bytes]]:
     for name in CONSTRUCTED:
         data = getattr(cases, name)().data
         yield name, data
+        yield f"{name} decompressed", decompressed(data)
 
 
 CONSTRUCTED = (
@@ -204,10 +210,13 @@ CHANGES = (with_value, with_value, with_value, with_word, with_word, with_bytes,
 
 def variant(files: Sequence[tuple[str, bytes]], seed: int, number: int) -> tuple[str, bytes]:
     """The damaged file of this number, with the name of its source."""
-    name, data = files[number % len(files)]
+    name, sound = files[number % len(files)]
     dice = random.Random(f"{seed} {number}")
-    for _ in range(dice.randint(1, 3)):
-        data = dice.choice(CHANGES)(data, dice) or b"%"
+    data = sound
+    # A change can put back what was there.
+    while data == sound:
+        for _ in range(dice.randint(1, 3)):
+            data = dice.choice(CHANGES)(data, dice) or b"%"
     return name, data
 
 
@@ -218,14 +227,6 @@ SMALL = pdfacts.Limits(
     max_forms_per_page=2,
     max_render_pixels=10_000,
 )
-# The words are read for the lines, and V2's glyphs are V3's.
-TEXT = (
-    (pdfacts.glyphs, TextRules.V1),
-    (pdfacts.lines, TextRules.V1),
-    (pdfacts.glyphs, TextRules.V2),
-    (pdfacts.lines, TextRules.V3),
-)
-LATE = pdfacts.Limits(deadline_seconds=1e-9)
 
 
 class Reading:
@@ -237,9 +238,9 @@ class Reading:
         self.failed: list[str] = []
         self._digest = hashlib.sha256()
 
-    def call(self, name: str, function: Callable[[], object], *, timed: bool = False) -> object:
-        """The result of a call, None where it raised. `timed` for one that ends by
-        the clock: it has to end properly, but not the same way everywhere."""
+    def call(self, name: str, function: Callable[[], object], *, late: bool = False) -> object:
+        """The result of a call, None where it raised; `late` for one that has to
+        raise because its deadline is over."""
         result = None
         try:
             result = function()
@@ -253,48 +254,69 @@ class Reading:
             self.failed.append(f"{name}: {kind}")
         else:
             kind = f"unknown {result.reason.value}" if isinstance(result, Unknown) else "given"
-            # A document or a page is no value: its repr is an address.
-            told = "" if isinstance(result, (pdfacts.Document, pdfacts.Page)) else repr(result)
-        if not timed:
-            self.tally[kind] += 1
-            self._digest.update(f"{name}\n{kind}\n{told}\n".encode("utf-8", "surrogatepass"))
+            told = told_by(result)
+        if late and kind != "LimitExceededError":
+            self.failed.append(f"{name}: {kind} after the deadline")
+        self.tally[kind] += 1
+        self._digest.update(f"{name}\n{kind}\n{told}\n".encode("utf-8", "surrogatepass"))
         return result
 
     def hexdigest(self) -> str:
         return self._digest.hexdigest()
 
 
+def told_by(result: object) -> str:
+    """The value of a result as a text, the same on every platform."""
+    if isinstance(result, (pdfacts.Document, pdfacts.Page)):
+        # No value: its repr is an address.
+        return ""
+    if isinstance(result, pdfacts.Bitmap):
+        return f"{result!r} {hashlib.sha256(result.data).hexdigest()}"
+    return repr(result)
+
+
 def read(data: bytes) -> Reading:
     """Every public reader and writer on `data`."""
     reading = Reading()
-    read_document(reading, "", data, None)
-    read_document(reading, "small limits, ", data, SMALL)
-    read_document(reading, "late, ", data, LATE, timed=True)
-    # What is written is not compared: the ID and the salts of a file are its own.
-    for name, function in (
-        ("recover", lambda: pdfacts.recover(data).warnings),
-        ("decrypt", lambda: pdfacts.decrypt(data).page_count),
-        ("session", lambda: session(data).page_count),
-        ("small limits, recover", lambda: pdfacts.recover(data, limits=SMALL).warnings),
-    ):
-        reading.call(name, function)
+    for label, limits in (("", None), ("small limits, ", SMALL)):
+        read_document(reading, label, data, limits)
+        # What is written is not compared: the ID and the salts of a file are its own.
+        for name, function in (
+            ("recover", lambda n=limits: pdfacts.recover(data, limits=n).warnings),
+            ("decrypt", lambda n=limits: pdfacts.decrypt(data, limits=n).page_count),
+            ("session", lambda n=limits: session(data, n).page_count),
+        ):
+            reading.call(label + name, function)
+    read_late(reading, data)
     return reading
 
 
-def session(data: bytes) -> pdfacts.Edited:
-    return pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply()
+def session(data: bytes, limits: pdfacts.Limits | None) -> pdfacts.Edited:
+    return pdfacts.EditSession(data).add(pdfacts.Rewrite()).apply(limits=limits)
 
 
-def read_document(
-    reading: Reading,
-    label: str,
-    data: bytes,
-    limits: pdfacts.Limits | None,
-    *,
-    timed: bool = False,
-) -> None:
+def of_document(document: pdfacts.Document) -> Iterator[tuple[str, Callable[[], object]]]:
+    """The readers of a document as a whole."""
+    yield "inspect", lambda: pdfacts.inspect(document)
+    yield "scripts", lambda: pdfacts.scripts(document, max_bytes=10_000)
+    yield "fields", lambda: pdfacts.fields(document)
+
+
+def of_page(document: pdfacts.Document, index: int) -> Iterator[tuple[str, Callable[[], object]]]:
+    """The readers of one page."""
+    for reader in (pdfacts.widgets, pdfacts.annotations, pdfacts.paths, pdfacts.images):
+        yield reader.__name__, lambda f=reader: f(document, index)
+    for rules in TextRules:
+        for reader in (pdfacts.glyphs, pdfacts.words, pdfacts.lines):
+            yield (
+                f"{reader.__name__} {rules.value}",
+                lambda f=reader, r=rules: f(document, index, rules=r),
+            )
+
+
+def read_document(reading: Reading, label: str, data: bytes, limits: pdfacts.Limits | None) -> None:
     def call(name: str, function: Callable[[], object]) -> object:
-        return reading.call(label + name, function, timed=timed)
+        return reading.call(label + name, function)
 
     document = call("open", lambda: pdfacts.open(data, limits=limits))
     if document is None:
@@ -302,26 +324,39 @@ def read_document(
     if not label:
         reading.opened = 1
     pages = call("page_count", lambda: document.page_count)
-    call("inspect", lambda: pdfacts.inspect(document))
-    call("scripts", lambda: pdfacts.scripts(document, max_bytes=10_000))
-    call("fields", lambda: pdfacts.fields(document))
+    for name, function in of_document(document):
+        call(name, function)
     for index in range(min(PAGES, pages or 0)):
         page = call("page", lambda i=index: document.pages[i])
         if page is None:
             continue
         call("geometry", lambda p=page: (p.ref, p.geometry))
-        call("widgets", lambda i=index: pdfacts.widgets(document, i))
-        call("annotations", lambda i=index: pdfacts.annotations(document, i))
-        call("paths", lambda i=index: pdfacts.paths(document, i))
-        call("images", lambda i=index: pdfacts.images(document, i))
-        for reader, rules in TEXT:
-            call(
-                f"{reader.__name__} {rules.value}",
-                lambda f=reader, i=index, r=rules: f(document, i, rules=r),
-            )
-        call("render", lambda p=page: p.render(scale=0.25) and None)
+        for name, function in of_page(document, index):
+            call(name, function)
+        call("render", lambda p=page: p.render(scale=0.25))
     call("warnings", lambda: document.warnings)
     call("close", document.close)
+
+
+def read_late(reading: Reading, data: bytes) -> None:
+    """The readers after the deadline, which is over once the first page was given."""
+    now = [0.0]
+    limits = pdfacts.Limits(deadline_seconds=1)
+    try:
+        document = pdfacts.open(data, limits=limits, _clock=lambda: now[0])
+    except pdfacts.PdfactsError:
+        return
+    with document:
+        try:
+            page = document.pages[0]
+        except pdfacts.PdfactsError:
+            page = None
+        now[0] = 2.0
+        for name, function in of_document(document):
+            reading.call("late, " + name, function, late=True)
+        if page is not None:
+            for name, function in of_page(document, 0):
+                reading.call("late, " + name, function, late=True)
 
 
 def peak() -> int:
@@ -331,7 +366,7 @@ def peak() -> int:
 
 
 def child(arguments: argparse.Namespace) -> int:
-    """Read every `step`th variant from `first` on; one line before each, one after."""
+    """Read the variant of each number that comes in, and answer with one line."""
 
     def watch() -> None:
         while peak() <= MEMORY:
@@ -341,11 +376,15 @@ def child(arguments: argparse.Namespace) -> int:
     threading.Thread(target=watch, daemon=True).start()
     warnings.simplefilter("ignore")
     files = list(sources(arguments.corpus))
-    for number in range(arguments.first, arguments.count, arguments.step):
-        print(json.dumps({"begun": number}), flush=True)
+    for line in sys.stdin:
+        number = int(line)
         name, data = variant(files, arguments.seed, number)
         reading = read(data)
-        done = {
+        if peak() > MEMORY:
+            # The other thread may not have had its turn.
+            os._exit(TOO_LARGE)
+        answer = {
+            "number": number,
             "source": name,
             "made": hashlib.sha256(data).hexdigest(),
             "facts": reading.hexdigest(),
@@ -353,59 +392,108 @@ def child(arguments: argparse.Namespace) -> int:
             "calls": reading.tally,
             "failed": reading.failed,
         }
-        print(json.dumps({"done": number, "result": done}), flush=True)
+        print(json.dumps(answer), flush=True)
     return 0
 
 
-def run_child(
-    arguments: argparse.Namespace, first: int, step: int, results: dict[int, dict]
-) -> None:
-    """The variants from `first` on, in steps; a new child after one that ended."""
-    while first < arguments.count:
-        command = [sys.executable, __file__, "--child", "--first", str(first), "--step", str(step)]
-        command += ["--count", str(arguments.count), "--seed", str(arguments.seed)]
+class Child:
+    """A process that reads the variants it is asked for."""
+
+    def __init__(self, arguments: argparse.Namespace) -> None:
+        command = [sys.executable, __file__, "--child", "--seed", str(arguments.seed)]
         command += ["--corpus", str(arguments.corpus)]
-        begun = None
-        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, bufsize=1) as process:
-            late = threading.Event()
+        self._process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
 
-            def stop(process=process, late=late) -> None:
-                late.set()
-                process.kill()
+    def ask(self, number: int, name: str) -> dict | str:
+        """The answer for this variant of the source `name`; or why there is none,
+        and the process has ended then."""
+        line, reason = self._told(f"{number}\n")
+        if reason:
+            return reason
+        try:
+            answer = json.loads(line)
+            right = (answer["number"], answer["source"]) == (number, name)
+        except (ValueError, TypeError, KeyError):
+            right = False
+        if not right:
+            self.kill()
+            return "answered something else"
+        return answer
 
-            while True:
-                timer = threading.Timer(SECONDS, stop)
-                timer.start()
-                line = process.stdout.readline()
-                timer.cancel()
-                if not line:
-                    break
-                told = json.loads(line)
-                if "begun" in told:
-                    begun = told["begun"]
+    def end(self) -> str:
+        """Let the process end; why it did not end well, or nothing."""
+        line, reason = self._told(None)
+        return "" if reason == "ended: 0" and not line else reason or "answered without a question"
+
+    def kill(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        self._process.stdout.close()
+
+    def _told(self, question: str | None) -> tuple[str, str]:
+        """The line the process answers `question` with, or why it ended. Without
+        a question it is told that none comes any more."""
+        late = threading.Event()
+
+        def stop() -> None:
+            late.set()
+            self._process.kill()
+
+        timer = threading.Timer(SECONDS, stop)
+        timer.start()
+        try:
+            try:
+                if question is None:
+                    self._process.stdin.close()
                 else:
-                    results[told["done"]] = told["result"]
-                    begun = None
-            status = process.wait()
-        if begun is None:
-            if status:
-                raise RuntimeError(f"a child ended with status {status} between two files")
-            return
+                    self._process.stdin.write(question)
+                    self._process.stdin.flush()
+            except BrokenPipeError:
+                pass
+            line = self._process.stdout.readline()
+            if line:
+                return line, ""
+            status = self._process.wait()
+        finally:
+            timer.cancel()
         if late.is_set():
-            reason = f"took longer than {SECONDS} s"
-        elif status == TOO_LARGE:
-            reason = f"took more than {MEMORY} bytes"
-        else:
-            reason = f"ended: {status}"
-        results[begun] = {"failed": [reason], "opened": 0, "calls": {}, "made": "", "facts": ""}
-        first = begun + step
+            return "", f"took longer than {SECONDS} s"
+        if status == TOO_LARGE:
+            return "", f"took more than {MEMORY} bytes"
+        return "", f"ended: {status}"
 
 
-def gathered(files: Sequence[tuple[str, bytes]], results: dict[int, dict]) -> dict[str, dict]:
+def read_variants(
+    arguments: argparse.Namespace, names: Sequence[str], numbers: Sequence[int]
+) -> dict[int, dict]:
+    """The answer for each of `numbers`, a new child after one that ended."""
+    results: dict[int, dict] = {}
+    asked = None
+    for number in numbers:
+        if asked is None:
+            asked = Child(arguments)
+        answer = asked.ask(number, names[number % len(names)])
+        if isinstance(answer, str):
+            asked = None
+            answer = {"failed": [answer], "opened": 0, "calls": {}, "made": "", "facts": ""}
+        results[number] = answer
+    if asked is not None and (reason := asked.end()):
+        results[numbers[-1]]["failed"].append(f"after it the child {reason}")
+        asked.kill()
+    return results
+
+
+def gathered(names: Sequence[str], results: dict[int, dict]) -> dict[str, dict]:
     """The results of the variants by their source."""
     entries: dict[str, dict] = {}
     for number, result in sorted(results.items()):
-        name = files[number % len(files)][0]
+        name = names[number % len(names)]
         entry = entries.setdefault(
             name,
             {
@@ -444,8 +532,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--variant", type=int, help="write the file of this number and stop")
     parser.add_argument("--write", type=Path, help="where to, with --variant")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--first", type=int, default=0, help=argparse.SUPPRESS)
-    parser.add_argument("--step", type=int, default=1, help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
     if arguments.child:
         return child(arguments)
@@ -459,24 +545,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.commit is None or arguments.out is None:
         parser.error("a run needs --commit and --out")
+    if arguments.count < 1:
+        parser.error("a run needs at least one file")
 
+    names = [name for name, _ in files]
+    workers = min(4, os.cpu_count() or 1, arguments.count)
     results: dict[int, dict] = {}
-    workers = min(4, os.cpu_count() or 1)
     started = time.perf_counter()
-    threads = [
-        threading.Thread(target=run_child, args=(arguments, first, workers, results))
-        for first in range(workers)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(workers) as pool:
+        parts = [range(first, arguments.count, workers) for first in range(workers)]
+        for part in pool.map(lambda numbers: read_variants(arguments, names, numbers), parts):
+            results.update(part)
     seconds = round(time.perf_counter() - started, 1)
-    if len(results) != arguments.count:
-        print(f"{len(results)} of {arguments.count} files were read", file=sys.stderr)
-        return 1
 
-    entries = gathered(files, results)
+    entries = gathered(names, results)
     receipt = {
         "gate": "damage",
         "environment": {
