@@ -8,8 +8,8 @@ notices.
 
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
-and on 2026-12-23 for Pillow). Other platforms ship the same projects but
-may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
+and on 2026-12-23 for Pillow and pypdfium2). Other platforms ship the same
+projects but may vendor different system libraries. Check the wheel you actually deploy. This file is an inventory, not legal advice.
 
 ## Bundled data
 
@@ -26,8 +26,8 @@ states what was extracted.
 
 | Component | Version | License | Role |
 | --- | --- | --- | --- |
-| pypdfium2 | 5.13.0 | Apache-2.0 or BSD-3-Clause | binding to PDFium |
-| PDFium | 153.0.7999.0 (pdfium-binaries build, without V8 and XFA) | see the wheel's `pdfium.txt` | engine |
+| pypdfium2 | 5.16.0 | Apache-2.0 or BSD-3-Clause | binding to PDFium |
+| PDFium | 161.0.8216.0 (pypdfium2's own sourcebuild-toolchained build, without V8 and XFA) | see the wheel's `BUILD_LICENSES/pdfium.txt` | engine |
 | pikepdf | 10.14.0 | MPL-2.0 | binding to QPDF |
 | QPDF | 12.4.1 | Apache-2.0 | engine |
 | Pillow | 13.0.0 | MIT-CMU | dependency of pikepdf, also required by pdfacts at this minimum version |
@@ -36,9 +36,18 @@ states what was extracted.
 
 ## Components inside the pypdfium2 wheel
 
-The wheel ships one license file for each of these: abseil, agg23, fast_float,
-FreeType, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, llvm-libc,
-simdutf, zlib, pdfium-binaries.
+pypdfium2 5.16.0 builds PDFium itself (origin `sourcebuild-toolchained`). Its
+wheels for the three supported platforms carry the same 37 license files (read
+on 2026-12-23), under `pypdfium2-5.16.0.dist-info/licenses/`:
+
+| Folder | What the files are for |
+| --- | --- |
+| `LICENSES/` | pypdfium2's own: Apache-2.0, BSD-3-Clause, CC-BY-4.0 |
+| `BUILD_LICENSES/` | PDFium, abseil, agg23, dragonbox, fast_float, FreeType, HarfBuzz, Highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, libyuv, simdutf, zlib; the notice of pdfium-binaries |
+| `BUILD_LICENSES/SHARED/` | the text of Apache-2.0 |
+| `BUILD_LICENSES/all_except_musl/` | llvm-libc |
+| `BUILD_LICENSES/pbin_and_sbuild/` | Brotli |
+| `BUILD_LICENSES/android/`, `cibw_musl/`, `pbin_musl/`, `v8_xfa/` | builds for Android, for musl and with V8 and XFA; none of these is a build pdfacts is checked with |
 
 ## Components inside the pikepdf wheel
 

@@ -881,22 +881,44 @@ def test_a_box_of_the_same_size_elsewhere_disagrees(monkeypatch, theirs):
 @pytest.mark.parametrize(
     ("entries", "visible"),
     [
-        (b"/MediaBox [0 0 4294967296 300]", LETTER),
-        (b"/MediaBox [0 0 -2147483649 300]", LETTER),
-        (b"/MediaBox [0 0 +2147483648 300]", LETTER),
-        (b"/MediaBox [0 0 400 300] /CropBox [100 0 100.000001 300]", (0.0, 0.0, 400.0, 300.0)),
+        (b"/MediaBox [0 0 4294967296 300]", (0.0, 0.0, 4294967296.0, 300.0)),
+        (b"/MediaBox [0 0 +2147483648 300]", (0.0, 0.0, 2147483648.0, 300.0)),
     ],
-    ids=["2**32", "-2**31 - 1", "+2**31", "a real 32 bits make flat"],
+    ids=["2**32", "+2**31"],
 )
-def test_a_box_only_pdfium_reads_as_flat_is_the_known_gap(entries, visible):
-    # Measured: PDFium reads an integer outside its range as 0 and holds
-    # reals in 32 bits. It puts in US letter for the flat media box and
-    # ignores the flat crop box; QPDF reads the box as written. The engines
-    # disagree, and the page is not counted as damaged (docs/conventions.md,
-    # "Damaged files").
+def test_an_integer_beyond_32_bits_is_read_as_a_float(entries, visible):
+    # Measured on PDFium 161.0.8216.0: an integer beyond 32 bits is read as
+    # the float it rounds to, and the box that is flat on the old build is
+    # read as written. QPDF reads the number exactly; the engines agree
+    # where the rounding loses nothing (docs/conventions.md, "Damaged
+    # files").
     page = first_page(document([PageSpec(entries)]))
     box = page.geometry.visible_box
     assert (box.x0, box.y0, box.x1, box.y1) == visible
+    assert known(page.ref)
+
+
+def test_an_integer_that_32_bits_round_is_the_known_gap():
+    # Measured on PDFium 161.0.8216.0: -2147483649 rounds to -2147483648.0,
+    # one away from what QPDF reads; the engines disagree, and the page is
+    # not counted as damaged (docs/conventions.md, "Damaged files").
+    page = first_page(document([PageSpec(b"/MediaBox [0 0 -2147483649 300]")]))
+    box = page.geometry.visible_box
+    assert (box.x0, box.y0, box.x1, box.y1) == (-2147483648.0, 0.0, 0.0, 300.0)
+    assert page.ref.object_number.reason is UnknownReason.ENGINES_DISAGREE
+
+
+def test_a_real_that_32_bits_make_flat_keeps_the_known_gap():
+    # Measured on PDFium 161.0.8216.0, as on the builds before: a crop box
+    # whose edges 32 bits make one is flat to PDFium, which ignores it and
+    # gives the media box, where QPDF reads it as written; the engines
+    # disagree, and the page is not counted as damaged
+    # (docs/conventions.md, "Damaged files").
+    page = first_page(
+        document([PageSpec(b"/MediaBox [0 0 400 300] /CropBox [100 0 100.000001 300]")])
+    )
+    box = page.geometry.visible_box
+    assert (box.x0, box.y0, box.x1, box.y1) == (0.0, 0.0, 400.0, 300.0)
     assert page.ref.object_number.reason is UnknownReason.ENGINES_DISAGREE
 
 

@@ -218,7 +218,12 @@ def test_an_image_mask_has_no_colour_space():
     assert (image.colour_space, image.bits_per_pixel) == (None, 1)
 
 
-def test_an_image_in_a_pattern_colour_space_is_invalid():
+def test_an_image_in_a_pattern_colour_space_is_not_decoded():
+    """Measured on PDFium 161.0.8216.0: an image whose colour space is
+    /Pattern is refused when it is decoded — FPDFImageObj_GetImageMetadata
+    reports 0 bits per pixel where the build of 5.13 reported 8 — so its
+    colour space and bits per pixel are unreadable, by the decode rule; the
+    pattern is not guessed from the failure."""
     image = stream(
         b"\x00\x00\x00\x00",
         b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /Pattern"
@@ -231,7 +236,9 @@ def test_an_image_in_a_pattern_colour_space_is_invalid():
     )
     _, (found,) = read(data)
     assert isinstance(found.colour_space, Unknown)
-    assert found.colour_space.reason is UnknownReason.INVALID
+    assert found.colour_space.reason is UnknownReason.UNREADABLE
+    assert isinstance(found.bits_per_pixel, Unknown)
+    assert found.bits_per_pixel.reason is UnknownReason.UNREADABLE
 
 
 def test_colours_are_unknown_where_qpdf_misreads_an_object():
@@ -493,6 +500,55 @@ def test_a_state_named_by_a_real_number_leaves_the_annotation_unknown():
     for value in (path.subpaths, path.fill, image.corners):
         assert isinstance(value, Unknown) and value.reason is UnknownReason.UNREADABLE
     assert path.ref.annotation.kind == "Square"
+
+
+@pytest.mark.parametrize("where", ["/AS", "/V", "/V of the /Parent"])
+@pytest.mark.parametrize(
+    ("number", "state"),
+    [
+        (b"4294967296", b"/0"),
+        (b"2147483648", b"/-2147483648"),
+        (b"+2147483648", b"/-2147483648"),
+        (b"0" * 255 + b"1", b"/1"),
+        (b"0" * 256 + b"1", b"/1"),
+        (b"1", b"/1"),
+    ],
+    ids=["2^32", "2^31", "+2^31", "256 digits", "257 digits", "1"],
+)
+def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
+    """The two states hold the same bytes, so the text cannot tell which one
+    PDFium draws, and their boxes place the rectangle differently: which one
+    it draws depends on the build, on a written sign, and on the length of
+    the number, of which it reads 256 bytes. QPDF gives the value alone."""
+    entries = {
+        "/AS": b"/AS " + number,
+        "/V": b"/V " + number,
+        "/V of the /Parent": b"/Parent 9 0 R",
+    }[where]
+    content = b"0 0 100 20 re f"
+    data = page_file(
+        b"",
+        annots=b"[6 0 R]",
+        objects={
+            6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 210 50] %s"
+            b" /AP << /N << %s 7 0 R /Off 8 0 R >> >> >>" % (entries, state),
+            7: appearance(content),
+            8: stream(content, b"/Type /XObject /Subtype /Form /BBox [0 0 200 20]"),
+            9: b"<< /V %s >>" % number,
+        },
+    )
+    (path,), (image,) = read(data)
+    for value in (path.subpaths, path.fill, image.corners):
+        assert isinstance(value, Unknown) and value.reason is UnknownReason.UNREADABLE
+
+
+def test_flags_beyond_32_bits_leave_the_annotation_unknown():
+    """PDFium 161.0.8216.0 reads 4294967296 as a real number, QPDF as an
+    integer; the older build wrapped it to 0 and the engines agreed."""
+    objects = {6: square(b"/F 4294967296"), 7: appearance(b"0 0 100 20 re f")}
+    (path,), _ = read(page_file(b"", annots=b"[6 0 R]", objects=objects))
+    for value in (path.subpaths, path.annotation_flags):
+        assert isinstance(value, Unknown) and value.reason is UnknownReason.ENGINES_DISAGREE
 
 
 @pytest.mark.parametrize(

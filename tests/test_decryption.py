@@ -900,11 +900,12 @@ def test_a_warning_while_qpdf_writes():
 
 
 def test_an_input_that_gives_warnings():
-    """PDFium reads 2^32 as 0, so its media box is flat and it puts in US
-    letter, where QPDF reads the box as written (docs/conventions.md,
-    "Damaged files"): the page's values from QPDF are unknown, with a
-    warning."""
-    data = encrypt(plain(box=b"[0 0 4294967296 200]"), user="", owner="o")
+    """PDFium holds a real in 32 bits, so 33554433 is read as 33554432.0,
+    where QPDF reads the integer as written (docs/conventions.md, "Damaged
+    files"): the page's values from QPDF are unknown, with a warning.
+    Measured on PDFium 161.0.8216.0; on the build before it, an integer
+    beyond 32 bits read as 0 gave the same refusal."""
+    data = encrypt(plain(box=b"[0 0 33554433 200]"), user="", owner="o")
     with pytest.raises(DecryptionFailedError, match=": the file gives warnings: page 0"):
         pdfacts.decrypt(data)
 
