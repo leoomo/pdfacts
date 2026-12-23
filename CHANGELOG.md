@@ -4,7 +4,11 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
-## Unreleased
+## 0.3.0 (2026-12-23)
+
+This release adds two opt-in text rule sets, annotation reading and verified
+edit sessions. Existing calls to `glyphs()`, `words()` and `lines()` still
+use `TextRules.V1`.
 
 ### Added
 
