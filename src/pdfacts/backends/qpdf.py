@@ -19,6 +19,7 @@ from types import MappingProxyType
 
 import pikepdf
 
+from pdfacts.backends.closing import close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
 from pdfacts.backends.protocols import (
@@ -1021,24 +1022,18 @@ class QpdfDocument:
         return tuple(self._warnings)
 
     def close(self) -> None:
-        """Close the document. A second call does nothing."""
-        if self._closed:
-            return
+        """Close the document. A further call does nothing but finish this one."""
         self._closed = True
-        self._fonts.clear()
         try:
             with _translated():
-                self._walked.close()
+                close_each(self._walked, self._unwalked, self._quiet_view, *self._sources)
         finally:
-            try:
-                with _translated():
-                    self._unwalked.close()
-            finally:
-                try:
-                    self._quiet_view.close()
-                finally:
-                    for source in self._sources:
-                        source.close()
+            self._fonts.clear()
+            # An empty one, which holds neither the bytes nor the password.
+            self._quiet_view = _QuietView(b"", None)
+            self._sources = []
+            self._data = b""
+            self._password = None
 
     def _check_open(self) -> None:
         # The backend's own flag: what the engine does with a closed handle
@@ -2447,16 +2442,13 @@ class _QuietView:
     def close(self) -> None:
         """Close the view, if one is open; the next step opens another. An
         engine's error in closing changes no answer."""
-        view, self._view = self._view, None
-        sources, self._sources = self._sources, []
+        view = () if self._view is None else (self._view,)
         try:
-            if view is not None:
-                view.close()
-        except (pikepdf.PasswordError, pikepdf.PdfError):
-            pass
+            with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                close_each(*view, *self._sources)
         finally:
-            for source in sources:
-                source.close()
+            self._view = None
+            self._sources = []
 
 
 class _Alphas:
