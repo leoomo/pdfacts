@@ -99,6 +99,16 @@ def test_a_damaged_encrypted_file_both_operations():
         assert document.warnings == ()
 
 
+def test_what_the_rebuilding_warned_of_is_returned():
+    """Pages may be lost where a file is rebuilt: the session says what
+    recover() says of the same input."""
+    data = broken_startxref(encrypted(PLAIN))
+    warned = recover(data).warnings
+    assert warned
+    found = EditSession(data).add(Rewrite()).add(Decrypt()).apply()
+    assert found.warnings == warned
+
+
 def test_operations_in_any_order():
     data = damaged(encrypted(PLAIN))
     one = EditSession(data).add(Rewrite()).add(Decrypt()).apply()

@@ -14,40 +14,19 @@ may break callers.
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
 
-### Fixed
+### Changed
 
-- The written file of a damaged encrypted input, with a `Decrypt` and a
-  `Rewrite` in one session, was not held to `max_objects` and `max_pages`;
-  it is now, as an intact input's is ("The edit session", #203).
-- The check of an input's result opened it with the caller's `max_bytes`,
-  which holds the input only: a result larger than its input could be
-  refused for its size, and on the damaged path the rebuilt file, which
-  is larger still, was held to it. The result is checked without
-  `max_bytes` now on both paths (#203).
-- A session with `Rewrite` or `Decrypt` now runs recover()'s and
-  decrypt()'s own code: what QPDF reports while it writes and every check
-  of `decrypt()` apply in the session too, and a rebuilt file that is
-  not encrypted is refused with `NotEncryptedError` (#203).
-- A password that does not open a damaged encrypted input, with a `Decrypt`
-  and a `Rewrite` in one session, is `PasswordRequiredError` with
-  `password_was_given`, as for a `Rewrite` alone, not `EngineError`
-  (#203).
-- `apply()` works on a snapshot of the operations and leaves the session as
-  it was, so that an operation added afterwards keeps its meaning (#203).
-- A session with a `Decrypt` on a damaged unencrypted input returned the
-  file rewritten; it is `NotEncryptedError`, found before anything more is
-  written (#203).
-- `Rewrite` alone and an empty session read as recover() reads: a file
-  whose `startxref` is off gives what recover() gives
-  (`PasswordRequiredError`, or the rebuilt file) where the session refused
-  it or failed (#203).
-- A `Decrypt` on an intact input refuses what QPDF reports while it writes
-  the file, as decrypt() does; the session returned a result carrying the
-  warnings (#203).
-- On the damaged path, a written file that does not open was reported as
-  if the input had failed (`PasswordRequiredError`, `DamagedFileError`);
-  it is `DecryptionFailedError`, as decrypt() reports its result, and a
-  deadline that passes during the last checks is noticed (#203).
+- An edit session runs the code of `recover()` and `decrypt()`, and a damaged
+  encrypted file is rebuilt and then decrypted in two writes, no longer in
+  one; the errors, checks and limits of the two functions therefore hold in
+  a session ("The edit session", #203). Before, a session with both
+  operations returned a damaged file without encryption rewritten, now
+  `NotEncryptedError`; did not hold `max_pages` and `max_objects` against a
+  rebuilt file; held `max_bytes` against the result; reported a wrong
+  password as `EngineError`, now `PasswordRequiredError`; and returned a file
+  QPDF warned of while it wrote, now `DecryptionFailedError`.
+- `apply()` leaves the session as it was. Before, it added a `Rewrite` to an
+  empty one (#203).
 
 ## 0.3.0 (2026-12-23)
 

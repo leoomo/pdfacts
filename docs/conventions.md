@@ -1054,43 +1054,29 @@ it rebuild the table, and the file counts as damaged.
 
 `EditSession(data, password=None)` collects operations and `apply()` applies
 them to the input in one step and checks the written file
-(`docs/architecture.md`, rules 3 and 4). `recover()` and `decrypt()` stay as
-they are: each is one operation applied alone, and the session runs the
-functions themselves — a session with no `Decrypt` (including an empty
-one) runs recover()'s write and its checks (`Rewrite`), and a session with
-a `Decrypt` runs decrypt()'s write and its whole check (`Decrypt`). A
-`Decrypt` alone refuses what decrypt() refuses: an input that is not
-encrypted (`NotEncryptedError`), a password that does not open it
-(`PasswordRequiredError`), a damaged file (`DamagedFileError`).
+(`docs/architecture.md`, rules 3 and 4). `Rewrite` is what `recover()` does
+and `Decrypt` what `decrypt()` does: the session runs the code of those
+functions, with their checks, errors and limits. An empty session is one
+`Rewrite`. Neither the order of the operations nor naming one twice changes
+the result.
 
-A damaged input, when a `Rewrite` stands beside the `Decrypt`, is rebuilt
-by recover()'s write and then decrypted by decrypt()'s write and its whole
-check: what was rebuilt opens, so it stands in for the damaged input in
-the check. Where what was rebuilt is not encrypted, `NotEncryptedError`
-comes before the decryption is written; where an `open()`-accepted input
-only has a damaged page, that page's `DamagedFileError` is not rebuilt.
+A `Decrypt` alone refuses a damaged file (`DamagedFileError`), as decrypt()
+does. With a `Rewrite` beside it a file that `open()` refuses as damaged is
+rebuilt first, as recover() rebuilds it, and what was rebuilt is decrypted
+and checked as decrypt() checks any input. What QPDF reported while it
+rebuilt is returned as the result's warnings, for pages may be lost there. A
+rebuilt file that is not encrypted is `NotEncryptedError`. A file that
+`open()` accepts and one page of which is damaged is not rebuilt: the page's
+`DamagedFileError` stands.
 
-The result of any session with a `Decrypt` is never encrypted; one with
-`Rewrite` alone keeps the input's encryption. An unencrypted write gives
-the same bytes from the same input twice, and an encrypted write is never
-the same twice, as recover()'s is. The order of the operations in one
-session does not change the result. A repeated operation is the one
-operation it is: naming it twice changes nothing. apply() works on a
-snapshot of the operations and leaves the session as it was: an empty
-session stays empty after it, also where it failed, and a second apply()
-runs the same steps again. A `Decrypt` added to a session afterwards
-stands alone: on an unencrypted input with or without a `Rewrite` in the
-session it raises `NotEncryptedError` before anything is written.
+The result of a session with a `Decrypt` is not encrypted; one with
+`Rewrite` alone keeps the input's encryption. The same input gives the same
+bytes again, except where the result is encrypted.
 
-The errors come in the order of the steps: the input's first — max_bytes,
-then NotEncryptedError, a password that does not open it, a damaged input
-where no `Rewrite` stands to rebuild it — then the write's, then the
-checks of the result and its limits. A password that does not open a
-damaged encrypted input is PasswordRequiredError, as for recover()'s
-rebuild. `max_bytes` holds the input (on the damaged path not the rebuilt
-bytes), `max_pages` and `max_objects` the result, and `deadline_seconds`
-counts from the start of `apply()`, checked by the shared functions on the
-way and once more at the end of `apply()`.
+`max_bytes` holds the input, not what is rebuilt from it or written;
+`max_pages` and `max_objects` hold the result; `deadline_seconds` counts from
+the start of `apply()`. `apply()` leaves the session as it was: it can be
+applied again, and an operation added later counts from then on.
 
 ## Decryption
 
