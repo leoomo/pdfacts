@@ -12,10 +12,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from pdfacts.backends.protocols import ContentGlyph, TextCharacter
-from pdfacts.core.geometry import Point, Quad, _finite_float
+from pdfacts.backends.protocols import ContentGlyph, TextCharacter, TextPaint
+from pdfacts.core.geometry import DisplayColour, Point, Quad, _finite_float
 from pdfacts.core.made import finite_point, made, point, quad
 from pdfacts.core.refs import GlyphRef, _is_int
+from pdfacts.core.strings import Name, decode_name
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.angles import degrees_of
 
@@ -30,6 +31,14 @@ _NOT_READ = UnknownReason.NOT_READ
 # The alphas where the glyph's rule set does not read them (TextRules.V1):
 # one Unknown object, shared by every glyph of the rule set.
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
+# Likewise the name of the font and the fill colour.
+_FONT_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the font's name")
+_COLOUR_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the fill colour")
+
+_NO_COLOUR = Unknown(_UNREADABLE, "PDFium gives no colour")
+_UNPAIRED = Unknown(
+    UnknownReason.ENGINES_DISAGREE, "PDFium does not make the text QPDF's tokens show"
+)
 
 # Below it a number above 0 comes near what a float holds as 0.
 _LEAST_ALPHA = Decimal("1e-300")
@@ -72,9 +81,14 @@ class Glyph:
     nothing. `fill_alpha` and `stroke_alpha`, from 0 to 1, are the alpha
     constants the glyph is filled and stroked with, times those of the
     transparency groups it is drawn in; None where the render mode does not
-    fill or not stroke. `TextRules.V1` does not read them. They are not the
-    opacity of the text on the page: a pattern, the content of a Type 3 glyph
-    and what lies over the text are not looked at.
+    fill or not stroke. They are not the opacity of the text on the page: a
+    pattern, the content of a Type 3 glyph and what lies over the text are not
+    looked at. `font_name` is the `/BaseFont` of the font as the file writes it,
+    a subset's prefix included; None where the font has none. `fill_colour` is
+    the colour the content fills the glyph with, as PDFium converts it for
+    display, `Path.fill_colour` likewise; None where the render mode does not
+    fill; unknown on a page that sets a pattern colour. `TextRules.V1` reads
+    neither the alphas nor these two.
     """
 
     ref: GlyphRef
@@ -88,6 +102,8 @@ class Glyph:
     hyphen: bool | Unknown
     fill_alpha: float | None | Unknown = _ALPHAS_NOT_READ
     stroke_alpha: float | None | Unknown = _ALPHAS_NOT_READ
+    font_name: Name | None | Unknown = _FONT_NOT_READ
+    fill_colour: DisplayColour | None | Unknown = _COLOUR_NOT_READ
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, GlyphRef):
@@ -112,6 +128,10 @@ class Glyph:
                 )
             if not 0 <= self.render_mode <= 7:
                 raise ValueError(f"render_mode is 0 to 7, not {self.render_mode}")
+        if self.font_name is not None:
+            _known(self.font_name, (Name,), "font_name")
+        if self.fill_colour is not None:
+            _known(self.fill_colour, (DisplayColour,), "fill_colour")
         for name in ("fill_alpha", "stroke_alpha"):
             value = getattr(self, name)
             if value is None or isinstance(value, Unknown):
@@ -124,16 +144,15 @@ class Glyph:
             for name, paints in (
                 ("fill_alpha", self.render_mode not in _NO_FILL),
                 ("stroke_alpha", self.render_mode not in _NO_STROKE),
+                ("fill_colour", self.render_mode not in _NO_FILL),
             ):
                 value = getattr(self, name)
                 if paints and value is None:
                     raise ValueError(
                         f"{name} is None only where the render mode paints nothing with it"
                     )
-                if not paints and isinstance(value, float):
-                    raise ValueError(
-                        f"{name} is a number only where the render mode paints with it"
-                    )
+                if not paints and isinstance(value, float | DisplayColour):
+                    raise ValueError(f"{name} is known only where the render mode paints with it")
         if isinstance(self.direction, Unknown) and not isinstance(self.upright, Unknown):
             raise ValueError("upright follows from the direction, which is unknown")
         if not isinstance(self.box, Unknown) and any(
@@ -227,6 +246,8 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         hyphen=hyphen,
         fill_alpha=_ALPHAS_NOT_READ,
         stroke_alpha=_ALPHAS_NOT_READ,
+        font_name=_FONT_NOT_READ,
+        fill_colour=_COLOUR_NOT_READ,
     )
 
 
@@ -282,20 +303,82 @@ def _box(
 # --- TextRules.V2 ---------------------------------------------------------------------
 
 
-def content_glyphs_of(
-    page_index: int, rotation: int, codes: Sequence[ContentGlyph]
-) -> tuple[Glyph, ...]:
+def content_glyphs_of(page_index: int, rotation: int, codes: Sequence[ContentGlyph]) -> list[Glyph]:
     """The page's glyphs of TextRules.V2: one for each code the content
     shows, in content order, white space included (docs/conventions.md,
     "Glyphs, words and lines"). Whether a glyph is a hyphen at the end of its
-    line follows from the lines; it is False here, and the reader sets it.
+    line follows from the lines; it is False here, and the reader sets it, as
+    it does the fill colour (set_fill_colours).
     """
-    return tuple(
-        _content_glyph(page_index, index, rotation, code) for index, code in enumerate(codes)
+    # One Name for a font's glyphs, which are given one object of its bytes.
+    names: dict[int, Name | Unknown | None] = {}
+    glyphs = []
+    for index, code in enumerate(codes):
+        written = code.font_name
+        if id(written) not in names:
+            names[id(written)] = (
+                decode_name(written)
+                if isinstance(written, bytes)
+                else written and Unknown(UnknownReason(written[0]), written[1])
+            )
+        glyphs.append(_content_glyph(page_index, index, rotation, code, names[id(written)]))
+    return glyphs
+
+
+def set_fill_colours(
+    glyphs: Sequence[Glyph],
+    shows: Sequence[tuple[int, float, float]],
+    paints: Sequence[TextPaint] | Unknown,
+) -> None:
+    """Give glyphs no caller has yet the colour PDFium fills them with.
+
+    `shows` are the operators that show the glyphs, `paints` what PDFium makes
+    of them. They are taken one by one, and each pair has to begin at the same
+    place; else no colour of the page is known."""
+    if not isinstance(paints, Unknown) and not (
+        len(paints) == len(shows)
+        and all(_same_place(glyphs, show, paint) for show, paint in zip(shows, paints, strict=True))
+    ):
+        paints = _UNPAIRED
+    ends = [first for first, _, _ in shows[1:]] + [len(glyphs)]
+    for position, ((first, _, _), end) in enumerate(zip(shows, ends, strict=True)):
+        colour: DisplayColour | Unknown
+        if isinstance(paints, Unknown):
+            colour = paints
+        elif (channels := paints[position].fill_colour) is None:
+            colour = _NO_COLOUR
+        else:
+            colour = DisplayColour(*channels)
+        for glyph in glyphs[first:end]:
+            mode = glyph.render_mode
+            if isinstance(mode, Unknown):
+                filled = mode
+            else:
+                filled = None if mode in _NO_FILL else colour
+            object.__setattr__(glyph, "fill_colour", filled)
+
+
+def _same_place(glyphs: Sequence[Glyph], show: tuple[int, float, float], paint: TextPaint) -> bool:
+    """Whether the text begins at one place. PDFium cuts the widths of a font to
+    whole thousandths, so that text placed by the text before it lies up to a
+    thousandth of the size further back for each code of that (measured): a
+    tenth of the size is allowed."""
+    first = show[0]
+    size = glyphs[first].size if first < len(glyphs) else 0.0
+    allowed = 2e-3 + (0.0 if isinstance(size, Unknown) else size / 10)
+    return paint.origin is not None and all(
+        math.isclose(ours, theirs, rel_tol=1e-6, abs_tol=allowed)
+        for ours, theirs in zip(show[1:], paint.origin, strict=True)
     )
 
 
-def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyph) -> Glyph:
+def _content_glyph(
+    page_index: int,
+    index: int,
+    rotation: int,
+    code: ContentGlyph,
+    font_name: Name | Unknown | None,
+) -> Glyph:
     text: str | Unknown
     if code.text_invalid:
         text = Unknown(
@@ -348,6 +431,8 @@ def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyp
         hyphen=False,
         fill_alpha=fill,
         stroke_alpha=stroke,
+        font_name=font_name,
+        fill_colour=_COLOUR_NOT_READ,
     )
 
 

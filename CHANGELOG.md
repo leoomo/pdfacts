@@ -19,6 +19,12 @@ may break callers.
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
   of the text on the page. A Glyph pickled by an earlier version has to be
   read anew ("Glyphs, words and lines", #165).
+- `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
+  font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
+  with, a `DisplayColour` as a path has it. None where the font has no
+  `/BaseFont`, and where the render mode does not fill. The colours of a page
+  that sets a pattern colour are unknown. `TextRules.V1` gives both unknown,
+  `not-read` ("Glyphs, words and lines", #166).
 
 ### Changed
 

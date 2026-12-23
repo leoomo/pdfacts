@@ -31,6 +31,7 @@ from pdfacts.backends.protocols import (
     AnnotationAppearance,
     AnnotationEntry,
     Box,
+    ColoursUsed,
     Components,
     ContentsForm,
     ContentStreamLength,
@@ -371,6 +372,7 @@ class QpdfDocument:
         self._password = password
         # One for the document, opened at the first read, closed with it.
         self._quiet_view = _QuietView(data, password)
+        self._colour_view = _QuietView(data, password)
         self._closed = False
 
     @classmethod
@@ -745,6 +747,21 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
+    def text_uses_pattern(self, index: int, used: ColoursUsed) -> bool | None:
+        """Whether the content page_content_text read with `used` sets a pattern
+        colour, as page_uses_pattern has it; None where that cannot be read.
+
+        The colour spaces are read in the document's view for them, so that a
+        broken one costs neither the text nor the alphas."""
+        self._check_open()
+        if used.pattern is not False:
+            return used.pattern
+        objgen = self._annotated_page(index)
+        with _translated():
+            named = _Named(self._colour_view, objgen)
+            found = [_is_pattern_space(named, *space) for space in used.spaces]
+        return True if True in found else None if None in found else False
+
     def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
         """Each entry of the page's /Annots with the normal appearance PDFium would draw.
 
@@ -907,6 +924,7 @@ class QpdfDocument:
             machine = TextMachine(cap)
             fonts = _PageFonts(self._fonts, self._heard, self._unwalked)
             states = _States(self._quiet_view, objgen)
+            colours = _Colours()
             try:
                 # pikepdf repeats some of QPDF's warnings about the content as
                 # Python warnings; QPDF's queue, read below, holds them too.
@@ -914,7 +932,9 @@ class QpdfDocument:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     try:
-                        _read_text(joined._page_content(page), top, 0, machine, fonts, states, ())
+                        _read_text(
+                            joined._page_content(page), top, 0, machine, fonts, states, colours, ()
+                        )
                     except TooMany:
                         return ContentText(tuple(machine.glyphs[:cap]), True, None)
                     except TextUnread as unread:
@@ -935,7 +955,9 @@ class QpdfDocument:
                         False,
                         ("unreadable", "QPDF warns that it mis-read an object of the file"),
                     )
-                return ContentText(tuple(machine.glyphs), False, None)
+                return ContentText(
+                    tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
+                )
             finally:
                 # However the page ended, the document keeps the fonts it used.
                 self._fonts = fonts.kept
@@ -1035,10 +1057,17 @@ class QpdfDocument:
         self._closed = True
         try:
             with _translated():
-                close_each(self._walked, self._unwalked, self._quiet_view, *self._sources)
+                close_each(
+                    self._walked,
+                    self._unwalked,
+                    self._quiet_view,
+                    self._colour_view,
+                    *self._sources,
+                )
         finally:
             self._fonts.clear()
             self._quiet_view.forget()
+            self._colour_view.forget()
             self._data = b""
             self._password = None
             # An interrupt can come before one was tried: a further call closes it.
@@ -2360,6 +2389,8 @@ _GS_FONT = (
     "invalid-in-file",
     "the /Font of the graphics state is not an array of a reference to a font and a size",
 )
+_BASE_FONT = ("invalid-in-file", "the font's /BaseFont is not a name")
+_BASE_FONT_NAME = ("unreadable", f"the font's /BaseFont is {_STRAY_NAME}")
 _GS_CA = ("invalid-in-file", "the /ca of the graphics state is not a number from 0 to 1")
 _GS_CA_STROKE = ("invalid-in-file", "the /CA of the graphics state is not a number from 0 to 1")
 # What a state gives, for the fill, the stroke and the mask together, where
@@ -2387,8 +2418,9 @@ _IN_PLACE = object()
 
 
 class _QuietView:
-    """A view of the file for the facts read beside the text: the states of
-    graphics state and a form's /Group.
+    """A view of the file for the facts read beside the text. A document has
+    one for the states of graphics state and a form's /Group, and one for the
+    colour spaces.
 
     Reading an object can make QPDF warn, and a warning in the view the text
     is read from makes the page's text unknown (page_content_text). So these
@@ -2490,13 +2522,48 @@ class _StateFont(NamedTuple):
     size: float
 
 
-class _States:
-    """What the gs of a page's content set, and which of its forms are
-    transparency groups (#165, #193), read in the document's _QuietView."""
+class _Named:
+    """Where the names of one kind of resource lead, looked up in a _QuietView."""
 
     def __init__(self, quiet: _QuietView, page: tuple[int, int]) -> None:
         self._quiet = quiet
         self._page = page
+
+    def find(self, kind: str, name: bytes, places: tuple[tuple, tuple]):
+        """Where the object is that `name` stands for in the resources' `kind`:
+        a key, and the function that gets it from a view. None where the name
+        stands for no object, _UNREAD or _SPENT. `places` are the keys of the
+        contexts the name is looked up in, in the order of _Context.lookup."""
+        quiet = self._quiet
+        for place in places:
+            objgen = self._page if place == ("page",) else place[1]
+            holder = quiet.read(
+                ("holder", kind, objgen), lambda view, o=objgen: _holder(view, o, kind)
+            )
+            if holder is not None:
+                break
+        if holder in (None, _UNREAD, _SPENT):
+            return holder
+        names = quiet.read(
+            ("names", holder), lambda view: _names_in(view, holder), warned_apart=True
+        )
+        if names in (_UNREAD, _SPENT):
+            return names
+        named, unnamed = names
+        found = named.get(name, unnamed)
+        if found in (None, _UNREAD):
+            return found
+        if found is _IN_PLACE:
+            return (holder, name), lambda view: _held(view, holder).get(_name_of(name))
+        return (found,), lambda view: view.get_object(found)
+
+    def read(self, key, function):
+        return self._quiet.read(key, function)
+
+
+class _States(_Named):
+    """What the gs of a page's content set, and which of its forms are
+    transparency groups (#165, #193), read in the document's _QuietView."""
 
     def set_by(
         self, operands, context: _Context
@@ -2511,7 +2578,8 @@ class _States:
         if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
             named = any(isinstance(operand, pikepdf.Name) for operand in operands)
             return (_GS_OPERANDS,) * 3, _GS_OPERANDS if named else None
-        found = self._found(operands[0], context)
+        places = (context.key, context.fallback_key)
+        found = self.find("/ExtGState", bytes(operands[0]), places)
         if found is None:
             return (_GS_MISSING,) * 3, None
         if found is _UNREAD or found is _SPENT:
@@ -2528,32 +2596,6 @@ class _States:
             return (_STATE_UNREAD if sets is _UNREAD else _STATE_SPENT,) * 3, font
         return sets or (_GS_MISSING,) * 3, font
 
-    def _found(self, name: pikepdf.Name, context: _Context):
-        """Where the state `name` stands for is: a key, and the function that
-        gets it from a view. None where the name stands for no dictionary,
-        _UNREAD or _SPENT. The name is looked up where the text looks up its
-        own (_Context.lookup)."""
-        quiet = self._quiet
-        for place in (context.key, context.fallback_key):
-            objgen = self._page if place == ("page",) else place[1]
-            holder = quiet.read(("holder", objgen), lambda view, o=objgen: _holder(view, o))
-            if holder is not None:
-                break
-        if holder in (None, _UNREAD, _SPENT):
-            return holder
-        names = quiet.read(
-            ("names", holder), lambda view: _state_names(view, holder), warned_apart=True
-        )
-        if names in (_UNREAD, _SPENT):
-            return names
-        named, unnamed = names
-        state = named.get(bytes(name), unnamed)
-        if state in (None, _UNREAD):
-            return state
-        if state is _IN_PLACE:
-            return (holder, bytes(name)), lambda view: _held(view, holder).get(name)
-        return (state,), lambda view: view.get_object(state)
-
     def group(self, form: tuple[int, int]) -> bool | tuple[str, str]:
         """Whether the form is a transparency group, or the (reason, detail)
         of what is unknown for it."""
@@ -2563,23 +2605,24 @@ class _States:
         return _GROUP_SPENT if found is _SPENT else found
 
 
-# Where an /ExtGState dictionary is, for a view that is opened later: the
-# object it lies in, and the keys that lead from there to it.
+# Where a dictionary of the resources is, /ExtGState or /ColorSpace, for a view
+# that is opened later: the object it lies in, and the keys that lead from there
+# to it.
 type _Holder = tuple[tuple[int, int], tuple[str, ...]]
 
 
-def _holder(view: pikepdf.Pdf, objgen: tuple[int, int]) -> _Holder | None:
-    """The /ExtGState dictionary of the page or form `objgen`; None where it
-    has none. Pages that share one are given the same."""
+def _holder(view: pikepdf.Pdf, objgen: tuple[int, int], kind: str) -> _Holder | None:
+    """The dictionary `kind` in the resources of the page or form `objgen`; None
+    where it has none. Pages that share one are given the same."""
     resources, node = _resources_of(view.get_object(objgen))
-    keys: tuple[str, ...] = ("/Resources", "/ExtGState")
+    keys: tuple[str, ...] = ("/Resources", kind)
     if node.is_indirect:
         objgen = node.objgen
     if _dict_of(resources) is None:
         return None
     if resources.is_indirect:
         objgen, keys = resources.objgen, keys[1:]
-    states = resources.get("/ExtGState")
+    states = resources.get(kind)
     if _dict_of(states) is None:
         return None
     return (states.objgen, ()) if states.is_indirect else (objgen, keys)
@@ -2601,8 +2644,8 @@ def _held(view: pikepdf.Pdf, holder: _Holder):
     return held.stream_dict if isinstance(held, pikepdf.Stream) else held
 
 
-def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
-    """What the names of an /ExtGState dictionary stand for, with what any other
+def _names_in(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
+    """What the names of a dictionary of the resources stand for, with what any other
     name stands for, and whether QPDF warned. A name stands for the number of
     its object, _IN_PLACE, or _UNREAD where QPDF warns of the object; another
     name for None, or for _UNREAD where QPDF made null of an object it warned
@@ -2632,6 +2675,11 @@ def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
     names = sorted(name.encode("utf-8", "surrogateescape") for name in states.keys())
     named = dict(zip(names, found, strict=True))
     return (named, _UNREAD if lost else None), heard
+
+
+def _name_of(raw: bytes) -> pikepdf.Name:
+    """The name of these bytes, the slash the first of them."""
+    return pikepdf.Object.parse(b"/" + b"".join(b"#%02x" % byte for byte in raw[1:]))
 
 
 def _state_sets(found: object) -> tuple | None:
@@ -2730,6 +2778,7 @@ def _read_text(
     machine: TextMachine,
     fonts: _PageFonts,
     states: _States,
+    colours: _Colours,
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
@@ -2749,6 +2798,9 @@ def _read_text(
                 machine.font(lambda at=objgen: _font_of_state(at, fonts), font.size)
             elif font is not None:
                 machine.font_unknown(font)
+            continue
+        if op in _COLOUR_OPERATORS:
+            colours.set_by(op, instruction.operands, context)
             continue
         if op not in _TEXT_OPERATORS:
             continue
@@ -2794,13 +2846,9 @@ def _read_text(
             machine.next_line()
             machine.show(values[2])
         elif op == "TJ":
-            for item in values[0]:
-                if isinstance(item, bytes):
-                    machine.show(item)
-                else:
-                    machine.adjust(item)
+            machine.show(*values[0])
         elif op == "Do":
-            _draw_form(values[0], context, depth, machine, fonts, states, entered)
+            _draw_form(values[0], context, depth, machine, fonts, states, colours, entered)
 
 
 def _draw_form(
@@ -2810,6 +2858,7 @@ def _draw_form(
     machine: TextMachine,
     fonts: _PageFonts,
     states: _States,
+    colours: _Colours,
     entered: tuple,
 ) -> None:
     """Do: a form's text, where it is drawn; any other XObject has none."""
@@ -2834,9 +2883,9 @@ def _draw_form(
     # alphas, never here.
     group = not machine.alphas_initial() and states.group(drawn.objgen)
     machine.begin_form(tuple(values), group)
-    _read_text(
-        drawn, context.drawing(drawn), depth + 1, machine, fonts, states, (*entered, drawn.objgen)
-    )
+    inner = context.drawing(drawn)
+    entered = (*entered, drawn.objgen)
+    _read_text(drawn, inner, depth + 1, machine, fonts, states, colours, entered)
     machine.end_form()
 
 
@@ -2945,7 +2994,10 @@ def _numbers_of(value: object) -> tuple[float, ...] | None:
 def _font_entries(font: pikepdf.Dictionary) -> FontEntries:
     """The entries of a font dictionary the text of TextRules.V2 reads."""
     entries: dict = {"subtype": _name_or_none(font.get("/Subtype"))}
-    entries["base_font"] = _name_or_none(font.get("/BaseFont"))
+    base_font = font.get("/BaseFont")
+    entries["base_font"] = entries["name"] = _name_or_none(base_font)
+    if base_font is not None and entries["name"] is None:
+        entries["name"] = _BASE_FONT_NAME if isinstance(base_font, pikepdf.Name) else _BASE_FONT
     invalid: str | None = None
 
     def wrong(entry: str) -> None:
@@ -3287,7 +3339,11 @@ def _pattern_space(name: pikepdf.Name, context: _Context) -> bool:
     """
     if bytes(name) == b"/Pattern":
         return True
-    space = _colour_space(name, context)
+    return _pattern_family(_colour_space(name, context))
+
+
+def _pattern_family(space: object) -> bool:
+    """Whether a colour space is a Pattern colour space, as _pattern_space has it."""
     if isinstance(space, pikepdf.Name):
         return bytes(space) == b"/Pattern"
     if not isinstance(space, pikepdf.Array) or len(space) == 0:
@@ -3334,6 +3390,48 @@ def _pattern_in(
             if seen[key]:
                 return True
     return False
+
+
+# The operators _Colours reads: those that may set a pattern colour.
+_COLOUR_OPERATORS = frozenset(("cs", "CS", "scn", "SCN"))
+
+
+class _Colours:
+    """The pattern colours and the colour spaces the content of a page sets,
+    collected while its text is read (ContentText.colours)."""
+
+    def __init__(self) -> None:
+        self._pattern: bool | None = False
+        self._spaces: set[tuple[bytes, tuple, tuple]] = set()
+
+    def set_by(self, op: str, operands, context: _Context) -> None:
+        """scn, SCN, cs or CS, as _pattern_in reads them."""
+        name = operands[-1] if len(operands) else None
+        if self._pattern or not isinstance(name, pikepdf.Name):
+            return
+        if _name_bytes(name) is None:
+            self._pattern = None
+        elif op in ("scn", "SCN") or bytes(name) == b"/Pattern":
+            self._pattern = True
+        else:
+            self._spaces.add((bytes(name), context.key, context.fallback_key))
+
+    def used(self) -> ColoursUsed:
+        return ColoursUsed(self._pattern, frozenset(self._spaces))
+
+
+def _is_pattern_space(named: _Named, name: bytes, *places: tuple) -> bool | None:
+    """_pattern_space, for a name the text's content sets; None where it
+    cannot be read."""
+    if name in _DEFAULTS:
+        name = _DEFAULTS[name].encode()
+    found = named.find("/ColorSpace", name, places)
+    if found is None:
+        return False
+    if found is not _UNREAD and found is not _SPENT:
+        key, space = found
+        found = named.read(("pattern", *key), lambda view: _pattern_family(space(view)))
+    return found if isinstance(found, bool) else None
 
 
 # The painting operators after which PDFium makes a path object, where the

@@ -149,6 +149,7 @@ its values:
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
 | fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
+| font name, fill colour | unknown, `not-read`: the first rule set does not read them |
 
 The direction, size, render mode and font of a glyph of several characters
 are its first character's; its box holds all their loose boxes along the
@@ -237,6 +238,8 @@ list.
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
 | fill alpha, stroke alpha | the nonstroking and the stroking alpha constant, times those of the transparency groups the glyph is drawn in, as below; None where the render mode does not fill (1, 3, 5, 7) or not stroke (0, 3, 4, 7), whatever the content sets; unknown as the render mode where that is unknown |
+| font name | the `/BaseFont` of the font dictionary as the file writes it, the prefix of a subset included; for a Type 0 font its own, not its descendant's. None where there is none, as for most Type 3 fonts; `invalid-in-file` where it is not a name |
+| fill colour | the colour the content fills the glyph with, as PDFium converts it for display: 8-bit red, green, blue and alpha, the same value as a path's ("Paths and images"). None where the render mode does not fill, as for the fill alpha; unknown as the paragraph below says |
 
 The alphas are those the `gs` of the content set: `/ca` and `/CA` of the
 graphics state dictionary, 1 at the start of a page, saved and restored by
@@ -269,6 +272,21 @@ An alpha that is unknown leaves the text of the page known: the states and the
 among the document's. A view that has warned is closed, and a document opens at most 8.
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
+
+The fill colour is PDFium's, for the text object it makes of each operator that
+shows a string. The operators pdfacts reads on QPDF's tokens and PDFium's text
+objects are taken one for one, in content order. Where their numbers differ, or
+two that are taken together begin more than a tenth of the text's size apart,
+every fill colour of the page is unknown, `engines-disagree`. (PDFium cuts the
+widths of a font to whole thousandths, so that text placed by the text before
+it drifts; measured, PDFium 161.0.8216.0.) Where the content sets a pattern
+colour, or a colour space that is one, anywhere on the page, PDFium has no colour
+that can be used, and every fill colour of the page is unknown, `unreadable`; so
+it is where a colour space the content names cannot be read. The colour spaces
+are read in another view of their own, with its own limit of 8. The alpha of the
+fill colour is PDFium's and leaves out the transparency groups, which the fill
+alpha has. An unknown colour leaves the text known. The colours are read only
+for `glyphs()`: `words()` and `lines()` hold none and do not wait for them.
 
 A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
 an array of a reference to a font dictionary and a number (ISO 32000-1, Table
