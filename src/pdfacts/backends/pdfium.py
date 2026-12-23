@@ -9,7 +9,6 @@ import ctypes
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from functools import partial
 from types import MappingProxyType
 from typing import TypeVar
 
@@ -53,9 +52,13 @@ class PdfiumVersions:
 
 def versions() -> PdfiumVersions:
     info = pypdfium2.PDFIUM_INFO
+    # The four numbers alone: the build may suffix the version with its
+    # origin (@sourcebuild-toolchained), and EngineInfo.pdfium holds the
+    # numbers, with the origin in its own field.
+    engine = getattr(info, "tag", None) or str(info)
     return PdfiumVersions(
         binding=str(pypdfium2.PYPDFIUM_INFO),
-        engine=str(info),
+        engine=str(engine),
         origin=str(info.origin),
         flags=tuple(str(flag) for flag in info.flags),
     )
@@ -93,8 +96,10 @@ def install_font_policy(policy: str) -> None:
 
 # The most pixels a side of a rendered page may have: PDFium takes it as a C int.
 _MOST_PIXELS = 2**31 - 1
-# A bitmap whose memory PDFium allocates and pypdfium2 frees, rows packed.
-_PACKED_BITMAP = partial(pypdfium2.PdfBitmap.new_foreign, force_packed=True)
+# A bitmap whose buffer Python allocates and pypdfium2 owns, rows packed:
+# closing it frees only what pypdfium2 owns, so pypdfium2 does not warn
+# about a foreign buffer invalidated under it (5.14 and later warn).
+_PACKED_BITMAP = pypdfium2.PdfBitmap.new_native
 
 # The error codes of FPDF_GetLastError that say something about the input.
 _FAILURE_KINDS = {
