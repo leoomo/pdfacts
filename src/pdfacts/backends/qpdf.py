@@ -16,6 +16,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from types import MappingProxyType
+from typing import NamedTuple
 
 import pikepdf
 
@@ -937,8 +938,8 @@ class QpdfDocument:
             self.warnings()
             misread = self._misread()
             machine = TextMachine(cap)
-            fonts = _PageFonts(self._fonts, self._heard)
-            alphas = _Alphas(self._quiet_view, objgen)
+            fonts = _PageFonts(self._fonts, self._heard, self._unwalked)
+            states = _States(self._quiet_view, objgen)
             try:
                 # pikepdf repeats some of QPDF's warnings about the content as
                 # Python warnings; QPDF's queue, read below, holds them too.
@@ -946,7 +947,7 @@ class QpdfDocument:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     try:
-                        _read_text(joined._page_content(page), top, 0, machine, fonts, alphas, ())
+                        _read_text(joined._page_content(page), top, 0, machine, fonts, states, ())
                     except TooMany:
                         return ContentText(tuple(machine.glyphs[:cap]), True, None)
                     except TextUnread as unread:
@@ -2583,11 +2584,17 @@ _TEXT_OPERATORS = {
 
 # A gs whose state pdfacts cannot read (#165): the (reason, detail) of the
 # Unknown each of the two alphas and the soft mask becomes, until a later gs
-# sets them or Q restores them. It never makes the page's text unknown.
+# sets them or Q restores them. It makes the page's text unknown only where the
+# state may set a font, or sets one wrongly, and text is shown before another
+# operator sets one (#193).
 _GS_OPERANDS = ("invalid-in-file", "the gs of the content does not take one name")
 _GS_MISSING = (
     "invalid-in-file",
     "the gs names no dictionary of graphics state the resources hold",
+)
+_GS_FONT = (
+    "invalid-in-file",
+    "the /Font of the graphics state is not an array of a reference to a font and a size",
 )
 _GS_CA = ("invalid-in-file", "the /ca of the graphics state is not a number from 0 to 1")
 _GS_CA_STROKE = ("invalid-in-file", "the /CA of the graphics state is not a number from 0 to 1")
@@ -2732,31 +2739,59 @@ class _QuietView:
         self.converted = _Kept()
 
 
-class _Alphas:
+class _StateFont(NamedTuple):
+    """The /Font of a state: the font's object number and generation, and the size."""
+
+    objgen: tuple[int, int]
+    size: float
+
+
+class _States:
     """What the gs of a page's content set, and which of its forms are
-    transparency groups (#165), read in the document's _QuietView."""
+    transparency groups (#165, #193), read in the document's _QuietView."""
 
     def __init__(self, quiet: _QuietView, page: tuple[int, int]) -> None:
         self._quiet = quiet
         self._page = page
 
-    def state(self, operands, context: _Context) -> tuple:
-        """What a gs with `operands` sets: for the fill and for the stroke a
-        Decimal, for the soft mask True or False, None for what it leaves as
-        it is, and for what is unknown its (reason, detail)."""
-        if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
-            return (_GS_OPERANDS,) * 3
+    def set_by(
+        self, operands, count: int, context: _Context
+    ) -> tuple[tuple, _StateFont | tuple[str, str] | None]:
+        """What a gs with `count` operands sets, `operands` the last of them.
+        First, for the fill and for the stroke a Decimal, for the soft mask True
+        or False. Second, the font. Each is None for what the gs leaves as it
+        is, and a (reason, detail) for what is unknown."""
+        # A gs that names no state sets no font either: nothing is there that
+        # could hold one. A state that is not read, or one of the names where
+        # there should be one operand, may hold one; so may a name the parser
+        # did not keep.
+        if count != 1 or not isinstance(operands[0], pikepdf.Name):
+            named = count > len(operands) or any(
+                isinstance(operand, pikepdf.Name) for operand in operands
+            )
+            return (_GS_OPERANDS,) * 3, _GS_OPERANDS if named else None
         found = self._found(operands[0], context)
-        if found is _UNREAD:
-            return (_STATE_UNREAD,) * 3
-        if found is _SPENT:
-            return (_STATE_SPENT,) * 3
-        return found or (_GS_MISSING,) * 3
+        if found is None:
+            return (_GS_MISSING,) * 3, None
+        if found is _UNREAD or found is _SPENT:
+            unknown = _STATE_UNREAD if found is _UNREAD else _STATE_SPENT
+            return (unknown,) * 3, unknown
+        key, state = found
+        # Two steps, so that a warning about a soft mask costs no font. The
+        # font first: the other step may close the view.
+        font = self._quiet.read(("font", *key), lambda view: _state_font(state(view)))
+        sets = self._quiet.read(("state", *key), lambda view: _state_sets(state(view)))
+        if font is _UNREAD or font is _SPENT:
+            font = _STATE_UNREAD if font is _UNREAD else _STATE_SPENT
+        if sets is _UNREAD or sets is _SPENT:
+            return (_STATE_UNREAD if sets is _UNREAD else _STATE_SPENT,) * 3, font
+        return sets or (_GS_MISSING,) * 3, font
 
     def _found(self, name: pikepdf.Name, context: _Context):
-        """What the state `name` stands for sets, None where it stands for no
-        dictionary, _UNREAD or _SPENT. The name is looked up where the text
-        looks up its own (_Context.lookup)."""
+        """Where the state `name` stands for is: a key, and the function that
+        gets it from a view. None where the name stands for no dictionary,
+        _UNREAD or _SPENT. The name is looked up where the text looks up its
+        own (_Context.lookup)."""
         quiet = self._quiet
         for place in (context.key, context.fallback_key):
             objgen = self._page if place == ("page",) else place[1]
@@ -2775,9 +2810,8 @@ class _Alphas:
         if state in (None, _UNREAD):
             return state
         if state is _IN_PLACE:
-            key = ("state", holder, bytes(name))
-            return quiet.read(key, lambda view: _state_sets(_held(view, holder).get(name)))
-        return quiet.read(("state", state), lambda view: _state_sets(view.get_object(state)))
+            return (holder, bytes(name)), lambda view: _held(view, holder).get(name)
+        return (state,), lambda view: view.get_object(state)
 
     def group(self, form: tuple[int, int]) -> bool | tuple[str, str]:
         """Whether the form is a transparency group, or the (reason, detail)
@@ -2860,14 +2894,27 @@ def _state_names(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, bool]:
 
 
 def _state_sets(found: object) -> tuple | None:
-    """What a state dictionary sets, as _Alphas.state gives it; None where it
-    is no dictionary."""
+    """The alphas and the soft mask a state dictionary sets, as _States.set_by
+    gives them; None where it is no dictionary."""
     if not isinstance(found, pikepdf.Dictionary):
         return None
     mask = found.get("/SMask")
     if mask is not None:
         mask = not (isinstance(mask, pikepdf.Name) and bytes(mask) == b"/None")
     return _alpha(found.get("/ca"), _GS_CA), _alpha(found.get("/CA"), _GS_CA_STROKE), mask
+
+
+def _state_font(found: object) -> _StateFont | tuple[str, str] | None:
+    """The /Font of a state dictionary (Table 58): an array of a reference to
+    a font dictionary, and the size. None where there is none."""
+    entry = found.get("/Font") if isinstance(found, pikepdf.Dictionary) else None
+    if entry is None:
+        return None
+    if isinstance(entry, pikepdf.Array) and len(entry) == 2:
+        font, size = entry[0], _number(entry[1])
+        if isinstance(font, pikepdf.Dictionary) and font.is_indirect and size is not None:
+            return _StateFont(font.objgen, size)
+    return _GS_FONT
 
 
 def _alpha(value: object, invalid: tuple[str, str]) -> Decimal | tuple[str, str] | None:
@@ -2953,7 +3000,7 @@ def _read_text(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
-    alphas: _Alphas,
+    states: _States,
     entered: tuple,
 ) -> None:
     """Feed `machine` the text of `owner`, forms where they are drawn."""
@@ -2963,10 +3010,18 @@ def _read_text(
             return
         if op == "gs":
             # Outside the strict rule of the text operators: the alphas are
-            # never worth the text of the page (issue #165).
+            # never worth the text of the page (issue #165). Read in the
+            # view of their own; here only a font the state sets.
             if not _operands_groupable(operands):
                 raise TextUnread("invalid-in-file", "an operand that holds an operator")
-            machine.extgstate(*alphas.state(operands, context))
+            sets, font = states.set_by(operands, count, context)
+            machine.extgstate(*sets)
+            if isinstance(font, _StateFont):
+                # Read where text is shown with it, for no text may be.
+                objgen = font.objgen
+                machine.font(lambda at=objgen: _font_of_state(at, fonts), font.size)
+            elif font is not None:
+                machine.font_unknown(font)
             return
         if op == "q" and count == 0:
             machine.save()
@@ -3018,7 +3073,7 @@ def _read_text(
                 else:
                     machine.adjust(item)
         elif op == "Do":
-            _draw_form(values[0], context, depth, machine, fonts, alphas, entered)
+            _draw_form(values[0], context, depth, machine, fonts, states, entered)
 
     if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
         raise TextUnread("invalid-in-file", fault)
@@ -3030,7 +3085,7 @@ def _draw_form(
     depth: int,
     machine: TextMachine,
     fonts: _PageFonts,
-    alphas: _Alphas,
+    states: _States,
     entered: tuple,
 ) -> None:
     """Do: a form's text, where it is drawn; any other XObject has none."""
@@ -3053,10 +3108,10 @@ def _draw_form(
     # Whether the form is a transparency group matters only where the
     # alphas are not as they start; the /Group is read in the view of the
     # alphas, never here.
-    group = not machine.alphas_initial() and alphas.group(drawn.objgen)
+    group = not machine.alphas_initial() and states.group(drawn.objgen)
     machine.begin_form(tuple(values), group)
     _read_text(
-        drawn, context.drawing(drawn), depth + 1, machine, fonts, alphas, (*entered, drawn.objgen)
+        drawn, context.drawing(drawn), depth + 1, machine, fonts, states, (*entered, drawn.objgen)
     )
     machine.end_form()
 
@@ -3082,9 +3137,14 @@ class _PageFonts:
     a warning after that is asked for when the page ends.
     """
 
-    __slots__ = ("shared", "kept", "own", "heard", "listen")
+    __slots__ = ("shared", "kept", "own", "heard", "listen", "view")
 
-    def __init__(self, shared: dict[tuple[int, int], Font], listen: Callable[[], bool]) -> None:
+    def __init__(
+        self,
+        shared: dict[tuple[int, int], Font],
+        listen: Callable[[], bool],
+        view: pikepdf.Pdf,
+    ) -> None:
         self.shared = shared
         self.kept: dict[tuple[int, int], Font] = {}
         self.own: dict[tuple, Font] = {}
@@ -3092,6 +3152,8 @@ class _PageFonts:
         # Whether QPDF warned since it was last asked; the warnings are
         # collected (QpdfDocument._heard).
         self.listen = listen
+        # The view the page's text is read from.
+        self.view = view
 
 
 def _font(name: pikepdf.Name, context: _Context, fonts: _PageFonts) -> Font:
@@ -3102,11 +3164,24 @@ def _font(name: pikepdf.Name, context: _Context, fonts: _PageFonts) -> Font:
     dictionary = _dict_of(found)
     if dictionary is None:
         raise TextUnread("invalid-in-file", "Tf names a font the resources do not hold")
+    return _read_font(dictionary, (holder, bytes(name)), fonts)
+
+
+def _font_of_state(objgen: tuple[int, int], fonts: _PageFonts) -> Font:
+    """The font a gs sets: the one Tf sets where a name stands for its object."""
+    dictionary = _dict_of(fonts.view.get_object(objgen))
+    if dictionary is None:
+        raise TextUnread(*_GS_FONT)
+    return _read_font(dictionary, None, fonts)
+
+
+def _read_font(dictionary: pikepdf.Dictionary, place: tuple | None, fonts: _PageFonts) -> Font:
+    """The font of a dictionary, read once; `place` tells a direct one from others."""
     indirect = dictionary.is_indirect
     # The key of an indirect dictionary is its object number and generation,
     # two ints; that of a direct one is the key of the resources that hold it
     # and its name. The two kinds do not meet.
-    key = dictionary.objgen if indirect else (holder, bytes(name))
+    key = dictionary.objgen if indirect else place
     if key in fonts.kept:
         return fonts.kept[key]
     if key in fonts.shared:

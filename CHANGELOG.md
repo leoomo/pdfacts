@@ -117,6 +117,9 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V2` and `V3` read the font and the size a graphics state sets
+  (`gs` with a `/Font`). Before, the text after it was given with the font set
+  before it, or was unknown where there was none (#193).
 - `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
   cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
   is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits

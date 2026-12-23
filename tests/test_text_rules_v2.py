@@ -447,7 +447,7 @@ def test_an_image_draws_no_text_and_an_inline_image_is_passed_over():
 @pytest.mark.parametrize(
     ("content", "detail"),
     [
-        (b"BT (A) Tj ET", "the content shows text before Tf sets a font"),
+        (b"BT (A) Tj ET", "the content shows text before Tf or gs sets a font"),
         (b"BT /F9 10 Tf (A) Tj ET", "Tf names a font the resources do not hold"),
         (b"BT /F1 10 Tf 5 Tj ET", "Tj with operands ISO 32000-1 does not allow"),
         (b"BT /F1 Tf (A) Tj ET", "Tf with operands ISO 32000-1 does not allow"),
