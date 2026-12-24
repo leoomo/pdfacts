@@ -23,6 +23,11 @@ may break callers.
 
 ### Fixed
 
+- A build from the repository between releases has a version of its own,
+  `0.4.0.dev0`, in `__version__` and `engine_info().pdfacts`. It reported
+  `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
+  `pickle`. After each release the version becomes the next minor's `.dev0`
+  (#253).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and
