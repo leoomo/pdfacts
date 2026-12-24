@@ -146,7 +146,7 @@ OTHER = {
         "origin": Point(1.0, 2.0),
         "direction": 1.0,
         "size": 3.0,
-        "box": Quad(Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0)),
+        "quad": Quad(Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0)),
         "upright": False,
         "render_mode": 2,
         "hyphen": True,

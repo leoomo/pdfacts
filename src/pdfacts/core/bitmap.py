@@ -13,7 +13,7 @@ from enum import StrEnum
 from pdfacts.core.geometry import Matrix, Rect
 
 
-class Colour(StrEnum):
+class PixelFormat(StrEnum):
     """The pixels a page is rendered to.
 
     - `GREY`: One byte per pixel.
@@ -24,7 +24,7 @@ class Colour(StrEnum):
     RGB = "rgb"
 
 
-CHANNELS = {Colour.GREY: 1, Colour.RGB: 3}
+CHANNELS = {PixelFormat.GREY: 1, PixelFormat.RGB: 3}
 
 
 def checked_scale(scale: object) -> float:
@@ -51,7 +51,7 @@ class Bitmap:
     - `width`, `height`: Columns and rows of pixels.
     - `row_length`: Bytes per row; may be more than `width * channels`.
     - `channels`: Bytes per pixel, 1 for GREY and 3 for RGB.
-    - `colour`: What the bytes of a pixel are, a `Colour`.
+    - `pixel_format`: What the bytes of a pixel are, a `PixelFormat`.
     - `data`: `row_length * height` bytes; row 0 is the top.
     - `scale`: Pixels per user space unit, as asked for.
     - `display_region`: The rendered region in display space, cut to the page;
@@ -64,7 +64,7 @@ class Bitmap:
     height: int
     row_length: int
     channels: int
-    colour: Colour
+    pixel_format: PixelFormat
     data: bytes = field(repr=False)
     scale: float
     display_region: Rect
@@ -77,10 +77,12 @@ class Bitmap:
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
             if value < 1:
                 raise ValueError(f"{name} must be at least 1, not {value}")
-        colour = Colour(self.colour)
-        object.__setattr__(self, "colour", colour)
-        if self.channels != CHANNELS[colour]:
-            raise ValueError(f"{colour} has {CHANNELS[colour]} channels, not {self.channels}")
+        pixel_format = PixelFormat(self.pixel_format)
+        object.__setattr__(self, "pixel_format", pixel_format)
+        if self.channels != CHANNELS[pixel_format]:
+            raise ValueError(
+                f"{pixel_format} has {CHANNELS[pixel_format]} channels, not {self.channels}"
+            )
         if self.row_length < self.width * self.channels:
             raise ValueError(
                 f"a row of {self.width} pixels needs {self.width * self.channels} bytes, "
