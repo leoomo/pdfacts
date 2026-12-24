@@ -426,7 +426,7 @@ def glyph(**changes) -> Glyph:
         origin=Point(100, 100),
         direction=0.0,
         size=10.0,
-        box=BOX,
+        quad=BOX,
         upright=True,
         render_mode=0,
         hyphen=False,

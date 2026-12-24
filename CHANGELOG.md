@@ -29,8 +29,8 @@ may break callers.
   "Deprecated" and "Removed" headings of this changelog. README lists what is
   not covered, `pdfacts.backends` among it, and SECURITY.md which
   versions receive fixes: the newest release only (#273).
-- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
-  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+- `scripts()` takes its allowance by name only:
+  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
 - Two conventions relaxed only where the engines were measured to read alike,
@@ -91,9 +91,26 @@ may break callers.
     staying relaxed for text and colour decisions. Quiet per-value views keep
     their warnings out of `Document.warnings`, and `inspect()`'s separate
     warnings stay in `Inspection.warnings`.
+- Four names say what they hold (#281). Callers rename them; there are no aliases:
+  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
+    apart from `Limits.max_bytes`, which bounds the input file.
+  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
+    as QPDF reads it, not a count of objects. In a well-formed file it is one more
+    than the highest object number.
+  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
+  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
+    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
 
 ### Fixed
 
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
+  data and BSD-3-Clause for the Adobe Glyph List bundled in
+  `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which
+  dependency versions pdfacts pins (`pypdfium2`, `pikepdf`) and which are only
+  `uv.lock` versions, and states what redistributors of those dependencies
+  must keep and do, including lxml's statically linked iconv (LGPL 2.1) and
+  pikepdf's MPL-2.0 binary duties (#259).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
