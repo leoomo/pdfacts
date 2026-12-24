@@ -594,7 +594,10 @@ The terminal fields of the document, depth first from /AcroForm /Fields.
 while building the field tree in its own view — resolving `/AcroForm` or
 `/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
 value of the tree. Clean `null` or missing `/V` still gives `None` and a
-clean `null` or missing `/AcroForm` still gives `()`.
+clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
+a name has a stray `#` does not by itself give this whole-call unknown:
+such a name keeps its own `invalid-in-file` rule ("Text strings and
+names").
 
 Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
 and EngineError (docs/conventions.md, "Errors").

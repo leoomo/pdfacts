@@ -894,7 +894,12 @@ QPDF view of its own and kept, so the answer does not depend on whether
 `widgets()` or another reader ran first or on how often `fields()` is called.
 Every warning that view gives is drained and recorded before the view closes,
 on every exit path including exceptions; open warnings of that view are
-recorded too and are not warnings of building the tree. Attributes of
+recorded too and are not warnings of building the tree. QPDF's warning that
+a name has a stray `#` (`name with stray # will not work with PDF >= 1.2`) is
+drained and recorded too, and does not by itself make the whole call
+`Unknown`: it is the one warning main's `lost_a_value` rule sets apart, and a
+name that has no bytes keeps its own `invalid-in-file` value answer above
+("Text strings and names", `test_invalid_names.py`). Attributes of
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or

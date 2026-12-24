@@ -621,7 +621,8 @@ class QpdfDocument:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm.
 
         Built once in a view of its own and kept. Any warning QPDF gives while
-        building it (after open's own warnings are drained and recorded) sets
+        building it (after open's own warnings are drained and recorded, apart
+        from its kept stray-# name warning which keeps its own convention) sets
         `unreadable` on the tree; every warning of that view is drained into
         the document's warnings before the view closes, on every exit path.
         """
@@ -647,7 +648,10 @@ class QpdfDocument:
                     nonlocal warned
                     said: list[str] = []
                     self._heard(said, view)
-                    if said:
+                    # A stray-# name is kept by QPDF and answered per value by its
+                    # own convention ("Text strings and names"), as _loses_a_value
+                    # excludes _KEPT_NAME. All messages are recorded above.
+                    if any(_KEPT_NAME.search(message) is None for message in said):
                         warned = True
 
                 try:

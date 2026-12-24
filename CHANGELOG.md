@@ -72,7 +72,8 @@ may break callers.
   `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
   unchanged. The answer does not depend on call order or on reuse of the
   cached field tree, and all warnings of that view are drained and recorded
-  before it closes.
+  before it closes. QPDF's stray-`#` name warning is recorded without setting
+  this whole-call flag, keeping main's `invalid-in-file` answer for such a name.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

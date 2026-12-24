@@ -496,3 +496,60 @@ def test_r2_audit199_item3_ff_dv_acroform_unreadable_give_whole_call_unknown(cat
         # Also after another reader first.
         assert isinstance(pdfacts.inspect(doc), object)
         assert pdfacts.fields(doc) == _TREE_UNREAD
+
+
+# --- Stray-# names follow main's own "Text strings and names" convention --------
+
+_STRAY_DETAIL = "a name with a # not followed by two hexadecimal digits"
+
+
+def test_251_stray_hash_v_keeps_main_value_invalid_not_whole_unknown():
+    data = _form_pdf(
+        b"<< /Fields [5 0 R] >>",
+        {5: b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /Btn /V /Y#zzs >>"},
+    )
+    want = Unknown(UnknownReason.INVALID, f"the value of the field is {_STRAY_DETAIL}")
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.fields(doc)
+        r2 = pdfacts.fields(doc)
+        dw = list(doc.warnings)
+    assert r1 == r2
+    assert isinstance(r1, tuple) and len(r1) == 1, r1
+    assert r1[0].type is FieldType.CHECKBOX and r1[0].value == want, r1[0]
+    assert any("name with stray #" in w for w in dw), dw
+
+
+def test_251_stray_hash_ft_keeps_main_type_invalid_not_whole_unknown():
+    data = _form_pdf(
+        b"<< /Fields [5 0 R] >>",
+        {5: b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /T#zzx >>"},
+    )
+    want = Unknown(UnknownReason.INVALID, f"the /FT of the field is {_STRAY_DETAIL}")
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.fields(doc)
+        r2 = pdfacts.fields(doc)
+        dw = list(doc.warnings)
+    assert r1 == r2
+    assert isinstance(r1, tuple) and len(r1) == 1, r1
+    assert r1[0].type == want, r1[0].type
+    assert any("name with stray #" in w for w in dw), dw
+
+
+def test_251_stray_hash_does_not_mask_other_build_warning():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 8 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            5: b"<< /FT /Tx /T (a) /V 6 0 R >>",
+            8: b"<< /FT /Tx /T /Bad#zz >>",
+            6: b"]",
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.fields(doc)
+        dw = list(doc.warnings)
+    assert r1 == _TREE_UNREAD, r1
+    assert any("name with stray #" in w for w in dw), dw
+    assert any("treating unexpected array close token as null" in w for w in dw), dw
