@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import csv
 import hashlib
 import io
@@ -38,6 +39,7 @@ import platform
 import random
 import re
 import resource
+import select
 import subprocess
 import sys
 import threading
@@ -48,6 +50,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 
 import pikepdf
 
@@ -70,6 +73,8 @@ SECONDS = 120
 MEMORY = 2 << 30
 # The exit status of a child that took more than MEMORY.
 TOO_LARGE = 77
+# What a child may write as one line, in bytes.
+LONGEST_ANSWER = 1 << 20
 
 KEYS = (
     b"AP AS Annots BBox BaseFont BitsPerComponent C CA CF Catalog CharProcs ColorSpace Colors"
@@ -110,6 +115,8 @@ WORDS = (
     b" /X /F1 /P [ ] << >> ( ) < > <00> (x) [(a)-9(b)] % \x0b \x80 begincmap endcmap beginbfchar"
     b" endbfchar beginbfrange usefont def dup eexec endcodespacerange"
 ).split()
+# Beyond the 32 bits PDFium keeps of a number, and beyond a float.
+WORDS += [b"1" + b"0" * 40 + b".", b"1" + b"0" * 400 + b"."]
 
 
 def sources(corpus: Path) -> Iterator[tuple[str, bytes]]:
@@ -245,6 +252,8 @@ class Reading:
         try:
             result = function()
         except pdfacts.PdfactsError as error:
+            if isinstance(error, pdfacts.LimitExceededError) and error.limit == "deadline_seconds":
+                late = False
             # The message may hold a text of the document: the digest alone gets it.
             kind, told = type(error).__name__, str(error)
         except Exception as error:
@@ -255,7 +264,7 @@ class Reading:
         else:
             kind = f"unknown {result.reason.value}" if isinstance(result, Unknown) else "given"
             told = told_by(result)
-        if late and kind != "LimitExceededError":
+        if late:
             self.failed.append(f"{name}: {kind} after the deadline")
         self.tally[kind] += 1
         self._digest.update(f"{name}\n{kind}\n{told}\n".encode("utf-8", "surrogatepass"))
@@ -339,24 +348,31 @@ def read_document(reading: Reading, label: str, data: bytes, limits: pdfacts.Lim
 
 
 def read_late(reading: Reading, data: bytes) -> None:
-    """The readers after the deadline, which is over once the first page was given."""
-    now = [0.0]
+    """The readers after the deadline, which passes when the file is open: once
+    before its first page is loaded, and once after."""
     limits = pdfacts.Limits(deadline_seconds=1)
-    try:
-        document = pdfacts.open(data, limits=limits, _clock=lambda: now[0])
-    except pdfacts.PdfactsError:
-        return
-    with document:
-        try:
-            page = document.pages[0]
-        except pdfacts.PdfactsError:
+    for loaded in (False, True):
+        now = [0.0]
+        document = reading.call(
+            "deadline, open", lambda n=now: pdfacts.open(data, limits=limits, _clock=lambda: n[0])
+        )
+        if (document is not None) != bool(reading.opened):
+            reading.failed.append("deadline, open: not as without a deadline")
+        if document is None:
+            return
+        with document:
             page = None
-        now[0] = 2.0
-        for name, function in of_document(document):
-            reading.call("late, " + name, function, late=True)
-        if page is not None:
-            for name, function in of_page(document, 0):
+            if loaded:
+                page = reading.call("deadline, page", lambda d=document: d.pages[0])
+            now[0] = 2.0
+            if not loaded:
+                reading.call("late, page", lambda d=document: d.pages[0], late=True)
+                continue
+            for name, function in of_document(document):
                 reading.call("late, " + name, function, late=True)
+            if page is not None:
+                for name, function in of_page(document, 0):
+                    reading.call("late, " + name, function, late=True)
 
 
 def peak() -> int:
@@ -378,11 +394,9 @@ def child(arguments: argparse.Namespace) -> int:
     files = list(sources(arguments.corpus))
     for line in sys.stdin:
         number = int(line)
+        print(number, flush=True)
         name, data = variant(files, arguments.seed, number)
         reading = read(data)
-        if peak() > MEMORY:
-            # The other thread may not have had its turn.
-            os._exit(TOO_LARGE)
         answer = {
             "number": number,
             "source": name,
@@ -392,81 +406,136 @@ def child(arguments: argparse.Namespace) -> int:
             "calls": reading.tally,
             "failed": reading.failed,
         }
-        print(json.dumps(answer), flush=True)
-    return 0
+        line = json.dumps(answer)
+        if peak() > MEMORY:
+            # The other thread may not have had its turn.
+            os._exit(TOO_LARGE)
+        print(line, flush=True)
+    return TOO_LARGE if peak() > MEMORY else 0
+
+
+def resident(process: int) -> int:
+    """The bytes of memory a process holds now; 0 when it has ended."""
+    if sys.platform == "linux":
+        try:
+            pages = Path(f"/proc/{process}/statm").read_text().split()[1]
+        except (OSError, IndexError):
+            return 0
+        return int(pages) * os.sysconf("SC_PAGE_SIZE")
+    told = subprocess.run(
+        ["ps", "-o", "rss=", "-p", str(process)], capture_output=True, text=True, check=False
+    )
+    return int(told.stdout or 0) * 1024
+
+
+class Ended(Exception):
+    """A child gave no answer; the text says why, and the process has ended."""
 
 
 class Child:
-    """A process that reads the variants it is asked for."""
+    """A process that reads the variants it is asked for. It says the number of
+    each before it begins with it, and gives one line of JSON when it is done."""
 
     def __init__(self, arguments: argparse.Namespace) -> None:
         command = [sys.executable, __file__, "--child", "--seed", str(arguments.seed)]
         command += ["--corpus", str(arguments.corpus)]
         self._process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
+        self._read = b""
 
-    def ask(self, number: int, name: str) -> dict | str:
-        """The answer for this variant of the source `name`; or why there is none,
-        and the process has ended then."""
-        line, reason = self._told(f"{number}\n")
-        if reason:
-            return reason
+    def begin(self, number: int) -> None:
+        """Ask for a variant, and wait until the child begins with it."""
         try:
-            answer = json.loads(line)
-            right = (answer["number"], answer["source"]) == (number, name)
-        except (ValueError, TypeError, KeyError):
-            right = False
-        if not right:
-            self.kill()
-            return "answered something else"
+            self._process.stdin.write(b"%d\n" % number)
+            self._process.stdin.flush()
+        except BrokenPipeError:
+            pass
+        if self._line() != b"%d" % number:
+            self._end("answered something else")
+
+    def answer(self, number: int, name: str) -> dict:
+        """What the child found in the variant it began with, of the source `name`."""
+        try:
+            answer = json.loads(self._line())
+        except ValueError:
+            answer = None
+        if not is_answer(answer, number, name):
+            self._end("answered something else")
         return answer
 
-    def end(self) -> str:
-        """Let the process end; why it did not end well, or nothing."""
-        line, reason = self._told(None)
-        return "" if reason == "ended: 0" and not line else reason or "answered without a question"
+    def finish(self) -> None:
+        """Let the process end after its last variant."""
+        self._process.stdin.close()
+        try:
+            self._line()
+        except Ended as ended:
+            if str(ended) == "ended: 0":
+                return
+            raise
+        self._end("answered without a question")
 
-    def kill(self) -> None:
+    def close(self) -> None:
+        """End the process, whatever it does."""
         self._process.kill()
         self._process.wait()
+        with contextlib.suppress(BrokenPipeError):
+            self._process.stdin.close()
         self._process.stdout.close()
 
-    def _told(self, question: str | None) -> tuple[str, str]:
-        """The line the process answers `question` with, or why it ended. Without
-        a question it is told that none comes any more."""
-        late = threading.Event()
+    def _end(self, reason: str) -> NoReturn:
+        self.close()
+        raise Ended(reason)
 
-        def stop() -> None:
-            late.set()
-            self._process.kill()
+    def _line(self) -> bytes:
+        """The next whole line, within SECONDS, of a child that keeps to MEMORY."""
+        over = time.monotonic() + SECONDS
+        out = self._process.stdout.fileno()
+        while b"\n" not in self._read:
+            left = over - time.monotonic()
+            if left <= 0:
+                self._end(f"took longer than {SECONDS} s")
+            if len(self._read) > LONGEST_ANSWER:
+                self._end("answered something else")
+            if not select.select([out], [], [], min(left, 0.25))[0]:
+                # The child looks at its memory itself, but not within a call
+                # that keeps Python's lock.
+                if resident(self._process.pid) > MEMORY:
+                    self._end(f"took more than {MEMORY} bytes")
+                continue
+            part = os.read(out, 1 << 16)
+            if not part:
+                self._wait(left)
+            self._read += part
+        line, _, self._read = self._read.partition(b"\n")
+        return line
 
-        timer = threading.Timer(SECONDS, stop)
-        timer.start()
+    def _wait(self, seconds: float) -> NoReturn:
+        """The end of a child that closed its output."""
         try:
-            try:
-                if question is None:
-                    self._process.stdin.close()
-                else:
-                    self._process.stdin.write(question)
-                    self._process.stdin.flush()
-            except BrokenPipeError:
-                pass
-            line = self._process.stdout.readline()
-            if line:
-                return line, ""
-            status = self._process.wait()
-        finally:
-            timer.cancel()
-        if late.is_set():
-            return "", f"took longer than {SECONDS} s"
+            status = self._process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            self._end(f"took longer than {SECONDS} s")
         if status == TOO_LARGE:
-            return "", f"took more than {MEMORY} bytes"
-        return "", f"ended: {status}"
+            self._end(f"took more than {MEMORY} bytes")
+        self._end(f"ended: {status}")
+
+
+def is_answer(answer: object, number: int, name: str) -> bool:
+    """Whether a child's line has what child() writes for this variant."""
+    if not isinstance(answer, dict):
+        return False
+    kinds = {"number": int, "source": str, "made": str, "facts": str}
+    kinds |= {"opened": int, "calls": dict, "failed": list}
+    return (
+        {key: type(value) for key, value in answer.items()} == kinds
+        and (answer["number"], answer["source"]) == (number, name)
+        and len(answer["made"]) == len(answer["facts"]) == 64
+        and answer["opened"] in (0, 1)
+        and bool(answer["calls"])
+        and all(type(count) is int for count in answer["calls"].values())
+        and all(type(fault) is str for fault in answer["failed"])
+    )
 
 
 def read_variants(
@@ -474,18 +543,37 @@ def read_variants(
 ) -> dict[int, dict]:
     """The answer for each of `numbers`, a new child after one that ended."""
     results: dict[int, dict] = {}
-    asked = None
-    for number in numbers:
-        if asked is None:
-            asked = Child(arguments)
-        answer = asked.ask(number, names[number % len(names)])
-        if isinstance(answer, str):
-            asked = None
-            answer = {"failed": [answer], "opened": 0, "calls": {}, "made": "", "facts": ""}
-        results[number] = answer
-    if asked is not None and (reason := asked.end()):
-        results[numbers[-1]]["failed"].append(f"after it the child {reason}")
-        asked.kill()
+    child, last = None, -1
+    try:
+        for number in numbers:
+            if child is not None:
+                try:
+                    child.begin(number)
+                except Ended as ended:
+                    # It had not begun with this one: the one before is to blame.
+                    results[last]["failed"].append(f"after it the child {ended}")
+                    child = None
+            if child is None:
+                child = Child(arguments)
+                try:
+                    child.begin(number)
+                except Ended as ended:
+                    raise RuntimeError(f"a new child {ended} before its first file") from None
+            try:
+                results[number] = child.answer(number, names[number % len(names)])
+            except Ended as ended:
+                child = None
+                results[number] = {"failed": [str(ended)], "opened": 0, "calls": {}}
+                results[number] |= {"made": "", "facts": ""}
+            last = number
+        if child is not None:
+            try:
+                child.finish()
+            except Ended as ended:
+                results[last]["failed"].append(f"after it the child {ended}")
+    finally:
+        if child is not None:
+            child.close()
     return results
 
 
@@ -558,6 +646,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             results.update(part)
     seconds = round(time.perf_counter() - started, 1)
 
+    if set(results) != set(range(arguments.count)):
+        raise RuntimeError("not every file has an answer")
     entries = gathered(names, results)
     receipt = {
         "gate": "damage",

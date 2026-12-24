@@ -80,10 +80,10 @@ def test_a_sound_file_is_read():
     reading = damage.read(cases.three_pages().data)
     assert reading.failed == []
     assert reading.opened == 1
-    # decrypt() of a file that is not encrypted, twice, and the 16 readers that
-    # come after the deadline.
+    # decrypt() of a file that is not encrypted, twice, and after the deadline the
+    # first page and the 16 readers.
     assert reading.tally["NotEncryptedError"] == 2
-    assert reading.tally["LimitExceededError"] == 16
+    assert reading.tally["LimitExceededError"] == 17
     assert set(reading.tally) == {"given", "NotEncryptedError", "LimitExceededError"}
     assert reading.hexdigest() == damage.read(cases.three_pages().data).hexdigest()
     assert reading.hexdigest() != damage.read(cases.verdana_text().data).hexdigest()
@@ -127,26 +127,79 @@ def test_other_pixels_are_another_digest():
     assert damage.told_by(bitmap) != damage.told_by(other)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        pdfacts.LimitExceededError(limit="max_pages", allowed=1, found=3),
+        pdfacts.DamagedFileError(detail="bad"),
+    ],
+)
+def test_another_error_after_the_deadline_is_a_fault(monkeypatch, error):
+    def fields(document):
+        raise error
+
+    monkeypatch.setattr(pdfacts, "fields", fields)
+    (fault,) = damage.read(cases.three_pages().data).failed
+    assert fault == f"late, fields: {type(error).__name__} after the deadline"
+
+
+def test_a_page_loaded_after_the_deadline_is_a_fault(monkeypatch):
+    late = pdfacts.Document._page
+
+    def page(document, *given):
+        document._deadline, kept = (lambda: None), document._deadline
+        try:
+            return late(document, *given)
+        finally:
+            document._deadline = kept
+
+    monkeypatch.setattr(pdfacts.Document, "_page", page)
+    assert "late, page: given after the deadline" in damage.read(cases.three_pages().data).failed
+
+
+def test_a_file_that_opens_only_without_a_deadline_is_a_fault(monkeypatch):
+    real = pdfacts.open
+
+    def opened(data, **named):
+        if "_clock" in named:
+            raise pdfacts.DamagedFileError(detail="bad")
+        return real(data, **named)
+
+    monkeypatch.setattr(pdfacts, "open", opened)
+    failed = damage.read(cases.three_pages().data).failed
+    assert failed == ["deadline, open: not as without a deadline"]
+
+
 CHILD = """
 import json, os, signal, sys, time
+START
 for line in sys.stdin:
     number = int(line)
-    answer = {"number": number, "source": "ab"[number % 2], "failed": []}
+    AHEAD
+    print(number, flush=True)
+    answer = {"number": number, "source": "ab"[number % 2], "made": "0" * 64}
+    answer |= {"facts": "0" * 64, "opened": 1, "calls": {"given": 1}, "failed": []}
     if number == 4:
         BODY
     print(json.dumps(answer), flush=True)
+    AFTER
 END
 """
 
 
-def run(monkeypatch, tmp_path, body: str = "pass", end: str = "") -> dict[int, list[str]]:
+def run(monkeypatch, tmp_path, body: str = "pass", **parts: str) -> dict[int, list[str]]:
     """What the gate finds with this child in place of its own, for each number."""
-    script = CHILD.replace("BODY", body).replace("END", end)
+    script = CHILD.replace("BODY", body)
+    for name in ("start", "ahead", "after", "end"):
+        script = script.replace(name.upper(), parts.get(name, "pass"))
     (tmp_path / "child.py").write_text(script)
     monkeypatch.setattr(damage, "__file__", str(tmp_path / "child.py"))
     arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"))
     results = damage.read_variants(arguments, "ab", [0, 2, 4, 6])
     return {number: result["failed"] for number, result in results.items()}
+
+
+LATE = "took longer than 3 s"
 
 
 @pytest.mark.parametrize(
@@ -156,8 +209,16 @@ def run(monkeypatch, tmp_path, body: str = "pass", end: str = "") -> dict[int, l
         ("os.kill(os.getpid(), signal.SIGSEGV)", f"ended: {-signal.SIGSEGV}"),
         ("sys.exit(0)", "ended: 0"),
         (f"os._exit({damage.TOO_LARGE})", f"took more than {damage.MEMORY} bytes"),
-        ("time.sleep(60)", "took longer than 3 s"),
-        ("os.close(1); time.sleep(60)", "took longer than 3 s"),
+        ("time.sleep(60)", LATE),
+        ("os.close(1); time.sleep(60)", LATE),
+        ("sys.stdout.write(json.dumps(answer)); sys.stdout.flush(); time.sleep(60)", LATE),
+        ("os.write(1, b'\\xff\\n'); time.sleep(60)", "answered something else"),
+        ("while True: os.write(1, b'x' * 65536)", "answered something else"),
+        ("answer['number'] = False", "answered something else"),
+        ("answer['calls'] = {}", "answered something else"),
+        ("answer['facts'] = ''", "answered something else"),
+        ("answer['failed'] = [1]", "answered something else"),
+        ("answer = [answer]", "answered something else"),
         ("print('{')", "answered something else"),
         ("answer['number'] = 6", "answered something else"),
         ("answer['source'] = 'b'", "answered something else"),
@@ -173,7 +234,7 @@ def test_a_child_that_ends_is_a_fault_of_its_file(monkeypatch, tmp_path, body, r
     [
         ("os.kill(os.getpid(), signal.SIGKILL)", f"ended: {-signal.SIGKILL}"),
         ("sys.exit(3)", "ended: 3"),
-        ("time.sleep(60)", "took longer than 3 s"),
+        ("time.sleep(60)", LATE),
         ("print('{', flush=True)", "answered without a question"),
     ],
 )
@@ -183,12 +244,54 @@ def test_a_child_that_ends_badly_after_its_last_file(monkeypatch, tmp_path, end,
     assert found == {0: [], 2: [], 4: [], 6: [f"after it the child {reason}"]}
 
 
+@pytest.mark.parametrize(
+    ("part", "reason"),
+    [
+        ({"after": "if number == 2: os.kill(os.getpid(), signal.SIGKILL)"}, "ended: -9"),
+        ({"after": "if number == 2: sys.exit(0)"}, "ended: 0"),
+        ({"ahead": "if number == 4 and files: time.sleep(60)", "after": "files = 1"}, LATE),
+    ],
+)
+def test_a_child_that_ends_between_two_files(monkeypatch, tmp_path, part, reason):
+    """The next file was not begun: it is read by a new child, and is not to blame."""
+    monkeypatch.setattr(damage, "SECONDS", 3)
+    found = run(monkeypatch, tmp_path, start="files = 0", **part)
+    assert found == {0: [], 2: [f"after it the child {reason}"], 4: [], 6: []}
+
+
 def test_a_child_that_cannot_begin(monkeypatch, tmp_path):
-    found = run(monkeypatch, tmp_path, "import nothing_of_this_name")
-    assert found[4] == ["ended: 1"]
+    with pytest.raises(RuntimeError, match="a new child ended: 1 before its first file"):
+        run(monkeypatch, tmp_path, start="import nothing_of_this_name")
 
 
-def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path):
+def test_no_child_is_left(monkeypatch, tmp_path):
+    """Whatever ends the reading, an interrupt too, the child ends with it."""
+    begun = []
+    real = damage.Child.begin
+
+    def begin(self, number):
+        real(self, number)
+        begun.append(self._process)
+        if number == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(damage.Child, "begin", begin)
+    with pytest.raises(KeyboardInterrupt):
+        run(monkeypatch, tmp_path)
+    assert {process.returncode for process in begun} == {-9}
+    assert all(process.stdin.closed and process.stdout.closed for process in begun)
+
+
+def test_memory_that_is_held_in_one_call_is_seen_from_outside(monkeypatch, tmp_path):
+    """The child of this test does not look at its own memory."""
+    monkeypatch.setattr(damage, "SECONDS", 20)
+    monkeypatch.setattr(damage, "MEMORY", 150 << 20)
+    found = run(monkeypatch, tmp_path, "held = bytearray(os.urandom(200 << 20)); time.sleep(60)")
+    assert found == {0: [], 2: [], 4: [f"took more than {150 << 20} bytes"], 6: []}
+
+
+@pytest.mark.parametrize("where", ["read", "hexdigest"])
+def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path, where):
     """The largest size counts, though no one looks at the moment it is reached."""
     (tmp_path / "small.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'bench' / 'gates')!r})\n"
@@ -196,9 +299,15 @@ def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path):
         "damage.sources = lambda corpus: iter([('a', b'x')])\n"
         "damage.variant = lambda files, seed, number: ('a', b'x')\n"
         "damage.time.sleep = lambda seconds, real=damage.time.sleep: real(3600)\n"
+        "class Reading(damage.Reading):\n"
+        "    def hexdigest(self):\n"
+        f"        bytearray({200 << 20 if where == 'hexdigest' else 0})\n"
+        "        return super().hexdigest()\n"
         "def read(data):\n"
-        "    bytearray(200 << 20)\n"
-        "    return damage.Reading()\n"
+        f"    bytearray({200 << 20 if where == 'read' else 0})\n"
+        "    reading = Reading()\n"
+        "    reading.call('open', int)\n"
+        "    return reading\n"
         "damage.read = read\n"
         "damage.MEMORY = damage.peak() + (50 << 20)\n"
         "sys.exit(damage.child(argparse.Namespace(corpus=None, seed=1)))\n"
@@ -303,3 +412,12 @@ def test_one_variant_is_written(monkeypatch, tmp_path, capsys):
 
 def test_the_peak_is_in_bytes():
     assert 10 << 20 < damage.peak() < 64 << 30
+
+
+def test_a_run_that_lost_a_file_ends_without_a_receipt(monkeypatch, tmp_path):
+    monkeypatch.setattr(damage, "sources", lambda corpus: iter(FILES))
+    monkeypatch.setattr(damage, "read_variants", lambda arguments, names, numbers: {})
+    out = tmp_path / "one.json"
+    with pytest.raises(RuntimeError, match="not every file"):
+        damage.main(["--commit", "a" * 40, "--out", str(out), "--count", "3"])
+    assert not out.exists()
