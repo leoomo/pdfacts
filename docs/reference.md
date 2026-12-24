@@ -1173,7 +1173,7 @@ in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
 
-Raises TypeError, ValueError for a negative max_bytes, and the errors of
+Raises TypeError, ValueError for a negative max_script_bytes, and the errors of
 inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
@@ -1181,7 +1181,7 @@ inspect() (docs/conventions.md, "Errors").
 ```python
 class Inspection:
     _: KW_ONLY
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -1192,7 +1192,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
+- `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages
@@ -1433,7 +1433,7 @@ class ActiveContent:
 
 A file's actions, the entries that name them, its XFA and its embedded files.
 
-Every index points into its list: Action.next and ActionTrigger.action
+Every index points into its list: Action.next and ActionTrigger.action_index
 into `sequences` and `actions`, the entries of `sequences` into
 `actions`, EmbeddedFile.streams into `embedded_streams`.
 
@@ -1460,7 +1460,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 ```
 
 An entry that names an action to run.
@@ -1476,7 +1476,7 @@ An entry that names an action to run.
   page alone for PAGE; None otherwise.
 - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
   None for an entry of the name tree, whose key is a string.
-- `action`: The action the entry names, as an index into
+- `action_index`: The action the entry names, as an index into
   ActiveContent.actions.
 
 ### ActionPlace

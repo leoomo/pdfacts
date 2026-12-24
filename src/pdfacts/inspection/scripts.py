@@ -54,7 +54,7 @@ def scripts(document: Document, *, max_script_bytes: int) -> tuple[Script, ...] 
     One that does not fit what the scripts before it left is unknown,
     `not-read`; the ones after it are still read where they fit.
 
-    Raises TypeError, ValueError for a negative max_bytes, and the errors of
+    Raises TypeError, ValueError for a negative max_script_bytes, and the errors of
     inspect() (docs/conventions.md, "Errors").
     """
     if not isinstance(document, Document):

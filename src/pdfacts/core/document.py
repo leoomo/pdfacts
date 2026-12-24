@@ -534,7 +534,9 @@ class Document(_InThisProcess):
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(f"a page index is an int, not {type(index).__name__}")
         if not 0 <= index < self._page_count:
-            raise IndexError(f"page index {index} is outside the {self._page_count} pages")
+            # A very long int cannot be written out (sys.set_int_max_str_digits).
+            shown = str(index) if index.bit_length() <= 64 else f"of {index.bit_length()} bits"
+            raise IndexError(f"page index {shown} is outside the {self._page_count} pages")
         page = self._read.get(index)
         if page is not None:
             return page

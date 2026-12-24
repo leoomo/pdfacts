@@ -94,7 +94,7 @@ class ActionTrigger:
       page alone for PAGE; None otherwise.
     - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
       None for an entry of the name tree, whose key is a string.
-    - `action`: The action the entry names, as an index into
+    - `action_index`: The action the entry names, as an index into
       ActiveContent.actions.
     """
 
@@ -103,7 +103,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "place", ActionPlace(self.place))
@@ -123,7 +123,7 @@ class ActionTrigger:
             raise ValueError("an entry of the name tree has no event")
         elif self.event not in _EVENTS[self.place]:
             raise ValueError(f"{self.event} is no event of the place {self.place.value}")
-        _check_index("action", self.action, optional=False)
+        _check_index("action_index", self.action_index, optional=False)
 
 
 # Which of page_index and annotation_index each place gives: a page's entry
@@ -171,7 +171,7 @@ class EmbeddedFile:
 class ActiveContent:
     """A file's actions, the entries that name them, its XFA and its embedded files.
 
-    Every index points into its list: Action.next and ActionTrigger.action
+    Every index points into its list: Action.next and ActionTrigger.action_index
     into `sequences` and `actions`, the entries of `sequences` into
     `actions`, EmbeddedFile.streams into `embedded_streams`.
 
@@ -212,7 +212,7 @@ class ActiveContent:
                     _check_index("an index of a sequence", index, optional=False)
                     _within("an index of a sequence", index, self.actions)
             for trigger in self.triggers:
-                _within("a trigger's action", trigger.action, self.actions)
+                _within("a trigger's action", trigger.action_index, self.actions)
         if self.xfa is not None and not isinstance(self.xfa, Unknown):
             _check_tuple("xfa", self.xfa, ObjectRef)
         _check_tuple("embedded_files", self.embedded_files, EmbeddedFile)
@@ -283,7 +283,7 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 page_index=one.page,
                 annotation_index=one.annotation,
                 event=None if one.event is None else one.event.decode("ascii"),
-                action=one.action,
+                action_index=one.action,
             )
             for one in found.triggers
         )

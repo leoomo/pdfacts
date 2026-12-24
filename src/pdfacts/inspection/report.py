@@ -361,7 +361,7 @@ class Encryption:
 class Inspection:
     """What pdfacts reads of a file's structure and its active content, through QPDF.
 
-    - `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
+    - `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
     - `objects`: The objects by kind.
     - `pages`: A `PageContents` for each page, in page order.
     - `contents`: What each page's /Contents names, in the order the pages
@@ -373,7 +373,7 @@ class Inspection:
       inspection.
     """
 
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -382,9 +382,9 @@ class Inspection:
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.size, Unknown):
-            _check_count("size", self.size)
-            if self.size == 0:
+        if not isinstance(self.trailer_size, Unknown):
+            _check_count("trailer_size", self.trailer_size)
+            if self.trailer_size == 0:
                 raise ValueError("/Size is a whole number above 0")
         if not isinstance(self.objects, Unknown):
             _check_type("objects", self.objects, ObjectCounts)
@@ -446,7 +446,7 @@ def inspect(document: Document) -> Inspection:
         if access.qpdf_unknown is not None:
             unknown = access.qpdf_unknown
             return Inspection(
-                size=size,
+                trailer_size=size,
                 objects=unknown,
                 pages=unknown,
                 contents=unknown,
@@ -489,7 +489,7 @@ def inspect(document: Document) -> Inspection:
         else:
             pages, contents = _pages(structure.page_objects, structure.pages)
     return Inspection(
-        size=size,
+        trailer_size=size,
         objects=objects,
         pages=pages,
         contents=contents,

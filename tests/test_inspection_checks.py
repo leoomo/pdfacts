@@ -123,13 +123,13 @@ def trigger(place, page_index=None, annotation_index=None, event=...) -> ActionT
         page_index=page_index,
         annotation_index=annotation_index,
         event=EVENT.get(place) if event is ... else event,
-        action=0,
+        action_index=0,
     )
 
 
 def inspection(**changed) -> Inspection:
     values = {
-        "size": 1,
+        "trailer_size": 1,
         "objects": counts(0, 0, 0),
         "pages": (),
         "contents": (),
@@ -307,7 +307,7 @@ CHECKS = {
             page_index=None,
             annotation_index=None,
             event="OpenAction",
-            action=0,
+            action_index=0,
         ),
         TypeError,
     ),
@@ -318,7 +318,7 @@ CHECKS = {
             page_index=None,
             annotation_index=None,
             event="OpenAction",
-            action=None,
+            action_index=None,
         ),
         TypeError,
     ),
@@ -469,9 +469,9 @@ CHECKS = {
         lambda: active(actions=Unknown(UnknownReason.UNREADABLE)),
         ValueError,
     ),
-    "a size of 0": (lambda: inspection(size=0), ValueError),
-    "a size no int": (lambda: inspection(size="5"), TypeError),
-    "a bool for a size": (lambda: inspection(size=True), TypeError),
+    "a size of 0": (lambda: inspection(trailer_size=0), ValueError),
+    "a size no int": (lambda: inspection(trailer_size="5"), TypeError),
+    "a bool for a size": (lambda: inspection(trailer_size=True), TypeError),
     "no counts": (lambda: inspection(objects=None), TypeError),
     "pages no tuple": (lambda: inspection(pages=[]), TypeError),
     "a page at another index": (

@@ -343,11 +343,11 @@ def actions_failed(pdf: pikepdf.Pdf, content: object) -> list[str]:
             values = javascript.get(objgen, [])
         else:
             values = list(_entries(pdf.get_object(objgen), objgen, event))
-        wanted = [actions[content.triggers[index].action] for index in indices]
+        wanted = [actions[content.triggers[index].action_index] for index in indices]
         for index, matched in zip(indices, _matched(values, wanted), strict=True):
-            named.add(content.triggers[index].action)
+            named.add(content.triggers[index].action_index)
             if matched:
-                found.add(content.triggers[index].action)
+                found.add(content.triggers[index].action_index)
             else:
                 triggers.append(index)
     for action in actions:

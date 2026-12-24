@@ -131,7 +131,7 @@ def test_a_page_and_its_content_stream():
     )
     stream_4 = ContentsStream(ref=ref(4), length=len(BODY), length_indirect=False)
     assert found == Inspection(
-        size=6,
+        trailer_size=6,
         objects=counts(5, 1, 3),
         pages=(contents(0, 3, ContentsForm.STREAM),),
         contents=(named(stream_4),),
@@ -201,7 +201,7 @@ def test_two_pages_and_their_objects():
     )
     stream_4 = ContentsStream(ref=ref(4), length=len(BODY), length_indirect=False)
     assert found.contents == (named(stream_4), named())
-    assert (found.size, found.objects) == (6, counts(5, 1, 4, 0))
+    assert (found.trailer_size, found.objects) == (6, counts(5, 1, 4, 0))
 
 
 def test_what_pages_share_is_listed_once():
@@ -766,7 +766,7 @@ def test_an_encryption_dictionary_qpdf_reads_as_null():
         "PDFium reads the file as encrypted, revision 4, QPDF as not encrypted",
     )
     assert inspected(data) == Inspection(
-        size=reason,
+        trailer_size=reason,
         objects=reason,
         pages=reason,
         contents=reason,
@@ -1077,7 +1077,7 @@ def test_a_misread_object():
     found = inspected(one_page(b" /OpenAction 6 0 R", b" /Contents 4 0 R", objects))
     misread = Unknown(UnknownReason.UNREADABLE, MISREAD)
     assert (found.objects, found.pages, found.active_content) == (misread, misread, misread)
-    assert (found.size, found.encryption) == (7, None)
+    assert (found.trailer_size, found.encryption) == (7, None)
     assert [message[message.index("(object") :].split(",")[0] for message in found.warnings] == [
         "(object 5 0"
     ]
@@ -1125,7 +1125,7 @@ def test_where_every_value_of_qpdf_is_unknown():
     with pdfacts.open(data) as document:
         found = inspect(document)
     assert found == Inspection(
-        size=reason,
+        trailer_size=reason,
         objects=reason,
         pages=reason,
         contents=reason,
@@ -1167,7 +1167,7 @@ def test_the_active_content():
                 page_index=None,
                 annotation_index=None,
                 event="OpenAction",
-                action=0,
+                action_index=0,
             ),
             ActionTrigger(
                 place=ActionPlace.ANNOTATION,
@@ -1175,7 +1175,7 @@ def test_the_active_content():
                 page_index=0,
                 annotation_index=1,
                 event="A",
-                action=2,
+                action_index=2,
             ),
         ),
         xfa=(ref(11),),
@@ -1427,7 +1427,7 @@ def test_a_page_event():
             page_index=0,
             annotation_index=None,
             event="O",
-            action=0,
+            action_index=0,
         ),
     )
 
@@ -1559,7 +1559,7 @@ def test_the_values_are_frozen():
             page_index=None,
             annotation_index=None,
             event="OpenAction",
-            action=0,
+            action_index=0,
         ),
         EmbeddedFile(specification=ref(1), streams=0),
     ]

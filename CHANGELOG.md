@@ -30,6 +30,14 @@ may break callers.
 
 ### Changed
 
+- `Inspection.size` is now `Inspection.trailer_size`, the name
+  `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now
+  `ActionTrigger.action_index`, the name `Script.action_index` gives the same
+  index (#287).
+- A page index too long to write out (over 4300 digits) raises `IndexError`
+  like any other index outside the pages, no longer `ValueError`. `AnnotationRef`
+  accepts a subclass of `str` as `kind`, and `FieldRef` a subclass of `tuple` or
+  `int` in `path`; each keeps the plain value (#287).
 - When pdfacts translates an engine failure, it no longer chains that failure
   or its underlying engine exception to the public error. The detail of
   `RecoveryFailedError` still includes QPDF's message (#272).
