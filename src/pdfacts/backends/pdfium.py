@@ -108,10 +108,12 @@ def install_font_policy(policy: str) -> None:
 _SUBSTITUTES = (("Sans", 32, 469), ("Serif", 34, 375))
 
 
-def _substitutes_file(content: bytes, widths: bytes, slant: bytes) -> bytes:
+def _substitutes_file(
+    content: bytes, widths: bytes, slant: bytes, weights: tuple[int, ...] | None = None
+) -> bytes:
     """A page with the two fonts that PDFium stands its variable fonts in for,
-    showing `content`, with `widths` written in both and their /ItalicAngle
-    `slant`, one object both name."""
+    showing `content`, with `widths` written in both, their /ItalicAngle `slant`,
+    one object both name, and their own weights or `weights`."""
     fonts = " ".join(f"/{name} {4 + n} 0 R" for n, (name, _, _) in enumerate(_SUBSTITUTES))
     bodies = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -124,7 +126,11 @@ def _substitutes_file(content: bytes, widths: bytes, slant: bytes) -> bytes:
             b"/ItalicAngle 7 0 R /Ascent 900 /Descent -200 /CapHeight 700 "
             b"/FontBBox [0 -200 1000 900] >> >>"
             % (name.encode(), widths, name.encode(), flags, weight)
-            for name, flags, weight in _SUBSTITUTES
+            for (name, flags, weight) in (
+                _SUBSTITUTES
+                if weights is None
+                else [(n, f, w) for (n, f, _), w in zip(_SUBSTITUTES, weights, strict=True)]
+            )
         ),
         b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
         slant,
@@ -144,6 +150,14 @@ _BEFORE_SLANT, _AFTER_SLANT = _substitutes_file(
     b"BT /Sans 1 Tf (H) Tj /Serif 1 Tf (H) Tj ET",
     b"/FirstChar 72 /LastChar 72 /Widths [0]",
     b"-##########",
+).split(b"##########")
+# The file that sets them otherwise, to the heaviest weight and a wide H; the
+# first time, the fonts are set after it, and the measurement has to see the change.
+_BEFORE_UPSET, _AFTER_UPSET = _substitutes_file(
+    b"BT /Sans 1 Tf (H) Tj /Serif 1 Tf (H) Tj ET",
+    b"/FirstChar 72 /LastChar 72 /Widths [1000]",
+    b"-##########",
+    (900, 900),
 ).split(b"##########")
 # The file that measures them: three glyphs of each at 1000, whose boxes PDFium
 # takes from the fonts as they are, without setting them.
@@ -172,33 +186,49 @@ def _settle_substitutes() -> None:
     Called before every page is loaded: a page's glyphs are measured then. Any
     code in the process may have drawn since, also without pdfacts. What PDFium
     measures while it draws, the text of a pattern or of an appearance, is not
-    covered (docs/conventions.md, "Fonts"). The first time, the fonts are set
-    until two slants in a row give the same boxes.
+    covered (docs/conventions.md, "Fonts").
     """
     global _settled
-    if _settled is not None and _measure() == _settled:
+    if _settled is None:
+        _settled = _calibrate()
         return
-    expected = _settled
+    if _measure() == _settled:
+        return
     for _ in range(_TRIES):
         _set_substitutes()
-        found = _measure()
-        if found == expected:
-            _settled = found
+        if _measure() == _settled:
             return
-        if _settled is None:
-            expected = found
+    raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
+
+
+def _calibrate() -> tuple[float, ...]:
+    """The boxes of the fonts as they are set, taken where setting them is seen to
+    change what setting them otherwise made of each: a slant a file holds sets
+    nothing, and the measurement after it would only repeat the one before."""
+    half = len(_measure()) // 2
+    for _ in range(_TRIES):
+        _draw_outlines(_BEFORE_UPSET, _AFTER_UPSET)
+        upset = _measure()
+        _set_substitutes()
+        found = _measure()
+        if found[:half] != upset[:half] and found[half:] != upset[half:]:
+            return found
     raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
 
 
 def _set_substitutes() -> None:
-    """Have PDFium draw an outline of each font with a slant of its own, which sets it.
+    """Have PDFium draw an outline of each font with a slant of its own, which sets it."""
+    _draw_outlines(_BEFORE_SLANT, _AFTER_SLANT)
 
-    Each handle is named in the try that closes it.
-    """
+
+def _draw_outlines(before: bytes, after: bytes) -> None:
+    """Have PDFium make the outline of H in each font of the file `before`, the
+    next slant and `after` make. Each handle is named in the try that closes it,
+    and each close in a finally of its own."""
     global _slant
     slant = _slant
     _slant = slant % _MOST_SLANT + 1
-    data = b"%s%010d%s" % (_BEFORE_SLANT, slant, _AFTER_SLANT)
+    data = b"%s%010d%s" % (before, slant, after)
     raw = page = None
     try:
         raw = pdfium_c.FPDF_LoadMemDocument64(data, len(data), None)
@@ -211,12 +241,14 @@ def _set_substitutes() -> None:
                     FailureKind.OTHER, "PDFium could not reset its substitute fonts"
                 )
     finally:
-        if page:
-            pdfium_c.FPDF_ClosePage(page)
-        if raw:
-            pdfium_c.FPDF_CloseDocument(raw)
-        # PDFium reads from the bytes until the document is closed.
-        del data
+        try:
+            if page:
+                pdfium_c.FPDF_ClosePage(page)
+        finally:
+            if raw:
+                pdfium_c.FPDF_CloseDocument(raw)
+            # PDFium reads from the bytes until the document is closed.
+            del data
 
 
 def _measure() -> tuple[float, ...]:
@@ -240,12 +272,16 @@ def _measure() -> tuple[float, ...]:
                 )
             found += (edge.value for edge in edges)
     finally:
-        if text:
-            pdfium_c.FPDFText_ClosePage(text)
-        if page:
-            pdfium_c.FPDF_ClosePage(page)
-        if raw:
-            pdfium_c.FPDF_CloseDocument(raw)
+        try:
+            if text:
+                pdfium_c.FPDFText_ClosePage(text)
+        finally:
+            try:
+                if page:
+                    pdfium_c.FPDF_ClosePage(page)
+            finally:
+                if raw:
+                    pdfium_c.FPDF_CloseDocument(raw)
     return tuple(found)
 
 

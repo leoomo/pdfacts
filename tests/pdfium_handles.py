@@ -31,7 +31,8 @@ LENGTH = len(pdfium._BEFORE_SLANT)
 
 def _of_the_fonts(data) -> bool:
     """Whether `data` is a file that measures or sets the substitute fonts."""
-    return bytes(data[:LENGTH]).startswith(pdfium._BEFORE_SLANT) or (
+    start = bytes(data[:LENGTH])
+    return start.startswith((pdfium._BEFORE_SLANT, pdfium._BEFORE_UPSET)) or (
         bytes(data[: len(pdfium._MEASURE) + 1]) == pdfium._MEASURE
     )
 

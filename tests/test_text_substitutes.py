@@ -177,6 +177,13 @@ def holding_the_slants(first: int, count: int) -> bytes:
     )
 
 
+def settled() -> None:
+    """The fonts measured and set once, as before any page after the first."""
+    with pdfacts.open(text(SANS, 600, codes=b"H")) as opened:
+        pdfacts.glyphs(opened, 0)
+    assert pdfium._settled is not None
+
+
 def test_a_file_that_knew_the_next_slants_changes_no_box(monkeypatch):
     """PDFium keeps the outlines of the fonts by glyph, weight, width and slant, and
     a file can write the same; the slants it took are found by the measurement
@@ -184,6 +191,7 @@ def test_a_file_that_knew_the_next_slants_changes_no_box(monkeypatch):
     the count of tries fail."""
     data = text(SANS, 600, codes=b"H")
     expected = boxes(data)
+    settled()
     monkeypatch.setattr(pdfium, "_slant", 1000)
     tried = []
     real = pdfium._set_substitutes
@@ -197,6 +205,7 @@ def test_a_file_that_knew_the_next_slants_changes_no_box(monkeypatch):
 
 
 def test_a_file_that_held_more_slants_than_are_tried_is_a_failure(monkeypatch):
+    settled()
     monkeypatch.setattr(pdfium, "_slant", 5000)
     with pdfacts.open(holding_the_slants(5000, pdfium._TRIES)) as held:
         held.pages[0].render()
@@ -204,6 +213,25 @@ def test_a_file_that_held_more_slants_than_are_tried_is_a_failure(monkeypatch):
         with pdfacts.open(text(SANS, 600, codes=b"H")) as opened:
             with pytest.raises(pdfacts.PdfactsError, match="substitute fonts"):
                 pdfacts.glyphs(opened, 0)
+
+
+def test_the_first_time_a_slant_that_sets_nothing_is_not_taken_for_the_setting(monkeypatch):
+    """Review of #241: the first time, the boxes after the fonts are set count only
+    where they differ from those after the fonts were set otherwise. Here another
+    user of PDFium holds the slant of the first try; the second try sets them."""
+    data = text(SANS, 600, codes=b"H")
+    expected = boxes(data)
+    monkeypatch.setattr(pdfium, "_settled", None)
+    monkeypatch.setattr(pdfium, "_slant", 7000)
+    # The tries take 7000 to set otherwise, 7001 to set, 7002 and 7003 likewise.
+    held = pypdfium2.PdfDocument(holding_the_slants(7001, 1))[0]
+    held.render()
+    other = pypdfium2.PdfDocument(text(SANS, 1000, 900, b"H"))[0]
+    other.render(scale=0.01)
+    assert boxes(data) == expected
+    assert pdfium._slant == 7004
+    draw(text(SANS, 200, 900, b"H"))
+    assert boxes(data) == expected
 
 
 def test_the_slants_go_on_from_1_after_the_last(monkeypatch):
@@ -218,6 +246,7 @@ def test_the_slants_go_on_from_1_after_the_last(monkeypatch):
 def test_the_fonts_are_set_where_they_were_changed_and_only_there(monkeypatch):
     """PDFium keeps one more outline each time they are set, while a font that
     uses it is open: a page loaded again sets nothing."""
+    settled()
     tried = []
     real = pdfium._set_substitutes
     monkeypatch.setattr(pdfium, "_set_substitutes", lambda: tried.append(1) or real())
@@ -229,8 +258,15 @@ def test_the_fonts_are_set_where_they_were_changed_and_only_there(monkeypatch):
         assert len(tried) == 1
 
 
-def lines_of_the_try(function) -> list[int]:
-    """The lines of `function` before its finally that a call runs."""
+CALLS = {
+    "_draw_outlines": lambda: pdfium._draw_outlines(pdfium._BEFORE_SLANT, pdfium._AFTER_SLANT),
+    "_measure": lambda: pdfium._measure(),
+}
+
+
+def lines_of_the_try(name: str) -> list[int]:
+    """The lines of the function `name` before its finally that a call runs."""
+    function = getattr(pdfium, name)
     source, first = inspect.getsourcelines(function)
     start = first
     end = first + next(n for n, line in enumerate(source) if line.strip() == "finally:")
@@ -244,20 +280,20 @@ def lines_of_the_try(function) -> list[int]:
     with runtime.engine():
         sys.settrace(trace)
         try:
-            function()
+            CALLS[name]()
         finally:
             sys.settrace(None)
     return list(dict.fromkeys(ran))
 
 
-@pytest.mark.parametrize("function", ["_set_substitutes", "_measure"])
-def test_an_interrupt_before_any_line_leaves_nothing_open(monkeypatch, function):
+@pytest.mark.parametrize("name", list(CALLS))
+def test_an_interrupt_before_any_line_leaves_nothing_open(monkeypatch, name):
     """Each handle is named in the try that closes it. The interrupt comes before
-    each line the call runs before its finally, in turn: between a load's return and the name that
-    holds it, an interrupt leaks the handle, as it does where open() loads a
-    document."""
-    function = getattr(pdfium, function)
-    lines = lines_of_the_try(function)
+    each line the call runs before its finally, in turn: between a load's return
+    and the name that holds it, an interrupt leaks the handle, as it does where
+    open() loads a document."""
+    function = getattr(pdfium, name)
+    lines = lines_of_the_try(name)
     assert len(lines) >= 4
     for line in lines:
         raised = []
@@ -272,10 +308,34 @@ def test_an_interrupt_before_any_line_leaves_nothing_open(monkeypatch, function)
             held = count_handles(patched)
             sys.settrace(trace)
             try:
-                function()
+                CALLS[name]()
             except KeyboardInterrupt:
                 pass
             finally:
                 sys.settrace(None)
         assert raised == [line]
         assert set(held.values()) == {0}, line
+
+
+@pytest.mark.parametrize(
+    ("name", "close"),
+    [
+        ("_draw_outlines", "FPDF_ClosePage"),
+        ("_measure", "FPDF_ClosePage"),
+        ("_measure", "FPDFText_ClosePage"),
+    ],
+)
+def test_an_interrupt_from_a_close_leaves_the_other_handles_closed(monkeypatch, name, close):
+    """Review of #241: each close is in a finally of its own."""
+    with runtime.engine(), monkeypatch.context() as patched:
+        held = count_handles(patched)
+        real = getattr(pdfium_c, close)
+
+        def interrupted(handle):
+            real(handle)
+            raise KeyboardInterrupt
+
+        patched.setattr(pdfium_c, close, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            CALLS[name]()
+    assert set(held.values()) == {0}
