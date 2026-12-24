@@ -174,6 +174,12 @@ may break callers.
   boundaries (#297). Conventions also document non-integer `/Rotate` under
   the page check rule and three `TextRules.V1` omissions without changing
   those behaviours.
+
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
 - `fields()` no longer reports a value QPDF failed to read as absent (#251).
   The field tree is built once in a fresh QPDF view; if QPDF warns that it
   mis-read an object while that view opens, or gives any warning while
