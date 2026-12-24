@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, _finite_float
-from pdfacts.core.made import finite_point, made, point, quad
+from pdfacts.core.made import finite_point, made, maker, point, quad
 from pdfacts.core.refs import GlyphRef, _is_int
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
@@ -292,6 +292,9 @@ def _box(
 # --- TextRules.V2 ---------------------------------------------------------------------
 
 
+_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
+
+
 def content_glyphs_of(
     page_index: int, rotation: int, codes: Sequence[ContentGlyph]
 ) -> tuple[Glyph, ...]:
@@ -300,64 +303,96 @@ def content_glyphs_of(
     "Glyphs, words and lines"). Whether a glyph is a hyphen at the end of its
     line follows from the lines; it is False here, and the reader sets it.
     """
-    return tuple(
-        _content_glyph(page_index, index, rotation, code) for index, code in enumerate(codes)
-    )
-
-
-def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyph) -> Glyph:
-    text: str | Unknown
-    if code.text_invalid:
-        text = Unknown(
-            _INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE"
-        )
-    elif code.text:
-        text = code.text
-    else:
-        text = Unknown(_UNREADABLE, "the font maps the code to no text")
-    a, b, c, d, e, f = code.matrix
-    beyond = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
-    origin: Point | Unknown = (
-        finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else beyond
-    )
-    length = math.hypot(a, b)
-    area = abs(a * d - b * c)
-    direction: float | Unknown
-    size: float | Unknown
-    box: Quad | Unknown
-    upright: bool | Unknown
-    if not (math.isfinite(length) and math.isfinite(area)):
-        direction = size = box = upright = beyond
-    elif length == 0 or area == 0:
-        direction = size = box = upright = Unknown(_UNREADABLE, "the glyph matrix has no extent")
-    else:
-        ux, uy = a / length, b / length
-        direction = degrees_of(ux, uy)
-        size = area / length
-        shown = (direction - rotation) % 360
-        upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
-        if isinstance(origin, Unknown):
+    glyphs = []
+    # What the glyphs of one shown string have in common is worked out for the
+    # first of them: the linear part of the matrix gives `turn`, the render mode
+    # and the alphas give `paint`.
+    linear = turn = mode = fill = stroke = paint = None
+    for index, code in enumerate(codes):
+        a, b, c, d, e, f = code.matrix
+        if turn is None or linear != (a, b, c, d):
+            linear = (a, b, c, d)
+            turn = _turn(a, b, c, d, rotation)
+        if (
+            paint is None
+            or code.render_mode != mode
+            or code.fill_alpha is not fill
+            or code.stroke_alpha is not stroke
+        ):
+            mode, fill, stroke = code.render_mode, code.fill_alpha, code.stroke_alpha
+            paint = _paint(mode, fill, stroke)
+        text: str | Unknown
+        if code.text_invalid:
+            text = _NOT_UTF_16
+        else:
+            text = code.text or _NO_TEXT
+        origin = finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else _BEYOND
+        direction, size, upright, along, length = turn
+        box: Quad | Unknown
+        if isinstance(size, Unknown):
+            box = size
+        elif isinstance(origin, Unknown):
             box = origin
         else:
-            box = _content_box(origin, (ux, uy), size, code.width * length, code)
-    render_mode: int | Unknown = code.render_mode
-    if not 0 <= code.render_mode <= 7:
+            box = _content_box(origin, along, size, code.width * length, code)
+        render_mode, fill_alpha, stroke_alpha = paint
+        glyphs.append(
+            _make_glyph(
+                _make_ref(page_index, index, TextRules.V2),
+                text,
+                origin,
+                direction,
+                size,
+                box,
+                upright,
+                render_mode,
+                False,
+                fill_alpha,
+                stroke_alpha,
+            )
+        )
+    return tuple(glyphs)
+
+
+# The fields of each, in their order.
+_make_glyph = maker(Glyph)
+_make_ref = maker(GlyphRef)
+
+_NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
+_NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
+_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
+
+type _Turn = tuple[float | Unknown, float | Unknown, bool | Unknown, tuple[float, float], float]
+
+
+def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
+    """What a glyph's matrix but for its translation says: the direction, the size
+    and whether the glyph is upright; the unit vector along the baseline, and the
+    length there of one unit of text space."""
+    length = math.hypot(a, b)
+    area = abs(a * d - b * c)
+    if not (math.isfinite(length) and math.isfinite(area)):
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
+    if length == 0 or area == 0:
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0
+    ux, uy = a / length, b / length
+    direction = degrees_of(ux, uy)
+    shown = (direction - rotation) % 360
+    upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
+    return direction, area / length, upright, (ux, uy), length
+
+
+def _paint(
+    mode: int, fill: Decimal | tuple[str, str], stroke: Decimal | tuple[str, str]
+) -> tuple[int | Unknown, float | None | Unknown, float | None | Unknown]:
+    """The render mode, the fill alpha and the stroke alpha of a glyph."""
+    render_mode: int | Unknown = mode
+    if not 0 <= mode <= 7:
         render_mode = Unknown(_INVALID, "Tr sets a render mode ISO 32000-1 does not allow")
-    fill = _glyph_alpha(code.fill_alpha, render_mode, render_mode not in _NO_FILL)
-    stroke = _glyph_alpha(code.stroke_alpha, render_mode, render_mode not in _NO_STROKE)
-    return made(
-        Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V2),
-        text=text,
-        origin=origin,
-        direction=direction,
-        size=size,
-        box=box,
-        upright=upright,
-        render_mode=render_mode,
-        hyphen=False,
-        fill_alpha=fill,
-        stroke_alpha=stroke,
+    return (
+        render_mode,
+        _glyph_alpha(fill, render_mode, render_mode not in _NO_FILL),
+        _glyph_alpha(stroke, render_mode, render_mode not in _NO_STROKE),
     )
 
 
@@ -396,10 +431,11 @@ def _content_box(
     start, end = (0.0, advance) if advance >= 0 else (advance, 0.0)
     ux, uy = along
     vx, vy = -uy, ux
-    corners = [
-        (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
-        for u, v in ((start, low), (end, low), (end, high), (start, high))
-    ]
-    if not all(math.isfinite(x) and math.isfinite(y) for x, y in corners):
-        return Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
-    return quad(*(finite_point(x, y) for x, y in corners))
+    x, y = origin.x, origin.y
+    # The corners, from the origin along the baseline and then across it.
+    x0, y0, x1, y1 = x + start * ux, y + start * uy, x + end * ux, y + end * uy
+    xs = (x0 + low * vx, x1 + low * vx, x1 + high * vx, x0 + high * vx)
+    ys = (y0 + low * vy, y1 + low * vy, y1 + high * vy, y0 + high * vy)
+    if not (all(map(math.isfinite, xs)) and all(map(math.isfinite, ys))):
+        return _BEYOND
+    return quad(*map(finite_point, xs, ys))

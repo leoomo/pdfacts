@@ -13,6 +13,10 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
+  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
+  max_bytes)`: the script of each `JavaScript` action, all together no longer
+  than `max_bytes` ("Inspection", #191).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
   the alpha constants of the content's `gs`, times those of the transparency
   groups the glyph is drawn in; None where the render mode does not paint that
@@ -25,6 +29,25 @@ may break callers.
 
 ### Changed
 
+- Reading a page's content no longer takes memory for each of its operators, only
+  for the different names it uses, and a name a stream repeats is not looked up
+  each time. 1 MiB of `q Q`, for one, took 200 MiB
+  with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
+  than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
+  and `V3` costs less work, with the same values: on the project's forms `lines()`
+  takes 1.32 times the processor time of the reference engine, where the state
+  before took 1.58 (medians per file, #212, #234).
+- With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
+  an operand that holds an operator, as in `[1 0 R] TJ`, and an operator that is
+  not UTF-8 leave the text of the page unknown, `invalid-in-file`. Before, they
+  raised `EngineError`, but for an image with a header and no data, which was
+  passed over (#212).
+- The README and "Limits" say which limits a service that takes files from
+  strangers should set, and what they do not hold (#212).
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
 - `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
   `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
   glyphs, and gave one reference before. The constructor requires it (#204).
@@ -78,6 +101,25 @@ may break callers.
   empty one (#203).
 - `deadline_seconds` of `decrypt()` counts from its start also for the reads
   that check the result, which had the time a second time (#203).
+- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
+  five vulnerabilities a crafted file could reach through pdfacts, one critical
+  ([SECURITY.md](SECURITY.md)): among them, `inspect()`, `recover()` and
+  `glyphs()` with `TextRules.V2` no longer crash the process on a long chain of
+  streams, the `/Length` of each a reference to the next. What else differs:
+  - `recover()` and `Rewrite` can lose the objects of an object stream whose
+    `/N`, `/First` or `/Filter` is in another object stream, with a warning in
+    the result ("Damaged files").
+  - An encrypted file whose `/O` or `/U` is a reference can be read, decrypted
+    and recovered.
+  - A stream whose `/Filter` is an array of one `/FlateDecode` is rewritten as it
+    is, no longer decoded and compressed again.
+  - A dictionary that repeats a key very often: `recover()` gives the file with
+    warnings, where it failed, and the text of `TextRules.V2` is unknown as
+    `unreadable`, no longer as `engines-disagree`.
+  - Finding the broken state among the graphics states of a dictionary takes one
+    more of the 8 views a document has for them. In a file with several such
+    dictionaries an alpha that was known can be `unreadable`; so can the text
+    after a `gs` that sets a font, and with it the page's.
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
@@ -99,6 +141,9 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V2` and `V3` read the font and the size a graphics state sets
+  (`gs` with a `/Font`). Before, the text after it was given with the font set
+  before it, or was unknown where there was none (#193).
 - `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
   cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
   is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits

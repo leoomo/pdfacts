@@ -132,6 +132,19 @@ policy installed, in a font 1000 thousandths wide unless named:
 | a text object with the codes of one of the five text objects before it | "AB" 7.5 to the right; "ABCDE" 8.9 to the right or 5.5 up; Helvetica's "i" 0.6 to the right; at one place, with four text objects between, or eight paths | "AB" 8 to the right; "ABCDE" 9.5 to the right or 6 up; Helvetica's "i" 0.8 to the right; five text objects between |
 | a character with the code and font of one of the six characters before it | the "A" of "AC" 0.6 to the right of "AB"; the "A" of "AX" at the place of "ABCDEF"; the "H" of "Hello" at the place of an "H" at size 12 | the "A" of "AC" 0.8 to the right, or in another font; the "A" of "AX" at the place of "ABCDEFG" |
 
+PDFium's characters are also not always those the page shows. In these cases
+`TextRules.V1` has something else, without a sign, where `TextRules.V2` has the
+codes as shown (measured, PDFium 161.0.8216.0):
+
+| The content | `TextRules.V1` |
+| --- | --- |
+| shows text in a marked-content sequence with an `/ActualText` that is not empty | not the text shown, but what PDFium makes of the replacement: `x` for `x`, however long the text is; nothing for a tab, or for a character beyond U+FFFF; a space for a tab between two letters |
+| shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
+| sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
+| shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
+
+Right-to-left text is another case ([capabilities.md](capabilities.md)).
+
 A glyph is one character of the content, or several one after another at one
 origin, as PDFium gives the characters of a ligature it expanded, an accent
 at its letter, or the two halves of a character beyond U+FFFF. A glyph of
@@ -270,6 +283,22 @@ among the document's. A view that has warned is closed, and a document opens at 
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
+A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
+an array of a reference to a font dictionary and a number (ISO 32000-1, Table
+58). That font is read where text is shown with it. Where a `gs` leaves unknown
+which font is set, the font before it is not used: the text of the page is
+unknown if a code is shown before a `Tf`, another `gs` or a `Q` sets a font, or
+shown at a place a number of a `TJ` moved by that unknown size. That is so for
+a `/Font` of any other form and for a `gs` with a name among operands it does
+not take, or with more than seven, `invalid-in-file`, and for a state that is
+`unreadable` as above. A soft mask that is `unreadable` does not cost the font of
+its state. Another `gs` without a name, or whose name stands for no dictionary,
+sets no font. Text at a
+place a number of a `TJ` moved while the font of a `gs` was set is known only
+where pdfacts reads that font too, for it may write vertically.
+`TextRules.V1` has the size of such a `/Font` and the widths of the font set
+before it, for PDFium reads the size alone (measured, PDFium 161.0.8216.0).
+
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
 follows. A `/Descent` above 0 is read as its negation; one of 0 is kept. An
@@ -296,7 +325,7 @@ The text of the page is unknown as a whole:
 | Reason | Where |
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
-| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
+| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
 | `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
@@ -923,6 +952,36 @@ specification's `/RF`. Where the cross-reference makes the engines read one
 object number as different objects ("Object identity", a known gap), the
 inspection gives what QPDF reads.
 
+An action of kind `ResetForm` or `SubmitForm` has its `/Fields` and
+`/Flags` as `fields` and `flags`, as written; for every other kind, and where
+absent, both are None. `fields` holds a string for each string written in the
+array, decoded as "Text strings and names" states, and an `ObjectRef` for each
+reference to an object the file has, whatever it is. Bit 1 of the flags turns the list from the
+fields taken into the fields left out (ISO 32000-2, 12.7.6.2 and 12.7.6.3), so
+neither is read without the other. A `/Fields` that is no array or holds
+anything else, a null or a reference to one too, is unknown, `invalid-in-file`, and so are `/Flags`
+that are no integer; each for itself alone.
+
+`scripts(document, max_bytes)` gives the script of each action of kind
+`JavaScript`, in the order of `actions`, and is unknown where `actions` is. A
+script is text the file brings: it is decoded and given back, never run,
+searched or judged.
+
+- `max_bytes` bounds all scripts of the call together, counted in bytes after
+  decoding by the filter and before decoding as text. A script several actions
+  share counts once. One that does not fit what the scripts before it left is
+  unknown, `not-read`, and no more than one byte past what is left is decoded to
+  find out; the scripts after it are read where they fit. The bound is one of
+  what is decoded: the bytes of each stream as the file holds them are read
+  whole.
+- A stream is read where it has no filter, or one `/FlateDecode` without a
+  predictor. With any other filter the bound could not be held, and a stream
+  whose data is in another file (`/F`) is not opened: `not-read`. Flate data
+  that is damaged or ends early is `unreadable`, never the part decoded; bytes
+  after its end are passed over.
+- An action without `/JS`, or with one that is neither a string nor a stream,
+  is `invalid-in-file`.
+
 ## Three answers
 
 | Answer | Meaning | How it is expressed |
@@ -1005,6 +1064,7 @@ What each entry raises (measured, 2026-10-06):
 | `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
@@ -1098,6 +1158,13 @@ that the file was encrypted, and the result is an unencrypted file whose
 strings and streams are still encrypted. Numbers are not encrypted, so its
 page geometry holds. Of the 14 encrypted forms in the corpus, 13 keep the
 dictionary at the start of the file.
+
+Another known gap (measured, QPDF 12.4.4): where the `/N`, `/First` or
+`/Filter` of an object stream is a reference to an object in another object
+stream, QPDF can refuse to read the first while it rewrites the file, and its
+objects are missing from the result of `recover()` and of `Rewrite`. The
+result's warnings name the object as "needed to read another object stream".
+`open()` reads such a file whole. The forms of the corpus lose nothing.
 
 These count as files the engine cannot load:
 
@@ -1414,6 +1481,38 @@ compared, and where the two engines read different objects (see "Object
 identity") the count can miss what PDFium parses.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
+
+A service that takes files from strangers should set them. These values let
+through every file of the project's two corpora that opens, 168 files with 1566
+pages, with the same text and paths as without limits (measured, #212):
+
+| Limit | Value | The largest in those files |
+| --- | --- | --- |
+| `max_bytes` | 20 MiB | 5.0 MiB |
+| `max_pages` | 500 | 171 |
+| `max_objects` | 100,000 | 20,770 |
+| `max_items_per_page` | 50,000 | 10,611 |
+| `max_forms_per_page` | 5,000 | 1,016 |
+| `deadline_seconds` | 180 | 71, for every reader on every page of one file, on a busy machine |
+
+One exception: 16 pages of one file raise `LimitUncheckedError` with
+`max_forms_per_page`, for QPDF mis-reads an object there; without that limit
+their `TextRules.V2` text is unknown, `unreadable`.
+
+What the limits do not hold:
+
+- What a stream decodes to. The operators of a content are read one after
+  another and take no memory each, but the different names they use do, and one
+  array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
+- The number of operators in a content, and so the time it takes to read.
+- An object stream is decoded before `max_objects` is checked, a page's content
+  before `max_forms_per_page` is.
+- `deadline_seconds` counts from the start of `open()`. It is checked before a
+  page is loaded, when a reader begins, and after the forms are counted; a step
+  that runs is not ended.
+
+So such a service reads each file in a process of its own, and ends it from
+outside beyond a time and a memory.
 
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when

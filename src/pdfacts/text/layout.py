@@ -135,36 +135,43 @@ def words_and_lines(
     pen: Point | None = None
     turned = rules is TextRules.V3
     for glyph in glyphs:
-        if (not turned and glyph.upright is not True) or isinstance(glyph.box, Unknown):
+        box = glyph.box
+        if (not turned and glyph.upright is not True) or isinstance(box, Unknown):
             continue
-        assert not isinstance(glyph.origin, Unknown)
-        assert not isinstance(glyph.size, Unknown) and not isinstance(glyph.direction, Unknown)
-        ux, uy = unit_of(glyph.direction)
+        origin, size, direction = glyph.origin, glyph.size, glyph.direction
+        assert not isinstance(origin, Unknown)
+        assert not isinstance(size, Unknown) and not isinstance(direction, Unknown)
+        x, y = origin.x, origin.y
+        ux, uy = unit_of(direction)
         if pen is None:
             lines.append([[]])
             spaces.append([])
-            held = glyph.direction
+            held = direction
         else:
-            dx, dy = glyph.origin.x - pen.x, glyph.origin.y - pen.y
-            step = (dx * ux + dy * uy) / glyph.size
-            off = (-dx * uy + dy * ux) / glyph.size
-            if abs(off) >= LINE or abs(step) >= LINE or (turned and _turned(glyph.direction, held)):
+            dx, dy = x - pen.x, y - pen.y
+            step = (dx * ux + dy * uy) / size
+            off = (-dx * uy + dy * ux) / size
+            if abs(off) >= LINE or abs(step) >= LINE or (turned and _turned(direction, held)):
                 lines.append([[]])
                 spaces.append([])
-                held = glyph.direction
+                held = direction
             elif step >= SPACE:
                 lines[-1].append([])
-        if isinstance(glyph.text, str) and glyph.text.isspace():
+        p1, p2, p3, p4 = box.p1, box.p2, box.p3, box.p4
+        text = glyph.text
+        if isinstance(text, str) and text.isspace():
             lines[-1].append([])
             if rules is not TextRules.V1:
-                spaces[-1].extend((glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4))
+                spaces[-1].extend((p1, p2, p3, p4))
         else:
             lines[-1][-1].append(glyph.ref.glyph_index)
         end = max(
-            (p.x - glyph.origin.x) * ux + (p.y - glyph.origin.y) * uy
-            for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+            (p1.x - x) * ux + (p1.y - y) * uy,
+            (p2.x - x) * ux + (p2.y - y) * uy,
+            (p3.x - x) * ux + (p3.y - y) * uy,
+            (p4.x - x) * ux + (p4.y - y) * uy,
         )
-        pen = point(glyph.origin.x + end * ux, glyph.origin.y + end * uy)
+        pen = point(x + end * ux, y + end * uy)
     by_index = {glyph.ref.glyph_index: glyph for glyph in glyphs}
     marker = rules is TextRules.V1
     words: list[Word] = []
@@ -182,12 +189,9 @@ def words_and_lines(
 
 
 def _bounds(points: list[Point]) -> Rect:
-    return rect(
-        min(p.x for p in points),
-        min(p.y for p in points),
-        max(p.x for p in points),
-        max(p.y for p in points),
-    )
+    xs = [p.x for p in points]
+    ys = [p.y for p in points]
+    return rect(min(xs), min(ys), max(xs), max(ys))
 
 
 def _word(page_index: int, glyphs: list[Glyph], marker: bool) -> Word:

@@ -73,7 +73,7 @@ src/pdfacts/
   graphics/     paths, images, reader
   annotation/   model, reader
   forms/        model, reader
-  inspection/   report, active_content
+  inspection/   report, active_content, scripts
   edit/         session
 ```
 

@@ -59,6 +59,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
     ),
     "Inspection": (
         "inspect",
+        "scripts",
         "Inspection",
         "ObjectCounts",
         "PageContents",
@@ -73,6 +74,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "ActionTrigger",
         "ActionPlace",
         "Action",
+        "Script",
         "EmbeddedFile",
         "ObjectRef",
     ),

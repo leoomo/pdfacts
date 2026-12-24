@@ -301,7 +301,7 @@ The pixels a page is rendered to.
 ```python
 class Unknown:
     reason: UnknownReason
-    detail: str = ''
+    detail: str = ""
 ```
 
 A value that could not be determined, and why.
@@ -1080,6 +1080,20 @@ The file's objects, each page's /Contents, its encryption and its active
 content, read through QPDF, every object read (docs/conventions.md,
 "Inspection").
 
+### scripts
+
+```python
+scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown
+```
+
+The script of each action of kind `JavaScript`, in the order of
+`inspect(document).active_content.actions`; unknown where that is.
+
+All scripts together take no more than `max_bytes` bytes, as they stand
+in the file after decoding. A script several actions share counts once.
+One that does not fit what the scripts before it left is unknown,
+`not-read`; the ones after it are still read where they fit.
+
 ### Inspection
 
 ```python
@@ -1405,6 +1419,8 @@ class Action:
     kind: Name | None | Unknown
     ref: ObjectRef
     next: int | None
+    fields: tuple[str | ObjectRef, ...] | None | Unknown = None
+    flags: int | None | Unknown = None
 ```
 
 An action dictionary, or a stream read as its dictionary.
@@ -1414,6 +1430,29 @@ An action dictionary, or a stream read as its dictionary.
   holds it.
 - `next`: The actions its /Next names, as an index into
   ActiveContent.sequences; None where /Next names none.
+- `fields`: The /Fields of an action of kind ResetForm or SubmitForm, as
+  written: a string for each string, the ObjectRef for each reference.
+  None where absent, and for every other kind.
+- `flags`: The /Flags of such an action, an integer; None likewise.
+
+### Script
+
+```python
+class Script:
+    action_index: int
+    ref: ObjectRef | None
+    script: str | Unknown
+```
+
+The script of one action of kind `JavaScript`.
+
+- `action_index`: the action, as an index into
+  `inspect(document).active_content.actions`.
+- `ref`: the object that holds the script; None where it is written in
+  the action itself, or absent.
+- `script`: the text. Unknown, `not-read`, where it does not fit the bound
+  or has a filter that cannot be held to it; `unreadable` where its data
+  is damaged; `invalid-in-file` where the action has none.
 
 ### EmbeddedFile
 
