@@ -69,9 +69,14 @@ def test_a_filter_written_as_an_array_is_kept():
 
 
 def test_a_key_repeated_very_often():
+    """QPDF 12.4.4 warns on each repeated key and recover() keeps its warnings.
+    Under #195 the duplicate-key warnings no longer make V2 text unknown (they
+    stay in Document.warnings and in recover()'s warnings)."""
     data = build(page(stream(CONTENT), b"/A 1 " * 12), 1)
-    found = text(data)
-    assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE
+    assert text(data) == ["A"]
+    with pdfacts.open(data) as document:
+        _ = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert any("duplicated key /A" in w for w in document.warnings)
     result = pdfacts.recover(data)
     assert result.page_count == 1
     assert any("duplicated key /A" in one for one in result.warnings)
