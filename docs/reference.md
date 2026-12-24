@@ -819,14 +819,21 @@ appearances(
 The appearance streams the /AP of each annotation of the page names.
 
 Order: /Annots, then N, R, D, then the state names in byte order; widgets
-included. All decoded stream data given in `data` together is bounded by
-`max_bytes` (an int of at least 0, never a bool, a bound on decoded bytes
-returned rather than on compressed input size). Which steps read streams
-and how the bound is shared do not depend on the order of /Annots. Unknown
-with reason `unreadable` where the page's list of annotations is unknown,
-where an entry of /Annots fails so that an `AnnotationRef` with its subtype
-name cannot be made, or where the eight quiet views of the call run out
-(detail saying the views are spent); /AP itself is read only in quiet views.
+included. `max_bytes` (an int of at least 0, never a bool) bounds the
+decoded stream data read in one call, each distinct stream object counted
+once: items naming the same stream share its data (with `/N` and `/R`
+naming one 3-byte stream and `max_bytes=3`, both items have those three
+bytes in `data`). Which steps read streams and how the budget is spent do
+not depend on the order of `/Annots`. Where the page's list of annotations
+is unknown it gives the same `Unknown` as `annotations()`: `invalid-in-file`
+where `/Annots` is not an array (and QPDF has lost no value),
+`engines-disagree` where QPDF and PDFium count different entries, and
+`unreadable` where QPDF's values for the file are unknown, the page's
+object number is unknown, or QPDF has warned that it misread an object of
+the file. It also gives `Unknown` with reason `unreadable` where an entry
+of `/Annots` fails so that an `AnnotationRef` with its subtype name cannot
+be made, or where the eight quiet views of the call run out (detail saying
+the views are spent); `/AP` itself is read only in quiet views.
 The deadline (`deadline_seconds`) is also checked on a page already loaded.
 
 ### AppearanceStream
@@ -850,17 +857,21 @@ One appearance stream (or one failed appearance entry) of an annotation's /AP.
   where `/AP` or the entry itself was no kind or failed before its kind was read.
 - `state`: the `Name` of the state in a states dictionary, also where that state
   entry is not a stream or failed, or None for a stream directly under `/N`, `/R`
-  or `/D` and where no state is named.
+  or `/D` and where no state is named. An empty state key `/` is a `Name` with
+  `raw=b''` (not None); a state key with no bytes (holding a null byte, as
+  `/A#00B`) gives None.
 - `ref`: the `ObjectRef` of the stream, or None where no stream is named, the
   object is not a stream, or QPDF's reading step of the stream failed (warned
   or raised). Never a reference from a failed step. Kept where only `data`
   decoding failed or `max_bytes` was exceeded.
 - `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream
   is named or QPDF's reading step failed. None whenever `ref` is None, and
-  kept where only `data` is `Unknown`.
+  kept where only `data` is `Unknown`. An absent `/BBox` on a stream whose
+  reading step stayed silent gives None with `ref` known.
 - `matrix`: the stream's `/Matrix` (`Matrix` or `Unknown`), or None where no
   stream is named or QPDF's reading step failed. None whenever `ref` is None,
-  and kept where only `data` is `Unknown`.
+  and kept where only `data` is `Unknown`. An absent `/Matrix` on a stream
+  whose reading step stayed silent gives None with `ref` known.
 - `data`: the decoded stream bytes, or `Unknown` (`unreadable` where reading
   or decoding failed, `invalid-in-file` where the entry is not an appearance
   stream, or `not-read` where it exceeds the bound or has a filter or `/F`
@@ -872,9 +883,13 @@ reading that failed gives `Unknown` with reason `unreadable` and never a known `
 Two states naming one failed object both give `unreadable`. Where an entry of
 `/Annots` fails so that an `AnnotationRef` with its subtype name cannot be made,
 `appearances()` gives one whole-call `Unknown` (`unreadable`) instead of items.
-`max_bytes` bounds the total decoded bytes given out in `data` across the call
-(for Flate, decoded to at most one byte more than the remaining bound); it is not
-a bound on the compressed input size or on all decompression work.
+`max_bytes` bounds the decoded stream data read in one call: each distinct
+stream object is read and charged against the budget once, and every item
+naming it shares its bytes. With `/N` and `/R` naming one 3-byte stream and
+`max_bytes=3`, both items give all three bytes in `data` and the budget is
+then spent (for Flate, decoded to at most one byte more than the remaining
+bound). It is not a bound on the sum of `data` lengths over all items, on
+compressed input size, or on all decompression work.
 
 ### AppearanceKind
 

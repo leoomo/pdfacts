@@ -810,22 +810,27 @@ before returning items even when the page was already loaded (`LimitExceededErro
   keeps `Yes`. It is None where the stream stands directly under `/N`, `/R`
   or `/D`, where the item is about `/AP` itself or about a `/N`, `/R` or `/D`
   entry that is not a states dictionary, where the whole states dictionary
-  could not be read, and where the state key has no bytes.
+  could not be read, and where the state key has no bytes (holds a null byte,
+  as `/A#00B`). An empty state key `/` gives a `Name` with `raw=b""`, not None.
 - `ref` is the `ObjectRef` of the stream. It is None where no stream is named
   by the item, where the object named is not a stream, or where the item's
   reading failed: a failed reading never gives a known reference.
 - `bbox` and `matrix` are the stream's `/BBox` and `/Matrix` by the rules of
   `AnnotationAppearance`, and are None where no stream is named or where the
   item's reading failed. On those rows `ref`, `bbox` and `matrix` are all None.
+  An absent `/BBox` or `/Matrix` on a stream whose reading step stayed silent
+  is None with a known `ref`.
 - `data` is the stream's bytes read under the bound, or an `Unknown`.
 - `max_bytes` bounds all stream data read in one call together, and it is
   read by the same stream and filter rules as `scripts()`. A stream that
   several items name is read, held and counted once. One that does not fit
   what is left, or has another filter, a predictor or `/F`, is unknown,
   `not-read`, and later streams are still read where they fit. The bound is
-  on the decoded bytes given out in `data` across items (Flate is decoded to
-  at most one byte beyond what is left per stream), not on compressed input
-  size, and is spent in canonical stream object-number order so it too does
+  on the decoded bytes read — each distinct stream counted once, not on the
+  sum of bytes in every item's `data` field — so `/N` and `/R` naming one
+  3-byte stream with `max_bytes` 3 give both items those three bytes (Flate is
+  decoded to at most one byte beyond what is left per stream), not on
+  compressed input size, and is spent in canonical stream object-number order so it too does
   not depend on `/Annots` order. Damaged or truncated Flate data is unknown,
   `unreadable` in `data` while `ref`, `bbox` and `matrix` stay (the stream's
   own QPDF step stayed silent). Filter caches live only inside the view
@@ -861,31 +866,41 @@ before returning items even when the page was already loaded (`LimitExceededErro
   listed, that kind gives one item with `data` unknown, `unreadable`. A stream
   whose own step warns is unknown, `unreadable` for every item naming it (with
   `ref`, `bbox` and `matrix` None), while a stream whose step stayed silent
-  keeps its bytes. These warnings stay in the quiet views and cost no other
-  fact of the page.
+  keeps its bytes. Warnings of the ancestor path on the way to a target (the
+  page, `/Annots`, the annotation dictionary, `/AP` and the states
+  dictionary's own dictionary bytes) are drained and kept apart from the
+  target step's own warnings on every view, first or reopened: a warning of
+  the page never makes a clean sibling state fail, never gives an unwritten
+  or `null` `/N`, `/R` or `/D` entry or `null` state an item, and never takes a
+  stream's `ref` or `/BBox` or `/Matrix` away. These warnings stay in the
+  quiet views and cost no other fact of the page.
 - Nothing is inferred from a step that was not run. Wherever the eight quiet
   views of the call run out, whether while planning entries or while reading
   stream data, `appearances()` as a whole gives one `Unknown` with reason
   `unreadable` whose detail says that the quiet views for this call are spent
   (no item is made up with a kind not read, and no already-read item is kept
   beside unrun ones). Planning and stream-reading steps run in one canonical
-  sequence independent of `/Annots` order (holders in canonical holder order,
-  distinct candidate streams once each in object-number order), and rows are
-  placed back in `/Annots` order afterwards. Permuting `/Annots` therefore
-  never changes what any step reads or whether views run out: it permutes the
-  items accordingly, gives the same whole-call unknown where views run out,
-  and repeated calls on a document give the same answer.
+  sequence independent of `/Annots` order (content/object canonical keys of
+  plans, and distinct candidate streams once each in object-number order), and
+  rows are placed back in `/Annots` order afterwards with each entry's own
+  place as `annotation.annotation_index`. Permuting `/Annots` therefore never
+  changes what any step reads or whether views run out: it permutes the items
+  accordingly, gives the same whole-call unknown where views run out, and
+  repeated calls on a document give the same answer.
 - `max_items_per_page` bounds the number of items, and is checked before any
   item is built or any stream data is read (unless the views-spent `Unknown`
   of the call was already reached while counting). Shared states entries are
-  kept once and counted by their lengths before any item is expanded. A direct
-  subtree (`/AP`, a `/N`, `/R` or `/D` entry, or a states dictionary) is keyed
-  by its nearest indirect owner and the keys or indices leading from there:
-  for an indirect annotation's own direct `/AP` and states that owner is the
-  annotation itself, not its position in `/Annots`, so listing one indirect
-  annotation many times plans its direct subtrees once. Without this limit a
-  small file can ask for very many: one that names the same `/AP` of 100 states
-  in 100 annotations asks for 10,000.
+  kept once and counted by their lengths before any item is expanded. Plans
+  are made once per canonical plan key and shared by every item with that key:
+  for an indirect annotation the key is its object and generation; for a
+  direct annotation in `/Annots` the key is its written byte span in the raw
+  file (never an array index), so identical direct entries share one plan and
+  distinct direct entries are planned in canonical key order rather than
+  `/Annots` order. State and `/AP` steps use canonical cache keys separate
+  from the path walked in a view, so a representative holder's array index
+  never changes plan order. Without this limit a small file can ask for very
+  many: one that names the same `/AP` of 100 states in 100 annotations asks
+  for 10,000.
 
 ## Forms
 

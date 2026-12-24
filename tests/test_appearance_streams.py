@@ -2132,7 +2132,7 @@ def test_r5_finding2_page_warning_not_blamed_on_siblings_or_absent():
                     raw=b"B", text="B", encoding=NameEncoding.UTF8
                 )
                 assert b_item.ref == ObjectRef(object_number=20, generation=0)
-                assert b_item.data == b"0 1 m 9 1 l S\n", b_item.data
+                assert b_item.data == b"0 1 m 9 1 l S", b_item.data
                 assert b_item.bbox == Rect(0, 0, 10, 10), b_item.bbox
                 assert b_item.matrix == Matrix(1, 0, 0, 1, 2, 3), b_item.matrix
             results.append(r1)
@@ -2153,7 +2153,7 @@ def test_r5_finding2_clean_first_state_not_hurt_by_page_warning_or_broken_siblin
         object_number=20, generation=0
     )
     assert (
-        a.data == b"0 1 m 9 1 l S\n"
+        a.data == b"0 1 m 9 1 l S"
         and a.bbox == Rect(0, 0, 10, 10)
         and a.matrix == Matrix(1, 0, 0, 1, 2, 3)
     )
