@@ -298,7 +298,7 @@ def _place_case(name: str, swap: bool):
             [exp],
             b"/Fx",
             (0, 0, 0),
-            0,
+            1,
         )
     if name == "ExtGState_LW":
         gs = b"<< /Type /ExtGState /LW 1 /LW 4 >>"
@@ -325,7 +325,7 @@ def _place_case(name: str, swap: bool):
             [RED],
             b"/BBox",
             (0, 0, 0),
-            0,
+            1,
         )
     if name == "form_Matrix":
         form = stream(
@@ -339,7 +339,7 @@ def _place_case(name: str, swap: bool):
             [RED],
             b"/Matrix",
             (0, 0, 0),
-            0,
+            1,
         )
     if name == "annot_Rect":
         v1, v2 = pair(b"[0 0 10 10]", b"[20 20 60 40]")
@@ -553,7 +553,10 @@ _PLACE_NAMES = [
 def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
     data, kind, exp, key, (n_ann, n_wid, n_fld), expected_ps = _place_case(name, swap)
 
-    with pdfacts.open(data) as doc:
+    # max_forms_per_page set so paths() also counts streams in QPDF's main view,
+    # which resolves /Font and /ExtGState entries there for Document.warnings.
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=100)) as doc:
+        _ = pdfacts.paths(doc, 0)
         ann = pdfacts.annotations(doc, 0)
         wid = pdfacts.widgets(doc, 0)
         flds = pdfacts.fields(doc)
@@ -733,8 +736,8 @@ def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
         assert q.page_uses_pattern(0) is False
     finally:
         q.close()
-    with pdfacts.open(data) as doc:
-        dw = list(doc.warnings)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=100)) as doc:
+        _ = pdfacts.paths(doc, 0)
         ins = pdfacts.inspect(doc)
         assert not isinstance(ins.objects, Unknown)
         ann = pdfacts.annotations(doc, 0)
@@ -748,6 +751,7 @@ def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
             v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
             exp = "B" if swap is False else "A"
             assert isinstance(v1, tuple) and [g.text for g in v1] == [exp], v1
+        dw = list(doc.warnings)
         assert any(
             "object stream " in w
             and f"(object {obj_num} 0," in w
@@ -840,7 +844,7 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
         assert qpdf_backend._countable(good) is True
         assert qpdf_backend._loses_a_value(good) is False
 
-    kept = [
+    kept_misread = [
         "note: " + ok_plain,
         ok_plain + " and another warning",
         ok_plain + ", expected endstream",
@@ -848,15 +852,33 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
         "stream <input> (object 6 0, offset 286): expected endstream",
         "stream <input> (object 6 0, offset 233): stream dictionary lacks /Length key",
         "stream <input> (object 5 0, offset 20): name with stray # will not work with PDF >= 1.2",
-        "content stream objects stream 4 0 (content, offset 6): dictionary has duplicated key"
-        " /K; last occurrence overrides earlier ones",
-        "stream <input> (trailer, offset 408): dictionary has duplicated key /Size;"
-        " last occurrence overrides earlier ones",
     ]
-    for msg in kept:
+    for msg in kept_misread:
         assert qpdf_backend._countable(msg) is False, msg
     # Stray # keeps its existing special rule in _loses_a_value, not in _countable.
-    assert qpdf_backend._loses_a_value(kept[6]) is False
+    stray_name = kept_misread[-1]
+    assert qpdf_backend._loses_a_value(stray_name) is False
+
+    # Content-form and trailer-form warnings never matched _MISREAD in _countable (unchanged).
+    content_msg = (
+        "content stream objects stream 4 0 (content, offset 6): dictionary has duplicated key /K;"
+        " last occurrence overrides earlier ones"
+    )
+    trailer_msg = (
+        "stream <input> (trailer, offset 408): dictionary has duplicated key /Size;"
+        " last occurrence overrides earlier ones"
+    )
+    assert qpdf_backend._countable(content_msg) is True
+    assert qpdf_backend._countable(trailer_msg) is True
+    # Content-form relaxed form is exactly the whole content sentence too.
+    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg) is not None
+    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg + " extra") is None
+    assert (
+        qpdf_backend._DUP_KEY_CONTENT.fullmatch(
+            content_msg.replace("dictionary has duplicated", "expected dictionary key")
+        )
+        is None
+    )
 
 
 def test_trailer_size_dup_key_unchanged_not_counted_misread():
@@ -1755,3 +1777,68 @@ def test_vtab_inside_string_in_flate_stream_colours_known():
         p = pdfacts.paths(doc, 0)
         assert isinstance(p, tuple) and len(p) == 2, p
         assert [x.fill_colour for x in p] == [PATTERN_FILL_UNKNOWN, RED], p
+
+
+_CMAP_TO_X = b"1 beginbfchar <41> <0058> endbfchar"  # maps byte 0x41 (A) to U+0058 (X)
+
+
+def _tounicode_dup_pdf(right_last: bool) -> bytes:
+    n = str(len(_CMAP_TO_X)).encode("ascii")
+    pair = b"/Length 3 /Length " + n if right_last else b"/Length " + n + b" /Length 3"
+    c7 = b"<< " + pair + b" >>\nstream\n" + _CMAP_TO_X + b"\nendstream"
+    f6 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b"BT /F1 12 Tf (A) Tj ET"),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Font << /F1 6 0 R >> >> /Contents 3 0 R >>"
+            ),
+            6: f6,
+            7: c7,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("order", ["text-first", "paths-first"], ids=["text-first", "paths-first"])
+def test_object_form_dup_during_content_read_V2_known_first_call_and_order_independent(order: str):
+    # Wrong /Length 3 first, exact right /Length last: QPDF warns ONLY the duplicate key
+    # (no expected endstream), an object-form warning given once during content read.
+    data = _tounicode_dup_pdf(right_last=True)
+    with pdfacts.open(data) as doc:
+        if order == "text-first":
+            g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+            g3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+            _ = pdfacts.paths(doc, 0)
+        else:
+            _ = pdfacts.paths(doc, 0)
+            _ = pdfacts.annotations(doc, 0)
+            g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+            g3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+        g1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+        assert isinstance(g1, tuple) and [g.text for g in g1] == ["X"], g1
+        assert isinstance(g2, tuple), (order, g2)
+        assert [g.text for g in g2] == ["X"], (order, g2)
+        assert isinstance(g3, tuple) and [g.text for g in g3] == ["X"], (order, g3)
+        dw = list(doc.warnings)
+        assert _has_dup_warning(dw, b"/Length", OBJ_DUP_SENTENCE), dw
+        assert not any(w.endswith("): expected endstream") for w in dw), dw
+
+
+@pytest.mark.parametrize("order", ["text-first", "paths-first"], ids=["text-first", "paths-first"])
+def test_wrong_last_Length_on_font_stream_keeps_V2_unknown_via_expected_endstream(order: str):
+    # Exact right /Length first, wrong 3 last: expected endstream still warns and
+    # still makes V2/V3 unreadable, whatever was read first.
+    data = _tounicode_dup_pdf(right_last=False)
+    with pdfacts.open(data) as doc:
+        if order == "paths-first":
+            _ = pdfacts.paths(doc, 0)
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        g3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+        assert isinstance(g2, Unknown) and g2.reason is UnknownReason.UNREADABLE, g2
+        assert isinstance(g3, Unknown) and g3.reason is UnknownReason.UNREADABLE, g3
+        dw = list(doc.warnings)
+        assert any(w.endswith("): expected endstream") for w in dw), dw

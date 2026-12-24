@@ -669,14 +669,15 @@ def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_fir
 def compressed_object_in_a_cut_stream() -> bytes:
     """A page drawing /X, object 9, kept in an object stream whose Flate data is cut:
     QPDF warns of the stream once, by its offset alone, as it first reads object 9.
-    The page's content has a duplicated /Length, which QPDF mis-reads."""
+    The page's content stream dictionary has a broken hex value <zz>, which QPDF
+    mis-reads once (a duplicate key no longer serves as mis-read since #195)."""
     data = build_with_object_stream(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
             4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R "
             b"/Resources << /XObject << /X 9 0 R >> >> >>",
-            5: stream(b"/X Do", b"/Length 5"),
+            5: b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream",
         },
         [(9, b"null")],
         {9: 0},
@@ -714,10 +715,12 @@ def test_a_warning_given_once_by_an_offset_alone_counts_as_once(rules):
 def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content():
     # Object 6, which the page draws, is listed at offset 0: QPDF warns of it once,
     # naming the object without an offset, which is no mis-read object. The page's
-    # own content has a duplicated /Length, which is one (#242, review).
+    # own content stream has a broken hex value <zz> in its dictionary, which QPDF
+    # mis-reads once (#242, review; #195 keeps hex-string mis-reads).
     shown = b"/X Do"
+    content4 = b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream"
     data = at_offset_0(
-        page(shown, xobjects=b"/X 6 0 R", objects={4: stream(shown, b"/Length 5"), 6: b"null"}),
+        page(shown, xobjects=b"/X 6 0 R", objects={4: content4, 6: b"null"}),
         6,
     )
     lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
@@ -732,9 +735,11 @@ def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content(
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])
 def test_a_page_whose_content_warns_says_so_after_another_page_mis_read_an_object(order):
-    # Page 0 makes QPDF warn of its content each time it is read; page 1 has a
-    # duplicated /Length, which QPDF warns of once (#242, review).
-    data = pages([b"BT ET )", stream(b"q Q", b"/Length 3")])
+    # Page 0 makes QPDF warn of its content each time it is read; page 1's content
+    # stream dictionary has a broken hex value <zz>, which QPDF warns of once
+    # (#242, review; #195 relaxed duplicate keys, not broken hex strings).
+    p1_content = b"<< /Length 3 /Extra <zz> >>\nstream\nq Q\nendstream"
+    data = pages([b"BT ET )", p1_content])
     expected = {
         0: Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
         1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),

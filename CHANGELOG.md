@@ -21,6 +21,37 @@ may break callers.
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
 
+### Changed
+
+- Two conventions relaxed only where the engines were measured to read alike,
+  with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
+  comment; #195, "Limits", "Paths and images"):
+  - **Duplicate dictionary keys** (#195, scope a): QPDF's whole-sentence
+    `dictionary has duplicated key /K; last occurrence overrides earlier ones`
+    warning in the `(object N G, offset O)` and `object stream S (object N G,
+    offset O)` forms no longer counts as an object mis-read (`misread`,
+    `lost_a_value`, `annotations()`, `widgets()`, `fields()`,
+    `max_forms_per_page`/`parsed_streams`, `page_uses_pattern`, `inspect()`
+    `structure`/`active_content` and `V2`/`V3` mis-read text). On `/Encrypt`'s
+    object only `/R`, `/O`, `/U`, `/P`, `/Length` and `/Filter` relax
+    (measured agreeing on last value); `/V`, `/StmF`, `/StrF` and `/CFM` and
+    other keys there keep counting. The whole-sentence `(content, offset O)`
+    duplicate-key warnings (both the `(content, offset O)` form of inline
+    `BDC` lists and the relaxed object-form ones above, so first-call results
+    do not depend on read order) no longer make `V2`/`V3` text unreadable or
+    pattern-page colours unknown while reading content; `QPDFFakeN`,
+    wrong/null last `/Length`'s other warnings (`expected endstream`,
+    `stream dictionary lacks /Length key`), trailer warnings and any extra
+    text stay as before. PDFium-blind places keep their existing handling.
+  - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
+    span (literal or hex, by `StreamParser` spans on each decoded stream) no
+    longer makes `_paint` refuse path colours, per stream in page joined
+    content and in forms as drawn. `0x0B` outside a string token keeps the
+    rule, also next to delimiters where engines agree; inline image data is
+    outside strings and inline images still make colours unknown. Text
+    readers do not change.
+  - Every relaxed warning still appears in `Document.warnings`.
+
 ### Fixed
 
 - `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the

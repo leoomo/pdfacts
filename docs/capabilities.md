@@ -551,6 +551,22 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Incremental save | not available; every save rewrites the file |
 | Minimum Python version | 3.11 for pikepdf 10.19.0 |
 
+### QPDF warnings and byte 0x0B: what makes text or colours unknown after #195
+
+By the maintainer's consent of 2026-12-23 (recorded in issue #195; rules in
+`docs/conventions.md` "Limits", "Glyphs, words and lines" and "Paths and
+images"):
+
+| Fact | Relaxed (no longer makes it unknown by itself) | Still makes it unknown |
+| --- | --- | --- |
+| Text `glyphs()`, `words()`, `lines()` of `TextRules.V2` and `V3` | QPDF's whole-sentence duplicate-key warnings in the `(object N G, offset O)` and `object stream S (object N G, offset O)` forms no longer count as object mis-read; the whole-sentence `(content, offset O)` duplicate-key warning of inline `BDC` property lists no longer counts as warning while reading content. On `/Encrypt`'s own object only `/R`, `/O`, `/U`, `/P`, `/Length` and `/Filter` relax (all measured with both engines taking last and agreeing); `/V`, `/StmF`, `/StrF` and `/CFM` and other keys on `/Encrypt` still count as mis-read. | Other object mis-read warnings, including `expected endstream` and `stream dictionary lacks /Length key` accompanying a wrong or null last `/Length`, broken hex strings and overflow integers; `QPDFFakeN` (`expected dictionary key but found non-name object`) while reading content. The token's text and width rules themselves do not change (`0x0B` inside a string still has its existing per-glyph or width behaviour in text). |
+| Path colours (`paths()`, `images()`) | The relaxed duplicate-key warnings above no longer make colours unknown through the mis-read or content-warning checks; and a raw `0x0B` byte inside a string token's span (literal with nested parentheses/escapes or hex, in page content, joined `/Contents` or a drawn form stream) no longer makes QPDF refuse its path-by-path colour reading. | `0x0B` outside a string token's span (also next to delimiters where engines read alike, and inside inline image data); inline images themselves; pattern colours whose PDFium value QPDF cannot confirm; wrong/null `/Length` companion warnings and `QPDFFakeN` warnings. |
+
+Every relaxed warning remains in `Document.warnings`. The places PDFium was
+blind to (`/Pages` inheritance of a page written inline in `/Kids`, indirect
+annotation `/Subtype`, inline field dictionaries, trailer `/Size`) differ with
+one key already and keep their existing handling.
+
 ### Across platforms
 
 | Topic | Finding |
