@@ -37,7 +37,7 @@ may break callers.
   same number of times counted 4, 7 or 5. A glyph procedure now counts once
   for each code that can name it, as PDFium parses it once for each code it
   shows, and a soft mask group once for each resources its names fall back on;
-  both counted less than PDFium can parse before. The count stays at least
+  before, both could count less than PDFium parses. The count stays at least
   what PDFium parses (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
