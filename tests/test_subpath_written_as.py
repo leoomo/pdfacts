@@ -2671,3 +2671,141 @@ def test_r8_key_absence_checked_both_ways_before_get():
         with pytest.raises(qpdf_backend._CannotCount):
             qpdf_backend._check_decode_refs(fs, FakeRaw(raw_d))
         assert fs.get_calls == [], f".get called before absence check: {fs.get_calls}"
+
+
+# --- Round 9 (review task 197: valid header, ObjStm header pairs, /Contents arrays) ---
+
+
+def _r9_page(c: bytes) -> bytes:
+    return (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents "
+        + c
+        + b" /Resources << >> >>"
+    )
+
+
+@pytest.mark.parametrize("case", ["control-re", "control-segments", "false-header"])
+def test_r9_header_group(case):
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f".ljust(len(s))
+    x, y = page_file(r), page_file(s)
+    if case == "control-re":
+        data, drawn_x, expected_label = x, 5.0, R
+    elif case == "control-segments":
+        data, drawn_x, expected_label = y, 7.0, S
+    else:
+        data, drawn_x, expected_label = b"%PDF-X.X" + x[8:] + y, 5.0, None
+    with pdfacts.open(data) as d:
+        sub = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert sub.segments[1].end.x == pytest.approx(drawn_x), (case, sub)
+        if expected_label is not None:
+            assert sub.written_as is expected_label, (case, sub.written_as)
+        else:
+            assert isinstance(sub.written_as, Unknown), sub.written_as
+            assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert d.warnings == ()
+
+
+def _r9_objstm_slot_file(t: bytes) -> bytes:
+    from synthetic.builder import build_with_object_stream
+
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f".ljust(len(s))
+    o = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: _r9_page(b"6 0 R"),
+        5: stream(s),
+        50: stream(r),
+    }
+    b = build_with_object_stream(o, [(6, b" " * 700)], {6: 0}, 1)
+    i = b.index(b"7 0 obj\n") + len(b"7 0 obj\n")
+    j = b.index(b"\nendobj", i)
+    h = b"6 " + t + b" "
+    v = h + b" " * 10 + b"[5 0 R]".ljust(90) + b"[50 0 R]"
+    obj = stream(v, b"/Type /ObjStm /N 1 /First %d" % len(h))
+    return b[:i] + obj.ljust(j - i) + b[j:]
+
+
+@pytest.mark.parametrize(
+    "t", [b"10", b"100", b"0" * 254 + b"100"], ids=["off-10", "off-100", "off-257-bytes"]
+)
+def test_r9_objstm_header_group(t):
+    data = _r9_objstm_slot_file(t)
+    if t == b"10":
+        drawn_x, expected_label = 7.0, S
+    elif t == b"100":
+        drawn_x, expected_label = 5.0, R
+    else:
+        drawn_x, expected_label = 7.0, None
+    with pdfacts.open(data) as d:
+        sub = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert sub.segments[1].end.x == pytest.approx(drawn_x)
+        if expected_label is not None:
+            assert sub.written_as is expected_label, (t, sub.written_as)
+        else:
+            assert isinstance(sub.written_as, Unknown), sub.written_as
+            assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert d.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "t", [b"5", b"50", b"0" * 255 + b"50"], ids=["obj-5", "obj-50", "obj-257-bytes"]
+)
+@pytest.mark.parametrize("placement", ["direct", "indirect"])
+def test_r9_contents_array_group(t, placement):
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f".ljust(len(s))
+    a = b"[" + t + b" 0 R]"
+    if placement == "direct":
+        data = page_file(s, extra={4: _r9_page(a), 50: stream(r)})
+    else:
+        data = page_file(s, extra={4: _r9_page(b"6 0 R"), 6: a, 50: stream(r)})
+    if t == b"5":
+        drawn_x, expected_label = 7.0, S
+    elif t == b"50":
+        drawn_x, expected_label = 5.0, R
+    else:
+        drawn_x, expected_label = 7.0, None
+    with pdfacts.open(data) as d:
+        sub = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert sub.segments[1].end.x == pytest.approx(drawn_x)
+        if expected_label is not None:
+            assert sub.written_as is expected_label, (t, placement, sub.written_as)
+        else:
+            assert isinstance(sub.written_as, Unknown), (t, placement, sub.written_as)
+            assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert d.warnings == ()
+
+
+@pytest.mark.parametrize("placement", ["direct", "indirect"])
+def test_r9_contents_ref_number_token_13_digits_refused(placement):
+    # A reference whose object number token has 13 digits (leading zeros) is
+    # read by _rawvalue as a (num, gen) reference, not a _RawNumber: its token
+    # byte length must still refuse (11-40 digits, all under QPDF's range).
+    t = b"0" * 12 + b"5"  # 13 digits, value 5
+    assert len(t) == 13
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    a = b"[" + t + b" 0 R]"
+    if placement == "direct":
+        data = page_file(s, extra={4: _r9_page(a)})
+    else:
+        data = page_file(s, extra={4: _r9_page(b"6 0 R"), 6: a})
+    with pdfacts.open(data) as d:
+        sub = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert isinstance(sub.written_as, Unknown)
+        assert sub.written_as.reason is UnknownReason.UNREADABLE
+
+
+def test_r9_strict_uint_token_reader_rules():
+    fn = qpdf_backend._strict_uint
+    assert fn(b"  123 ", 0) == (123, 5)
+    assert fn(b"0000000001", 0) == (1, 10)  # exactly 10 bytes, leading zeros allowed
+    for bad in (
+        b"00000000001",  # 11 digits
+        b"+12",  # sign not accepted by strict unsigned header/ref reader
+        b"12x",  # not on token boundary
+        b"",  # no token
+    ):
+        with pytest.raises(qpdf_backend._CannotCount):
+            fn(bad, 0)
