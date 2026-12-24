@@ -161,7 +161,7 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
     if tree is None:
         return ()
     if tree.unreadable:
-        return _unreadable("QPDF cannot read /AcroForm or /Fields")
+        return _unreadable("QPDF warns while reading the field tree of /AcroForm")
     if tree.invalid:
         return _invalid("the field tree of /AcroForm is not valid")
     if tree.cut:
@@ -172,11 +172,9 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             continue
         # The field chain: the node's entry, then each tree ancestor's.
         chain = [node.entry]
-        chain_indices = [index]
         parent = node.parent
         while parent is not None:
             chain.append(tree.nodes[parent].entry)
-            chain_indices.append(parent)
             parent = tree.nodes[parent].parent
         entry = node.entry
         ref = _field_ref(entry, nodes, index)
@@ -185,8 +183,6 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             facts = {name: _invalid("the field tree is not valid here") for name in facts}
             facts["ref"] = ref
             facts["in_form"] = True
-        elif tree.v_unreadable and any(tree.v_unreadable[i] for i in chain_indices):
-            facts["value"] = _unreadable("QPDF cannot read the /V of the field")
         fields.append(
             Field(
                 ref=ref,
@@ -706,11 +702,11 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 def fields(document: Document) -> tuple[Field, ...] | Unknown:
     """The terminal fields of the document, depth first from /AcroForm /Fields.
 
-    `Unknown` with reason `unreadable` where QPDF fails to read `/AcroForm` or
-    `/Fields` (it warns while resolving one of them). A field's `value` is
-    `Unknown` with reason `unreadable` where QPDF fails to read its `/V`.
-    A clean `null` or missing key stays absent (`None` for `/V`, no field for
-    `/AcroForm`).
+    `Unknown` with reason `unreadable` for the whole call where QPDF warns
+    while building the field tree in its own view — resolving `/AcroForm` or
+    `/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
+    value of the tree. Clean `null` or missing `/V` still gives `None` and a
+    clean `null` or missing `/AcroForm` still gives `()`.
 
     Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
     and EngineError (docs/conventions.md, "Errors").

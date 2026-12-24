@@ -285,12 +285,9 @@ class FieldTree:
     # of /Fields that is no dictionary.
     invalid: bool
     cut: bool  # a node 32 levels below a root has /Kids, which were not followed
-    # QPDF warned while resolving /AcroForm or /Fields; the tree was not
-    # walked.
+    # QPDF warned while building the field tree in its view of the call (any
+    # entry or value); fields() then gives Unknown for the whole call.
     unreadable: bool = False
-    # Parallel to `nodes` where at least one entry is True (else ()): QPDF
-    # failed to read that node's /V, directly or from a field above it.
-    v_unreadable: tuple[bool, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

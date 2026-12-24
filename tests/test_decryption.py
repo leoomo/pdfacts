@@ -1493,7 +1493,7 @@ def test_what_the_checks_read_of_the_backend():
     left_out = {
         PageAnnotations: {"entries"},
         AnnotationEntry: {"dictionary", "subtype"},
-        FieldTree: {"unreadable", "v_unreadable"},
+        FieldTree: {"unreadable"},
     }
     for kind, names in compared.items():
         assert {field.name for field in dataclasses.fields(kind)} == names | left_out.get(
