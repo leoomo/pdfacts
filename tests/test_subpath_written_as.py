@@ -7,6 +7,7 @@ the construction's.
 from __future__ import annotations
 
 import dataclasses
+import io
 import pickle
 from enum import StrEnum
 
@@ -463,29 +464,37 @@ def test_appearance_walk_refusal_leaves_other_appearance_facts(monkeypatch):
 
 def test_no_walk_when_pdfium_gives_no_path_object(monkeypatch):
     calls = []
-    real = qpdf_backend._paint
+    real = qpdf_backend._paint_subpaths
 
     def spy(*a, **k):
         calls.append(1)
         return real(*a, **k)
 
-    monkeypatch.setattr(qpdf_backend, "_paint", spy)
-    # Text-only page: PDFium gives no path object.
+    monkeypatch.setattr(qpdf_backend, "_paint_subpaths", spy)
+    # Text-only page, even with a pattern colour set (so colours walk runs): no subpath walk.
     font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
-    text_only = page_file(b"BT /F1 9 Tf (a) Tj ET ", b"/Font << /F1 6 0 R >>", {6: font})
+    shading = (
+        b"<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray "
+        b"/Coords [0 0 1 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >>"
+    )
+    text_only = page_file(
+        b"/Pattern cs /P scn BT /F1 9 Tf (a) Tj ET ",
+        b"/Font << /F1 6 0 R >> /Pattern << /P 8 0 R >>",
+        {6: font, 8: shading},
+    )
     assert _paths(text_only) == ()
     assert calls == []
 
 
-def test_one_paint_walk_on_a_pattern_page_for_colours_and_subpaths(monkeypatch):
+def test_one_subpath_walk_on_a_pattern_page(monkeypatch):
     calls = []
-    real = qpdf_backend._paint
+    real = qpdf_backend._paint_subpaths
 
     def spy(*a, **k):
         calls.append(1)
         return real(*a, **k)
 
-    monkeypatch.setattr(qpdf_backend, "_paint", spy)
+    monkeypatch.setattr(qpdf_backend, "_paint_subpaths", spy)
     data = _pattern_data(b"/Pattern cs /P scn 10 10 20 5 re f 40 40 m 50 50 l S")
     with pdfacts.open(data) as d:
         p = pdfacts.paths(d, 0)
@@ -497,34 +506,34 @@ def test_one_paint_walk_on_a_pattern_page_for_colours_and_subpaths(monkeypatch):
 # One QPDF parse per content, inline images that end alike, Pattern space with a base
 
 
-def _parsed_streams(monkeypatch) -> list[bytes]:
-    """The bytes of each stream QPDF's _parse_stream tokenizes, in order."""
-    real = pikepdf.Object._parse_stream
-    seen: list[bytes] = []
-
-    def spy(owner, parser, *args, **kwargs):
-        if hasattr(owner, "read_bytes"):
-            seen.append(bytes(owner.read_bytes()))
-        return real(owner, parser, *args, **kwargs)
-
-    monkeypatch.setattr(pikepdf.Object, "_parse_stream", spy)
-    return seen
-
-
-def test_page_and_form_each_parsed_once_in_paths(monkeypatch):
+def test_page_written_walk_parses_each_content_once_per_call_and_no_more(monkeypatch):
     page_content = b"10 10 20 5 re f /F Do /F Do"
     form_content = b"5 5 10 5 re f"
     form = stream(form_content, b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
     data = page_file(page_content, b"/XObject << /F 7 0 R >>", {7: form})
-    seen = _parsed_streams(monkeypatch)
-    with pdfacts.open(data) as d:
-        found = pdfacts.paths(d, 0)
-    assert isinstance(found, tuple) and len(found) == 3
-    assert written_as_of(found) == [(R,), (R,), (R,)]
-    assert seen == [page_content, form_content]
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    real = qpdf_backend._parse_content
+    seen: list[bytes] = []
+
+    def spy(owner, read, *args, **kwargs):
+        seen.append(bytes(owner.read_bytes()))
+        return real(owner, read, *args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_parse_content", spy)
+    try:
+        first = q.page_path_walk(0, 4)
+        assert len(seen) == 2  # the page's content once, the form once (drawn twice)
+        assert sorted(seen) == sorted([page_content, form_content])
+        seen.clear()
+        second = q.page_path_walk(0, 4)
+        # Kept for one call only: a second call walks again, with nothing reused.
+        assert first == second
+        assert len(seen) == 2 and sorted(seen) == sorted([page_content, form_content])
+    finally:
+        q.close()
 
 
-def test_pattern_page_and_appearance_parsed_once_each(monkeypatch):
+def test_pattern_page_subpath_walk_runs_once_beside_base_colour_walk(monkeypatch):
     page_content = b"/Pattern cs /P scn 10 10 20 5 re f"
     app_content = b"0.2 0.4 0.6 rg 30 30 10 10 re f"
     shading = (
@@ -537,17 +546,20 @@ def test_pattern_page_and_appearance_parsed_once_each(monkeypatch):
         8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 140] /AP << /N 9 0 R >> >>",
         9: appearance,
     }
-    data = page_file(
-        page_content,
-        b"/Pattern << /P 6 0 R >>",
-        extra,
-        annots=b"[8 0 R]",
-    )
-    seen = _parsed_streams(monkeypatch)
+    data = page_file(page_content, b"/Pattern << /P 6 0 R >>", extra, annots=b"[8 0 R]")
+    real = qpdf_backend._paint_subpaths
+    sub_calls: list[int] = []
+
+    def spy_sub(*a, **k):
+        sub_calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(qpdf_backend, "_paint_subpaths", spy_sub)
     with pdfacts.open(data) as d:
         found = pdfacts.paths(d, 0)
     assert isinstance(found, tuple) and len(found) == 2
-    assert sorted(seen) == sorted([page_content, app_content])
+    assert written_as_of(found) == [(R,), (R,)]
+    assert sub_calls == [1, 1]  # one subpath walk for the page and one for the appearance
 
 
 PIXEL = b"BI /IM true /W 1 /H 1 ID \x00\nEI "
@@ -631,9 +643,9 @@ def test_a_move_alone_stays_refused_for_written_as():
             assert s.written_as.reason is UnknownReason.UNREADABLE
 
 
-def test_paths_does_not_run_pattern_in_when_every_content_has_a_path(monkeypatch):
+def test_written_walk_does_not_call_pattern_in_itself(monkeypatch):
     def forbidden(*args, **kwargs):
-        raise AssertionError("_pattern_in ran beside the walk")
+        raise AssertionError("_pattern_in ran inside page_path_walk")
 
     appearance = stream(b"30 30 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 40 40]")
     extra = {
@@ -642,10 +654,12 @@ def test_paths_does_not_run_pattern_in_when_every_content_has_a_path(monkeypatch
     }
     data = page_file(b"10 10 20 5 re f", extra=extra, annots=b"[8 0 R]")
     monkeypatch.setattr(qpdf_backend, "_pattern_in", forbidden)
-    with pdfacts.open(data) as d:
-        found = pdfacts.paths(d, 0)
-    assert isinstance(found, tuple) and len(found) == 2
-    assert written_as_of(found) == [(R,), (R,)]
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        found = q.page_path_walk(0, 4)
+    finally:
+        q.close()
+    assert found is not None and len(found) == 1
 
 
 @pytest.mark.parametrize(
@@ -663,13 +677,243 @@ def test_a_pattern_read_otherwise_for_colour_still_reads_written_as(content):
     assert found[0].fill_colour.reason is UnknownReason.UNREADABLE
 
 
-def test_inline_image_page_also_parses_its_content_once(monkeypatch):
-    image = PIXEL
-    content = b"10 10 20 5 re f " + image + b" 40 40 20 5 re f"
+def test_inline_image_page_subpath_walk_runs_once(monkeypatch):
+    content = b"10 10 20 5 re f " + PIXEL + b" 40 40 20 5 re f"
     data = page_file(content)
-    seen = _parsed_streams(monkeypatch)
-    with pdfacts.open(data) as d:
-        found = pdfacts.paths(d, 0)
-    assert isinstance(found, tuple) and len(found) == 2
+    calls = []
+    real = qpdf_backend._paint_subpaths
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(qpdf_backend, "_paint_subpaths", spy)
+    found = _paths(data)
     assert written_as_of(found) == [(R,), (R,)]
-    assert len(seen) == 1
+    assert calls == [1]
+
+
+# Review of #169 (d62276e): six blocking findings and walk memo lifetime
+
+
+def _unscanned():
+    return Unknown(
+        UnknownReason.UNREADABLE,
+        "QPDF cannot read the content, or warns that it misread an object of the file,"
+        " or reads a name without bytes in it, to see whether a pattern colour is set",
+    )
+
+
+def test_review_1_comment_bi_in_header_is_not_the_image_bi_token(monkeypatch):
+    content = (
+        b"BI /IM true /W 160 /H 1 % BI /IM true /W 1 /H 1\nID x EI 0 0 1 1 re f %  EI 0 0 m 8 8 l f"
+    )
+    data = page_file(content)
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    for s in found[0].subpaths:
+        assert not (isinstance(s.written_as, SubpathSource))
+        assert isinstance(s.written_as, Unknown)
+        assert s.written_as.reason is UnknownReason.UNREADABLE
+
+
+def test_review_1_parser_gives_offset_of_bi_token():
+    content = b"BI /IM true /W 160 /H 1 % BI /IM true /W 1 /H 1\nID x EI 0 0 1 1 re f"
+    q = pikepdf.open(io.BytesIO(page_file(content)))
+    try:
+        stream_obj = q.pages[0].Contents
+        spans: list = []
+        bad = qpdf_backend._parse_content(stream_obj, lambda op, opnds, n: None, inline=spans)
+        assert bad is None
+        assert len(spans) == 1
+        bi_at, start, length = spans[0]
+        assert bi_at == 0 and content[:2] == b"BI"  # first BI token, not "% BI" at index 27
+        assert content[start : start + length][:1] == b"x"
+    finally:
+        q.close()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (b"% (\n0 0 m \x0b", True),  # ( in comment does not open a string
+        (b"% (\n(a\x0b)", False),  # after newline ( opens a real string hiding 0x0B
+        (b"% (\r0 0 m \x0b", True),  # CR ends a comment too
+        (b"% ( in comment \x0b still \n (real)", True),  # 0x0B in comment is outside a string
+        (b"(% ( in string \x0b)", False),  # % and ( inside a string are string bytes
+        (b"<257B> % comment\n<0B>", False),
+    ],
+)
+def test_review_2_outside_strings_skips_comments_to_cr_or_lf(raw, expected):
+    assert qpdf_backend._outside_strings(raw, 0x0B) is expected
+
+
+def test_review_2_0x0b_after_comment_paren_refuses_written_as():
+    data = page_file(b"% (\n0 0 m 8 8 l n\x0b 0 0 1 1 re\x0b f")
+    found = _paths(data)
+    assert isinstance(found, tuple) and found
+    for p in found:
+        for s in p.subpaths:
+            assert isinstance(s.written_as, Unknown)
+            assert s.written_as.reason is UnknownReason.UNREADABLE
+
+
+def _review3_file(contents_array: bytes, extra_streams: dict[int, bytes]) -> bytes:
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Resources << >> /Contents "
+        + contents_array
+        + b" >>",
+        **extra_streams,
+    }
+    return build(objects, 1)
+
+
+@pytest.mark.parametrize(
+    "array", [b"[5 0 R 6 1 R 7 0 R]", b"[5 0 R 42]"], ids=["wrong-gen-ref", "number-in-array"]
+)
+def test_review_3_non_stream_part_of_contents_leaves_written_as_unreadable(array, monkeypatch):
+    data = _review3_file(
+        array,
+        {5: stream(b"0 0 10 10 re"), 6: stream(b"n 0 0 m 8 8 l"), 7: stream(b"f")},
+    )
+    found = _paths(data)
+    assert isinstance(found, tuple)
+    for p in found:
+        if isinstance(p.subpaths, tuple):
+            for s in p.subpaths:
+                assert isinstance(s.written_as, Unknown)
+                assert s.written_as.reason is UnknownReason.UNREADABLE
+    before = _strip(found)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "page_path_walk", lambda self, i, c: None)
+    assert _strip(_paths(data)) == before
+
+
+def test_review_4a_call_order_colours_unchanged_when_appearance_resources_warn():
+    extra = {
+        8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 200 200] /AP << /N 9 0 R >> >>",
+        9: stream(
+            b"/Fx Do 1 0 0 rg 0 0 10 10 re f",
+            b"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject 11 0 R >>",
+        ),
+        11: b"<< /Fx 12 0 R /Other#00 12 0 R >>",
+        12: stream(b"", b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"),
+    }
+    data = page_file(b"0 0 1 rg 0 0 20 10 re f", extra=extra, annots=b"[8 0 R]")
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert found[0].fill_colour == _unscanned()
+    assert found[1].fill_colour == _unscanned()
+
+
+def test_review_4b_call_order_colours_unchanged_other_direction():
+    page_dict = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] "
+        b"/Resources << /XObject 11 0 R >> /Contents 5 0 R /Annots [8 0 R] >>"
+    )
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page_dict,
+        5: stream(b"/Fx Do 0 0 1 1 re f"),
+        8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 200 200] /AP << /N 9 0 R >> >>",
+        9: stream(b"1 0 0 rg 0 0 10 10 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"),
+        11: b"<< /Fx 12 0 R /Other#00 12 0 R >>",
+        12: stream(b"", b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"),
+    }
+    data = build(objects, 1)
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert found[0].fill_colour == _unscanned()
+    assert found[1].fill_colour == pdfacts.DisplayColour(255, 0, 0, 255)
+
+
+_UNPAIRED_DETAIL = (
+    "a pattern colour or colour space is set here, PDFium reports a colour of its own,"
+    " and QPDF cannot read the content's colours path by path"
+)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"%\x0b\n",  # comment with 0x0B
+        b"BI /W 1 /H 1 /BPC 1 /CS /G ID \x00 EI ",  # one-pixel image in place of the comment
+    ],
+    ids=["0b-comment", "one-pixel-image"],
+)
+def test_review_5_paths_leaves_glyphs_and_warnings_as_before(prefix):
+    content = prefix + b"BT /F1 9 Tf (a) Tj ET q /Pattern cs /P scn Q 1 0 0 rg 0 0 1 1 re f"
+    data = page_file(
+        content,
+        b"/Font << /F1 7 0 R >> /Pattern 6 0 R",
+        {
+            6: b"<< /P << /PatternType 2 >> /Other#00 0 >>",
+            7: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+    )
+    with pdfacts.open(data) as d:
+        ps = pdfacts.paths(d, 0)
+        gs = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+        assert list(d.warnings) == []
+    assert isinstance(ps, tuple) and len(ps) == 1
+    assert ps[0].fill_colour == Unknown(UnknownReason.UNREADABLE, _UNPAIRED_DETAIL)
+    assert isinstance(gs, tuple) and [g.text for g in gs] == ["a"]
+
+
+def test_review_5_written_walk_alone_does_no_colour_lookups(monkeypatch):
+    content = b"10 10 20 5 re f /Pattern cs 10 20 5 5 re f"
+    data = page_file(content)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("written_as walk looked up a pattern colour space or pattern")
+
+    monkeypatch.setattr(qpdf_backend, "_pattern_space", forbidden)
+    monkeypatch.setattr(qpdf_backend, "_known_pattern", forbidden)
+    monkeypatch.setattr(qpdf_backend, "_pattern_base", forbidden)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        walked = q.page_path_walk(0, 4)
+    finally:
+        q.close()
+    assert walked is not None
+
+
+def test_review_6_unfinished_bi_at_end_leaves_colour_unknown_as_before():
+    data = page_file(b"1 g 0 0 1 1 re f BI /Pattern cs")
+    (p,) = _paths(data)
+    assert p.fill_colour == Unknown(
+        UnknownReason.UNREADABLE,
+        "a pattern colour is set here, and QPDF does not confirm the colour PDFium reports"
+        " for the fill",
+    )
+
+
+def test_walk_results_are_not_kept_for_later_calls_or_after_close():
+    # 70 pages, so an old 64-entry memo would fill up.
+    objects: dict[int, bytes] = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
+    kids = b"[" + b" ".join(b"%d 0 R" % (20 + i) for i in range(70)) + b"]"
+    objects[2] = b"<< /Type /Pages /Kids " + kids + b" /Count 70 >>"
+    for i in range(70):
+        objects[20 + i] = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents %d 0 R >>" % (200 + i)
+        )
+        objects[200 + i] = stream(b"10 10 20 5 re f")
+    data = build(objects, 1)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        for i in range(70):
+            assert q.page_path_walk(i, 2) is not None
+        assert not getattr(q, "_walk_memo", None)
+    finally:
+        q.close()
+    assert not getattr(q, "_walk_memo", None)
+
+    with pdfacts.open(data) as d:
+        first = _strip(pdfacts.paths(d, 0))
+        w1 = d.warnings
+        second = _strip(pdfacts.paths(d, 0))
+        w2 = d.warnings
+    assert first == second
+    assert w1 == w2
