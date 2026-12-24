@@ -2179,14 +2179,6 @@ The versions a fact depends on, and the font policy.
 - `font_policy`: The active `FontPolicy`, which changes the facts; None until
   the runtime has started.
 
-#### EngineInfo.as_dict
-
-```python
-EngineInfo.as_dict() -> dict[str, object]
-```
-
-The fields by name, for a receipt written as JSON.
-
 ### capabilities
 
 ```python

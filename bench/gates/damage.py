@@ -31,6 +31,7 @@ import argparse
 import collections
 import contextlib
 import csv
+import dataclasses
 import hashlib
 import io
 import json
@@ -685,7 +686,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "environment": {
             "commit": arguments.commit,
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
-            "engine_info": pdfacts.engine_info().as_dict(),
+            "engine_info": dataclasses.asdict(pdfacts.engine_info()),
             "machine": platform.machine(),
             "platform": platform.platform(),
             "python": platform.python_version(),

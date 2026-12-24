@@ -37,6 +37,8 @@ may break callers.
 - `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
   `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
   reads `time.monotonic` as before (#272).
+- `EngineInfo.as_dict()` is removed: `dataclasses.asdict(engine_info())` gives
+  the same dictionary, and a method would become permanent at 1.0 (#272).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of

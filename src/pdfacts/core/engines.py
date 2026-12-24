@@ -6,7 +6,7 @@ bug report should be able to name it.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from importlib import metadata
 
 from pdfacts.backends import pdfium, qpdf
@@ -49,10 +49,6 @@ class EngineInfo:
             raise TypeError(
                 f"font_policy must be a FontPolicy or None, not {type(self.font_policy).__name__}"
             )
-
-    def as_dict(self) -> dict[str, object]:
-        """The fields by name, for a receipt written as JSON."""
-        return asdict(self)
 
 
 def engine_info() -> EngineInfo:
