@@ -63,6 +63,16 @@ may break callers.
 
 ### Fixed
 
+- `paths()` no longer reports values PDFium substituted silently for malformed
+  or incomplete path operands (#276). Where QPDF's reading of the page's
+  content, its `Do` forms or the selected normal appearance streams finds
+  one of the listed path operators with operands wrong in type or count
+  (for example `(3) w` or `0 1 rg`), `paths()` gives `Unknown` with reason
+  `invalid-in-file` for the whole page; `images()` is unaffected and the
+  check adds no warnings to `Document.warnings`. Conventions document the
+  rule also for non-integer `/Rotate` such as `(90)` and two `TextRules.V1`
+  omissions PDFium-only reading cannot see (an absent `/Tf` font and an
+  invalid `Tr` operand or value), without behaviour changes there.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

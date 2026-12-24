@@ -142,6 +142,9 @@ codes as shown (measured, PDFium 161.0.8216.0):
 | shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
 | sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
 | shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
+| selects a font with `/Tf` that the resources do not hold (for example `/Absent 14 Tf`) | PDFium draws the text with its fallback font at the size `/Tf` gives: a glyph of text `A` at size 14 with render mode 0, known, with no warning. `V2` and `V3` give the page's text unknown, `invalid-in-file` (`Tf names a font the resources do not hold`). V1 cannot report this limit from pdfacts's own reading because V1 reads through PDFium alone and pdfacts does not read V1's content operands |
+| sets an integer `Tr` outside 0 to 7 (for example `19 Tr` after `3 Tr`) | PDFium passes over the setting without a word: glyphs shown after it keep PDFium's previous render mode (`3` after `3 Tr`, or `0` where none was set), known, with no warning. `V2` and `V3` give `render mode` of those glyphs unknown, `invalid-in-file` (`Tr sets a render mode ISO 32000-1 does not allow`) |
+| writes a `Tr` operand that is not an integer (for example `(3) Tr` after `3 Tr`) | PDFium sets its render mode back to 0 without a word: a glyph after `(3) Tr` has render mode `0` in `V1` even after `3 Tr`, known, with no warning. `V2` and `V3` give the page's text unknown, `invalid-in-file` (`Tr with operands ISO 32000-1 does not allow`) |
 
 Right-to-left text is another case ([capabilities.md](capabilities.md)).
 
@@ -523,6 +526,42 @@ annotation's facts unknown, `invalid-in-file`.
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
+On a page where QPDF's pattern check finds no pattern colour set, `paths()`
+gives one `Unknown` with reason `invalid-in-file` for the whole page where
+QPDF's reading of the content finds one of the operators below with
+operands that are not what ISO 32000-1 allows in **type and count** (checked
+as type and count only: no value range is applied, and no sign or zero rule
+is added to `w`; the `Unknown`'s detail is `<op> with operands ISO 32000-1
+does not allow` for that operator `op`). The operators and operands checked
+are: `w` (one number); `J` and `j` (one integer each); `M` (one number); `d`
+(an array of numbers and a number); `g` and `G` (one number); `rg` and `RG`
+(three numbers); `k` and `K` (four numbers); `cs` and `CS` (one name); `sc`
+and `SC` (one to four numbers); `scn` and `SCN` (zero to four numbers with
+an optional trailing name); `m` and `l` (two numbers); `c` (six numbers);
+`v` and `y` (four numbers); `re` (four numbers); and `h`, `q`, `Q`, `S`, `s`,
+`f`, `F`, `f*`, `B`, `B*`, `b`, `b*` and `n` (no operands). Operators outside
+this list, text operators, `Do` operand values themselves and inline images
+are not checked by this rule.
+
+Where QPDF's pattern check finds a pattern colour set on the page (or cannot
+tell whether one is set), the documented pattern colour rules above apply
+unchanged and this check does not run. Where QPDF's pattern check finds no
+pattern colour set, the check covers the page's content (its `/Contents`
+parts joined with a space as PDFium joins them), the form XObjects it draws
+by `Do` down to 40 levels (looked up in `/XObject` of the drawing context with
+fallback to the page's resources, as PDFium looks them up), and each normal
+appearance stream selected as above for the page's `/Annots` entries (with
+the forms they draw by `Do` within the same 40 levels; a state or `/AP` stream
+that is not the selected normal appearance of an entry that `paths()` reads
+is not checked by this rule). A `Do` that is itself given operands other than one
+name is not followed into a form by this check. Each call reads it in a fresh
+QPDF view of its own and closes that view afterwards, draining its warnings
+(and any warnings of the joined scratch stream) into local lists only: none of
+them enters `Document.warnings`, and the view never changes a fact of any
+other reader. `images()` neither runs this check nor changes its answer, and
+where `paths()` already gives a whole-page `Unknown` from the checks above
+it keeps that `Unknown`.
+
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.
 QPDF reads the colour set last for that side by `g` or `rg`, or `G` or `RG`
@@ -676,6 +715,9 @@ checked at run time:
 | on open, before the object streams | both engines read the file as encrypted, with the same revision of the security handler (`/R`), or both as not. QPDF takes `/Encrypt` from the newest trailer only, PDFium from the newest trailer that writes it, so an update whose trailer leaves it out hides the encryption from QPDF, which reads the file as not encrypted, or cannot open it where it needs an object stream to find the pages, while PDFium decrypts it (measured). Where this does not hold, every value from QPDF is unknown for the document; the facts read through PDFium are given as usual, though PDFium may be the engine that reads the encryption wrongly, where the cross-reference gives it another encryption dictionary than QPDF (the known gap below; measured). The check compares `/R` only. Where the newest trailer writes `/Encrypt null` or a reference to no object, neither engine decrypts the file: both read the encrypted bytes, `open()` gives the facts of those bytes with nothing to say so, and `recover()` refuses such a file (measured) |
 | on open | every object stream the cross-reference names can be read, and its header names every object once, never object 0, at the index the cross-reference gives. QPDF keeps the last of two objects with one number and finds an object by the number in the header; PDFium takes what sits at the index. Where this does not hold, every value from QPDF is unknown for the document |
 | before a value from QPDF is used for a page or an annotation | the object at the same position is the same in both engines. For a page, PDFium not exposing object numbers, that means the same visible box, within 0.001, and the same rotation. QPDF's visible box is its media box, US letter where it has none it can use, intersected with its crop box, corners in order; its rotation is taken modulo 360, and a value that is not a multiple of 90 counts as 0. For an annotation: PDFium reads a widget at the same index, and the widget's own dictionary agrees: rectangle, flags, /T, /AS, /Parent, /V, /DV, /TU, /FT; the page's annotation counts are equal |
+
+For this rotation rule a `/Rotate` that is not an integer, such as `(90)`, is
+not a multiple of 90 either, so it counts as 0 under the same rule.
 
 When a check fails, the values that depend on it are unknown and the reason is
 stated. Facts read through PDFium are returned as usual, except paths and

@@ -82,11 +82,29 @@ for _code in (0x7F, 0x9F, 0xAD):
 def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     """The paths the page draws, in drawing order; or why they are unknown.
 
+    `Unknown` with reason `invalid-in-file` for the whole page where the page's
+    content sets no pattern colour and QPDF's reading finds a path operator
+    with operands wrong in type or count (page content and its `Do` forms to 40
+    levels, and the selected normal appearance streams; where a pattern
+    colour is set or may be set, the documented pattern colour rules apply
+    unchanged; docs/conventions.md, "Paths and images"). `images()` is not
+    affected by this check.
+
     Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
     read = _read(document, page_index)
-    return read if isinstance(read, Unknown) else read[0]
+    if isinstance(read, Unknown):
+        return read
+    with document._access() as access:
+        if access.qpdf_unknown is not None:
+            return access.qpdf_unknown
+        with access.colour_pairing():
+            pattern = access.page_uses_pattern(page_index)
+        if pattern is not False:
+            return read[0]
+        fault = access.path_operand_fault(page_index)
+    return Unknown(_INVALID, fault) if fault is not None else read[0]
 
 
 def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:

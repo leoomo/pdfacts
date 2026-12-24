@@ -4,9 +4,10 @@ Decisions of the Lead on issue #276:
 - Rotation (R-0): documented page check rule of conventions (:664) applies;
   a /Rotate that is not an integer multiple of 90 (such as (90) or 45) counts
   as 0, with known page ref on cross-check pass. No PageGeometry code change.
-- Paths (P-whole): paths() gives whole-page Unknown invalid-in-file when QPDF's
-  reading of the content finds an operator with operands of wrong type or
-  count, over page content, Do forms (depth <= 40) and selected normal
+- Paths (P-whole on pages where no pattern colour is set; pattern pages keep
+  the documented pattern colour rule): paths() gives whole-page Unknown
+  invalid-in-file when QPDF's reading finds an operator with operands of wrong
+  type or count, over page content, Do forms (depth <= 40) and selected normal
   appearance streams. images() is unaffected. Type/count only, no ranges.
 - V1 omissions: PDFium-only V1 behaviours documented as pure additions.
 
@@ -229,7 +230,7 @@ def test_images_unaffected_by_malformed_path_operand_on_same_page():
         pytest.param(b"(x) sc", "sc with operands ISO 32000-1 does not allow", id="sc-string"),
         pytest.param(b"/P SC", "SC with operands ISO 32000-1 does not allow", id="SC-name"),
         pytest.param(
-            b"0 1 2 3 4 /P scn", "scn with operands ISO 32000-1 does not allow", id="scn-too-many"
+            b"0 1 2 3 4 5 scn", "scn with operands ISO 32000-1 does not allow", id="scn-too-many"
         ),
         pytest.param(b"0 0 m 10 l", "l with operands ISO 32000-1 does not allow", id="l-count"),
         pytest.param(b"(0) 0 m", "m with operands ISO 32000-1 does not allow", id="m-string"),

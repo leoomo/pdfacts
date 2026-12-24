@@ -359,6 +359,12 @@ class FeatureAccess:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
 
+    def path_operand_fault(self, index: int) -> str | None:
+        """Detail of the first path operator QPDF reads with operands wrong in
+        type or count (for paths()), or None where none is found. Read in its
+        own QPDF view; adds no warnings to Document.warnings."""
+        return _qpdf_call(lambda: self._qpdf_ready().path_operand_fault(index))
+
     @contextmanager
     def colour_pairing(self) -> Iterator[None]:
         """One fresh prepared view scope for paths()/images() pattern and
