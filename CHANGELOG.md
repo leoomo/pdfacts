@@ -36,40 +36,36 @@ may break callers.
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
-  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to the
-    shape the corpus duplicates need): QPDF's whole-sentence `dictionary has
-    duplicated key /K; last occurrence overrides earlier ones` warning in the
-    `(object N G, offset O)` and `object stream S (object N G, offset O)` forms
-    no longer counts as an object mis-read (`misread`, `lost_a_value`,
-    `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to
+    the uncompressed shape the corpus duplicates need): QPDF's whole-sentence
+    object-form `dictionary has duplicated key /K; last occurrence overrides
+    earlier ones` warning in the `(object N G, offset O)` form (with optional
+    `stream <input> ` prefix) no longer counts as an object mis-read (`misread`,
+    `lost_a_value`, `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
-    **only where all of this holds**: the duplicated key has one identical
-    non-empty raw spelling of 1 to 84 raw bytes after `/` (bytes `0x21..0x7E`
-    only, no `#`); the containing dictionary is scannable from `<<` to `>>`
-    into well-formed name/value pairs; the object's value span has bracket
-    and dictionary nesting depth at most 32; and **both duplicated values are
-    plain decimal integers of at most 7 digits with an optional `-`** (no `+`,
-    no real, no `N G R` reference at any depth). Names, booleans, `null`,
-    strings, arrays and dictionaries as duplicated values do not relax. For
-    objects inside an object stream the container must have no `/DecodeParms`
-    (or `/Predictor` 1) so bytes are fully decoded without predictor
-    adjustment, and decoded depth stays at most 32. Empty keys (`/`), overlong
-    keys, any `#` escape, 8+ digit numbers, nested values as duplicated
-    values, depth over 32 and non-1 predictors keep main's answer and
-    `LimitUncheckedError` under `max_forms_per_page`. Whole-sentence matching
-    is end-to-end with DOTALL; content-form warnings must start with QPDF's
-    exact prefix `content stream objects stream N G (content, offset O): `.
-    Relaxed warnings no longer make `V2`/`V3` text unreadable or pattern-page
-    colours unknown while reading content. On `/Encrypt`'s own object the key
-    set is exactly `/R`, `/P`, `/Length` and `/Filter`: `/R`, `/P` and `/Length`
-    (small integers) relax while `/Filter` (name values), `/O`, `/U` (never in
-    the set, even for integer values), `/V`, `/StmF`, `/StrF`, `/CFM` and other
-    keys keep counting. `QPDFFakeN`, wrong/null last `/Length`'s other warnings
-    (`expected endstream`, `stream dictionary lacks /Length key`), trailer
-    warnings and any extra text stay as before. `recover()` still fails on any
-    warning on its rebuilt file (it has no mis-read check). PDFium-blind places
-    keep their existing handling.
+    **only where all of this holds**: the file's PDF header starts at byte 0
+    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    latest xref table (uncompressed, never an object-stream entry) and its exact
+    `N G obj` header stands at its xref offset (PDF white space or `%` comments
+    between `N`, `G` and `obj`, no search); the warned dictionary's span lies
+    inside the value span `_value_at` verifies from that header; the object's
+    value span has bracket/dictionary nesting depth at most 32; the duplicated
+    key has one identical non-empty raw spelling of 1 to 84 raw bytes after `/`
+    (bytes `0x21..0x7E` only, no `#`) and the dictionary is scannable into
+    well-formed name/value pairs; and **both duplicated values are plain
+    decimal integers of at most 7 digits with an optional `-`** (no `+`, no
+    real, no `N G R` reference at any depth). Object streams (type-2 entries,
+    and any Flate/predictor handling) and content streams (inline `BDC`
+    dictionaries and `(content, offset O)` warnings) are never relaxed.
+    Whole-sentence matching is end-to-end with DOTALL. On `/Encrypt`'s own
+    uncompressed object at header byte 0 the key set is exactly `/R`, `/P`,
+    `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
+    while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
+    `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
+    lacks /Length key`, trailer warnings and any extra text keep main's answer,
+    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
+    raises it. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
@@ -80,26 +76,11 @@ may break callers.
     `BI` without `ID`/`EI` with a `0x0B` and inline image data keep colours
     unknown, and inline images themselves still make colours unknown. Text
     readers do not change.
-  - **Relaxed warnings and `Document.warnings`**: a relaxed warning given in
-    the document's main QPDF views is kept in `Document.warnings` (each
-    distinct message once). On main, duplicate-key warnings of joined
-    `/Contents` (the `content stream objects stream ... (content, offset O)`
-    form) did not appear in `Document.warnings`; they are now **newly
-    collected** there on every path that reads the page's content for
-    pattern/colour checks, stream counting or text — early returns (text
-    `TooMany`/`TextUnread` and limit errors after reading) included — while
-    staying relaxed for text and colour decisions. Quiet per-value views keep
-    their warnings out of `Document.warnings`, and `inspect()`'s separate
-    warnings stay in `Inspection.warnings`.
-- Four names say what they hold (#281). Callers rename them; there are no aliases:
-  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
-    apart from `Limits.max_bytes`, which bounds the input file.
-  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
-    as QPDF reads it, not a count of objects. In a well-formed file it is one more
-    than the highest object number.
-  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
-  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
-    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
+  - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
+    given in the document's main QPDF views is kept in `Document.warnings` (each
+    distinct message once) while not counting as a mis-read. `Document.warnings`
+    otherwise stays as on main (no new collection of joined content warnings),
+    as do quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 

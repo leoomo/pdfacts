@@ -1,9 +1,10 @@
 """Duplicated dictionary keys and the byte 0x0B (#195).
 
 Two conventions relaxed only as the maintainer consented on 2026-12-23 (recorded
-in #195): QPDF's whole-sentence duplicate-key warning in the object forms (and
-its (content, offset O) form for V2/V3 text and page colours) no longer counts
-as a mis-read of an object or a warning while reading the content, and a raw
+in #195): QPDF's whole-sentence duplicate-key warning in the object form for
+uncompressed objects of a file whose header starts at byte 0 no longer counts
+as a mis-read of an object (never ObjStm objects or content-stream BDC keys),
+and a raw
 0x0B inside the span of a string token no longer makes _paint refuse a content
 stream. Everything else stays: other warnings of a wrong or null /Length,
 QPDFFakeN, inline image headers and image data, 0x0B outside string tokens, and
@@ -1023,17 +1024,10 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
     )
     assert qpdf_backend._MISREAD.search(content_msg) is None
     assert qpdf_backend._MISREAD.search(trailer_msg) is None
-    # Content-form relaxed sentence and prefix are exactly as QPDF writes them.
-    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg) is not None
-    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg + " extra") is None
+    # Content-form warnings never match the object form either.
+    assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(content_msg) is None
     assert (
-        qpdf_backend._DUP_KEY_CONTENT.fullmatch(
-            content_msg.replace("dictionary has duplicated", "expected dictionary key")
-        )
-        is None
-    )
-    assert (
-        qpdf_backend._DUP_KEY_CONTENT.fullmatch(
+        qpdf_backend._DUP_KEY_OBJECT.fullmatch(
             "content stream unrelated text(content, offset 9): dictionary has duplicated key"
             " /K; last occurrence overrides earlier ones"
         )
@@ -3299,21 +3293,21 @@ def test_r8_2_comment_header_search_keeps_main_answer(which: str):
         assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
 
 
-def test_r8_2_shallow_body_after_comment_header_keeps_main_answer():
-    # Same comment-header decoy with a shallow body (depth 1, integers).
+def test_r8_2_exact_header_with_comment_separator_control_relaxes():
+    # Positive control for exact header parsing: `%` is a PDF comment separator,
+    # so at the exact xref offset bytes are `<num> %comment <gen> obj` and the
+    # body starts right after the real `obj` keyword (not inside the comment).
+    # Expected from construction: last /F is 4, plain integer, depth 1, header 0.
     base = _page_pdf(
         page_extra=b" /Annots [6 0 R]",
         objects={6: b" " * 40 + b"<< /Type /Annot /Subtype /Text /Rect [0 0 8 8] /F 1 /F 4 >>"},
     )
-    zs = base.replace(b"6 0 obj\n" + b" " * 40, b"6%6 0 obj null\n0 obj\n".ljust(48))
+    zs = base.replace(b"6 0 obj\n" + b" " * 40, b"6%comment\n0 obj\n".ljust(48))
     with pdfacts.open(zs) as doc:
         ann = pdfacts.annotations(doc, 0)
-        assert ann == LOST, ann
-        assert doc._qpdf.misread() is True
-    with pdfacts.open(zs, limits=Limits(max_forms_per_page=2)) as doc:
-        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-            pdfacts.paths(doc, 0)
-        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+        assert isinstance(ann, tuple) and len(ann) == 1, ann
+        assert ann[0].annotation_flags == 4, ann
+        assert doc._qpdf.misread() is False
 
 
 @pytest.mark.parametrize("n", [1, 31, 32, 63, 64])
