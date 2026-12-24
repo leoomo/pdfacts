@@ -162,6 +162,7 @@ its values:
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
 | fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
+| font name, fill colour | unknown, `not-read`: the first rule set does not read them |
 
 The direction, size, render mode and font of a glyph of several characters
 are its first character's; its box holds all their loose boxes along the
@@ -250,6 +251,8 @@ list.
 | render mode | as `Tr` sets it; `invalid-in-file` outside 0 to 7 |
 | hyphen | whether the glyph's text is a hyphen, `-` or U+00AD, and no glyph after it on its line is other than white space; the lines are those the rules above make of these glyphs |
 | fill alpha, stroke alpha | the nonstroking and the stroking alpha constant, times those of the transparency groups the glyph is drawn in, as below; None where the render mode does not fill (1, 3, 5, 7) or not stroke (0, 3, 4, 7), whatever the content sets; unknown as the render mode where that is unknown |
+| font name | the `/BaseFont` of the font dictionary as the file writes it, the prefix of a subset included; for a Type 0 font its own, not its descendant's. None where there is none, as for most Type 3 fonts; `invalid-in-file` where it is not a name |
+| fill colour | the colour the content fills the glyph with, as PDFium converts it for display: 8-bit red, green, blue and alpha, the same value as a path's ("Paths and images"). None where the render mode does not fill, as for the fill alpha; unknown as the paragraph below says |
 
 The alphas are those the `gs` of the content set: `/ca` and `/CA` of the
 graphics state dictionary, 1 at the start of a page, saved and restored by
@@ -283,6 +286,63 @@ among the document's. A view that has warned is closed, and a document opens at 
 What was read stays; a state or a `/Group` that would need a ninth view is
 `unreadable`, and the detail says so.
 
+The fill colour is PDFium's, for the text object it makes of each operator that
+shows a string. The operators pdfacts reads on QPDF's tokens and PDFium's text
+objects are taken one for one, in content order. Where their numbers differ, or
+two that are taken together begin more than a tenth of the text's size apart
+(for text smaller than 0.02 units, more than 0.002 units),
+every fill colour of the page is unknown, `engines-disagree`. (PDFium cuts the
+widths of a font to whole thousandths, so that text placed by the text before
+it drifts; measured, PDFium 161.0.8216.0.) Where the content sets a pattern
+colour, or a colour space that is one, anywhere on the page, PDFium has no colour
+that can be used, and every fill colour of the page is unknown, `unreadable`; so
+it is where a colour space the content names cannot be read, and where the two
+engines may read the content of the page, or of a form it draws, differently:
+
+- a byte 0x0B, 0x80 or 0xFF outside strings and comments, which one of them takes
+  for white space;
+- a name of a colour space or of an XObject of more than 84 bytes, which PDFium
+  may cut;
+- a `Do` whose name stands for nothing, or for what only one of them takes for a
+  form;
+- an inline image, unless its header holds nothing but a width, a height and what
+  does not change its length (`/ImageMask`, `/BitsPerComponent`, `/Decode`,
+  `/Interpolate`), and its data is as long as that size needs. The engines look for
+  the end of an image in different ways. Each key may come once and is spelled
+  without `#`, a number has digits only, nine at most, an array holds `0`, `1` and
+  spaces, no comment stands between them, and white space stands on both sides of
+  `ID`;
+- a content stream, or one of several, with a filter that nothing comes out of:
+  PDFium reads the encoded bytes in its place. It costs nothing where only white
+  space comes before it and no word of those bytes can be an operator, as in the
+  empty `/FlateDecode` streams that writers put first.
+
+One case is not seen: a reference whose generation is not the object's, which
+QPDF reads as null and PDFium follows (#220). Where the resources of a form are
+given so, a name in it can stand for another form for each of them, and the
+colour can be that of the other.
+
+The colour spaces are read in another view of their own, with its own limit of 8.
+The alpha of the fill colour is PDFium's and leaves out the transparency groups,
+which the fill alpha has. An unknown colour leaves the text known. The colours are read only
+for `glyphs()`: `words()` and `lines()` hold none and do not wait for them.
+
+A `gs` sets the font and the size as `Tf` does, where its state has a `/Font`,
+an array of a reference to a font dictionary and a number (ISO 32000-1, Table
+58). That font is read where text is shown with it. Where a `gs` leaves unknown
+which font is set, the font before it is not used: the text of the page is
+unknown if a code is shown before a `Tf`, another `gs` or a `Q` sets a font, or
+shown at a place a number of a `TJ` moved by that unknown size. That is so for
+a `/Font` of any other form and for a `gs` with a name among operands it does
+not take, or with more than seven, `invalid-in-file`, and for a state that is
+`unreadable` as above. A soft mask that is `unreadable` does not cost the font of
+its state. Another `gs` without a name, or whose name stands for no dictionary,
+sets no font. Text at a
+place a number of a `TJ` moved while the font of a `gs` was set is known only
+where pdfacts reads that font too, for it may write vertically.
+`TextRules.V1` has the size of such a `/Font` and the widths of the font set
+before it, for PDFium reads the size alone (measured, PDFium 161.0.8216.0).
+
 Where the descriptor of a Type 1, MMType1 or TrueType font, or of the
 descendant of a Type 0 font, gives an impossible height, the box is made as
 follows. A `/Descent` above 0 is read as its negation; one of 0 is kept. An
@@ -309,7 +369,7 @@ The text of the page is unknown as a whole:
 | Reason | Where |
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
-| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
+| `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
 | `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
@@ -954,6 +1014,36 @@ specification's `/RF`. Where the cross-reference makes the engines read one
 object number as different objects ("Object identity", a known gap), the
 inspection gives what QPDF reads.
 
+An action of kind `ResetForm` or `SubmitForm` has its `/Fields` and
+`/Flags` as `fields` and `flags`, as written; for every other kind, and where
+absent, both are None. `fields` holds a string for each string written in the
+array, decoded as "Text strings and names" states, and an `ObjectRef` for each
+reference to an object the file has, whatever it is. Bit 1 of the flags turns the list from the
+fields taken into the fields left out (ISO 32000-2, 12.7.6.2 and 12.7.6.3), so
+neither is read without the other. A `/Fields` that is no array or holds
+anything else, a null or a reference to one too, is unknown, `invalid-in-file`, and so are `/Flags`
+that are no integer; each for itself alone.
+
+`scripts(document, max_bytes)` gives the script of each action of kind
+`JavaScript`, in the order of `actions`, and is unknown where `actions` is. A
+script is text the file brings: it is decoded and given back, never run,
+searched or judged.
+
+- `max_bytes` bounds all scripts of the call together, counted in bytes after
+  decoding by the filter and before decoding as text. A script several actions
+  share counts once. One that does not fit what the scripts before it left is
+  unknown, `not-read`, and no more than one byte past what is left is decoded to
+  find out; the scripts after it are read where they fit. The bound is one of
+  what is decoded: the bytes of each stream as the file holds them are read
+  whole.
+- A stream is read where it has no filter, or one `/FlateDecode` without a
+  predictor. With any other filter the bound could not be held, and a stream
+  whose data is in another file (`/F`) is not opened: `not-read`. Flate data
+  that is damaged or ends early is `unreadable`, never the part decoded; bytes
+  after its end are passed over.
+- An action without `/JS`, or with one that is neither a string nor a stream,
+  is `invalid-in-file`.
+
 ## Three answers
 
 | Answer | Meaning | How it is expressed |
@@ -1036,6 +1126,7 @@ What each entry raises (measured, 2026-10-06):
 | `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
+| `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
@@ -1129,6 +1220,13 @@ that the file was encrypted, and the result is an unencrypted file whose
 strings and streams are still encrypted. Numbers are not encrypted, so its
 page geometry holds. Of the 14 encrypted forms in the corpus, 13 keep the
 dictionary at the start of the file.
+
+Another known gap (measured, QPDF 12.4.4): where the `/N`, `/First` or
+`/Filter` of an object stream is a reference to an object in another object
+stream, QPDF can refuse to read the first while it rewrites the file, and its
+objects are missing from the result of `recover()` and of `Rewrite`. The
+result's warnings name the object as "needed to read another object stream".
+`open()` reads such a file whole. The forms of the corpus lose nothing.
 
 These count as files the engine cannot load:
 

@@ -229,6 +229,20 @@ Actions are listed with the entries that name them to run, XFA streams and
 embedded files included — read as a report, so a caller can decide what to
 do with what a file carries.
 
+Actions of `ResetForm` and `SubmitForm` also carry `/Fields` and `/Flags`
+(`action.fields`, `action.flags`). JavaScript scripts are read separately
+under a byte bound you give — a script is untrusted text, never executed:
+
+```python
+with pdfacts.open(data) as document:
+    scripts = pdfacts.scripts(document, max_bytes=100_000)
+    if isinstance(scripts, pdfacts.Unknown):
+        print(scripts.reason)
+    else:
+        for script in scripts:
+            print(script.action_index, script.ref, script.script)
+```
+
 ### Recovery
 
 See the quick start: `pdfacts.recover(data)` rebuilds a damaged file,

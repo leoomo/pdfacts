@@ -13,12 +13,22 @@ may break callers.
   of `partial_names` where that is unknown. It equals `name` where `name`
   is known. Two fields can share one written name ("Fields and widgets",
   #164).
+- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
+  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
+  max_bytes)`: the script of each `JavaScript` action, all together no longer
+  than `max_bytes` ("Inspection", #191).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
   the alpha constants of the content's `gs`, times those of the transparency
   groups the glyph is drawn in; None where the render mode does not paint that
   side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
   of the text on the page. A Glyph pickled by an earlier version has to be
   read anew ("Glyphs, words and lines", #165).
+- `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
+  font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
+  with, a `DisplayColour` as a path has it. None where the font has no
+  `/BaseFont`, and where the render mode does not fill. The colours of a page
+  that sets a pattern colour are unknown. `TextRules.V1` gives both unknown,
+  `not-read` ("Glyphs, words and lines", #166).
 - `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
   as written. It is not compared with the page that lists the annotation
   ("Annotations", #190).
@@ -103,6 +113,25 @@ may break callers.
   empty one (#203).
 - `deadline_seconds` of `decrypt()` counts from its start also for the reads
   that check the result, which had the time a second time (#203).
+- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
+  five vulnerabilities a crafted file could reach through pdfacts, one critical
+  ([SECURITY.md](SECURITY.md)): among them, `inspect()`, `recover()` and
+  `glyphs()` with `TextRules.V2` no longer crash the process on a long chain of
+  streams, the `/Length` of each a reference to the next. What else differs:
+  - `recover()` and `Rewrite` can lose the objects of an object stream whose
+    `/N`, `/First` or `/Filter` is in another object stream, with a warning in
+    the result ("Damaged files").
+  - An encrypted file whose `/O` or `/U` is a reference can be read, decrypted
+    and recovered.
+  - A stream whose `/Filter` is an array of one `/FlateDecode` is rewritten as it
+    is, no longer decoded and compressed again.
+  - A dictionary that repeats a key very often: `recover()` gives the file with
+    warnings, where it failed, and the text of `TextRules.V2` is unknown as
+    `unreadable`, no longer as `engines-disagree`.
+  - Finding the broken state among the graphics states of a dictionary takes one
+    more of the 8 views a document has for them. In a file with several such
+    dictionaries an alpha that was known can be `unreadable`; so can the text
+    after a `gs` that sets a font, and with it the page's.
 - pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
   153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
   `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
@@ -124,6 +153,9 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V2` and `V3` read the font and the size a graphics state sets
+  (`gs` with a `/Font`). Before, the text after it was given with the font set
+  before it, or was unknown where there was none (#193).
 - `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
   cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
   is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits

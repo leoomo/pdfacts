@@ -20,11 +20,13 @@ from types import TracebackType
 
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import (
+    ActionScript,
     ActiveContent,
     AnnotationAppearance,
     AnnotationView,
     AppearanceDrawing,
     Box,
+    ColoursUsed,
     ContentText,
     DecryptedOtherwise,
     Drawing,
@@ -40,6 +42,7 @@ from pdfacts.backends.protocols import (
     Painted,
     QuietAnnotation,
     RawBitmap,
+    TextPaint,
     WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
@@ -337,6 +340,16 @@ class FeatureAccess:
         self._check_forms(index)
         return _qpdf_call(lambda: qpdf.page_content_text(index, cap))
 
+    def text_uses_pattern(self, index: int, used: ColoursUsed) -> bool | None:
+        """Whether the text's content sets a pattern colour, by what QPDF read there."""
+        return _qpdf_call(lambda: self._qpdf_ready().text_uses_pattern(index, used))
+
+    def page_text_paints(self, index: int) -> tuple[TextPaint, ...] | None:
+        """What PDFium makes of each operator of the page's content that shows text."""
+        pdfium = self._pdfium_ready()
+        self._check_forms(index)
+        return _pdfium_call(lambda: pdfium.page_text_paints(index))
+
     def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
@@ -371,6 +384,10 @@ class FeatureAccess:
         """QPDF's actions and the entries that name them, XFA, embedded files."""
         return _qpdf_call(self._qpdf_ready().active_content)
 
+    def action_scripts(self, max_bytes: int) -> tuple[ActionScript, ...]:
+        """QPDF's JavaScript scripts read under max_bytes, as plain rows."""
+        return _qpdf_call(lambda: self._qpdf_ready().action_scripts(max_bytes))
+
     def _close(self) -> None:
         self._closed = True
 
@@ -399,9 +416,10 @@ class Document(_InThisProcess):
         # Pages whose count passed max_forms_per_page; QPDF counts each once.
         self._forms_passed: set[int] = set()
         self._read: dict[int, Page] = {}
-        # The text reader's last page: the page and the rule set, and its
-        # glyphs, words and lines.
-        self._last_text: tuple[object, object] | None = None
+        # The text reader's last page: the page and the rule set, its glyphs,
+        # words and lines, and what the colours of the glyphs are still to be
+        # read by, None where they are.
+        self._last_text: tuple[object, object, ContentText | None] | None = None
         self._pages = Pages(self)
         self._closed = False
         # Whether a close() ran to its end; one that was interrupted did not.

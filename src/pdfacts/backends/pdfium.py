@@ -29,6 +29,7 @@ from pdfacts.backends.protocols import (
     PageText,
     RawBitmap,
     TextCharacter,
+    TextPaint,
     Transform,
 )
 
@@ -307,6 +308,12 @@ class PdfiumDocument:
         _check_cap(cap)
         return self._read_page(index, lambda page: _page_text(page, cap))
 
+    def page_text_paints(self, index: int) -> tuple[TextPaint, ...] | None:
+        """What PDFium makes of each operator of the page's content that shows
+        text, in content order; None where a form lies deeper than PDFium
+        reads forms."""
+        return self._read_page(index, _page_text_paints)
+
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]:
         """What PDFium reads in each annotation dictionary of the page's /Annots.
 
@@ -438,7 +445,8 @@ def _page_drawing(page: pypdfium2.PdfPage, cap: int | None) -> Drawing:
 
 
 def _page_text(page: pypdfium2.PdfPage, cap: int | None) -> PageText:
-    order, too_deep = _text_objects(page.raw)
+    objects, too_deep = _text_objects(page.raw)
+    order = {address: position for position, (address, _) in enumerate(objects)}
     found: list[tuple[int, int]] = []
     textpage = page.get_textpage()
     try:
@@ -553,29 +561,50 @@ def _font_metrics(
     return fonts[key]
 
 
-def _text_objects(page: pdfium_c.FPDF_PAGE) -> tuple[dict[int, int], bool]:
-    """Each text object of the page's content by its address, numbered in
-    content order, and whether a form lies deeper than PDFium reads forms."""
-    order: dict[int, int] = {}
+def _page_text_paints(page: pypdfium2.PdfPage) -> tuple[TextPaint, ...] | None:
+    objects, too_deep = _text_objects(page.raw)
+    if too_deep:
+        return None
+    paints: list[TextPaint] = []
+    for address, outer in objects:
+        obj = ctypes.cast(address, pdfium_c.FPDF_PAGEOBJECT)
+        own = _matrix(obj)
+        origin = None if own is None or outer is None else _then(own, outer)[4:]
+        paints.append(TextPaint(origin, _colour(pdfium_c.FPDFPageObj_GetFillColor, obj)))
+    return tuple(paints)
+
+
+def _text_objects(
+    page: pdfium_c.FPDF_PAGE,
+) -> tuple[list[tuple[int, Transform | None]], bool]:
+    """Each text object of the page's content in content order, its address
+    with the matrix of the forms it lies in, None where PDFium gives none; and
+    whether a form lies deeper than PDFium reads forms."""
+    found: list[tuple[int, Transform | None]] = []
     too_deep = False
     count = _count(pdfium_c.FPDFPage_CountObjects(page), "the page's objects")
-    pending = [(pdfium_c.FPDFPage_GetObject(page, i), 0) for i in reversed(range(count))]
+    pending: list[tuple] = [
+        (pdfium_c.FPDFPage_GetObject(page, i), 0, _IDENTITY) for i in reversed(range(count))
+    ]
     while pending:
-        obj, level = pending.pop()
+        obj, level, outer = pending.pop()
         if not obj:
             raise EngineFailure(FailureKind.OTHER, "PDFium gives no object at an index it counts")
         kind = pdfium_c.FPDFPageObj_GetType(obj)
         if kind == pdfium_c.FPDF_PAGEOBJ_TEXT:
-            order[ctypes.cast(obj, ctypes.c_void_p).value] = len(order)
+            found.append((ctypes.cast(obj, ctypes.c_void_p).value, outer))
         elif kind == pdfium_c.FPDF_PAGEOBJ_FORM:
             if level >= _FORM_LEVELS:
                 too_deep = True
                 continue
             count = _count(pdfium_c.FPDFFormObj_CountObjects(obj), "a form's objects")
+            own = _matrix(obj)
+            inner = None if own is None or outer is None else _then(own, outer)
             pending.extend(
-                (pdfium_c.FPDFFormObj_GetObject(obj, i), level + 1) for i in reversed(range(count))
+                (pdfium_c.FPDFFormObj_GetObject(obj, i), level + 1, inner)
+                for i in reversed(range(count))
             )
-    return order, too_deep
+    return found, too_deep
 
 
 def _appearance_drawings(

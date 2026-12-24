@@ -1254,5 +1254,5 @@ def test_the_values_are_frozen():
 
 def test_it_implements_the_active_content_reader():
     members = typing.get_protocol_members(ActiveContentReader)
-    assert members == {"active_content"}
+    assert members == {"active_content", "action_scripts"}
     assert all(callable(getattr(QpdfDocument, name)) for name in members)

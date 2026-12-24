@@ -80,6 +80,7 @@ from pdfacts.inspection.report import (
     Permissions,
     inspect,
 )
+from pdfacts.inspection.scripts import Script, scripts
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
@@ -163,6 +164,7 @@ __all__ = [
     "Rewrite",
     "RecoveryFailedError",
     "Rect",
+    "Script",
     "Segment",
     "SegmentKind",
     "ShapeKind",
@@ -189,6 +191,7 @@ __all__ = [
     "paths",
     "recover",
     "require",
+    "scripts",
     "widgets",
     "words",
 ]

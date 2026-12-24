@@ -169,6 +169,7 @@ def content_glyph(matrix) -> ContentGlyph:
         descent=-0.2,
         heights_invalid=None,
         render_mode=0,
+        font_name=b"Helvetica",
         fill_alpha=1.0,
         stroke_alpha=1.0,
     )
