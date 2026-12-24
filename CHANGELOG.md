@@ -57,8 +57,9 @@ may break callers.
   - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to
     the uncompressed shape the corpus duplicates need): QPDF's whole-sentence
     object-form `dictionary has duplicated key /K; last occurrence overrides
-    earlier ones` warning in the `(object N G, offset O)` form (with optional
-    `stream <input> ` prefix) no longer counts as an object mis-read (`misread`,
+    earlier ones` warning in the `(object N G, offset O)` form (with the exact
+    `stream <input> ` prefix, never missing or `object stream S `) no longer
+    counts as an object mis-read (`misread`,
     `lost_a_value`, `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)

@@ -1291,12 +1291,10 @@ class QpdfDocument:
                         ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
                     )
             self._heard(said, view)
-            rules = self._dup_rules_for(None)
-            said += [
-                str(message)
-                for message in joined._scratch.get_warnings()
-                if rules.countable(str(message))
-            ]
+            # Main's unconditional collection: scratch content never holds an
+            # eligible file-object duplicate, and a key's printed text can
+            # contain an object marker such as `(object 1 0, offset 1)` (round 9).
+            said += [str(message) for message in joined._scratch.get_warnings()]
             if fonts.heard and not said:
                 said.append("a font was read while QPDF warned")
             return machine, colours
@@ -2491,7 +2489,7 @@ _KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$"
 # before the input prefix and nothing after the fixed sentence is allowed, so an
 # extra text or another warning in the same string is not relaxed.
 _DUP_KEY_OBJECT = re.compile(
-    r"(?:stream <input> )?(?:object stream \d+ )?\(object (\d+) (\d+), offset (\d+)\): "
+    r"stream <input> \(object (\d+) (\d+), offset (\d+)\): "
     r"dictionary has duplicated key /(.*); last occurrence overrides earlier ones",
     re.DOTALL,
 )

@@ -1578,8 +1578,9 @@ only as far as the engines were measured to read alike:
   1. Its whole text is QPDF's sentence `dictionary has duplicated key /K; last
      occurrence overrides earlier ones` (where `/K` is QPDF's printed key
      text, which may itself contain line ends or the suffix text) in the object
-     form `(object N G, offset O): ` with the stream prefix (`stream
-     <input> `). The match is of the whole sentence from end to end, never a
+     form `(object N G, offset O): ` beginning with the exact stream prefix
+     `stream <input> ` (a missing prefix or an `object stream S ` prefix never
+     relaxes). The match is of the whole sentence from end to end, never a
      substring: anything before the prefix or after the suffix (another
      warning included) makes it not relaxed. Content-form warnings
      (`(content, offset O)`) never relax.
@@ -1687,7 +1688,11 @@ only as far as the engines were measured to read alike:
   at header byte 0) do not count when QPDF gives them while reading content;
   non-eligible duplicate-key warnings (object-stream objects included) and
   every non-duplicate warning (`QPDFFakeN`, `expected endstream`, `stream
-  dictionary lacks /Length key`, other mis-reads) count as on main.
+  dictionary lacks /Length key`, other mis-reads) count as on main. Every warning drained from
+  the joined content stream's scratch queue is collected into that step's
+  warnings without filtering, as on main: even a duplicated key whose decoded
+  name contains an object marker such as `/(object 1 0, offset 1)` therefore
+  leaves V2/V3 text `unreadable` (`QPDF warns while it reads the content`).
 - **Warnings still given.** A relaxed warning that QPDF gives in the
   document's main QPDF views is kept in `Document.warnings` (each distinct
   message once, as QPDF's warnings are collected there). Otherwise
