@@ -7,6 +7,7 @@ docs/conventions.md, "Limits".
 
 from __future__ import annotations
 
+import itertools
 import warnings
 import zlib
 
@@ -977,3 +978,77 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
         annots=b"[60 0 R]",
     )
     counted(data, 2)
+
+
+# --- 12: what PDFium parses once is counted once, in any drawing order (#266) ----------
+#
+# Measured with PDFium 161.0.8216.0 (#266): a Type 3 glyph PDFium shows is
+# parsed once for the page, with the names of the first place it is shown,
+# however often and wherever it is shown. Forms A (20) and B (21) both use the
+# item, with the page's resources; each case is drawn in every order.
+
+EMPTY_GLYPH = stream(b"100 0 0 0 100 100 d1")
+SHOWS_A = form(b"BT /T3 12 Tf (a) Tj ET")
+
+
+def once_cases() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
+    """Name: the forms' content, the page's resources, the objects, and the
+    streams the item makes PDFium parse, counted once."""
+    xobjects = b"/XObject << /A 20 0 R /B 21 0 R >>"
+    fonts = b"<< " + xobjects + b" /Font << /T3 63 0 R >> >>"
+    return {
+        "a Type 3 font without /Resources": (
+            SHOWS_A,
+            fonts,
+            {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b""},
+            2,
+        ),
+        "a Type 3 font with empty /Resources": (
+            SHOWS_A,
+            fonts,
+            {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b"/Resources << >> "},
+            2,
+        ),
+        "a Type 3 font with /Resources, a glyph drawing a form": (
+            SHOWS_A,
+            fonts,
+            {
+                10: LINE,
+                62: stream(b"100 0 0 0 100 100 d1 /Fx Do"),
+                66: EMPTY_GLYPH,
+                63: TYPE3 % TYPE3_RESOURCES,
+            },
+            (1 + 1) + 1,
+        ),
+        "a tiling pattern whose cell draws a form": (
+            form(b"/Pattern cs /P1 scn 0 0 10 10 re f"),
+            b"<< " + xobjects + b" /Pattern << /P1 61 0 R >> >>",
+            {10: LINE, 61: stream(b"/Fx Do", PATTERN)},
+            1 + 1,
+        ),
+        "a soft mask group that draws a form": (
+            form(b"/G1 gs 0 0 10 10 re f"),
+            b"<< "
+            + xobjects
+            + b" /ExtGState << /G1 << /SMask << /S /Luminosity /G 64 0 R >> >> >> >>",
+            {10: LINE, 64: stream(b"/Fx Do", GROUP)},
+            1 + 1,
+        ),
+    }
+
+
+DRAWINGS = sorted(
+    {*itertools.permutations((b"/A", b"/A", b"/B")), *itertools.permutations((b"/A", b"/B"))}
+    | {(b"/A", b"/A", b"/A")}
+)
+
+
+@pytest.mark.parametrize("drawing", DRAWINGS, ids=lambda d: b" ".join(d).decode())
+@pytest.mark.parametrize("name", list(once_cases()))
+def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawing):
+    content, resources, objects, once = once_cases()[name]
+    data = page_file(
+        b" ".join(d + b" Do" for d in drawing), resources, {20: content, 21: content, **objects}
+    )
+    # One for each form drawn, and the item's streams once.
+    counted(data, len(drawing) + once)

@@ -1504,6 +1504,14 @@ annotations:
   pattern, a soft mask group and a glyph procedure are counted as if they did
   too, which can only count more.
 
+Each of these that is counted once is counted once for the page, however
+often the forms that use it are drawn and in whatever order the page draws
+them, so the count does not depend on that order (#266). PDFium parses a Type
+3 glyph it shows once for the page, with the names of the first place it shows
+it, and does not parse one it does not show (measured, 2026-12-24); counting
+all of a font's glyphs, and a font without `/Resources` once for each place it
+is selected, is an upper bound in any order.
+
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance and a soft
 mask group the page's, a pattern none; where the resources in use lack the

@@ -30,6 +30,12 @@ may break callers.
 
 ### Fixed
 
+- `max_forms_per_page` counts a tiling pattern, a soft mask group and the
+  glyph procedures of a Type 3 font once for the page, whatever the order in
+  which the page draws the forms that use them. Each was counted again with
+  every drawing of the form that met it first, so the same forms drawn the
+  same number of times counted 4, 7 or 5. The count is never more than before
+  and stays at least what PDFium parses (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

@@ -1189,7 +1189,7 @@ class QpdfDocument:
         Counted as PDFium parses them (_ParsedStreams), without parsing
         anything for PDFium: each form each time it is drawn, down to
         _FORM_DEPTH; a tiling pattern, a soft mask group and the glyph
-        procedures of a Type 3 font once, when first used; every stream of
+        procedures of a Type 3 font once for the page; every stream of
         each annotation's normal appearance. None when the count cannot be
         had: a content stream QPDF cannot read, a warning of QPDF's parser
         about an object it mis-read, or an object the two engines read
@@ -2608,6 +2608,13 @@ class _ParsedStreams:
     annotations share it (every stream of /N is counted here, whichever one
     PDFium selects: an upper bound). Names are looked up as PDFium looks them
     up (_Context), and a stream is counted once per depth and per context.
+
+    Measured with PDFium 161.0.8216.0 (#266): a Type 3 glyph PDFium shows is
+    parsed once for the page, with the names of the first place it is shown,
+    however often and in however many places it is shown. What is parsed once
+    is counted once for the page, after the content and apart from the forms
+    that use it, so the count does not depend on the order in which the page
+    draws them.
     """
 
     def __init__(self, compressed: frozenset[int]) -> None:
@@ -2617,9 +2624,11 @@ class _ParsedStreams:
         self._compressed = compressed
         self._instructions: dict[tuple[int, int], dict] = {}
         self._counted: dict[tuple, int] = {}
-        # Patterns, soft mask groups and Type 3 fonts already counted, and
-        # where each font was counted.
+        # The patterns, soft mask groups and Type 3 fonts met on the page (a
+        # font without /Resources with the place it is selected in); each is
+        # counted once, after the content (_defer).
         self._once: set = set()
+        self._pending: list[Callable[[], int]] = []
 
     def page(self, page: pikepdf.Dictionary) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
@@ -2635,6 +2644,9 @@ class _ParsedStreams:
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
                 for appearance in _normal_appearances(annot, self._compressed):
                     total += self._stream(appearance, top.drawing(appearance), 0)
+            # What is parsed once for the page; counting one can defer more.
+            while self._pending:
+                total += self._pending.pop()()
         except MemoryError:
             raise
         except Exception:
@@ -2682,7 +2694,7 @@ class _ParsedStreams:
                 mask = state.get("/SMask") if state is not None else None
                 mask = _dict_of(mask)
                 group = mask.get("/G") if mask is not None else None
-                if isinstance(group, pikepdf.Stream) and self._first(("mask", group.objgen)):
+                if isinstance(group, pikepdf.Stream):
                     # Its own /Resources, else the page's (measured, issue G1).
                     page = _Context(
                         context.fallback,
@@ -2690,26 +2702,30 @@ class _ParsedStreams:
                         context.fallback,
                         context.fallback_key,
                     )
-                    total += self._stream(group, page.drawing(group), 0)
+                    self._defer(
+                        ("mask", group.objgen),
+                        lambda group=group, page=page: self._stream(group, page.drawing(group), 0),
+                    )
                 else:
                     _read_otherwise(group, self._compressed)
             elif operator in ("scn", "SCN"):
                 pattern, _ = context.lookup("/Pattern", name)
-                if (
-                    isinstance(pattern, pikepdf.Stream)
-                    and pattern.get("/PatternType") == 1
-                    and self._first(("pattern", pattern.objgen))
-                ):
+                if isinstance(pattern, pikepdf.Stream) and pattern.get("/PatternType") == 1:
                     # Its own /Resources or none, and no fallback (measured).
                     alone = _Context(None, ("none",), None, None)
-                    total += self._stream(pattern, alone.drawing(pattern), 0)
+                    self._defer(
+                        ("pattern", pattern.objgen),
+                        lambda pattern=pattern, alone=alone: self._stream(
+                            pattern, alone.drawing(pattern), 0
+                        ),
+                    )
                 elif isinstance(pattern, pikepdf.Dictionary) and pattern.get("/PatternType") == 1:
                     _read_otherwise(pattern, self._compressed)
             else:  # Tf
                 font, holder = context.lookup("/Font", name)
                 font = _dict_of(font)
                 if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
-                    total += self._type3(
+                    self._type3(
                         font, (holder, name) if not font.is_indirect else font.objgen, context
                     )
         return total
@@ -2742,12 +2758,17 @@ class _ParsedStreams:
             self._instructions[key] = found
         return found
 
-    def _first(self, key) -> bool:
-        """Whether `key` is met for the first time."""
+    def _defer(self, key, count: Callable[[], int]) -> None:
+        """Count `count()` once for the page, after the content, where `key` is new.
+
+        Not in the subtotal of the stream that meets it first: that is
+        multiplied by the times the stream is drawn, and which stream meets it
+        first depends on the order of the drawing (#266).
+        """
         if key in self._once:
-            return False
+            return
         self._once.add(key)
-        return True
+        self._pending.append(count)
 
     def _stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
         """1 for the stream, and what parsing it at `depth` in `context` makes PDFium parse."""
@@ -2762,13 +2783,15 @@ class _ParsedStreams:
             self._counted[key] = counted
         return counted
 
-    def _type3(self, font: pikepdf.Dictionary, font_key, context: _Context) -> int:
-        """A Type 3 font's glyph procedures, each counted once.
+    def _type3(self, font: pikepdf.Dictionary, font_key, context: _Context) -> None:
+        """A Type 3 font's glyph procedures, all of them, counted once (_defer).
 
         With its own /Resources a glyph uses those, and the font is counted
         once. Without them a glyph uses the resources of where the font was
-        selected before it is shown (measured, issue G1): the font is counted
-        once for each place it is selected, an upper bound.
+        selected before it is shown (measured, issue G1). PDFium parses the
+        glyphs it shows once for the page, with the names of the first place
+        it shows them (measured, #266); the font is counted once for each place
+        it is selected, an upper bound in any order.
         """
         own = _dict_of(font.get("/Resources"))
         if own is not None:
@@ -2777,16 +2800,18 @@ class _ParsedStreams:
         else:
             where = ("font", font_key, context.key)
             glyphs = _Context(context.resources, context.key, context.resources, context.key)
-        if not self._first(where):
-            return 0
-        procs = _dict_of(font.get("/CharProcs"))
-        total = 0
-        for proc in procs.values() if procs is not None else ():
-            if isinstance(proc, pikepdf.Stream):
-                total += self._stream(proc, glyphs.drawing(proc), 0)
-            else:
-                _read_otherwise(proc, self._compressed)
-        return total
+
+        def count() -> int:
+            procs = _dict_of(font.get("/CharProcs"))
+            total = 0
+            for proc in procs.values() if procs is not None else ():
+                if isinstance(proc, pikepdf.Stream):
+                    total += self._stream(proc, glyphs.drawing(proc), 0)
+                else:
+                    _read_otherwise(proc, self._compressed)
+            return total
+
+        self._defer(where, count)
 
 
 # The operators of text and of the graphics state the text depends on, with
