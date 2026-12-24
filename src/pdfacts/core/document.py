@@ -132,7 +132,8 @@ class Page(_InThisProcess):
         """The page, or a region of it, as raw bytes.
 
         `scale` is pixels per user space unit, finite and greater than 0.
-        `region` is in user space, like the boxes of glyphs, paths and widgets;
+        `region` is in user space, like glyph boxes, path coordinates and
+        widget rectangles;
         None is the whole visible page. The region is cut to the page; one
         without area on the page raises ValueError, and nothing is rendered for
         it. So does one of which no pixel is left once the engine has rounded

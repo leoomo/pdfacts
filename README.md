@@ -16,10 +16,13 @@ selects, encryption and active content as a report — are either read from
 the file or refused with a reason. What cannot be determined is `Unknown`
 with a reason, never a default that looks like a real value.
 
-It does not render pages or rasterize fonts itself, and leaves parsing the
-file to the engines it stands on. It reads two things itself, from what
-the engines give it: the tokens of content streams, for `TextRules.V2` and
-`V3` and for the drawing state, and the trailer where a check needs it.
+It does not render pages or rasterize fonts itself, and leaves most of the
+parsing of the file to the engines it stands on. Some parts it reads
+itself: from the engines' tokens, the content streams, for `TextRules.V2`
+and `V3` and for the drawing state; from the bytes the engines give it,
+for example `/ToUnicode` CMaps, Type 1 encodings and the headers of object
+streams; and from the input itself, for example the trailers of earlier
+revisions where a check needs them.
 
 > **Status: public, pre-1.0.** The reading side is complete through
 > milestone M5b and proven on a corpus of 104 real documents on three
@@ -72,12 +75,13 @@ caller. pdfacts adds what they leave out:
   as a report; rewriting and decryption as explicit, verified operations —
   and an edit session that applies several in one checked write.
 - **The three answers.** Every value is either read from the file,
-  `Unknown` with a reason, or an error. Where the PDF specification gives
-  a default for a value the file leaves out, as 0 for a field's `/Ff`, that
-  default is the value; where a rule set leaves something out, as
-  `TextRules.V1` does with text drawn twice, the
+  `Unknown` with a reason, or an error. Some facts take the default the
+  PDF specification gives for a value the file leaves out, as 0 for a
+  field's `/Ff`; others report what is written, or that nothing is. Where
+  a rule set leaves something out, as `TextRules.V1` does with text drawn
+  twice, the
   [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
-  say so. Nothing else is guessed or defaulted.
+  say so, for each fact. Nothing else is guessed or defaulted.
 
 ## Installation
 
@@ -294,11 +298,12 @@ do alone.
 Where both engines can answer, the checks listed under "Object identity"
 in [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
 compare them at run time: for example the number of annotations on a
-page, the widgets, the geometry of a page. Where a check fails, the facts
-that depend on it are `Unknown` with the reason `engines-disagree` — the
-disagreement itself is information, and it is never resolved by trusting
-one side quietly. Values that no check covers are read from one engine,
-which the conventions name for each.
+page, the widgets, the geometry of a page. Where the engines disagree, the
+facts that depend on it are `Unknown` with the reason `engines-disagree` —
+the disagreement itself is information, and it is never resolved by
+trusting one side quietly. Other checks of that list look at what one
+engine read and give other reasons, such as `invalid-in-file`. The
+conventions say, for each fact, where it comes from.
 
 ## Nothing is made up
 

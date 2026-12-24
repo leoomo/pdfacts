@@ -25,7 +25,8 @@ class Limits:
       cross-reference names. When the count is unknown, open() raises
       LimitUncheckedError.
     - `deadline_seconds`: Seconds from the start of open() or recover().
-      open() reads no page and does not check it after it has begun; recover()
+      open() loads no page's content, though it reads each page's
+      dictionary, and does not check it after it has begun; recover()
       checks it once the file is rebuilt and once the result is checked. Later
       it is checked before a page is loaded and when a reader begins, also for
       a page already given. A step that runs is not ended.
@@ -47,9 +48,9 @@ class Limits:
       for it. Counted by QPDF before PDFium loads the page, since the parsing
       is one engine call that cannot be stopped. The count is QPDF's reading:
       where the engines read a file differently it can differ from what
-      PDFium parses, and a Type 3 font drawn in several forms is counted for
-      each. When QPDF cannot count them, the page is refused with
-      LimitUncheckedError.
+      PDFium parses, and a Type 3 font without /Resources of its own is
+      counted once for each form that selects it. When QPDF cannot count
+      them, the page is refused with LimitUncheckedError.
     """
 
     max_bytes: int | None = None

@@ -313,9 +313,10 @@ provenance, the contribution policy, the documents of versioning and
 contact, the platforms statement, and the license once the maintainer
 confirms the choice — are prepared in the sub-issues of #148. The
 comparison with other libraries and the corpus beyond official German
-forms wait for M7 itself; the switch and version 1.0 still come first. The
+forms were left for M7 itself. The corpus was merged on 2026-12-24 (#194,
+#249); the comparison is open (#200). The
 repository became public on 2026-10-11, under MIT (#162), with those two
-items still open.
+items then still open.
 
 - a license has been chosen and its text is in the repository (MIT, chosen
   2026-10-11, #162 — the maintainer's decision, superseding the earlier

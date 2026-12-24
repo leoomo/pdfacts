@@ -168,7 +168,8 @@ Page.render(
 The page, or a region of it, as raw bytes.
 
 `scale` is pixels per user space unit, finite and greater than 0.
-`region` is in user space, like the boxes of glyphs, paths and widgets;
+`region` is in user space, like glyph boxes, path coordinates and
+widget rectangles;
 None is the whole visible page. The region is cut to the page; one
 without area on the page raises ValueError, and nothing is rendered for
 it. So does one of which no pixel is left once the engine has rounded
@@ -1786,7 +1787,8 @@ None means no limit. Each is checked as early as it can be.
   cross-reference names. When the count is unknown, open() raises
   LimitUncheckedError.
 - `deadline_seconds`: Seconds from the start of open() or recover().
-  open() reads no page and does not check it after it has begun; recover()
+  open() loads no page's content, though it reads each page's
+  dictionary, and does not check it after it has begun; recover()
   checks it once the file is rebuilt and once the result is checked. Later
   it is checked before a page is loaded and when a reader begins, also for
   a page already given. A step that runs is not ended.
@@ -1808,9 +1810,9 @@ None means no limit. Each is checked as early as it can be.
   for it. Counted by QPDF before PDFium loads the page, since the parsing
   is one engine call that cannot be stopped. The count is QPDF's reading:
   where the engines read a file differently it can differ from what
-  PDFium parses, and a Type 3 font drawn in several forms is counted for
-  each. When QPDF cannot count them, the page is refused with
-  LimitUncheckedError.
+  PDFium parses, and a Type 3 font without /Resources of its own is
+  counted once for each form that selects it. When QPDF cannot count
+  them, the page is refused with LimitUncheckedError.
 
 ## Errors
 
