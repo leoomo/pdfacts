@@ -15,7 +15,7 @@ caller of 0.2.0 has to change is marked **Breaking**.
 **Facts that 0.2.0 pickled have to be read anew from the PDF.** Several types have
 new fields. Loading an old pickle need not fail: a `Widget` comes back with its
 `Field` in `contents`, and a `FieldRef`, a `GlyphRef` or an `Action` without its new
-field. A pickle was never meant to be read by another version (rule 7 of
+fields. A pickle was never meant to be read by another version (rule 7 of
 `docs/architecture.md`).
 
 ### Added
@@ -74,9 +74,9 @@ field. A pickle was never meant to be read by another version (rule 7 of
   equal references. So the reference of such a field in `fields()` is no longer
   equal to the one its widget gives; for a field with an object number it is.
   The constructor requires `path` (#204).
-- **Breaking.** `Annotation`, `Recovery`, `Decryption` and `EngineInfo` refuse
-  values that cannot be facts, as the other constructors do. The fields of
-  `EngineInfo` are given by name only (#206).
+- **Breaking.** `Recovery`, `Decryption` and `EngineInfo` refuse values that
+  cannot be facts, as the other constructors do. The fields of `EngineInfo` are
+  given by name only (#206).
 - **Breaking.** `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation
   above 65535, as `ObjectRef` does (#206).
 - **Breaking.** `Document`, `Page` and `Pages` cannot be copied or pickled:
