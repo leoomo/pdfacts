@@ -24,7 +24,7 @@ from pdfacts.graphics.images import Image
 from pdfacts.graphics.paths import FillRule, Path
 
 sys.path.insert(0, str(FsPath(__file__).parent))
-from synthetic.builder import build, stream  # noqa: E402
+from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
 from test_text_rules_v2 import page  # noqa: E402
 
 _PAGE = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >>"
@@ -369,3 +369,103 @@ def test_clean_page_keeps_its_constructed_path_and_no_images_on_every_order():
         with pdfacts.open(data) as doc:
             reader(doc, 0)
             check(doc)
+
+
+# --- Task 134 review of #243: warning repeated in words already in warnings ----
+
+_COLOUR_PAIR_UNKNOWN = Unknown(
+    UnknownReason.UNREADABLE,
+    "a pattern colour or colour space is set here, PDFium reports a colour of its own,"
+    " and QPDF cannot read the content's colours path by path",
+)
+
+
+def _truncated_objstm_pattern_pdf(*, in_appearance: bool) -> bytes:
+    # Pattern object 9 (`<< /PatternType 2 >>`) inside an ObjStm whose Flate data is
+    # cut short: QPDF warns "input stream is complete but output may still be valid"
+    # (a warning that already sits in Document.warnings from open(), so Document.warnings
+    # never changes while paths() is called). Built exactly per task-134's repro.
+    import struct
+    import zlib
+
+    o = b"<< /PatternType 2 >>"
+    if not in_appearance:
+        page_extra = b"/Contents 4 0 R /Resources << /Pattern << /P 9 0 R >> >>"
+        content = stream(b"q /Pattern cs /P scn Q 0 0 4 4 re f")
+        extra: dict[int, bytes] = {}
+    else:
+        page_extra = b"/Contents 4 0 R /Resources << >> /Annots [5 0 R]"
+        content = stream(b"q Q")
+        extra = {
+            5: b"<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] /F 4 /AP << /N 6 0 R >> >>",
+            6: stream(
+                b"q /Pattern cs /P scn 0 0 4 4 re f Q",
+                b"/Type /XObject /Subtype /Form /BBox [0 0 4 4]"
+                b" /Resources << /Pattern << /P 9 0 R >> >>",
+            ),
+        }
+    b = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] " + page_extra + b" >>",
+            4: content,
+            **extra,
+        },
+        [(9, o)],
+        {9: 0},
+        1,
+    )
+    cut = zlib.compress(b"9 0 " + o + b" ")[:-2]
+    h = (
+        b[: b.index(b"7 0 obj")]
+        + b"7 0 obj\n"
+        + stream(cut, b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode")
+        + b"\nendobj\n"
+    )
+    i = b.index(b"8 0 obj")
+
+    def row(n: int) -> bytes:
+        return struct.pack(">BIH", 1, n, 0)
+
+    return h + b[i:].replace(row(i), row(len(h))).replace(
+        b"startxref\n%d" % i, b"startxref\n%d" % len(h)
+    )
+
+
+def test_task134_page_pattern_fill_unknown_on_every_call_whatever_first():
+    data = _truncated_objstm_pattern_pdf(in_appearance=False)
+    for first_reader in (None, "images", "glyphs"):
+        with pdfacts.open(data) as d:
+            w = d.warnings
+            if first_reader == "images":
+                assert pdfacts.images(d, 0) == ()
+            elif first_reader == "glyphs":
+                pdfacts.glyphs(d, 0)
+            fills = [pdfacts.paths(d, 0) for _ in range(3)]
+            for p in fills:
+                assert isinstance(p, tuple) and len(p) == 1, p
+                assert p[0].fill_colour == _COLOUR_PAIR_UNKNOWN, (first_reader, p[0].fill_colour)
+            assert fills[0] == fills[1] == fills[2]
+            assert pdfacts.images(d, 0) == ()
+            # Public warnings stay deduplicated and unchanged.
+            assert d.warnings == w
+
+
+def test_task134_appearance_pattern_unknown_on_every_call_whatever_first():
+    data = _truncated_objstm_pattern_pdf(in_appearance=True)
+    for first_reader in (None, "images", "glyphs"):
+        with pdfacts.open(data) as d:
+            if first_reader == "images":
+                pdfacts.images(d, 0)
+            elif first_reader == "glyphs":
+                pdfacts.glyphs(d, 0)
+            found = [pdfacts.paths(d, 0) for _ in range(3)]
+            for p in found:
+                assert isinstance(p, tuple) and len(p) == 1, p
+                path = p[0]
+                assert not isinstance(path.subpaths, Unknown)
+                assert path.annotation_flags == 4
+                assert path.fill_colour == _COLOUR_PAIR_UNKNOWN, (first_reader, path.fill_colour)
+            assert found[0] == found[1] == found[2]
+            assert pdfacts.images(d, 0) == ()
