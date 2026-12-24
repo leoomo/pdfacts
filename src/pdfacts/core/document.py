@@ -25,6 +25,7 @@ from pdfacts.backends.protocols import (
     AnnotationAppearance,
     AnnotationView,
     AppearanceDrawing,
+    AppearanceStreamRow,
     Box,
     ColoursUsed,
     ContentText,
@@ -359,6 +360,21 @@ class FeatureAccess:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
 
+    def appearance_streams(
+        self, index: int, max_bytes: int
+    ) -> tuple[AppearanceStreamRow, ...] | str:
+        """QPDF's /AP appearance streams under one bound as plain rows, or a str
+        saying why the whole call is unreadable."""
+        limit = self.max_items_per_page
+
+        def check_items(found: int) -> None:
+            if limit is not None and found > limit:
+                raise LimitExceededError(limit="max_items_per_page", allowed=limit, found=found)
+
+        return _qpdf_call(
+            lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
+        )
+
     def path_operand_fault(self, index: int) -> str | None:
         """Detail of the first path operator QPDF reads with operands wrong in
         type or count (for paths()), or None where none is found. Read in its
@@ -540,7 +556,9 @@ class Document(_InThisProcess):
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(f"a page index is an int, not {type(index).__name__}")
         if not 0 <= index < self._page_count:
-            raise IndexError(f"page index {index} is outside the {self._page_count} pages")
+            # A very long int cannot be written out (sys.set_int_max_str_digits).
+            shown = str(index) if index.bit_length() <= 64 else f"of {index.bit_length()} bits"
+            raise IndexError(f"page index {shown} is outside the {self._page_count} pages")
         page = self._read.get(index)
         if page is not None:
             return page

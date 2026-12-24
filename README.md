@@ -239,6 +239,17 @@ with pdfacts.open(data) as document:
         print(annotation.ref.kind, annotation.rect, annotation.contents)
 ```
 
+The appearance streams each `/AP` names, those of widgets too, with no more data
+than the bound allows:
+
+```python
+with pdfacts.open(data) as document:
+    streams = pdfacts.appearances(document, 0, max_bytes=100_000)
+    if isinstance(streams, tuple):
+        for item in streams:
+            print(item.ref, item.kind, item.state, item.data)
+```
+
 ### Inspection
 
 A file's structure, encryption and active content as one report:
