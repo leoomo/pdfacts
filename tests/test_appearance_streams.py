@@ -2003,3 +2003,225 @@ def test_review4_nonblocking_flate_data_failure_keeps_ref_and_bbox():
     assert s.ref == ObjectRef(object_number=20, generation=0), s.ref
     assert s.bbox == Rect(0, 0, 1, 1), s.bbox
     assert isinstance(s.data, Unknown) and s.data.reason is UNREADABLE, s.data
+
+
+# --- Review round 5 (at c47199e, after merge of main): four findings + doc edges -------
+
+
+def _canon_rows(found, original_index_of_place: list[int]):
+    """Map rows of a permuted /Annots back to original item positions, comparable."""
+    if isinstance(found, Unknown):
+        return found
+    out = []
+    for item in found:
+        place = item.annotation.annotation_index
+        orig = original_index_of_place[place]
+        aref = dataclasses.replace(item.annotation, annotation_index=orig)
+        out.append(dataclasses.replace(item, annotation=aref))
+    return tuple(
+        sorted(
+            out,
+            key=lambda it: (
+                it.annotation.annotation_index,
+                repr(it.kind),
+                repr(it.state),
+                repr(it.data),
+            ),
+        )
+    )
+
+
+def test_r5_finding1_reviewer_9_entries_permutations_give_same_outcome():
+    bad = b"<< /Subtype /Text /AP << /D 50 0 R >> >>"
+    good = b"<< /Subtype /Text >>"
+    # Baseline order: good first, then 8 bad. Original item indices in baseline.
+    import random
+
+    base_items = [good] + [bad] * 8
+    base_data = page_file(b" ".join(base_items), {50: b"]"})
+    with pdfacts.open(base_data) as doc:
+        base = pdfacts.appearances(doc, 0, 1000)
+    assert isinstance(base, tuple)
+    # From construction: good has no /AP (no rows); each of the 8 bad has /D -> 50 0 R
+    # whose object 50 is `]` (QPDF warns on it) so each gives one DOWN failed item.
+    assert len(base) == 8, base
+    from pdfacts.annotation.appearances import AppearanceKind
+
+    for it in base:
+        assert it.kind is AppearanceKind.DOWN
+        assert it.state is None and it.ref is None and it.bbox is None and it.matrix is None
+        assert isinstance(it.data, Unknown) and it.data.reason is UnknownReason.UNREADABLE
+
+    base_canon = _canon_rows(base, list(range(9)))
+    rng = random.Random(1925)
+    perms = [list(range(9)), list(reversed(range(9)))]
+    # All 9 rotations too.
+    for k in range(1, 9):
+        perms.append(list(range(k, 9)) + list(range(k)))
+    # Seeded sample of 50 permutations of the 9 entries (distinct permutations).
+    seen = {tuple(p) for p in perms}
+    while len(seen) < 60:
+        p = list(range(9))
+        rng.shuffle(p)
+        seen.add(tuple(p))
+    for perm in sorted(seen):
+        items = [base_items[i] for i in perm]
+        data = page_file(b" ".join(items), {50: b"]"})
+        with pdfacts.open(data) as doc:
+            r1 = pdfacts.appearances(doc, 0, 1000)
+            r2 = pdfacts.appearances(doc, 0, 1000)
+        assert r1 == r2, f"repeat call differs for perm {perm}"
+        assert _canon_rows(r1, perm) == base_canon, f"perm {perm}: {_canon_rows(r1, perm)!r}"
+
+
+def test_r5_finding1_distinct_direct_annotations_all_permutations_agree():
+    # Four distinct direct annotations with different /AP shapes and warning profiles.
+    items = [
+        b"<< /Subtype /Text /AP << /D 50 0 R >> >>",  # /D -> broken 50
+        b"<< /Subtype /Text /AP << /N 20 0 R >> >>",  # /N -> good stream 20
+        b"<< /Subtype /Text >>",  # no /AP
+        b"<< /Subtype /Text /AP << /N << /Yes 20 0 R /No 51 0 R >> >> >>",  # states, /No broken 51
+    ]
+    objects = {20: AP_20_BODY, 50: b"]", 51: b"]"}
+    base_data = page_file(b" ".join(items), objects)
+    with pdfacts.open(base_data) as doc:
+        base = pdfacts.appearances(doc, 0, 1000)
+    assert isinstance(base, tuple), base
+    base_canon = _canon_rows(base, [0, 1, 2, 3])
+    import itertools
+
+    for perm in itertools.permutations(range(4)):
+        p = list(perm)
+        data = page_file(b" ".join(items[i] for i in p), objects)
+        with pdfacts.open(data) as doc:
+            r1 = pdfacts.appearances(doc, 0, 1000)
+            r2 = pdfacts.appearances(doc, 0, 1000)
+        assert r1 == r2, f"repeat differs for {perm}"
+        assert _canon_rows(r1, p) == base_canon, f"permutation {perm} differs"
+
+
+def test_r5_finding2_page_warning_not_blamed_on_siblings_or_absent():
+    # /N states A (broken 12) and B (stream 20, or null, or dangling 99); page carries /Weird#.
+    from pdfacts.annotation.appearances import AppearanceKind
+
+    for bval, expected_len in ((b"20 0 R", 2), (b"null", 1), (b"99 0 R", 1)):
+        results = []
+        for extra in (b"", b" /Weird# 1"):
+            annots = b"<< /Subtype /Text /AP << /N << /A 12 0 R /B " + bval + b" >> >> >>"
+            d = page_file(annots, {12: b"]", 20: AP_20_BODY}, page_extra=extra)
+            with pdfacts.open(d) as doc:
+                r1 = pdfacts.appearances(doc, 0, 1000)
+                r2 = pdfacts.appearances(doc, 0, 1000)
+            assert r1 == r2
+            assert isinstance(r1, tuple), r1
+            assert len(r1) == expected_len, (bval, extra, r1)
+            # A is always the first item (state byte order A before B) and unreadable.
+            a = r1[0]
+            assert a.kind is AppearanceKind.NORMAL and a.state == Name(
+                raw=b"A", text="A", encoding=NameEncoding.UTF8
+            )
+            assert (
+                a.ref is None
+                and isinstance(a.data, Unknown)
+                and a.data.reason is UnknownReason.UNREADABLE
+            )
+            assert a.bbox is None and a.matrix is None
+            if bval == b"20 0 R":
+                b_item = r1[1]
+                assert b_item.kind is AppearanceKind.NORMAL and b_item.state == Name(
+                    raw=b"B", text="B", encoding=NameEncoding.UTF8
+                )
+                assert b_item.ref == ObjectRef(object_number=20, generation=0)
+                assert b_item.data == b"0 1 m 9 1 l S\n", b_item.data
+                assert b_item.bbox == Rect(0, 0, 10, 10), b_item.bbox
+                assert b_item.matrix == Matrix(1, 0, 0, 1, 2, 3), b_item.matrix
+            results.append(r1)
+        # Page-level warning must not change any annotation appearance fact.
+        assert results[0] == results[1]
+
+
+def test_r5_finding2_clean_first_state_not_hurt_by_page_warning_or_broken_sibling():
+    # A clean stream 20, B broken 12; with page /Weird# A must keep stream, bbox, matrix.
+
+    annots = b"<< /Subtype /Text /AP << /N << /A 20 0 R /B 12 0 R >> >> >>"
+    d = page_file(annots, {12: b"]", 20: AP_20_BODY}, page_extra=b" /Weird# 1")
+    with pdfacts.open(d) as doc:
+        found = pdfacts.appearances(doc, 0, 1000)
+    assert isinstance(found, tuple) and len(found) == 2, found
+    a, b = found
+    assert a.state == Name(raw=b"A", text="A", encoding=NameEncoding.UTF8) and a.ref == ObjectRef(
+        object_number=20, generation=0
+    )
+    assert (
+        a.data == b"0 1 m 9 1 l S\n"
+        and a.bbox == Rect(0, 0, 10, 10)
+        and a.matrix == Matrix(1, 0, 0, 1, 2, 3)
+    )
+    assert (
+        b.state == Name(raw=b"B", text="B", encoding=NameEncoding.UTF8)
+        and isinstance(b.data, Unknown)
+        and b.ref is None
+    )
+
+
+def test_r5_finding3_stream_memory_linear_and_spent_unknown():
+    peaks = {}
+    for n in (100, 300, 600):
+        states = b" ".join(b"/S%d %d 0 R" % (i, 20 + i % 9) for i in range(n))
+        d = page_file(
+            b"5 0 R " * n,
+            {
+                5: b"<< /Subtype /Text /AP << /N << " + states + b" >> >> >>",
+                50: b"]",
+                **{i: stream(b"x", b"/BBox 50 0 R") for i in range(20, 29)},
+            },
+        )
+        with pdfacts.open(d) as doc:
+            assert len(d) >= 0
+            tracemalloc.start()
+            try:
+                found = pdfacts.appearances(doc, 0, 10)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        # Convention: where views run out, whole call is Unknown unreadable saying so.
+        assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE, (n, found)
+        assert "quiet views" in found.detail and "spent" in found.detail
+        peaks[n] = peak
+    # Pre-fix peaks were 0.94 / 7.99 / 31.83 MB; with no product built up front all stay tiny.
+    assert peaks[600] < 4_000_000, f"peak memory grew superlinearly: {peaks}"
+
+
+def test_r5_finding4_docstring_states_unknown_reasons_and_behaviour_matches():
+    doc = pdfacts.appearances.__doc__ or ""
+    assert "invalid-in-file" in doc, doc
+    assert "engines-disagree" in doc, doc
+    # From construction: /Annots 42 is not an array -> invalid-in-file, as annotations().
+    d = page_file(b"", {}, page_extra=b" /Annots 42")
+    with pdfacts.open(d) as doc_obj:
+        found = pdfacts.appearances(doc_obj, 0, 10)
+        ann = pdfacts.annotations(doc_obj, 0)
+    assert isinstance(found, Unknown) and found.reason is UnknownReason.INVALID
+    assert isinstance(ann, Unknown) and ann.reason is found.reason and ann.detail == found.detail
+
+
+def test_r5_doc_edge_pins_empty_key_bbox_matrix_and_shared_bound():
+    # Empty state key `/` is Name(raw=b''), not None; #00 key gives None.
+    r = appearances_of(one_widget_file(b"/AP << /N << / 20 0 R >> >>"))
+    assert isinstance(r, tuple) and len(r) == 1
+    assert r[0].state is not None and r[0].state == Name(
+        raw=b"", text="", encoding=NameEncoding.UTF8
+    ), r[0].state
+    r2 = appearances_of(one_widget_file(b"/AP << /N << /A#00B 20 0 R >> >>"))
+    assert isinstance(r2, tuple) and len(r2) == 1 and r2[0].state is None
+
+    # Absent /BBox and /Matrix give None with a known ref; max_bytes counts each
+    # distinct stream once so /N and /R naming one 3-byte stream both get 3 bytes.
+    body = stream(b"abc")
+    d = page_file(b"<< /Subtype /Text /AP << /N 20 0 R /R 20 0 R >> >>", {20: body})
+    rows = appearances_of(d, max_bytes=3)
+    assert isinstance(rows, tuple) and len(rows) == 2
+    for row in rows:
+        assert row.ref == ObjectRef(object_number=20, generation=0)
+        assert row.bbox is None and row.matrix is None
+        assert row.data == b"abc"
