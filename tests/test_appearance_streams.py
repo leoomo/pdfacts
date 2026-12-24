@@ -1943,14 +1943,13 @@ def test_review4_item3_nine_warned_streams_spent_whole_unknown_in_all_orders(ord
     assert found.reason is UNREADABLE and found.detail == qpdf_backend._AP_SPENT, found
 
 
-def test_appearances_checks_deadline_even_when_page_already_loaded():
+def test_appearances_checks_deadline_even_when_page_already_loaded(clock):
     # Nonblocking review note: deadline_seconds is checked even where pages[0]
     # was already loaded before the deadline passed.
     now = [0.0]
+    clock(lambda: now[0])
     data = one_widget_file(b"/AP << /N 20 0 R >>")
-    with pdfacts.open(
-        data, limits=pdfacts.Limits(deadline_seconds=1), _clock=lambda: now[0]
-    ) as doc:
+    with pdfacts.open(data, limits=pdfacts.Limits(deadline_seconds=1)) as doc:
         _ = doc.pages[0]
         now[0] = 2.0
         with pytest.raises(pdfacts.LimitExceededError) as exc:
@@ -2830,8 +2829,8 @@ def test_r9_planning_warning_peak_memory_roughly_linear():
                 tracemalloc.stop()
         assert not tracemalloc.is_tracing()
     # Roughly linear, not quadratic (pre-fix reviewer peaks ~433k / ~1.42M / ~5.66M).
-    assert peaks[200] < 6 * peaks[50], peaks
-    assert peaks[200] < 2_000_000, peaks
+    assert peaks[200] <= 6 * peaks[50] + 300_000, peaks
+    assert peaks[200] < 1_000_000, peaks
 
 
 def test_r9_planning_warning_emits_failed_rows_after_check_items():
