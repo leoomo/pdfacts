@@ -230,8 +230,9 @@ def test_images_unaffected_by_malformed_path_operand_on_same_page():
         pytest.param(b"(x) sc", "sc with operands ISO 32000-1 does not allow", id="sc-string"),
         pytest.param(b"/P SC", "SC with operands ISO 32000-1 does not allow", id="SC-name"),
         pytest.param(
-            b"0 1 2 3 4 5 scn", "scn with operands ISO 32000-1 does not allow", id="scn-too-many"
+            b"1 (x) scn", "scn with operands ISO 32000-1 does not allow", id="scn-bad-type"
         ),
+        pytest.param(b"(x) SCN", "SCN with operands ISO 32000-1 does not allow", id="SCN-bad-type"),
         pytest.param(b"0 0 m 10 l", "l with operands ISO 32000-1 does not allow", id="l-count"),
         pytest.param(b"(0) 0 m", "m with operands ISO 32000-1 does not allow", id="m-string"),
         pytest.param(b"0 0 0 0 0 c", "c with operands ISO 32000-1 does not allow", id="c-count"),
@@ -398,3 +399,250 @@ def test_v1_non_integer_tr_operand_omission_pin():
     assert dw == [], dw
     want = Unknown(UnknownReason.INVALID, "Tr with operands ISO 32000-1 does not allow")
     assert v2 == want and v3 == want, (v2, v3)
+
+
+# --- Round 2 (#276 review 213, Lead's decisions) --------------------------------
+
+_SCAN_UNREAD_DETAIL = "QPDF cannot read the content to check path operands"
+
+PAT_CELL = stream(
+    b"0 0 1 1 re f",
+    b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1"
+    b" /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+)
+
+
+def _pattern_page(
+    content: bytes, *, page_extra: bytes = b"", objects: dict[int, bytes] | None = None
+) -> bytes:
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R" + page_extra + b" >>"
+            ),
+            4: stream(content),
+            5: PAT_CELL,
+            **(objects or {}),
+        },
+        1,
+    )
+
+
+def test_devicen_five_component_scn_gives_known_paths():
+    tint = stream(
+        b"{}",
+        b"/FunctionType 4 /Domain [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1]",
+    )
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /ColorSpace << /N [/DeviceN [/A /B /C /D /E]"
+                b" /DeviceRGB 31 0 R] >> >> /Contents 4 0 R >>"
+            ),
+            4: stream(b"/N cs 0.1 0.2 0.3 0.4 0.5 scn 10 10 30 30 re B"),
+            31: tint,
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple) and len(got) == 1, got
+    assert got[0].line_width == 1.0 and not isinstance(got[0].subpaths, Unknown), got[0]
+
+
+def test_large_dash_array_no_arbitrary_count_limit():
+    dash = b"[" + b"1 " * 5000 + b"] 0 d 10 10 30 30 re S"
+    with pdfacts.open(_page_pdf(dash)) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple) and len(got) == 1, got
+    assert got[0].line_width == 1.0 and not isinstance(got[0].dash, Unknown), got[0]
+
+
+@pytest.mark.parametrize(
+    "content, expected_op",
+    [
+        pytest.param(
+            b"/Pattern cs /P scn 5 w (3) w 10 10 30 30 re B", "w", id="row1-bad-w-on-pattern"
+        ),
+        pytest.param(b"/Pattern cs /P scn 10 10 30 re B", "re", id="row2-bad-re-on-pattern"),
+        pytest.param(b"/Pattern cs /P scn (20) 5 m 9 9 l 5 l S", "m", id="row3-bad-m-on-pattern"),
+    ],
+)
+def test_reviewer_pattern_page_non_colour_faults_refuse_whole_paths(content, expected_op):
+    data = _pattern_page(content)
+    want = Unknown(UnknownReason.INVALID, f"{expected_op} with operands ISO 32000-1 does not allow")
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.paths(doc, 0)
+        r2 = pdfacts.paths(doc, 0)
+        im = pdfacts.images(doc, 0)
+    assert r1 == r2 == want, (r1, r2)
+    assert im == (), im
+
+
+def test_reviewer_row4_annotation_with_colour_fault_checked_on_its_own():
+    data = _pattern_page(
+        b"/Pattern cs /P scn 10 10 30 30 re f",
+        page_extra=b" /Annots [6 0 R]",
+        objects={
+            6: b"<< /Type /Annot /Subtype /Square /Rect [50 50 80 80] /AP << /N 7 0 R >> >>",
+            7: stream(
+                b"0 1 rg (3) w 0 0 2 2 re B",
+                b"/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Resources << >>",
+            ),
+        },
+    )
+    want = Unknown(UnknownReason.INVALID, "rg with operands ISO 32000-1 does not allow")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == want, got
+
+
+def test_pattern_page_colour_fault_keeps_documented_colour_answer():
+    data = _pattern_page(b"/Pattern cs /P scn 0 1 rg 10 10 30 30 re f")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple) and len(got) == 1, got
+
+
+def test_pattern_appearance_colour_fault_exempt_but_non_colour_fault_refuses():
+    ap_col = stream(
+        b"/Pattern cs /P0 scn 0 1 rg 0 0 2 2 re f",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Resources << /Pattern << /P0 5 0 R >> >>",
+    )
+    ap_w = stream(
+        b"/Pattern cs /P0 scn (3) w 0 0 2 2 re f",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Resources << /Pattern << /P0 5 0 R >> >>",
+    )
+    for label, body, expect_tuple in (("colour", ap_col, True), ("width", ap_w, False)):
+        data = _page_pdf(
+            b"",
+            page_extra=b" /Annots [6 0 R]",
+            objects={
+                5: PAT_CELL,
+                6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /AP << /N 7 0 R >> >>",
+                7: body,
+            },
+        )
+        with pdfacts.open(data) as doc:
+            got = pdfacts.paths(doc, 0)
+        if expect_tuple:
+            assert isinstance(got, tuple), (label, got)
+        else:
+            assert got == _W_FAULT, (label, got)
+
+
+def test_stray_close_bracket_in_xobject_dict_case():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /XObject 9 0 R >> /Contents 4 0 R >>"
+            ),
+            4: stream(b"/X1 Do"),
+            9: b"<< /X1 10 0 R >> ]",
+            10: _form_stream(b"(3) w 0 0 2 2 re S"),
+        },
+        1,
+    )
+    want = Unknown(UnknownReason.UNREADABLE, _SCAN_UNREAD_DETAIL)
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.paths(doc, 0)
+        r2 = pdfacts.paths(doc, 0)
+    assert r1 == r2 == want, (r1, r2)
+
+
+@pytest.mark.parametrize(
+    "content, detail",
+    [
+        pytest.param(
+            b"2 2 cm 10 10 30 30 re B",
+            "cm with operands ISO 32000-1 does not allow",
+            id="cm-2-nums",
+        ),
+        pytest.param(
+            b"2 0 0 2 0 cm 10 10 30 30 re B",
+            "cm with operands ISO 32000-1 does not allow",
+            id="cm-5-nums",
+        ),
+    ],
+)
+def test_reviewer_cm_malformed_operand_refuses_paths(content: bytes, detail: str):
+    with pdfacts.open(_page_pdf(content)) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.INVALID, detail), got
+
+
+def test_valid_cm_six_numbers_control():
+    with pdfacts.open(_page_pdf(b"1 0 0 1 5 6 cm 10 10 30 30 re S")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple) and len(got) == 1, got
+
+
+def test_reviewer_bad_do_operands_refused():
+    data = _page_pdf(
+        b"1 /X Do",
+        resources=b"<< /XObject << /X 10 0 R >> >>",
+        objects={10: _form_stream(b"0 0 2 2 re f")},
+    )
+    want = Unknown(UnknownReason.INVALID, "Do with operands ISO 32000-1 does not allow")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == want, got
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        pytest.param(
+            b"0 1 rg\x80 10 10 30 30 re f",
+            Unknown(UnknownReason.INVALID, "rg with operands ISO 32000-1 does not allow"),
+            id="0-1-rg-80",
+        ),
+        pytest.param(
+            b"0 1\x80rg 10 10 30 30 re f",
+            Unknown(UnknownReason.INVALID, "rg with operands ISO 32000-1 does not allow"),
+            id="0-1-80-rg",
+        ),
+        pytest.param(
+            b"(3)\xffw 10 10 30 30 re S",
+            _W_FAULT,
+            id="3-ff-w",
+        ),
+    ],
+)
+def test_reviewer_pdfium_white_80_ff_operands(content: bytes, expected: Unknown):
+    with pdfacts.open(_page_pdf(content)) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == expected, got
+
+
+def test_reviewer_pdfium_white_name_x_ff_do():
+    data = _page_pdf(
+        b"/X\xff Do 20 20 30 30 re S",
+        resources=b"<< /XObject << /X 10 0 R >> >>",
+        objects={10: _form_stream(b"(3) w 0 0 2 2 re S")},
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == _W_FAULT, got
+
+
+def test_scan_exception_unknown_filter_gives_paths_unreadable():
+    raw_form = _form_stream(b"0 0 2 2 re f").replace(b"<< ", b"<< /Filter /NoSuchFilterXYZ ", 1)
+    data = _page_pdf(
+        b"/X Do 10 10 30 30 re S",
+        resources=b"<< /XObject << /X 10 0 R >> >>",
+        objects={10: raw_form},
+    )
+    want = Unknown(UnknownReason.UNREADABLE, _SCAN_UNREAD_DETAIL)
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == want, got
