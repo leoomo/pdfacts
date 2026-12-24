@@ -85,8 +85,8 @@ def test_a_sound_file_is_read():
     assert reading.tally["NotEncryptedError"] == 2
     assert reading.tally["LimitExceededError"] == 17
     assert set(reading.tally) == {"given", "NotEncryptedError", "LimitExceededError"}
-    assert reading.hexdigest() == damage.read(cases.three_pages().data).hexdigest()
-    assert reading.hexdigest() != damage.read(cases.verdana_text().data).hexdigest()
+    assert reading.digests() == damage.read(cases.three_pages().data).digests()
+    assert reading.digests() != damage.read(cases.verdana_text().data).digests()
 
 
 def test_every_reader_is_called(monkeypatch):
@@ -119,12 +119,22 @@ def test_a_deadline_that_is_not_held_is_a_fault(monkeypatch):
     assert failed == [f"late, words v{n}: given after the deadline" for n in (1, 2, 3)]
 
 
-def test_other_pixels_are_another_digest():
+def test_pixels_have_a_digest_of_their_own():
     with pdfacts.open(cases.red_rectangle().data) as document:
         bitmap = document.pages[0].render()
     other = dataclasses.replace(bitmap, data=bytes(len(bitmap.data)))
-    assert repr(bitmap) == repr(other)
-    assert damage.told_by(bitmap) != damage.told_by(other)
+    with pdfacts.open(cases.red_rectangle().data) as document:
+        wider = document.pages[0].render(scale=2)
+    digests = []
+    for result in (bitmap, other, wider):
+        reading = damage.Reading()
+        reading.call("render", lambda given=result: given)
+        digests.append(reading.digests())
+    one, two, three = digests
+    assert one["facts"] == two["facts"]
+    assert one["pixels"] != two["pixels"]
+    # The size of what was rendered is a fact.
+    assert one["facts"] != three["facts"]
 
 
 @pytest.mark.parametrize(
@@ -191,7 +201,8 @@ for line in sys.stdin:
     AHEAD
     print(number, flush=True)
     answer = {"number": number, "source": "ab"[number % 2], "made": "0" * 64}
-    answer |= {"facts": "0" * 64, "opened": 1, "calls": {"given": 1}, "failed": []}
+    answer |= {"facts": "0" * 64, "pixels": "0" * 64}
+    answer |= {"opened": 1, "calls": {"given": 1}, "failed": []}
     if number == 4:
         BODY
     print(json.dumps(answer), flush=True)
@@ -340,7 +351,7 @@ def test_memory_that_is_held_in_one_call_is_seen_from_outside(monkeypatch, tmp_p
     assert found == {0: [], 2: [], 4: [f"took more than {150 << 20} bytes"], 6: []}
 
 
-@pytest.mark.parametrize("where", ["read", "hexdigest"])
+@pytest.mark.parametrize("where", ["read", "digests"])
 def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path, where):
     """The largest size counts, though no one looks at the moment it is reached."""
     (tmp_path / "small.py").write_text(
@@ -350,9 +361,9 @@ def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path, where):
         "damage.variant = lambda files, seed, number: ('a', b'x')\n"
         "damage.time.sleep = lambda seconds, real=damage.time.sleep: real(3600)\n"
         "class Reading(damage.Reading):\n"
-        "    def hexdigest(self):\n"
-        f"        bytearray({200 << 20 if where == 'hexdigest' else 0})\n"
-        "        return super().hexdigest()\n"
+        "    def digests(self):\n"
+        f"        bytearray({200 << 20 if where == 'digests' else 0})\n"
+        "        return super().digests()\n"
         "def read(data):\n"
         f"    bytearray({200 << 20 if where == 'read' else 0})\n"
         "    reading = Reading()\n"
@@ -395,7 +406,7 @@ def test_the_sources(monkeypatch, tmp_path):
 
 def entry(**changes) -> dict:
     whole = {"variant_count": 2, "opened_count": 1, "calls": {"given": 3}}
-    return whole | {"made": "a", "facts": "b", "failed": []} | changes
+    return whole | {"made": "a", "facts": "b", "pixels": "c", "failed": []} | changes
 
 
 def test_when_it_fails():
@@ -417,7 +428,7 @@ def test_a_run_and_its_comparison(monkeypatch, tmp_path, capsys):
             reading = damage.read(data)
             results[number] = {
                 "made": hashlib.sha256(data).hexdigest(),
-                "facts": reading.hexdigest(),
+                **reading.digests(),
                 "opened": reading.opened,
                 "calls": reading.tally,
                 "failed": reading.failed,

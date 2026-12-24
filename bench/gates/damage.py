@@ -12,8 +12,8 @@ No damaged file is stored: the seed and the number of a variant make it again
 and one answer for each file, so that a crash ends a child and not the gate, and
 is told of its file. What a child writes to its standard error is dropped: it may
 hold a text of a document. The receipt holds, for each source, what the
-readers gave as counts and one digest; it holds no value and no text of a
-document.
+readers gave as counts and a digest, and a digest of the pixels rendered; it holds
+no value and no text of a document.
 
 Exit status 1 when a call raises what is not a PdfactsError, when a reader gives
 an answer after its deadline, when a child ends before its answer, takes longer
@@ -229,6 +229,9 @@ def variant(files: Sequence[tuple[str, bytes]], seed: int, number: int) -> tuple
     return name, data
 
 
+# Of the file made, of what the readers gave, and of what was rendered.
+DIGESTS = ("made", "facts", "pixels")
+
 SMALL = pdfacts.Limits(
     max_objects=200,
     max_pages=3,
@@ -247,7 +250,9 @@ class Reading:
         self.first_page = False
         self.tally: collections.Counter[str] = collections.Counter()
         self.failed: list[str] = []
-        self._digest = hashlib.sha256()
+        self._facts = hashlib.sha256()
+        # The pixels of what was rendered are no facts, and are compared apart.
+        self._pixels = hashlib.sha256()
 
     def call(self, name: str, function: Callable[[], object], *, late: bool = False) -> object:
         """The result of a call, None where it raised; `late` for one that has to
@@ -267,15 +272,17 @@ class Reading:
             self.failed.append(f"{name}: {kind}")
         else:
             kind = f"unknown {result.reason.value}" if isinstance(result, Unknown) else "given"
+            if isinstance(result, pdfacts.Bitmap):
+                self._pixels.update(hashlib.sha256(result.data).digest())
             told = told_by(result)
         if late:
             self.failed.append(f"{name}: {kind} after the deadline")
         self.tally[kind] += 1
-        self._digest.update(f"{name}\n{kind}\n{told}\n".encode("utf-8", "surrogatepass"))
+        self._facts.update(f"{name}\n{kind}\n{told}\n".encode("utf-8", "surrogatepass"))
         return result
 
-    def hexdigest(self) -> str:
-        return self._digest.hexdigest()
+    def digests(self) -> dict[str, str]:
+        return {"facts": self._facts.hexdigest(), "pixels": self._pixels.hexdigest()}
 
 
 def told_by(result: object) -> str:
@@ -283,8 +290,6 @@ def told_by(result: object) -> str:
     if isinstance(result, (pdfacts.Document, pdfacts.Page)):
         # No value: its repr is an address.
         return ""
-    if isinstance(result, pdfacts.Bitmap):
-        return f"{result!r} {hashlib.sha256(result.data).hexdigest()}"
     return repr(result)
 
 
@@ -409,7 +414,7 @@ def child(arguments: argparse.Namespace) -> int:
             "number": number,
             "source": name,
             "made": hashlib.sha256(data).hexdigest(),
-            "facts": reading.hexdigest(),
+            **reading.digests(),
             "opened": reading.opened,
             "calls": reading.tally,
             "failed": reading.failed,
@@ -544,12 +549,12 @@ def is_answer(answer: object, number: int, name: str) -> bool:
     """Whether a child's line has what child() writes for this variant."""
     if not isinstance(answer, dict):
         return False
-    kinds = {"number": int, "source": str, "made": str, "facts": str}
+    kinds = {"number": int, "source": str, "made": str, "facts": str, "pixels": str}
     kinds |= {"opened": int, "calls": dict, "failed": list}
     return (
         {key: type(value) for key, value in answer.items()} == kinds
         and (answer["number"], answer["source"]) == (number, name)
-        and all(re.fullmatch("[0-9a-f]{64}", answer[key]) for key in ("made", "facts"))
+        and all(re.fullmatch("[0-9a-f]{64}", answer[key]) for key in DIGESTS)
         and answer["opened"] in (0, 1)
         and bool(answer["calls"])
         and all(type(count) is int and count > 0 for count in answer["calls"].values())
@@ -583,7 +588,7 @@ def read_variants(
             except Ended as ended:
                 child = None
                 results[number] = {"failed": [str(ended)], "opened": 0, "calls": {}}
-                results[number] |= {"made": "", "facts": ""}
+                results[number] |= dict.fromkeys(DIGESTS, "")
             last = number
         if child is not None:
             try:
@@ -607,20 +612,19 @@ def gathered(names: Sequence[str], results: dict[int, dict]) -> dict[str, dict]:
                 "variant_count": 0,
                 "opened_count": 0,
                 "calls": collections.Counter(),
-                "made": hashlib.sha256(),
-                "facts": hashlib.sha256(),
+                **{key: hashlib.sha256() for key in DIGESTS},
                 "failed": [],
             },
         )
         entry["variant_count"] += 1
         entry["opened_count"] += result["opened"]
         entry["calls"].update(result["calls"])
-        entry["made"].update(result["made"].encode())
-        entry["facts"].update(result["facts"].encode())
+        for key in DIGESTS:
+            entry[key].update(result[key].encode())
         entry["failed"] += [f"{number} {reason}" for reason in result["failed"]]
     for entry in entries.values():
         entry["calls"] = dict(sorted(entry["calls"].items()))
-        entry["made"], entry["facts"] = entry["made"].hexdigest(), entry["facts"].hexdigest()
+        entry |= {key: entry[key].hexdigest() for key in DIGESTS}
     return entries
 
 

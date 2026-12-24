@@ -114,10 +114,11 @@ GATES = {
     ),
     "damage": Gate(
         counts=(("variant_count", "damaged files"), ("opened_count", "opened")),
-        digests=("made", "facts"),
+        digests=("made", "facts", "pixels"),
         columns=(
             ("the files made", ("variant_count", "made")),
             ("what was read", ("opened_count", "calls", "facts", "failed")),
+            ("the pixels rendered", ("pixels",)),
         ),
         failed=("failed", str, "faults"),
         tallies=("calls",),
