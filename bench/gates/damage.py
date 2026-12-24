@@ -389,9 +389,9 @@ def read_late(reading: Reading, data: bytes) -> None:
 
 
 def peak() -> int:
-    """The largest size this process had, in bytes. On Linux it begins with
-    the largest size of the process that started it, which the gate's parent
-    keeps small (#255); on macOS it begins at nothing."""
+    """The largest size this process had, in bytes. On Linux it can include
+    the memory of the parent's address space before exec, which the gate's
+    parent keeps small (#255); on macOS it does not."""
     found = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return found if sys.platform == "darwin" else found * 1024
 

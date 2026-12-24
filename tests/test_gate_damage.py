@@ -375,8 +375,8 @@ def test_memory_that_is_taken_and_given_back(tmp_path, where):
         "sys.exit(damage.child(argparse.Namespace(corpus=None, seed=1)))\n"
     )
     # The child is started from a small process of its own, not from pytest: on
-    # Linux a child begins with the largest size of the process that started
-    # it, so the 200 MiB would not pass a peak pytest had reached before (#255).
+    # Linux a child's peak can include the memory of its parent's address space
+    # before exec, so the 200 MiB would not pass pytest's size (#255).
     (tmp_path / "parent.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'bench' / 'gates')!r})\n"
         "import argparse, json, damage\n"

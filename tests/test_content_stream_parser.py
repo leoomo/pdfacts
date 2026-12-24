@@ -632,6 +632,15 @@ def test_what_ends_a_program_ends_the_reading_at_once():
 # ---------------------------------------------------------------------------
 # A content that repeats one operator, in a process of its own
 
+# Started through a small Python process, not from pytest: on Linux a child's
+# peak can include the memory of its parent's address space before exec, and a
+# large floor would hide the growth this test looks for (#255).
+SMALL_PARENT = (
+    "import subprocess, sys; "
+    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]]).returncode)"
+)
+
+
 _CHILD = r"""
 import resource, sys, warnings
 import pdfacts
@@ -671,7 +680,7 @@ def test_memory_does_not_grow_with_the_operators_of_a_content(unit):
         1,
     )
     done = subprocess.run(
-        [sys.executable, "-c", _CHILD], input=data, capture_output=True, timeout=120
+        [sys.executable, "-c", SMALL_PARENT, _CHILD], input=data, capture_output=True, timeout=120
     )
     assert done.returncode == 0, done.stderr[-1000:]
     (*first, before), (*second, after) = (
