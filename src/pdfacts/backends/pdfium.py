@@ -108,24 +108,26 @@ def install_font_policy(policy: str) -> None:
 _SUBSTITUTES = (("Sans", 32, 469), ("Serif", 34, 375))
 
 
-def _substitutes_file() -> tuple[bytes, bytes]:
-    """The file before and after the slant, ten digits that stand in one place."""
-    content = b"BT /Sans 1 Tf (H) Tj /Serif 1 Tf (H) Tj ET"
+def _substitutes_file(content: bytes, widths: bytes, slant: bytes) -> bytes:
+    """A page with the two fonts that PDFium stands its variable fonts in for,
+    showing `content`, with `widths` written in both and their /ItalicAngle
+    `slant`, one object both name."""
     fonts = " ".join(f"/{name} {4 + n} 0 R" for n, (name, _, _) in enumerate(_SUBSTITUTES))
     bodies = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 7 0 R "
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 6 0 R "
         f"/Resources << /Font << {fonts} >> >> >>".encode(),
         *(
-            f"<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 72 /LastChar 72 "
-            f"/Widths [0] /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor "
-            f"/FontName /{name} /Flags {flags} /FontWeight {weight} /ItalicAngle 6 0 R "
-            f"/Ascent 900 /Descent -200 /CapHeight 700 /FontBBox [0 -200 1000 900] >> >>".encode()
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /%s %s /Encoding /WinAnsiEncoding "
+            b"/FontDescriptor << /Type /FontDescriptor /FontName /%s /Flags %d /FontWeight %d "
+            b"/ItalicAngle 7 0 R /Ascent 900 /Descent -200 /CapHeight 700 "
+            b"/FontBBox [0 -200 1000 900] >> >>"
+            % (name.encode(), widths, name.encode(), flags, weight)
             for name, flags, weight in _SUBSTITUTES
         ),
-        b"-##########",
         b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        slant,
     ]
     data = b"%PDF-1.7\n"
     entries = [b"0000000000 65535 f \n"]
@@ -134,59 +136,117 @@ def _substitutes_file() -> tuple[bytes, bytes]:
         data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
     table = b"xref\n0 %d\n%s" % (len(entries), b"".join(entries))
     trailer = b"trailer\n<< /Size %d /Root 1 0 R >>\n" % len(entries)
-    data += table + trailer + b"startxref\n%d\n%%%%EOF\n" % len(data)
-    before, after = data.split(b"##########")
-    return before, after
+    return data + table + trailer + b"startxref\n%d\n%%%%EOF\n" % len(data)
 
 
-_BEFORE_SLANT, _AFTER_SLANT = _substitutes_file()
+# The file that sets the fonts: the slant, ten digits, stands in one place.
+_BEFORE_SLANT, _AFTER_SLANT = _substitutes_file(
+    b"BT /Sans 1 Tf (H) Tj /Serif 1 Tf (H) Tj ET",
+    b"/FirstChar 72 /LastChar 72 /Widths [0]",
+    b"-##########",
+).split(b"##########")
+# The file that measures them: three glyphs of each at 1000, whose boxes PDFium
+# takes from the fonts as they are, without setting them.
+_MEASURE = _substitutes_file(b"BT /Sans 1000 Tf (HNo) Tj /Serif 1000 Tf (HNo) Tj ET", b"", b"0")
 # PDFium keeps the outline it made for a glyph, a weight, a width and a slant while
 # a font that uses it is open, and then sets nothing. The file's /ItalicAngle is
 # minus the slant, which PDFium keys the outline by as it is; the weight and the
-# width do not depend on it. A slant of its own each time makes PDFium set the
-# fonts. A file that writes the same slant and weight takes that place first, so
+# width do not depend on it. A slant not used before makes PDFium set the fonts,
+# and keeps one more outline while such a font is open; so the fonts are set only
+# where a measurement finds them changed. A file that wrote the same slant and
+# weight would have taken that place first: the measurement after finds it, and
 # the slants begin at a place of their own for each process, which no file can
 # know (issue #241). From 1 to 2**31 - 1: minus it is an int that is not INT_MIN.
 _MOST_SLANT = 2**31 - 1
 _slant = 1 + secrets.randbelow(_MOST_SLANT)
+# Slants tried in a row before the fonts are taken as not set.
+_TRIES = 8
+# The boxes _measure() gives once the fonts are set; None before the first time.
+_settled: tuple[float, ...] | None = None
 
 
-def _reset_substitutes() -> None:
-    """Give PDFium's two variable fonts the weight and width of a new process.
+def _settle_substitutes() -> None:
+    """Give PDFium's two variable fonts the weight and width they are set to, as
+    the measurement before every page load finds them.
 
     Called before every page is loaded: a page's glyphs are measured then. Any
     code in the process may have drawn since, also without pdfacts. What PDFium
     measures while it draws, the text of a pattern or of an appearance, is not
-    covered (docs/conventions.md, "Fonts").
+    covered (docs/conventions.md, "Fonts"). The first time, the fonts are set
+    until two slants in a row give the same boxes.
+    """
+    global _settled
+    if _settled is not None and _measure() == _settled:
+        return
+    expected = _settled
+    for _ in range(_TRIES):
+        _set_substitutes()
+        found = _measure()
+        if found == expected:
+            _settled = found
+            return
+        if _settled is None:
+            expected = found
+    raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
 
-    The raw calls: between the load and the try that closes it, nothing else
-    runs that an interrupt could stop.
+
+def _set_substitutes() -> None:
+    """Have PDFium draw an outline of each font with a slant of its own, which sets it.
+
+    Each handle is named in the try that closes it.
     """
     global _slant
     slant = _slant
     _slant = slant % _MOST_SLANT + 1
     data = b"%s%010d%s" % (_BEFORE_SLANT, slant, _AFTER_SLANT)
-    raw = pdfium_c.FPDF_LoadMemDocument64(data, len(data), None)
+    raw = page = None
     try:
-        if not raw:
-            raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
-        page = pdfium_c.FPDF_LoadPage(raw, 0)
-        try:
-            for number in range(len(_SUBSTITUTES)):
-                shown = pdfium_c.FPDFPage_GetObject(page, number) if page else None
-                font = pdfium_c.FPDFTextObj_GetFont(shown) if shown else None
-                if not font or not pdfium_c.FPDFFont_GetGlyphPath(font, ord("H"), 1.0):
-                    raise EngineFailure(
-                        FailureKind.OTHER, "PDFium could not reset its substitute fonts"
-                    )
-        finally:
-            if page:
-                pdfium_c.FPDF_ClosePage(page)
+        raw = pdfium_c.FPDF_LoadMemDocument64(data, len(data), None)
+        page = pdfium_c.FPDF_LoadPage(raw, 0) if raw else None
+        for number in range(len(_SUBSTITUTES)):
+            shown = pdfium_c.FPDFPage_GetObject(page, number) if page else None
+            font = pdfium_c.FPDFTextObj_GetFont(shown) if shown else None
+            if not font or not pdfium_c.FPDFFont_GetGlyphPath(font, ord("H"), 1.0):
+                raise EngineFailure(
+                    FailureKind.OTHER, "PDFium could not reset its substitute fonts"
+                )
     finally:
+        if page:
+            pdfium_c.FPDF_ClosePage(page)
         if raw:
             pdfium_c.FPDF_CloseDocument(raw)
         # PDFium reads from the bytes until the document is closed.
         del data
+
+
+def _measure() -> tuple[float, ...]:
+    """The boxes PDFium gives the glyphs of _MEASURE, which depend on how the
+    fonts are set and set nothing: PDFium sets them where it makes a width it has
+    not kept, and keeps the widths of these glyphs after the first time."""
+    raw = page = text = None
+    edges = [ctypes.c_double() for _ in range(4)]
+    found: list[float] = []
+    try:
+        raw = pdfium_c.FPDF_LoadMemDocument64(_MEASURE, len(_MEASURE), None)
+        page = pdfium_c.FPDF_LoadPage(raw, 0) if raw else None
+        text = pdfium_c.FPDFText_LoadPage(page) if page else None
+        count = pdfium_c.FPDFText_CountChars(text) if text else -1
+        if count != 6:
+            raise EngineFailure(FailureKind.OTHER, "PDFium could not measure its substitute fonts")
+        for index in range(count):
+            if not pdfium_c.FPDFText_GetCharBox(text, index, *edges):
+                raise EngineFailure(
+                    FailureKind.OTHER, "PDFium could not measure its substitute fonts"
+                )
+            found += (edge.value for edge in edges)
+    finally:
+        if text:
+            pdfium_c.FPDFText_ClosePage(text)
+        if page:
+            pdfium_c.FPDF_ClosePage(page)
+        if raw:
+            pdfium_c.FPDF_CloseDocument(raw)
+    return tuple(found)
 
 
 # The most pixels a side of a rendered page may have: PDFium takes it as a C int.
@@ -454,7 +514,7 @@ class PdfiumDocument:
         count = self.page_count()
         _check_index(index, count)
         with _translated():
-            _reset_substitutes()
+            _settle_substitutes()
             page = self._document[index]
             try:
                 return read(page)
@@ -477,7 +537,7 @@ class PdfiumDocument:
                         f"{_ERROR_NAMES.get(code, 'error')} (code {code})",
                     )
                 self._drawing = pypdfium2.PdfDocument(raw)
-            _reset_substitutes()
+            _settle_substitutes()
             page = self._drawing[index]
             try:
                 return read(page)

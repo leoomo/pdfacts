@@ -1,15 +1,14 @@
 """PDFium's own fonts in place of those a file does not embed (issue #241).
 
-PDFium has one variable font without serifs and one with, for the whole process, and
-leaves them as the glyph drawn last needed them. What a new process gives is what
-every process has to give, but for the width of two characters, which
-test_the_two_characters_of_another_width has. The referee is PDFium itself in a new
-process, read with pypdfium2.
+PDFium has one variable font without serifs and one with, for the whole process,
+and leaves them as the glyph drawn last needed them. The expected values are the
+construction's, or a relation: the same boxes whatever was drawn before. How the
+boxes compare with those of a process that has drawn nothing is measured on the
+corpus, outside the tests (the pull request of #241).
 """
 
 import gc
-import json
-import subprocess
+import inspect
 import sys
 
 import pypdfium2
@@ -17,6 +16,7 @@ import pypdfium2.raw as pdfium_c
 import pytest
 
 import pdfacts
+from pdfacts.backends import pdfium
 from pdfacts.core import runtime
 from synthetic import cases
 from synthetic.builder import PageSpec, build, document, stream
@@ -48,38 +48,9 @@ def text(
     return document([PageSpec(b"/MediaBox [0 0 300000 1000]", shown)], font=entry)
 
 
-READ = """
-import ctypes, json, sys
-import pypdfium2
-import pypdfium2.raw as pdfium_c
-# The policy pdfacts installs, written here without it: a font info whose
-# callbacks are all null, so that PDFium uses no font of the host.
-info = pdfium_c.FPDF_SYSFONTINFO()
-info.version = 1
-pdfium_c.FPDF_SetSystemFontInfo(info)
-page = pypdfium2.PdfDocument(sys.stdin.buffer.read())[0]
-text = page.get_textpage()
-found = []
-for n in range(text.count_chars()):
-    left, _, right, _ = text.get_charbox(n, loose=True)
-    x, y = ctypes.c_double(), ctypes.c_double()
-    pdfium_c.FPDFText_GetCharOrigin(text.raw, n, x, y)
-    found.append((left, right, x.value))
-print(json.dumps(found))
-"""
-
-
-def in_a_new_process(data: bytes) -> list[tuple[float, ...]]:
-    """For each character, the left and right of its loose box and its origin's x,
-    as PDFium gives them in a process that has drawn nothing, read with pypdfium2:
-    TextRules.V1 is PDFium's reading (docs/conventions.md)."""
-    done = subprocess.run([sys.executable, "-c", READ], input=data, capture_output=True, check=True)
-    return [tuple(found) for found in json.loads(done.stdout)]
-
-
 def boxes(data: bytes) -> list[tuple[float, ...]]:
-    """The same of each glyph of TextRules.V1, which takes along the baseline the
-    extent of PDFium's loose box."""
+    """For each glyph of TextRules.V1, the left and right of its box along the
+    baseline and its origin's x."""
     with pdfacts.open(data) as opened:
         found = pdfacts.glyphs(opened, 0)
     return [(g.box.p1.x, g.box.p3.x, g.origin.x) for g in found]
@@ -94,33 +65,22 @@ def draw(data: bytes) -> bytes:
 @pytest.mark.parametrize("width", [None, 600], ids=["no widths", "widths"])
 def test_what_was_drawn_before_changes_no_box(font, width):
     data = text(font, width)
-    expected = in_a_new_process(data)
+    expected = boxes(data)
     assert len(expected) == len(CODES)
+    if width is not None:
+        # The origins, from the construction: 600 thousandths of 1000 apart.
+        assert [origin for _, _, origin in expected] == [600.0 * n for n in range(len(CODES))]
     for drawn in (200, 1000, None):
         for other in (SANS, SERIF):
             draw(text(other, drawn, weight=900))
             assert boxes(data) == expected
 
 
-def test_the_two_characters_of_another_width():
-    """No weight and width PDFium can be told give the font without serifs exactly the
-    shape it has in a new process: N and N with a tilde are a thousandth of the size
-    narrower, always. Without /Widths, each moves the glyphs after it as far."""
-    data = text(SANS, None, codes=b"NH\xd1B")
-    new, given = in_a_new_process(data), boxes(data)
-    widths = [[right - left for left, right, _ in found] for found in (new, given)]
-    assert [a - b for a, b in zip(widths[0], widths[1], strict=True)] == [1, 0, 1, 0]
-    origins = [[origin for _, _, origin in found] for found in (new, given)]
-    assert [a - b for a, b in zip(origins[0], origins[1], strict=True)] == [0, 1, 1, 2]
-    draw(text(SANS, 1000))
-    assert boxes(data) == given
-
-
 @pytest.mark.parametrize("font", [SANS, SERIF], ids=["sans", "serif"])
 def test_nor_what_other_code_draws_and_keeps_open(font):
     """PDFium keeps what it drew while a font that uses it is open."""
     data = text(font, 600)
-    expected = in_a_new_process(data)
+    expected = boxes(data)
     held = []
     for width in (200, 1000, 200, 1000):
         # Its text object holds the font, and that the outlines made so far.
@@ -143,35 +103,49 @@ def test_a_page_is_drawn_the_same_again():
             assert opened.pages[0].render().data == first
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_what_resets_the_fonts_is_closed(monkeypatch, fails):
+HANDLES = (
+    ("FPDF_LoadMemDocument64", "FPDF_CloseDocument"),
+    ("FPDF_LoadPage", "FPDF_ClosePage"),
+    ("FPDFText_LoadPage", "FPDFText_ClosePage"),
+)
+
+
+def count_handles(monkeypatch) -> dict[str, int]:
+    """The handles of documents, pages and text pages held, counted from here."""
+    held = dict.fromkeys((load for load, _ in HANDLES), 0)
+    for load, close in HANDLES:
+        for name, step in ((load, 1), (close, -1)):
+            call = getattr(pdfium_c, name)
+
+            def counting(*given, call=call, load=load, step=step):
+                found = call(*given)
+                if found or step < 0:
+                    held[load] += step
+                return found
+
+            monkeypatch.setattr(pdfium_c, name, counting)
+    return held
+
+
+@pytest.mark.parametrize(
+    "fails", [None, "FPDFFont_GetGlyphPath", "FPDFText_CountChars"], ids=["none", "set", "measure"]
+)
+def test_what_sets_and_measures_the_fonts_is_closed(monkeypatch, fails):
     """Also when PDFium cannot, which is a failure of the call."""
-    held = {"pages": 0, "documents": 0}
-
-    def counted(name, kind, step):
-        call = getattr(pdfium_c, name)
-
-        def counting(*given):
-            held[kind] += step
-            return call(*given)
-
-        monkeypatch.setattr(pdfium_c, name, counting)
-
     with pdfacts.open(text(SANS, 600)) as opened:
         gc.collect()
         with runtime.engine():
             pass
-        counted("FPDF_LoadPage", "pages", 1)
-        counted("FPDF_ClosePage", "pages", -1)
-        counted("FPDF_LoadMemDocument64", "documents", 1)
-        counted("FPDF_CloseDocument", "documents", -1)
+        # As the first time: the fonts are set, and measured.
+        monkeypatch.setattr(pdfium, "_settled", None)
+        held = count_handles(monkeypatch)
         if fails:
-            monkeypatch.setattr(pdfium_c, "FPDFFont_GetGlyphPath", lambda *given: None)
+            monkeypatch.setattr(pdfium_c, fails, lambda *given: None)
             with pytest.raises(pdfacts.PdfactsError, match="substitute fonts"):
                 pdfacts.glyphs(opened, 0)
         else:
             assert pdfacts.glyphs(opened, 0)
-        assert held == {"pages": 0, "documents": 0}
+        assert set(held.values()) == {0}
 
 
 def descriptor_font(name: bytes, flags: int, weight: int, angle: int) -> bytes:
@@ -184,78 +158,124 @@ def descriptor_font(name: bytes, flags: int, weight: int, angle: int) -> bytes:
     ) % (name, name, flags, weight, angle)
 
 
-def test_a_file_that_knew_the_next_slants_would_keep_the_fonts_as_drawn():
-    """Why the slants begin where no file can know: PDFium keeps the outlines of the
-    reset by glyph, weight, width and slant, and a file can write the same. One that
-    wrote the slants the reset takes next would take their places first. An engine
-    upgrade that keeps outlines otherwise makes this fail."""
-    from pdfacts.backends import pdfium
-
-    data = text(SANS, 600, codes=b"H")
-    expected = in_a_new_process(data)
-    following = pdfium._slant
-    fonts = b" ".join(b"/A%d %d 0 R" % (n, 5 + n) for n in range(30))
-    shown = b"BT 1 Tr 22 22 Td " + b" ".join(b"/A%d 24 Tf (H) Tj" % n for n in range(30)) + b" ET"
-    other = build(
+def holding_the_slants(first: int, count: int) -> bytes:
+    """A file whose fonts take the places of PDFium's outlines for the slants
+    `first` to `first + count - 1`: the weight of the font without serifs, widths
+    0, and those slants, drawn as outlines (Tr 1)."""
+    fonts = b" ".join(b"/A%d %d 0 R" % (n, 5 + n) for n in range(count))
+    shown = b"BT 1 Tr 22 22 Td " + b" ".join(b"/A%d 24 Tf (H) Tj" % n for n in range(count))
+    return build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 900 100] /Contents 4 0 R "
             b"/Resources << /Font << %s >> >> >>" % fonts,
-            4: stream(shown),
-            # The weight of the reset, and the slants it takes next.
-            **{5 + n: descriptor_font(b"Verdana", 32, 469, -(following + n)) for n in range(30)},
+            4: stream(shown + b" ET"),
+            **{5 + n: descriptor_font(b"Verdana", 32, 469, -(first + n)) for n in range(count)},
         },
         1,
     )
-    with pdfacts.open(other) as held:
+
+
+def test_a_file_that_knew_the_next_slants_changes_no_box(monkeypatch):
+    """PDFium keeps the outlines of the fonts by glyph, weight, width and slant, and
+    a file can write the same; the slants it took are found by the measurement
+    after each, and passed. An engine upgrade that keeps outlines otherwise makes
+    the count of tries fail."""
+    data = text(SANS, 600, codes=b"H")
+    expected = boxes(data)
+    monkeypatch.setattr(pdfium, "_slant", 1000)
+    tried = []
+    real = pdfium._set_substitutes
+    monkeypatch.setattr(pdfium, "_set_substitutes", lambda: tried.append(pdfium._slant) or real())
+    with pdfacts.open(holding_the_slants(1000, 3)) as held:
         held.pages[0].render()
         draw(text(SANS, 1000, 900, b"H"))
-        assert boxes(data) != expected
+        assert boxes(data) == expected
+    # Three slants held, and the fourth set the fonts.
+    assert tried[:4] == [1000, 1001, 1002, 1003]
 
 
-SLANT = "from pdfacts.backends import pdfium; print(pdfium._slant)"
+def test_a_file_that_held_more_slants_than_are_tried_is_a_failure(monkeypatch):
+    monkeypatch.setattr(pdfium, "_slant", 5000)
+    with pdfacts.open(holding_the_slants(5000, pdfium._TRIES)) as held:
+        held.pages[0].render()
+        draw(text(SANS, 1000, 900, b"H"))
+        with pdfacts.open(text(SANS, 600, codes=b"H")) as opened:
+            with pytest.raises(pdfacts.PdfactsError, match="substitute fonts"):
+                pdfacts.glyphs(opened, 0)
 
 
-def test_each_process_begins_its_slants_elsewhere():
-    found = {
-        subprocess.run([sys.executable, "-c", SLANT], capture_output=True, check=True).stdout
-        for _ in range(3)
-    }
-    assert len(found) == 3
+def test_the_slants_go_on_from_1_after_the_last(monkeypatch):
+    monkeypatch.setattr(pdfium, "_slant", pdfium._MOST_SLANT)
+    with runtime.engine():
+        pdfium._set_substitutes()
+        assert pdfium._slant == 1
+        pdfium._set_substitutes()
+        assert pdfium._slant == 2
 
 
-@pytest.mark.parametrize(
-    "where", ["FPDFPage_GetObject", "FPDFTextObj_GetFont", "FPDFFont_GetGlyphPath"]
-)
-def test_an_interrupt_while_resetting_leaves_nothing_open(monkeypatch, where):
-    """Once a handle is held. Between a load's return and the name that holds it, an
-    interrupt leaks the handle, as it does where open() loads a document."""
-    from pdfacts.backends import pdfium
+def test_the_fonts_are_set_where_they_were_changed_and_only_there(monkeypatch):
+    """PDFium keeps one more outline each time they are set, while a font that
+    uses it is open: a page loaded again sets nothing."""
+    tried = []
+    real = pdfium._set_substitutes
+    monkeypatch.setattr(pdfium, "_set_substitutes", lambda: tried.append(1) or real())
+    with pdfacts.open(text(SANS, 600)) as opened:
+        draw(text(SANS, 1000, 900))
+        for _ in range(50):
+            pdfacts.paths(opened, 0)
+            pdfacts.glyphs(opened, 0)
+        assert len(tried) == 1
 
-    counts = {"documents": 0, "pages": 0}
-    for name, kind, step in (
-        ("FPDF_LoadMemDocument64", "documents", 1),
-        ("FPDF_CloseDocument", "documents", -1),
-        ("FPDF_LoadPage", "pages", 1),
-        ("FPDF_ClosePage", "pages", -1),
-    ):
-        call = getattr(pdfium_c, name)
 
-        def counting(*given, call=call, kind=kind, step=step):
-            found = call(*given)
-            if found or step < 0:
-                counts[kind] += step
-            return found
+def lines_of_the_try(function) -> list[int]:
+    """The lines of `function` before its finally that a call runs."""
+    source, first = inspect.getsourcelines(function)
+    start = first
+    end = first + next(n for n, line in enumerate(source) if line.strip() == "finally:")
+    ran: list[int] = []
 
-        monkeypatch.setattr(pdfium_c, name, counting)
-    real = getattr(pdfium_c, where)
+    def trace(frame, event, _):
+        if frame.f_code is function.__code__ and event == "line" and start < frame.f_lineno < end:
+            ran.append(frame.f_lineno)
+        return trace
 
-    def interrupted(*given):
-        real(*given)
-        raise KeyboardInterrupt
+    with runtime.engine():
+        sys.settrace(trace)
+        try:
+            function()
+        finally:
+            sys.settrace(None)
+    return list(dict.fromkeys(ran))
 
-    monkeypatch.setattr(pdfium_c, where, interrupted)
-    with runtime.engine(), pytest.raises(KeyboardInterrupt):
-        pdfium._reset_substitutes()
-    assert counts == {"documents": 0, "pages": 0}
+
+@pytest.mark.parametrize("function", ["_set_substitutes", "_measure"])
+def test_an_interrupt_before_any_line_leaves_nothing_open(monkeypatch, function):
+    """Each handle is named in the try that closes it. The interrupt comes before
+    each line the call runs before its finally, in turn: between a load's return and the name that
+    holds it, an interrupt leaks the handle, as it does where open() loads a
+    document."""
+    function = getattr(pdfium, function)
+    lines = lines_of_the_try(function)
+    assert len(lines) >= 4
+    for line in lines:
+        raised = []
+
+        def trace(frame, event, _, line=line, raised=raised):
+            if frame.f_code is function.__code__ and event == "line" and frame.f_lineno == line:
+                raised.append(line)
+                raise KeyboardInterrupt
+            return trace
+
+        with runtime.engine(), monkeypatch.context() as patched:
+            held = count_handles(patched)
+            sys.settrace(trace)
+            try:
+                function()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                sys.settrace(None)
+        assert raised == [line]
+        assert set(held.values()) == {0}, line
