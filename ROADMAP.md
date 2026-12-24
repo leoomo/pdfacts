@@ -35,7 +35,7 @@ The checks of every change run on all three with `tools/checks.py`.
 | Linux with musl, Windows | not supported (stated 2026-10-11, #156): wheels of both engines exist, nothing was run |
 
 Python 3.13 or newer. The wheels of the pinned dependencies set the oldest
-systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.14.0) and glibc
+systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
 2.27 (Pillow 13.0.0, and pikepdf on x86_64). Nothing was run on these.
 
 ## Versions

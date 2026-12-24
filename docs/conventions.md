@@ -1159,6 +1159,13 @@ strings and streams are still encrypted. Numbers are not encrypted, so its
 page geometry holds. Of the 14 encrypted forms in the corpus, 13 keep the
 dictionary at the start of the file.
 
+Another known gap (measured, QPDF 12.4.4): where the `/N`, `/First` or
+`/Filter` of an object stream is a reference to an object in another object
+stream, QPDF can refuse to read the first while it rewrites the file, and its
+objects are missing from the result of `recover()` and of `Rewrite`. The
+result's warnings name the object as "needed to read another object stream".
+`open()` reads such a file whole. The forms of the corpus lose nothing.
+
 These count as files the engine cannot load:
 
 | Case | Reason |
