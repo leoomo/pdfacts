@@ -23,6 +23,15 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the
+  standard 14, and so words and lines, no longer depend on what the process read
+  or rendered before, as far as a measurement of PDFium's two substitute fonts
+  before each page load can see. They are those of a process that has drawn
+  nothing, but that where such a font without serifs has no `/Widths`, `N` and
+  `Ñ` are a thousandth of the font size narrower and move the glyphs after them
+  as far. A page is not read (`EngineError`) where the fonts cannot be set back.
+  `render()` of a page whose pattern or annotation appearance draws text in such
+  a font can still differ from one rendering to the next ("Fonts", #241).
 - `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
   warns while it reads the content" and "QPDF warns that it mis-read an object
   of the file", the one a page that makes QPDF warn of its content, or mis-read
