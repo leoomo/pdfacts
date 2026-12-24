@@ -146,13 +146,13 @@ A minor version may:
 
 - add a name, a parameter with a default, a field with a default, a member of an
   enumeration, a reason of `Unknown`, a limit that is off by default, and an
-  error class, either for a condition that raised nothing before or derived
-  from the class it raised before. A caller
+  error class, either for a newly introduced condition, such as a new limit
+  that is off by default, or derived from the class raised before. A caller
   that tells members or reasons apart needs a case for those it does not know. A
   field added to a reference takes no part in its equality or its hash, so that
   a stored reference equals the one read again where the older fields do;
 - give a value where an `Unknown` stood;
-- correct a value that was wrong, or give `Unknown` in its place, where the
+- correct a value that was wrong, or replace it with `Unknown` where the
   annotation of that value already allows an `Unknown`;
 - raise an engine's version, which can change facts. The changelog says which
   engine, and what changed on the corpora of the project;

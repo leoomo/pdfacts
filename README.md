@@ -412,8 +412,9 @@ Python or system; the changelog says where. [Architecture, rule 7](https://githu
 has the whole list.
 
 What `import pdfacts` exports is the interface; nothing else is. Not covered
-are the modules under `pdfacts`, `pdfacts.backends` among them, which holds the
-engines and is internal; names that begin with an underscore; the texts of
+are, among others, the modules under `pdfacts`, `pdfacts.backends` among them,
+which holds the engines and is internal; names that begin with an underscore,
+except `__version__`; the texts of
 messages, warnings and an `Unknown`'s detail; `repr()`; and the cause, context and
 traceback of an error.
 
