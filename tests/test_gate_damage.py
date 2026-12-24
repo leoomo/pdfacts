@@ -184,12 +184,12 @@ def test_a_deadline_that_is_over_too_early_is_a_fault(monkeypatch):
 def test_a_file_that_opens_only_without_a_deadline_is_a_fault(monkeypatch):
     real = pdfacts.open
 
-    def opened(data, **named):
-        if "_clock" in named:
+    def opened(data, limits, now):
+        if limits.deadline_seconds is not None:
             raise pdfacts.DamagedFileError(detail="bad")
-        return real(data, **named)
+        return real(data, limits=limits)
 
-    monkeypatch.setattr(pdfacts, "open", opened)
+    monkeypatch.setattr(damage, "opened_at", opened)
     failed = damage.read(cases.three_pages().data).failed
     assert failed == ["deadline, open: not as without a deadline"]
 

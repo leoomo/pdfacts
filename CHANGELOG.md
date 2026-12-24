@@ -20,6 +20,9 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
+  accepted a member's value; `reason` is still read as an `UnknownReason`
+  (#272).
 - `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
   memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
   and PyMuPDF on the forms and general corpora beside part 1's constructed-
@@ -27,6 +30,17 @@ may break callers.
 
 ### Changed
 
+- When pdfacts translates an engine failure, it no longer chains that failure
+  or its underlying engine exception to the public error. The detail of
+  `RecoveryFailedError` still includes QPDF's message (#272).
+- `glyphs()`, `words()` and `lines()` take `rules` by name only:
+  `glyphs(document, page_index, rules=TextRules.V2)`. Passing rules by
+  position raises `TypeError` (#272).
+- `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
+  `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
+  reads `time.monotonic` as before (#272).
+- `EngineInfo.as_dict()` is removed: `dataclasses.asdict(engine_info())` gives
+  the same dictionary, and a method would become permanent at 1.0 (#272).
 - The versioning rule says what 1.0 promises in more places: which error a
   function raises for which condition, type annotations, the exclusion of
   the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the

@@ -314,11 +314,10 @@ def test_an_object_limit_that_cannot_be_checked():
     assert raised.value.reason.reason is UnknownReason.UNREADABLE
 
 
-def test_the_deadline_is_checked_before_each_page_is_read():
+def test_the_deadline_is_checked_before_each_page_is_read(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     first = document_.pages[0]
     now[0] = 6.0
     # A page already read is not read again.
@@ -332,37 +331,34 @@ def test_the_deadline_is_checked_before_each_page_is_read():
     )
 
 
-def test_the_deadline_counts_from_the_start_of_open():
+def test_the_deadline_counts_from_the_start_of_open(clock):
     now = [100.0]
 
-    def clock():
+    def ticking():
         now[0] += 1.0
         return now[0]
 
     # open() reads the clock once, the first page once more: 1 second.
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=1), _clock=clock
-    )
+    clock(ticking)
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=1))
     document_.pages[0]
     with pytest.raises(LimitExceededError):
         document_.pages[1]
 
 
-def test_time_spent_in_open_counts_toward_the_deadline():
+def test_time_spent_in_open_counts_toward_the_deadline(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     now[0] = 10.0
     with pytest.raises(LimitExceededError):
         document_.pages[0]
 
 
-def test_an_index_outside_the_pages_is_refused_before_anything_is_read():
+def test_an_index_outside_the_pages_is_refused_before_anything_is_read(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     now[0] = 10.0
     for index in (-1, 3):
         with pytest.raises(IndexError, match="outside the 3 pages"):
@@ -615,7 +611,7 @@ def test_the_reasons_come_before_what_qpdf_reported():
 # --- from the review of #29 --------------------------------------------------------
 
 
-def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch):
+def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch, clock):
     now = [0.0]
     original = pdfium_backend.PdfiumDocument.open.__func__
 
@@ -624,18 +620,16 @@ def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch):
         return original(cls, data, password)
 
     monkeypatch.setattr(pdfium_backend.PdfiumDocument, "open", classmethod(slow))
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     with pytest.raises(LimitExceededError):
         document_.pages[0]
 
 
-def test_a_page_past_the_deadline_is_not_read(monkeypatch):
+def test_a_page_past_the_deadline_is_not_read(monkeypatch, clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     read = []
     original = pdfium_backend.PdfiumDocument.visible_box
 
@@ -971,11 +965,10 @@ def test_a_page_asked_for_while_the_document_closes_is_refused_as_closed(monkeyp
     assert isinstance(outcome, ClosedError)
 
 
-def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypatch):
+def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypatch, clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.plain_page().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.plain_page().data, limits=Limits(deadline_seconds=5))
 
     def time_passes() -> None:
         now[0] = 10.0
@@ -985,13 +978,12 @@ def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypat
 
 
 def test_a_thread_that_waited_while_the_page_was_read_gets_it_also_past_the_deadline(
-    monkeypatch,
+    monkeypatch, clock
 ):
     # The deadline is checked before a page is read, not before one is given.
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.plain_page().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.plain_page().data, limits=Limits(deadline_seconds=5))
     read: list[Page] = []
 
     def read_then_time_passes() -> None:

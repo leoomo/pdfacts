@@ -319,7 +319,8 @@ It has no truth value: `if value:` raises TypeError. Test it with
 `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
 detail are.
 
-- `reason`: An `UnknownReason`, for programs.
+- `reason`: An `UnknownReason`, for programs. It may be given as the
+  member's value, `Unknown("unreadable")`, and is read as the member.
 - `detail`: What happened, for people; not to be parsed, and empty where
   there is no more to say.
 
@@ -377,6 +378,7 @@ How a name's bytes became its text.
 glyphs(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Glyph, ...] | Unknown
 ```
@@ -384,12 +386,17 @@ glyphs(
 The page's glyphs in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### words
 
 ```python
 words(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Word, ...] | Unknown
 ```
@@ -397,18 +404,27 @@ words(
 The page's words in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### lines
 
 ```python
 lines(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Line, ...] | Unknown
 ```
 
 The page's lines in content order, by the rule set `rules`; or why
 they are unknown.
+
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
 
 ### TextRules
 
@@ -563,6 +579,9 @@ widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 The widgets of one page, their facts checked against what PDFium reads.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### fields
 
 ```python
@@ -570,6 +589,9 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 ```
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
+
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
 
 ### Widget
 
@@ -755,6 +777,9 @@ Each with its place and object, its rectangle and flags, and its
 /Contents, its /C colour and the appearance its /AP selects, as the file
 writes them. Or why they are unknown.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### Annotation
 
 ```python
@@ -839,6 +864,9 @@ paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown
 
 The paths the page draws, in drawing order; or why they are unknown.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### images
 
 ```python
@@ -846,6 +874,9 @@ images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown
 ```
 
 The images the page places, in drawing order; or why they are unknown.
+
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
 
 ### Path
 
@@ -1125,6 +1156,9 @@ The file's objects, each page's /Contents, its encryption and its active
 content, read through QPDF, every object read (docs/conventions.md,
 "Inspection").
 
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
+
 ### scripts
 
 ```python
@@ -1138,6 +1172,9 @@ All scripts together take no more than `max_script_bytes` bytes, as they stand
 in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
+
+Raises TypeError, ValueError for a negative max_bytes, and the errors of
+inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
 
@@ -2143,14 +2180,6 @@ The versions a fact depends on, and the font policy.
   it.
 - `font_policy`: The active `FontPolicy`, which changes the facts; None until
   the runtime has started.
-
-#### EngineInfo.as_dict
-
-```python
-EngineInfo.as_dict() -> dict[str, object]
-```
-
-The fields by name, for a receipt written as JSON.
 
 ### capabilities
 
