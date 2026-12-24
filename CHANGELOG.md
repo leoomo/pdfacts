@@ -42,11 +42,21 @@ may break callers.
   reading the page's content or the appearance makes QPDF warn, a first call
   used to decide the appearance before QPDF's warning of the content was
   heard, giving known appearance facts the first time and unknown ones later.
-  QPDF now reads the page's content before it is asked for the appearances,
-  and reads once more where that reading makes QPDF mis-read an object or
-  warns where colours are read that then give none, so repeated calls give
-  the same answer unless warnings were gathered from reading elsewhere in
-  between ("Paths and images", #243).
+  Also, a warning QPDF gave again in the same words as one already in
+  `Document.warnings` (for example from a truncated Flate object stream
+  holding a pattern) was missed because `Document.warnings` keeps each
+  distinct message once, giving unknown colours on the first call and known
+  black ones later. QPDF now reads the page's content before it is asked for
+  the appearances and compares warning counts with `collections.Counter`;
+  where a colour warning is not given again on the second reading, QPDF's
+  colour reads for that page stay unknown on every call (closes #243;
+  refers to #254 item 3).
+- `paths()` and `images()` decide a page's appearances after the page's
+  content and appearances have been read and their warnings heard: where
+  QPDF mis-read an entry such as a later broken entry of `/Annots`
+  (`/Annots [5 0 R 7 0 R]`), an appearance was known on the first call and
+  unknown on later ones; they now give the same unknown appearance on every
+  call (refers to #254 item 3).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and

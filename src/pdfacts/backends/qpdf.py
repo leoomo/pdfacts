@@ -364,6 +364,12 @@ class QpdfDocument:
         self._warnings: list[str] = []
         # The same warnings as a set: a damaged file can give tens of thousands.
         self._known_warnings: set[str] = set()
+        # Non-None while begin_warning_record gathers every warning event drained,
+        # with multiplicity (graphics/read-order's Counter comparison, #243 review).
+        self._warning_record: list[str] | None = None
+        # Page objgens whose QPDF colour reads stay unknown because QPDF gave a
+        # warning for them once per view and did not repeat it on the second read.
+        self._colour_unread_pages: set[tuple[int, int]] = set()
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -964,7 +970,11 @@ class QpdfDocument:
             found = _painted(lambda: counter._page_content(page), top, cap)
             # A warning QPDF gives while it reads the content, about the
             # content or an object, means PDFium may read it otherwise (C1).
-            if self._heard() or counter._scratch.get_warnings():
+            heard = self._heard()
+            scratch = [str(m) for m in counter._scratch.get_warnings()]
+            if self._warning_record is not None and scratch:
+                self._warning_record.extend(scratch)
+            if heard or scratch or objgen in self._colour_unread_pages:
                 return None
             return None if misread else found
 
@@ -988,7 +998,8 @@ class QpdfDocument:
                 return None
             misread = self._misread()
             found = _painted(lambda: selected, top.drawing(selected), cap)
-            if self._heard():
+            heard = self._heard()
+            if heard or objgen in self._colour_unread_pages:
                 return None
             return None if misread else found
 
@@ -1167,6 +1178,8 @@ class QpdfDocument:
         one unless given, was last drained, about anything; the queue is
         drained into the collected warnings, and into `said` where it is given."""
         fresh = [str(message) for message in (view or self._unwalked).get_warnings()]
+        if self._warning_record is not None and fresh:
+            self._warning_record.extend(fresh)
         for message in fresh:
             if message not in self._known_warnings:
                 self._warnings.append(message)
@@ -1206,6 +1219,8 @@ class QpdfDocument:
             page = self._unwalked.get_object(objgen)
             found = _ParsedStreams(self._compressed()).page(page)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
+            if self._warning_record is not None and fresh:
+                self._warning_record.extend(fresh)
             for message in fresh:
                 if message not in self._known_warnings:
                     self._warnings.append(message)
@@ -1249,11 +1264,37 @@ class QpdfDocument:
         with _translated():
             walked = [str(message) for message in self._walked.get_warnings()]
             unwalked = [str(message) for message in self._unwalked.get_warnings()]
+        if self._warning_record is not None:
+            self._warning_record.extend(walked)
+            self._warning_record.extend(unwalked)
         for message in (*walked, *unwalked):
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
         return tuple(self._warnings)
+
+    def begin_warning_record(self) -> None:
+        """Start collecting every warning event drained from QPDF's queues (with
+        multiplicity) until end_warning_record(), without changing how warnings
+        are kept in self._warnings (public warnings stay deduplicated)."""
+        self._check_open()
+        self._warning_record = []
+
+    def end_warning_record(self) -> list[str]:
+        """Drain any warning still in QPDF's queues, stop recording, and give
+        every warning event recorded since begin_warning_record()."""
+        self._check_open()
+        self.warnings()
+        events = self._warning_record if self._warning_record is not None else []
+        self._warning_record = None
+        return events
+
+    def mark_colours_unread(self, index: int) -> None:
+        """Keep QPDF's path-by-path colour reads (page_painted and
+        appearance_painted) giving None for page `index` from now on."""
+        self._check_open()
+        objgen = self._annotated_page(index)
+        self._colour_unread_pages.add(objgen)
 
     def close(self) -> None:
         """Close the document. A further call does nothing but finish this one."""
@@ -1278,6 +1319,8 @@ class QpdfDocument:
             self._quiet_view.forget()
             self._colour_view.forget()
             self._annotation_view.forget()
+            self._warning_record = None
+            self._colour_unread_pages.clear()
             self._data = b""
             self._password = None
             # An interrupt can come before one was tried: a further call closes it.

@@ -11,6 +11,7 @@ used.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 
 from pdfacts.backends.protocols import (
@@ -123,28 +124,49 @@ def _read(
         drawings = access.appearance_drawings(page_index, left)
         if any(d is not None and d.drawing.stopped for d in drawings):
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
-        # QPDF warns of an object once, as it first reads it. The page's content
-        # is read before the appearances are asked for, so a warning of the
-        # content or of a form it draws is heard before an appearance is
-        # decided. Read once more where the mis-read rule began to hold during
-        # the reading, or where a colour reading that gave no colours came with
-        # warnings: the second reading reaches no object the first did not
-        # already resolve, so what it decides from is what every later call
-        # decides from (#243). Warnings gathered from elsewhere still count (#62).
+        # QPDF warns of an object once, as it first reads it (and of some stream
+        # decodes once per view). The page's content is read before the
+        # appearances are asked for, so a warning of the content or of a form it
+        # draws is heard before an appearance is decided. Warnings are compared
+        # by COUNT with collections.Counter (every event drained, not the
+        # deduplicated Document.warnings, where a warning already present from
+        # open() would hide a second hearing, task-134 review):
+        # - where QPDF's mis-read rule began to hold, read once more and use it;
+        # - where colours were not read because QPDF warned, read once more. If
+        #   QPDF did not repeat every warning (`not first - Counter(again)`),
+        #   the warning is one it gives only once for a view's decode: the
+        #   colours it made unknown stay unknown, and this page's QPDF colour
+        #   reads are marked unknown so every later call also gives unknown
+        #   (as #244 replaces its text view so the warning is heard again).
+        #   Warnings gathered from other pages/readers still count (#62).
         misread_before = access.misread()
-        warnings_before = document.warnings
-        appearances, pattern, painted, painted_appearances = _qpdf_read(
-            access, page_index, content, drawings
-        )
-        colours_unread = (bool(pattern) and not content.too_deep and painted is None) or any(
-            value is None for value in painted_appearances.values()
-        )
-        if access.misread() != misread_before or (
-            colours_unread and document.warnings != warnings_before
-        ):
+        access.begin_warning_record()
+        try:
             appearances, pattern, painted, painted_appearances = _qpdf_read(
                 access, page_index, content, drawings
             )
+        finally:
+            first = Counter(access.end_warning_record())
+        colours_unread = (bool(pattern) and not content.too_deep and painted is None) or any(
+            value is None for value in painted_appearances.values()
+        )
+        if access.misread() != misread_before:
+            appearances, pattern, painted, painted_appearances = _qpdf_read(
+                access, page_index, content, drawings
+            )
+        elif colours_unread and first:
+            access.begin_warning_record()
+            try:
+                appearances, pattern, painted, painted_appearances = _qpdf_read(
+                    access, page_index, content, drawings
+                )
+            finally:
+                again = Counter(access.end_warning_record())
+            if first - again:
+                access.mark_colours_unread(page_index)
+                appearances, pattern, painted, painted_appearances = _qpdf_read(
+                    access, page_index, content, drawings
+                )
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)

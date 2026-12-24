@@ -490,15 +490,35 @@ unknown. An annotation whose facts are unknown is given as one path and one
 image, each of its own drawing index, with the annotation's reference and
 every value unknown with the reason, its flags included.
 Before QPDF is asked for an annotation's appearance here, QPDF has read
-the page's content; where reading the content and the appearances makes
-QPDF warn that it misread an object, or warns where colours are read that
-then give none, they are read once more before the answer is made, so
-repeated calls on one page give the same answer unless warnings were
-gathered from reading elsewhere in between (warnings gathered from
-elsewhere still count, as below and under "Limits").
+the page's content, and warnings are compared by how many times QPDF gave
+each warning while reading, not by whether `Document.warnings` gained a
+line (its list holds each distinct message once). Where reading the
+content and the appearances makes QPDF warn that it misread an object,
+they are read once more before the answer is made. Where colours are read
+that give none because QPDF warned, they are read once more too: where
+QPDF did not give every warning again, the colours it made unknown stay
+unknown and QPDF's colour reads for that page give none from then on (as
+`glyphs()` of `V2`/`V3` reopens its text view so a warning given once is
+heard again); where QPDF did give them all again, the second reading's
+answer is kept. Repeated calls on one page therefore give the same answer
+unless warnings were gathered from reading elsewhere in between (warnings
+gathered from elsewhere still count, as below and under "Limits").
 Where PDFium draws an
 annotation that has no `/Subtype` to name it by, or an empty one, the page's
 paths and images are unknown.
+Where QPDF has warned that it mis-read an object of the file, the paths and
+images of a page are not unknown as a whole, as its annotations and widgets
+are: they are what PDFium draws, and each annotation PDFium draws is checked
+against QPDF's reading of it. An entry QPDF cannot read that PDFium draws
+makes the page's paths and images unknown, as above; an annotation QPDF
+reads after such a warning has its appearance undecided, and its facts are
+unknown, `unreadable`. An empty list says that PDFium draws nothing for the
+page, not that QPDF read its `/Annots` whole. The warning of a page's
+appearances is looked at after the page's content and appearances have been
+read and their warnings heard (and read again where the first reading began
+QPDF's mis-read rule), so the answer does not depend on the order of the
+entries or on which of `paths()` and `images()` was called first (#243,
+#254).
 
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the
