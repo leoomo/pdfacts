@@ -125,9 +125,9 @@ def facts(glyph) -> tuple:
 def test_tj_numbers_move_against_the_writing_direction():
     machine = started()
     machine.show(b"A")
-    machine.adjust(-500.0)
+    machine.show(-500.0)
     machine.show(b"A")
-    machine.adjust(200.0)
+    machine.show(200.0)
     machine.show(b"A")
     # 5 + 500/1000 * 10 = 10; then 10 + 5 - 2 = 13.
     assert origins(machine) == [(0.0, 0.0), (10.0, 0.0), (13.0, 0.0)]

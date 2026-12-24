@@ -40,7 +40,7 @@ import pypdfium2
 import pypdfium2.raw as c
 
 import pdfacts
-from pdfacts import Glyph, Line, Point, Quad, Rect, Unknown, Word
+from pdfacts import DisplayColour, Glyph, Line, Name, Point, Quad, Rect, Unknown, Word
 from pdfacts.core import runtime
 from pdfacts.core.engines import engine_info
 from pdfacts.text.angles import unit_of
@@ -79,7 +79,8 @@ def commit_argument(value: str) -> str:
 def _put(digest: Digest, value: object) -> None:
     """One value of a fact: an unknown by its reason and detail, a None as
     the word for absent, a bool as a word, a text by its length and code
-    points, a point or a box by its numbers."""
+    points, a name by its length and bytes, a point, a box or a colour by its
+    numbers."""
     if isinstance(value, Unknown):
         digest.update(f"unknown {value.reason.value}", value.detail)
     elif value is None:
@@ -97,6 +98,10 @@ def _put(digest: Digest, value: object) -> None:
         digest.update(value.x, value.y)
     elif isinstance(value, Rect):
         digest.update(value.x0, value.y0, value.x1, value.y1)
+    elif isinstance(value, Name):
+        digest.update(len(value.raw), *value.raw)
+    elif isinstance(value, DisplayColour):
+        digest.update(value.red, value.green, value.blue, value.alpha)
     else:
         raise TypeError(f"no digest for a value of {type(value).__name__}")
 

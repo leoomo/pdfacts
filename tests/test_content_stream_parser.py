@@ -121,17 +121,18 @@ def test_parser_keeps_seven_operands_and_exact_count(count):
 
 
 def test_parser_inline_image_reported_once_and_bad_inline():
-    # A complete inline image is reported once as (None, [], 0); none of its
-    # header keys or data bytes reach `read` as operands of other operators.
-    data = page_file(b"1 2 m " + b"BI /W 7 /H 3 /BPC 8 /CS /G ID xy EI " + b"3 4 l S")
+    # A complete inline image is reported once, as None with where its data
+    # begins and how long it is; nothing of it reaches `read` as an operand of another operator.
+    content = b"1 2 m " + b"BI /W 7 /H 3 /BPC 8 /CS /G ID xy EI " + b"3 4 l S"
+    data = page_file(content)
     qpdf = pikepdf.open(io.BytesIO(data))
     seen = []
     bad = qpdf_backend._parse_content(
         qpdf.pages[0].Contents, lambda op, opnds, n: seen.append((op, list(opnds), n))
     )
     assert bad is None
-    inline_calls = [entry for entry in seen if entry[0] is None]
-    assert inline_calls == [(None, [], 0)]
+    (image,) = [entry for entry in seen if entry[0] is None]
+    assert image == (None, [content.index(b"xy "), 3], 2)
     normal = [entry for entry in seen if entry[0] is not None]
     assert [(op, opnds) for op, opnds, _ in normal] == [
         ("m", [1, 2]),

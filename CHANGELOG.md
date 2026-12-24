@@ -8,167 +8,27 @@ may break callers.
 
 ### Added
 
-- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
-  also where one of them holds a period, which `name` refuses; the Unknown
-  of `partial_names` where that is unknown. It equals `name` where `name`
-  is known. Two fields can share one written name ("Fields and widgets",
-  #164).
-- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
-  `ResetForm` or `SubmitForm` action as written. And `scripts(document,
-  max_bytes)`: the script of each `JavaScript` action, all together no longer
-  than `max_bytes` ("Inspection", #191).
-- `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
-  the alpha constants of the content's `gs`, times those of the transparency
-  groups the glyph is drawn in; None where the render mode does not paint that
-  side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
-  of the text on the page. A Glyph pickled by an earlier version has to be
-  read anew ("Glyphs, words and lines", #165).
-- `written_page` of `Annotation`, and so of `Widget`: the object `/P` refers to,
-  as written. It is not compared with the page that lists the annotation
-  ("Annotations", #190).
+- `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
+  font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
+  with, a `DisplayColour` as a path has it. None where the font has no
+  `/BaseFont`, and where the render mode does not fill. The colours of a page
+  that sets a pattern colour are unknown. `TextRules.V1` gives both unknown,
+  `not-read`. A Glyph pickled by an earlier version has to be read anew
+  ("Glyphs, words and lines", #166).
 
-### Changed
+## 0.3.0 (2026-12-24)
 
-- Reading a page's content no longer takes memory for each of its operators, only
-  for the different names it uses, and a name a stream repeats is not looked up
-  each time. 1 MiB of `q Q`, for one, took 200 MiB
-  with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
-  than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
-  and `V3` costs less work, with the same values: on the project's forms `lines()`
-  takes 1.32 times the processor time of the reference engine, where the state
-  before took 1.58 (medians per file, #212, #234).
-- With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
-  an operand that holds an operator, as in `[1 0 R] TJ`, and an operator that is
-  not UTF-8 leave the text of the page unknown, `invalid-in-file`. Before, they
-  raised `EngineError`, but for an image with a header and no data, which was
-  passed over (#212).
-- The README and "Limits" say which limits a service that takes files from
-  strangers should set, and what they do not hold (#212).
-- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
-  something else than the text a page shows: a replacement from `/ActualText`,
-  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
-  shown. No rule changes (#211).
-- `GlyphRef` has `rules`, the rule set that counts the glyphs: `TextRules.V1`, or
-  `V2` for the glyphs of `V2` and `V3`. The same place under V1 and V2 can be two
-  glyphs, and gave one reference before. The constructor requires it (#204).
-- `FieldRef` has `path`, the indices from `/Fields` through each `/Kids`, for a
-  field that has no object number, and None for any other; unknown for one that
-  a widget holds directly. Before, two such fields had equal references. The
-  constructor requires it (#204).
-- `AnnotationRef.kind` is decoded by one rule for every reader, "Text strings and
-  names". Before, `annotations()` gave U+FFFD for each byte beyond ASCII, so that
-  an annotation had another reference than in `paths()` and `images()` (#204).
-- `AnnotationAppearance` has `ref`, an `ObjectRef`, in place of `object_number`
-  and `generation`; its `bbox` is a `Rect` and its `matrix` a `Matrix`, in place
-  of tuples of numbers. Its fields are given by name only (#201).
-- `annotations()` and `widgets()` are unknown, `unreadable`, where QPDF warns
-  that it mis-read an object of the file. Before, a value it gave up was taken
-  for absent ("Annotations", #201).
-- `Document`, `Page` and `Pages` cannot be copied or pickled: `copy.copy()`,
-  `copy.deepcopy()` and `pickle` raise `TypeError` (before, `copy` returned
-  a second handle on the same document and `pickle` failed with a
-  `ValueError` from `ctypes`) (#205).
-- `close()` also lets go of the input's bytes and of the password. A close that
-  was interrupted, or in which one engine failed, still closes the rest (#205).
-- A document dropped without `close()` is closed by the next call that asks an
-  engine after the garbage collector found it; before, by the garbage collector
-  itself where no other thread was in an engine (#205).
-- A process forked while another thread reads can use pdfacts; before, it could
-  hang at its first call. The fork waits for the engine call that is running
-  (#205).
-- What a caller may rely on from version 1.0 on, and what a minor version may
-  change, is written out in rule 7 of `docs/architecture.md` (#206).
-- `Annotation`, `Edited`, `Recovery`, `Decryption` and `EngineInfo` refuse
-  values that cannot be facts, as the other constructors do. The fields of
-  `EngineInfo` are given by name only (#206).
-- `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation above 65535,
-  as `ObjectRef` does (#206).
-- `Matrix.apply()`, `apply_rect()` and `then()` raise `TypeError` for an
-  argument of another type, before `AttributeError` (#206).
-- An edit session runs the code of `recover()` and `decrypt()`, and a damaged
-  encrypted file is rebuilt and then decrypted in two writes, no longer in
-  one; the errors, checks and limits of the two functions therefore hold in
-  a session ("The edit session", #203). Before, a session with both
-  operations returned a damaged file that was not encrypted, rewritten, now
-  `NotEncryptedError`; did not hold `max_objects` against a damaged input;
-  could refuse an intact input because its result was larger than
-  `max_bytes`; could report a missing or wrong password of a damaged file as
-  `EngineError`, now `PasswordRequiredError`; gave `DecryptionFailedError`
-  where QPDF cannot rebuild the file, now `RecoveryFailedError`; and returned a
-  file QPDF warned of while it wrote, now `DecryptionFailedError`, or a rebuilt
-  one with a damaged page, now `DamagedFileError`.
-- `apply()` leaves the session as it was. Before, it added a `Rewrite` to an
-  empty one (#203).
-- `deadline_seconds` of `decrypt()` counts from its start also for the reads
-  that check the result, which had the time a second time (#203).
-- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
-  five vulnerabilities a crafted file could reach through pdfacts, one critical
-  ([SECURITY.md](SECURITY.md)): among them, `inspect()`, `recover()` and
-  `glyphs()` with `TextRules.V2` no longer crash the process on a long chain of
-  streams, the `/Length` of each a reference to the next. What else differs:
-  - `recover()` and `Rewrite` can lose the objects of an object stream whose
-    `/N`, `/First` or `/Filter` is in another object stream, with a warning in
-    the result ("Damaged files").
-  - An encrypted file whose `/O` or `/U` is a reference can be read, decrypted
-    and recovered.
-  - A stream whose `/Filter` is an array of one `/FlateDecode` is rewritten as it
-    is, no longer decoded and compressed again.
-  - A dictionary that repeats a key very often: `recover()` gives the file with
-    warnings, where it failed, and the text of `TextRules.V2` is unknown as
-    `unreadable`, no longer as `engines-disagree`.
-  - Finding the broken state among the graphics states of a dictionary takes one
-    more of the 8 views a document has for them. In a file with several such
-    dictionaries an alpha that was known can be `unreadable`; so can the text
-    after a `gs` that sets a font, and with it the page's.
-- pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
-  153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
-  `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
-  statements of the conventions follow the new build (consent of the
-  maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
-  the nearest float, no longer as 0 ("Damaged files"); and an image in a
-  pattern colour space, which no image may have, is `unreadable` in its
-  colour space and bits per pixel, where the colour space was
-  `invalid-in-file` and the bits per pixel a number ("Paths and images").
-- Where a number and not a name selects the state of an appearance (`/AS 1`,
-  or `/V` in its place), `Annotation.appearance` and the paths and images of
-  the annotation are `unreadable`. Before, an integer was taken for the name
-  of a state, which was wrong for one of more than 256 bytes and, with the
-  new build, for some beyond 32 bits (#199).
-- The new build reads some `/F` beyond 32 bits otherwise, so whether the
-  engines agree on one can change. With `/F 4294967296`, for example,
-  `widgets()` and `paths()` give `engines-disagree` for all facts of the
-  annotation, where only its flags were `invalid-in-file` (#199).
+This release adds two opt-in text rule sets, annotation reading, the scripts of
+actions and verified edit sessions, and brings both engines up to date, which
+closes five vulnerabilities a crafted file could reach ([SECURITY.md](SECURITY.md)).
+Calls to `glyphs()`, `words()` and `lines()` still use `TextRules.V1`. What a
+caller of 0.2.0 has to change is marked **Breaking**.
 
-### Fixed
-
-- `TextRules.V2` and `V3` read the font and the size a graphics state sets
-  (`gs` with a `/Font`). Before, the text after it was given with the font set
-  before it, or was unknown where there was none (#193).
-- `annotations()` no longer raises for a `/BBox`, a `/Matrix` or an `/F` it
-  cannot use, nor for a `/Subtype` that is a name without bytes. A `/BBox` that
-  is not four numbers, a `/Matrix` that is not six and an `/F` outside 32 bits
-  are unknown, `invalid-in-file`, and leave the other values of the annotation
-  known; a boolean is no number. An annotation whose `/Subtype` has no bytes is
-  not listed (#201).
-- `glyphs()`, `words()` and `lines()` with the default rules no longer raise
-  `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
-  and does not say that it generated it; the character is left out, as those it
-  calls generated are. Any other character of no text object that it does not
-  call generated is still an error (#210).
-- `glyphs()`, `words()` and `lines()` no longer raise `ZeroDivisionError` where the
-  content has a text size of 0, or `ValueError` where a number it gives is beyond
-  what a float holds. What such a glyph has no extent or no place for is unknown,
-  `unreadable`, and it is in no word and no line (#235).
-- `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
-- `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
-  the rules of `annotations()`. Before, they were None for every widget, also
-  where the file has them ("Fields and widgets", #202).
-
-## 0.3.0 (2026-12-23)
-
-This release adds two opt-in text rule sets, annotation reading and verified
-edit sessions. Existing calls to `glyphs()`, `words()` and `lines()` still
-use `TextRules.V1`.
+**Facts that 0.2.0 pickled have to be read anew from the PDF.** Several types have
+new fields. Loading an old pickle need not fail: a `Widget` comes back with its
+`Field` in `contents`, and a `FieldRef`, a `GlyphRef` or an `Action` without its new
+fields. A pickle was never meant to be read by another version (rule 7 of
+`docs/architecture.md`).
 
 ### Added
 
@@ -181,27 +41,125 @@ use `TextRules.V1`.
   a word's text keeping U+0002 as it is.
 - `TextRules.V3`, and `rules` of `glyphs()`, `words()` and `lines()`: with
   it the rotated glyphs take part in the words and lines, each line holding
-  one direction; its glyphs are V2's. V1 and V2 are unchanged (decision of
-  the maintainer, 2026-10-09, #137).
+  one direction; its glyphs are V2's, but for `hyphen`, which looks at the rest of
+  the line (decision of the maintainer, 2026-10-09,
+  #137).
+- `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
+  the alpha constants of the content's `gs`, times those of the transparency
+  groups the glyph is drawn in; None where the render mode does not paint that
+  side. `TextRules.V1` gives both unknown, `not-read`. They are not the opacity
+  of the text on the page ("Glyphs, words and lines", #165).
 - `EditSession(data, password=None)`, its operations `Rewrite` and
-  `Decrypt`, and the `Edited` result: operations collected and applied in
-  one verified write, as the convention "The edit session" states. A damaged
-  encrypted file is rebuilt and decrypted in one write (`Rewrite` beside
-  `Decrypt`), which neither `recover()` nor `decrypt()` can do alone.
+  `Decrypt`, and the `Edited` result: operations collected and applied by the
+  code of `recover()` and `decrypt()`, with their errors, checks and limits, as
+  the convention "The edit session" states. A damaged encrypted file is rebuilt
+  and then decrypted (`Rewrite` beside `Decrypt`), which neither function can do
+  alone (#203).
 - `annotations(document, page_index)`: the annotations of a page other than
   widgets, with their `/Rect`, `/F`, `/Contents`, `/C` colour and the
-  appearance their `/AP` selects, as the convention "Annotations" states.
-  `Annotation` gains `contents`, `colour` and `appearance` (fields with
-  defaults; `Widget` unchanged in what it fills). The type
-  `AnnotationAppearance` and the capability `ANNOTATIONS` are new.
-  `DeviceColour` moved from `pdfacts.forms.model` to
-  `pdfacts.core.geometry`; the names `pdfacts.DeviceColour` and
-  `pdfacts.forms.model.DeviceColour` are as before.
+  appearance their `/AP` selects, as the convention "Annotations" states. The
+  type `AnnotationAppearance` and the capability `ANNOTATIONS` are new.
+- `contents`, `colour`, `appearance` and `written_page` of `Annotation`, and so of
+  `Widget`: fields with defaults, which `widgets()` fills too. `written_page` is
+  the object `/P` refers to, as written; it is not compared with the page that
+  lists the annotation ("Annotations", "Fields and widgets", #190, #202).
+- `written_name` of `Field`: the non-empty `partial_names` joined with `.`,
+  also where one of them holds a period, which `name` refuses; the Unknown
+  of `partial_names` where that is unknown. It equals `name` where `name`
+  is known. Two fields can share one written name ("Fields and widgets",
+  #164).
+- `fields` and `flags` of an `Action`: the `/Fields` and `/Flags` of a
+  `ResetForm` or `SubmitForm` action as written ("Inspection", #191).
+- `scripts(document, max_bytes)` and its type `Script`: the script of each
+  `JavaScript` action. `max_bytes` bounds the bytes of all of them together, after
+  their streams are decoded and before they are made text; one that several
+  actions share counts once ("Inspection", #191).
 
 ### Changed
 
-- Installing pdfacts now requires Pillow 13.0.0 or later. The version pins
-  for pypdfium2 and pikepdf are unchanged.
+- **Breaking.** `GlyphRef` has `rules`, the rule set that counts the glyphs:
+  `TextRules.V1`, or `V2` for the glyphs of `V2` and `V3`. The same place under
+  V1 and V2 can be two glyphs. The constructor requires it (#204).
+- **Breaking.** `FieldRef` has `path`, the indices from `/Fields` through each
+  `/Kids`, for a field that has no object number, and None for any other;
+  unknown for one that a widget holds directly. Before, two such fields had
+  equal references. So the reference of such a field in `fields()` is no longer
+  equal to the one its widget gives; for a field with an object number it is.
+  The constructor requires `path` (#204).
+- **Breaking.** `Recovery`, `Decryption` and `EngineInfo` refuse values that
+  cannot be facts, as the other constructors do. The fields of `EngineInfo` are
+  given by name only (#206).
+- **Breaking.** `PageRef`, `AnnotationRef` and `FieldRef` refuse a generation
+  above 65535, as `ObjectRef` does (#206).
+- **Breaking.** `Document`, `Page` and `Pages` cannot be copied or pickled:
+  `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError` (before,
+  `copy` returned a second handle on the same document and `pickle` failed with
+  a `ValueError` from `ctypes`) (#205).
+- **Breaking.** `Matrix.apply()`, `apply_rect()` and `then()` take a `Point`, a
+  `Rect` and a `Matrix` and raise `TypeError` for anything else. Before, an object
+  with the same attributes would do, and one without them raised `AttributeError`
+  (#206).
+- **Breaking.** Installing pdfacts requires Pillow 13.0.0 or later.
+- `widgets()` is unknown, `unreadable`, where QPDF warned that it mis-read an
+  object of the file, which can be one of another page ("Annotations"). Before, a
+  value it gave up was taken for absent (#201).
+- pikepdf 10.19.0 with QPDF 12.4.4, before 10.14.0 with 12.4.1 (#198). It fixes
+  five vulnerabilities a crafted file could reach through pdfacts, one critical
+  ([SECURITY.md](SECURITY.md)): among them, `inspect()` and `recover()` no longer
+  crash the process on a long chain of streams, the `/Length` of each a reference
+  to the next. What else differs:
+  - `recover()` can lose the objects of an object stream whose
+    `/N`, `/First` or `/Filter` is in another object stream, with a warning in
+    the result ("Damaged files").
+  - An encrypted file whose `/O` or `/U` is a reference can be read, decrypted
+    and recovered.
+  - A stream whose `/Filter` is an array of one `/FlateDecode` is rewritten as it
+    is, no longer decoded and compressed again.
+  - `recover()` gives a file with a dictionary that repeats a key very often, with
+    warnings; it failed before.
+- pypdfium2 5.16.0 with PDFium 161.0.8216.0, before 5.13.0 with
+  153.0.7999.0 (#199). `EngineInfo.pdfium_origin` is
+  `sourcebuild-toolchained`, before `pdfium-binaries`. Two measured
+  statements of the conventions follow the new build (consent of the
+  maintainer, 2026-12-23): a number of a page's box beyond 32 bits is read as
+  the nearest float, no longer as 0 ("Damaged files"); and an image in a
+  pattern colour space, which no image may have, is `unreadable` in its
+  colour space and bits per pixel, where the colour space was
+  `invalid-in-file` and the bits per pixel a number ("Paths and images"). Pages
+  look a little different: at a scale of 0.6, 99 of 836 pages differ, in at most
+  0.4% of their pixels.
+- `paths()` and `images()` give those of an annotation as `unreadable` where a
+  number and not a name selects the state of its appearance (`/AS 1`, or `/V` in
+  its place). Before, an integer was taken for the name of a state, which was
+  wrong for one of more than 256 bytes and, with the new build, for some beyond
+  32 bits (#199).
+- The new build reads some `/F` beyond 32 bits otherwise, so whether the
+  engines agree on one can change. With `/F 4294967296`, for example,
+  `widgets()`, `paths()` and `images()` give what they read of the annotation as
+  `engines-disagree`, where only its flags were `invalid-in-file` (#199).
+- The count of `max_forms_per_page` and the search for pattern colours no longer
+  take memory for each operator of a page's content, only for the different names
+  it uses (#212).
+- The README and "Limits" say which limits a service that takes files from
+  strangers should set, and what they do not hold (#212).
+- "Glyphs, words and lines" says where the default rules, `TextRules.V1`, have
+  something else than the text a page shows: a replacement from `/ActualText`,
+  spaces left out, a ligature spelled out. `TextRules.V2` has the text as
+  shown. No rule changes (#211).
+- `close()` also lets go of the input's bytes and of the password. A close in
+  which one engine failed still closes the rest, and one that was interrupted is
+  finished by the next call of `close()` (#205).
+- A document dropped without `close()` is closed by the next call that asks an
+  engine after the garbage collector found it; before, by the garbage collector
+  itself where no other thread was in an engine (#205).
+- A process forked while another thread reads can open documents of its own;
+  before, it could hang at its first call. The fork waits for the engine call that
+  is running. A document opened before the fork is not for the child, and on macOS
+  `spawn` or `forkserver` is still the way (`docs/architecture.md`, #205).
+- `deadline_seconds` of `decrypt()` counts from its start also for the reads
+  that check the result, which had the time a second time (#203).
+- What a caller may rely on from version 1.0 on, and what a minor version may
+  change, is written out in rule 7 of `docs/architecture.md` (#206).
 - The package is licensed under MIT, and the repository is public; the
   `Private :: Do Not Upload` classifier is gone (decision of the maintainer,
   2026-10-11, #162).
@@ -211,16 +169,31 @@ use `TextRules.V1`.
   about text can still change the interface without a major version.
   Decision of the maintainer, 2026-10-06.
 
+### Fixed
+
+- `glyphs()`, `words()` and `lines()` with the default rules no longer raise
+  `EngineError` where PDFium puts a U+0020 of its own into right-to-left text
+  and does not say that it generated it; the character is left out, as those it
+  calls generated are. Any other character of no text object that it does not
+  call generated is still an error (#210).
+- `glyphs()`, `words()` and `lines()` no longer raise `ZeroDivisionError` where the
+  content has a text size of 0, or `ValueError` where a number it gives is beyond
+  what a float holds. What such a glyph has no extent or no place for is unknown,
+  `unreadable`, and it is in no word and no line. Where a float cannot hold the step
+  from one glyph to the next, the next begins a new line ("Glyphs, words and lines",
+  #235).
+- `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
+
 ### Conventions
 
 - "Glyphs, words and lines": the glyphs of `TextRules.V2`, their values, and
   where the text of a page is unknown with them; its words and lines, and
-  that a page is read once for one rule set. "Word and line boxes": the line
+  that the page read last is kept for its rule set. "Word and line boxes": the line
   boxes of `TextRules.V2`. "Glyph boxes", "Text" and "Fonts" say what
   differs for them. Decisions of the maintainer, 2026-10-06 and 2026-10-07.
 - "Glyphs, words and lines": the glyph boxes of `TextRules.V2` for fonts whose
   ascent and descent come from a font descriptor, Type 1, MMType1 and TrueType
-  fonts and the descendants of Type 0 fonts, changed: a `/Descent` above 0 is
+  fonts and the descendants of Type 0 fonts: a `/Descent` above 0 is
   read as its negation, an `/Ascent` at or below 0 is the top of the
   descriptor's `/FontBBox`, and where the box has no top above 0 the box is
   unknown, `invalid-in-file`. Decision of the maintainer, 2026-10-07 (#121).

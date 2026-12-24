@@ -16,7 +16,7 @@ with form fields, later for documents without.
 | 5 | M4a | text, first level | done 2026-10-02 |
 | 6 | M5a | inspection, repair and decryption | done 2026-10-05 |
 | 7 | M4b | text probe, then text in full | done 2026-10-09 |
-| 8 | M6 | the first consumer switches for documents with form fields; version 1.0 | releases 0.1.0 and 0.2.0 made; the switch waits in the first consumer's project |
+| 8 | M6 | the first consumer switches for documents with form fields; version 1.0 | releases 0.1.0, 0.2.0 and 0.3.0 made; the switch waits in the first consumer's project |
 | 9 | M5b | what was left out on the way: edit session, annotations, rotated text | done 2026-10-10 |
 | - | M7 | checks before going public | preparation begun 2026-10-10 (#148); the switch and 1.0 come first |
 
@@ -275,8 +275,9 @@ interface meets a real caller early.
 
 Version 1.0 is released with this milestone. Two releases were made in it on
 2026-10-06: 0.1.0, the release the consumer switches on, and 0.2.0, the
-interface as the review before 1.0 left it. The switch itself waits in the
-first consumer's project.
+interface as the review before 1.0 left it. 0.3.0 followed on 2026-12-24, with
+what M4b and M5b added and both engines brought up to date. The switch itself
+waits in the first consumer's project.
 
 ## M5b What was left out on the way
 
