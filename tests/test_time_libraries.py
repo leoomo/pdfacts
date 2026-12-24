@@ -27,6 +27,12 @@ import time_libraries as tl  # noqa: E402
 MIB = 1024 * 1024
 
 
+@pytest.fixture(autouse=True)
+def _constructed_git_commit(monkeypatch):
+    """Tests inject a constructed commit so no .git checkout is needed; git_commit stays strict."""
+    monkeypatch.setattr(tl, "git_commit", lambda: "a" * 40)
+
+
 def ok(time_s: float, rss: int = 10 * MIB, count: int = 5, low: bool = False) -> dict:
     return {"time": time_s, "rss_bytes": rss, "count": count, "low level": low}
 
@@ -892,7 +898,7 @@ def test_r3_resume_refuses_host_change_even_with_package_env(tmp_path):
                 rounds=1,
                 progress_path=tmp_path / "p",
                 measure_fn=lambda *a, _k=k: {"time": 1.0, "count": _k, "rss_bytes": 4},
-                uptime_fn=lambda: host,
+                uptime_fn=lambda _h=host: _h,
                 environment={"pdfacts": {"python": "3.13"}},
             )["open-pages"]
 
@@ -1065,11 +1071,19 @@ def test_r4_git_free_copy_suite_passes(tmp_path):
         repo_root / "tests" / "test_time_libraries.py",
         dst_tests / "test_time_libraries.py",
     )
+    shutil.copytree(
+        repo_root / "tests" / "synthetic",
+        dst_tests / "synthetic",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pdf"),
+    )
     # No .git anywhere under tmp_path and git must not walk above tmp_path.
     env = dict(os.environ)
     for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(k, None)
     env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    env["PYTHONPATH"] = str(dst_tests) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
     proc = subprocess.run(
         [
             sys.executable,
@@ -1088,7 +1102,8 @@ def test_r4_git_free_copy_suite_passes(tmp_path):
         timeout=300,
     )
     assert proc.returncode == 0, (
-        f"git-free copy pytest exited {proc.returncode}:\n{proc.stdout[-3000:]}\n{proc.stderr[-1000:]}"
+        f"git-free copy pytest exited {proc.returncode}:\n"
+        f"{proc.stdout[-3000:]}\n{proc.stderr[-1000:]}"
     )
 
 
@@ -1180,9 +1195,9 @@ def test_r4_thread_setup_line_sweep_no_child_leak():
                 raise KeyboardInterrupt
             return trace
 
-        def popen_spy(*a, **kw):
+        def popen_spy(*a, _sp=spawned, **kw):
             proc = subprocess.Popen(*a, **kw)
-            spawned.append(proc)
+            _sp.append(proc)
             return proc
 
         try:
@@ -1231,7 +1246,7 @@ def test_r4_resume_refuses_same_specs_different_machine(tmp_path):
                         rounds=1,
                         progress_path=tmp_path / "p",
                         measure_fn=measure,
-                        uptime_fn=lambda: host,
+                        uptime_fn=lambda _h=host: _h,
                         environment={"pdfacts": {"python": "3.13"}},
                     )
                 except KeyboardInterrupt:
@@ -1239,8 +1254,7 @@ def test_r4_resume_refuses_same_specs_different_machine(tmp_path):
             else:
                 b_calls = []
 
-                def measure_b(*args):
-                    b_calls.append(1)
+                def measure_b(*args, _bc=b_calls):
                     return measure(*args)
 
                 with pytest.raises(ValueError, match="host"):
@@ -1250,7 +1264,7 @@ def test_r4_resume_refuses_same_specs_different_machine(tmp_path):
                         rounds=1,
                         progress_path=tmp_path / "p",
                         measure_fn=measure_b,
-                        uptime_fn=lambda: host,
+                        uptime_fn=lambda _h=host: _h,
                         environment={"pdfacts": {"python": "3.13"}},
                     )
                 assert b_calls == [], "host B measured cells into host A's progress before refusing"
@@ -1287,3 +1301,27 @@ def test_r4_resume_refuses_same_specs_different_machine(tmp_path):
                             environment={"pdfacts": {"python": "3.13"}},
                             commit_fn=lambda: "c" * 40,
                         )
+
+
+def test_r4_machine_token_writes_no_raw_node_name(tmp_path):
+    secret_node = "constructed-secret-node-name-xyz"
+    fs = [dict(file="x.pdf", path="x.pdf", password="", sha256="0" * 64)]
+    from unittest.mock import patch
+
+    with patch.object(tl.platform, "node", return_value=secret_node):
+        tl.run_suite(
+            fs,
+            tasks=("open-pages",),
+            rounds=1,
+            progress_path=tmp_path / "p.jsonl",
+            measure_fn=lambda *a: {"time": 1.0, "count": 1, "rss_bytes": 4},
+            uptime_fn=lambda: "u",
+            environment={"pdfacts": {"python": "3.13"}},
+            commit_fn=lambda: "b" * 40,
+        )
+    sidecar_text = (tmp_path / "p.jsonl.meta.json").read_text(encoding="utf-8")
+    progress_text = (tmp_path / "p.jsonl").read_text(encoding="utf-8")
+    assert secret_node not in sidecar_text and secret_node not in progress_text
+    meta = json.loads(sidecar_text)["meta"]
+    tok = meta["host"]["machine_token"]
+    assert isinstance(tok, str) and len(tok) == 64 and all(c in "0123456789abcdef" for c in tok)

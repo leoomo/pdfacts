@@ -42,6 +42,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -297,26 +298,29 @@ def measure_once(
     `finally`, so no child is left running behind an interrupted benchmark.
     """
     spawn = popen if popen is not None else subprocess.Popen
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu0 = before.ru_utime + before.ru_stime
-    t0 = time.monotonic()
-    deadline = t0 + limits.wall_seconds
-    proc = spawn(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        env=env,
-        start_new_session=True,
-        preexec_fn=_cpu_preexec(limits.cpu_seconds),
-    )
-    chunks: list[str] = []
-    reader = threading.Thread(target=_drain, args=(proc.stdout, chunks), daemon=True)
+    proc = None
+    reader = None
     reader_started = False
     completed = False
+    chunks: list[str] = []
     try:
-        # Setup is protected from the moment the child exists, even if
-        # Thread.start is interrupted; only a started reader is joined.
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu0 = before.ru_utime + before.ru_stime
+        t0 = time.monotonic()
+        deadline = t0 + limits.wall_seconds
+        proc = spawn(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=env,
+            start_new_session=True,
+            preexec_fn=_cpu_preexec(limits.cpu_seconds),
+        )
+        # Guards are initialized before spawn and all setup is inside try: an
+        # interrupt during Thread() construction, assignment, or reader.start()
+        # kills and reaps the child in finally; only a started reader is joined.
+        reader = threading.Thread(target=_drain, args=(proc.stdout, chunks), daemon=True)
         reader.start()
         reader_started = True
         reason = None
@@ -390,15 +394,17 @@ def measure_once(
         return result
     finally:
         if not completed:
-            _kill_group(proc)
-            try:
-                proc.wait(timeout=5.0)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-            if reader_started:
+            if proc is not None:
+                _kill_group(proc)
+                try:
+                    proc.wait(timeout=5.0)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            if reader is not None and reader_started:
                 reader.join(timeout=5.0)
-            with contextlib.suppress(Exception):
-                proc.stdout.close()
+            if proc is not None and proc.stdout is not None:
+                with contextlib.suppress(Exception):
+                    proc.stdout.close()
 
 
 # --- Manifests, environments and suite orchestration -------------------------------------
@@ -435,6 +441,65 @@ def load_files(manifests=MANIFESTS) -> list[dict]:
                 }
             )
     return out
+
+
+_FALLBACK_MACHINE_ID = uuid.uuid4().hex
+
+
+def _valid_hex32(text: str) -> bool:
+    return len(text) == 32 and all(c in "0123456789abcdef" for c in text)
+
+
+def _machine_local_id() -> str:
+    """Persistent random id for this machine outside progress directories (mode 0600).
+
+    Stored in `$XDG_STATE_HOME/pdfacts-bench/machine-id` (or
+    `~/.local/state/pdfacts-bench/machine-id`), never derived from a hostname and
+    never written into progress directories or receipts directly. If the state
+    directory cannot be used, returns a process-local random fallback so a later
+    process refuses old progress rather than mixing machines.
+    """
+    base = os.environ.get("XDG_STATE_HOME")
+    state_root = Path(base) if base else (Path.home() / ".local" / "state")
+    folder = state_root / "pdfacts-bench"
+    path = folder / "machine-id"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        if _valid_hex32(text):
+            return text
+    except OSError:
+        pass
+    fresh = uuid.uuid4().hex
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+            if _valid_hex32(text):
+                return text
+        except OSError:
+            pass
+        return _FALLBACK_MACHINE_ID
+    except OSError:
+        return _FALLBACK_MACHINE_ID
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(fresh + "\n")
+    except OSError:
+        return _FALLBACK_MACHINE_ID
+    return fresh
+
+
+def machine_token() -> str:
+    """Opaque digest binding resumes to one machine without writing a hostname.
+
+    Combines `platform.node()` (so distinct node names always differ) with the
+    persistent per-machine random id (so two machines even with equal specs or
+    node names differ), hashed so raw node names never enter receipts or sidecars.
+    """
+    raw = f"{platform.node()}\0{_machine_local_id()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def machine_info() -> dict:
@@ -567,6 +632,7 @@ def _run_meta(
                     "platform": platform.platform(),
                     "machine": machine_info(),
                     "cores": os.cpu_count(),
+                    "machine_token": machine_token(),
                 },
                 "environment": environment
                 if environment is not None
@@ -593,7 +659,8 @@ def run_suite(
 
     Round-major within each task: round 0 for all columns and files, then round 1,
     and so on. Progress is bound to file hashes, code commit, limits, host
-    identity and environment; resume=True refuses ValueError on any mismatch.
+    identity (platform, specs and machine_token) and environment; resume=True
+    refuses ValueError on any mismatch.
     Each task block also distinguishes execution segments that produced its
     measurements (`execution_segments`, `measured_this_invocation`,
     `reused_rounds_from_progress`) from metadata covering only the latest

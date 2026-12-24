@@ -111,7 +111,8 @@ local files after hash check without downloading). The full part 2 run took
 Receipts are written to `bench/out/libraries/receipt.json` (part 1) and
 `bench/out/libraries/time_receipt.json` (part 2), with each part 2 child
 appended to `time_progress.jsonl` as it finishes. Each progress run is bound
-to its run metadata (file SHA-256 hashes, code commit, limits and
+to its run metadata (file SHA-256 hashes, code commit, limits, host identity
+including an opaque per-machine token that writes no hostname, and
 environments) in a sidecar named after it plus `.meta.json` (for example
 `time_progress.jsonl.meta.json`) and a `meta_sha256`
 field on each row; `--resume` continues after an interruption without cutting any
