@@ -167,6 +167,13 @@ The direction, size, render mode and font of a glyph of several characters
 are its first character's; its box holds all their loose boxes along the
 baseline; it is a line-end hyphen where one of them is.
 
+With every rule set, where the glyph matrix has no extent, as at a text size of 0,
+the direction, the size, whether the glyph is upright and the box are unknown,
+`unreadable`; so are they, or the origin and the box, where a number they are made
+of, or their own, lies beyond what a float holds. Such a glyph takes no part in
+words and lines. A step from one glyph to the next that no float holds begins a new
+line (#235).
+
 Words and lines are made of the upright glyphs whose box is known; the others,
 white space among them, are passed over: they move no pen and end no word. For each glyph that takes part after the
 first, the step from where the glyph before that took part ended along its

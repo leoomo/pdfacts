@@ -23,6 +23,7 @@ from pdfacts.core.geometry import Point, Quad, Rect
 from pdfacts.core.made import finite_point, made, maker, point, quad, rect
 from pdfacts.core.refs import GlyphRef
 from pdfacts.core.text_rules import TextRules
+from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.glyphs import Glyph, content_glyphs_of, glyphs_of
 from pdfacts.text.layout import Line, Word, words_and_lines
 
@@ -217,7 +218,8 @@ def test_a_content_glyph_at_negative_zero_is_as_constructed(e, f, turn):
         "a box beyond a float",
     ],
 )
-def test_the_reader_of_pdfiums_text_still_refuses_what_is_not_finite(changed):
+def test_what_pdfium_gives_beyond_a_float_is_unknown(changed):
+    """No Point is made of it, and no ValueError goes to the caller (#235)."""
     values = {
         "code": 0x41,
         "map_error": False,
@@ -230,8 +232,12 @@ def test_the_reader_of_pdfiums_text_still_refuses_what_is_not_finite(changed):
         "descent": -0.2,
         "render_mode": 0,
     }
-    with pytest.raises(ValueError, match="must be finite"):
-        glyphs_of(0, 0, [TextCharacter(**{**values, **changed})])
+    (glyph,) = glyphs_of(0, 0, [TextCharacter(**{**values, **changed})])
+    beyond = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float holds")
+    assert glyph.box == beyond
+    if "loose_box" not in changed:
+        assert glyph.origin == beyond
+    assert_as_constructed([glyph])
 
 
 def page(content: bytes, rotate: int = 0) -> bytes:
