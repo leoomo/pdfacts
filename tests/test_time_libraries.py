@@ -549,7 +549,8 @@ def test_measure_once_keyboard_interrupt_kills_process_group(tmp_path):
             # Linux: the state follows the parenthesised command name.
             try:
                 state = stat.read_text(encoding="ascii").rsplit(")", 1)[1].split()[0]
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # Gone before the read (ENOENT) or during it (ESRCH).
                 return False
             return state != "Z"
         out = subprocess.run(
