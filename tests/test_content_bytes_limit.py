@@ -1070,3 +1070,47 @@ def test_pattern_inside_form_drawn_twice_counts_pattern_once_form_twice():
     with read_page(data, expected):
         pass
     expect_exceeded(data, expected - 20)
+
+
+@pytest.mark.parametrize("line_end", [b"\n", b"\r", b"\r\n"])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_one_line_end_after_flate_end_is_not_damage(line_end, chunked):
+    count = 3
+    if not chunked:
+        payload = PATH_OPS * count
+        compressed = zlib.compress(payload)
+    else:
+        # Comment lines of pseudo-random bytes without CR or LF: ~80,000 raw bytes,
+        # stored by level=0 into a compressed stream larger than 64 KiB so the line
+        # end lands in a later raw chunk after several inflate steps.
+        lines = []
+        seed = 7
+        for _ in range(1200):
+            row = bytearray(b"%")
+            for _ in range(62):
+                seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+                row.append(14 + seed % 240)
+            lines.append(bytes(row) + b"\n")
+        payload = b"".join(lines)
+        compressed = zlib.compress(payload, level=0)
+        assert len(compressed) > 70_000
+    size = len(payload)
+    data = page_pdf(stream(compressed + line_end, b"/Filter /FlateDecode"))
+    with read_page(data, size) as document:
+        assert document.pages[0].index == 0
+        if not chunked:
+            drawn = pdfacts.paths(document, 0)
+            assert isinstance(drawn, tuple) and len(drawn) == count
+    expect_exceeded(data, size - 5)
+
+
+@pytest.mark.parametrize(
+    "tail", [b"\x00", b" ", b"\n\n", b"\r\r", b"\r\n\n", b"\n\r", b"x", b"\r\nx"]
+)
+def test_other_bytes_after_flate_end_are_still_undetermined(tail):
+    payload = PATH_OPS * 4
+    compressed = zlib.compress(payload)
+    data = page_pdf(stream(compressed + tail, b"/Filter /FlateDecode"))
+    expect_unchecked(data, 10_000)
+    expect_unchecked(data, len(payload))  # exact bound produced is still not "passed"
+    expect_exceeded(data, len(payload) - 5)

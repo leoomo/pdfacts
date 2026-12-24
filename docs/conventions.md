@@ -1527,6 +1527,10 @@ the same points and on the same entries as `max_forms_per_page`. On that
 error `limit` is `max_content_bytes_per_page`, `allowed` is the limit and
 `found` is the limit plus one, because the walk stops at the first stream
 that passes what is left of the limit and does not count the bytes after it.
+With this limit set, PDFium also waits for this walk before loading the page.
+Where QPDF cannot make this walk, `open()` and `pages[i]` raise
+`LimitUncheckedError`: `open()` where QPDF cannot give the values of the file,
+and `pages[i]` where the page cannot be walked as said below.
 
 What is counted is the decoded content of the streams that the walk of
 `max_forms_per_page` visits, in that walk and as often:
@@ -1560,10 +1564,12 @@ and its size is bounded by the file's size:
   inflating more than what is left of the limit plus one byte. With a
   predictor in `/DecodeParms`, the bytes before the predictor is removed are
   counted. Flate data is damaged for this limit when zlib raises an error on
-  it, when its end is missing, or when bytes follow the end of the Flate
-  stream. Damaged Flate data leaves the size undetermined when it happens
-  before the limit is passed, and gives `LimitExceededError` when the limit
-  is already passed.
+  it, when its end is missing, or when bytes other than one line end follow
+  the end of the Flate stream. One line end after the end of the Flate data —
+  LF (`\n`), CR (`\r`) or CRLF (`\r\n`) — does not make it damaged, because the
+  `/Length` of real files often counts it. Damaged Flate data leaves the size
+  undetermined when it happens before the limit is passed, and gives
+  `LimitExceededError` when the limit is already passed.
 - `/ASCIIHexDecode` and `/ASCII85Decode` are accepted alone, together in a
   filter list of them, and before a single `/FlateDecode` at the end of a
   list. They are decoded whole in the order the list gives for decoding, and
@@ -1625,17 +1631,17 @@ opened without a password, all 467 of their pages had a determined size and
 none was undetermined. On the general corpus it is 2,664,256 bytes. There 57
 of the 67 files opened without a password and 10 were refused by `open()`
 (7 with `PasswordRequiredError` and 3 with `DamagedFileError`). The 1,092 pages
-of the 57 files that opened have 1,057 pages with a determined size and 35
-pages with an undetermined size. Those 35 undetermined pages count by cause as
-19 pages whose Flate content data has one newline byte after the end of the
-Flate stream and 16 pages of one file where QPDF's counting is refused, which
-are the same 16 pages of that file that already raise `LimitUncheckedError`
-with `max_forms_per_page`. With `max_content_bytes_per_page` set, each of those
-35 pages raises `LimitUncheckedError` whenever the walk reaches its
-undetermined stream before a stream passes the byte limit. A service value of
-`4 * 2**20` (4 MiB) lies above both largest determined values, and the README
+of the 57 files that opened have 1,076 pages with a determined size and 16
+pages with an undetermined size. All 16 undetermined pages are 16 pages of one
+file where QPDF's counting is refused, and they are the same 16 pages of that
+file that already raise `LimitUncheckedError` with `max_forms_per_page`. The 19
+pages whose Flate content data has one newline byte after the end of the Flate
+stream are among the determined pages. With `max_content_bytes_per_page` set,
+each of those 16 pages raises `LimitUncheckedError` whenever the walk reaches
+its undetermined stream before a stream passes the byte limit. A service value
+of `4 * 2**20` (4 MiB) lies above both largest determined values, and the README
 lists it among the limits for a service. It is not in the table above because
-it does not let through every page of both corpora that opens, given those 35
+it does not let through every page of both corpora that opens, given those 16
 pages, and because the values in that table are unchanged.
 
 ## Rendering

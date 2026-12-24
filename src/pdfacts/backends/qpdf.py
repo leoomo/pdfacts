@@ -4696,7 +4696,8 @@ def _flate_size(data: bytes, remaining: int) -> int | None:
     """Inflated size of Flate `data` under `remaining` bytes left.
 
     Returns the exact size when the Flate stream is clean (no zlib error, end
-    reached, nothing after the end) and inflates to at most `remaining`; returns
+    reached, nothing after the end but at most one line end LF, CR or CRLF, which
+    a /Length often counts) and inflates to at most `remaining`; returns
     `remaining` plus one as soon as `remaining` plus one bytes have been produced
     (even if the data is damaged later: the bound is already passed); returns
     None when it is damaged before that. Each piece is counted and dropped.
@@ -4721,7 +4722,10 @@ def _flate_size(data: bytes, remaining: int) -> int | None:
             if total > remaining:
                 return remaining + 1
             if inflater.eof:
-                if inflater.unused_data or inflater.unconsumed_tail or offset < len(data):
+                trailing = inflater.unused_data
+                if offset < len(data):
+                    trailing += data[offset:]
+                if trailing not in (b"", b"\n", b"\r", b"\r\n"):
                     return None
                 return total
             pending = inflater.unconsumed_tail
