@@ -37,8 +37,12 @@ may break callers.
 - `paths()` and `images()` fresh QPDF colour and pairing views load the page-tree
   objects and object streams prepared once at `open()` in their original load
   order instead of repeating the Python page-tree walk, cross-reference dict
-  rebuild and object-stream header re-parsing on every view. Answers, warning
-  hearing and once-per-view warning behaviour are unchanged (#277).
+  rebuild and object-stream header re-parsing on every view. The replay plan
+  is used only on files that pass `open()`'s page-tree and object-stream
+  checks and whose unprepared view warns nothing at open through view
+  preparation (those warnings are handed to the document); every other file
+  runs full preparation on each fresh view. Answers, warning hearing and
+  once-per-view warning behaviour are unchanged (#277).
 
 - `Inspection.size` is now `Inspection.trailer_size`, the name
   `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now

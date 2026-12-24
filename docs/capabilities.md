@@ -681,35 +681,37 @@ Files that gave their expected whole-file error:
 
 ### Cost of `paths()` and `images()` after sharing view preparation (#277, measured 2026-12-24)
 
-Branch `graphics/fresh-view-preparation` at `dc29471` (main `5ebf8bc` merged;
-`main` `5ebf8bc` already contains #243's merge `3d2f860`, so `main` and the
-#243 baseline are the same code). Method: file bytes read before opening,
-per-page `time.process_time()` around `pdfacts.paths(d, i)` and
-`pdfacts.images(d, i)` separately after touching `d.pages[i].geometry`, run in
-sequential child processes (one Python process at a time) from `git archive
-5ebf8bc src` vs branch `src` (`pdfacts.__file__` asserted). Host: shared and
-loaded (load1 median 7.39, range 4.27–40.31 in the ABA run), so absolute CPU
-seconds varied run to run; only interleaved ratios are meaningful. Two
-independent paired designs agreed:
+Branch `graphics/fresh-view-preparation` at code commit `fa5ffcf` (round 2;
+main `0780a8b` merged into the branch; comparison baseline is `main` `0780a8b`,
+which already contains #243's merge `3d2f860` and round 2's open-warning gate).
+Method: file bytes read before opening, per-page `time.process_time()` around
+`pdfacts.paths(d, i)` and `pdfacts.images(d, i)` separately after touching
+`d.pages[i].geometry`, run in sequential child processes (one Python process
+at a time) from `git archive 0780a8b src` vs branch `src` (`pdfacts.__file__`
+asserted). Host: shared and loaded (load1 median 5.68, range 2.90–8.74 across
+the 120 paired child runs), so absolute CPU seconds varied run to run; only
+interleaved ratios are meaningful.
 
 - 5 alternating rounds × 12 slices (168 files that open): ratio of median
-  round-sum CPU branch/main `paths` 0.727, `images` 0.722, combined 0.724
-  (median per-round combined ratio 0.765); forms combined ratio of medians
-  0.896, general combined 0.630.
-- Drift-corrected A B A interleaving (3 cycles × 8 slices, roles swapped on
-  odd cycles; 168 files): mean combined branch/main ratio `paths` 0.776,
-  `images` 0.777 (forms mean combined 0.927, general mean combined 0.689).
-  This recovers part of #243's cost (in an earlier interleaved round pre-#243
-  `3d2f860^1` measured 44.64 s vs `main` 73.25 s combined CPU), not all of it.
+  round-sum CPU branch/main `paths` 0.7785 (18.412 vs 23.651 s), `images`
+  0.7692 (18.107 vs 23.539 s), combined 0.7739 (36.519 vs 47.189 s; median
+  per-round combined ratio 0.7779); forms combined ratio of medians 0.9016,
+  general combined 0.6700 (median per-file combined ratio: forms 0.9121,
+  general 0.8743).
+- Round 2 disables the replay plan on files whose unprepared view gave any
+  warning at open through view preparation; those files run full
+  preparation on every fresh view as on #243, so damaged files pay main's
+  preparation cost rather than the plan's.
 
-Equality with `main` `5ebf8bc` and order independence on all 171
+Equality with `main` `0780a8b` and order independence on all 171
 SHA-256-verified-manifest corpus files (104 forms opened 104, 67 general
 opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
 
-- `paths()` and `images()` on every page (1,566 pages): branch order PI vs
-  `main` PI: **0 differing files**; branch IP vs `main` IP: **0**; branch PI
-  vs branch IP: **0**; repeated `paths` in branch PIP vs branch PI (normalized
-  repeated run): **0**.
+- `paths()` and `images()` on every page: branch order PI vs `main` PI: **0
+  differing files**; branch IP vs `main` IP: **0**; branch PI vs branch IP:
+  **0**; `main` PI vs `main` IP: **0**; in branch PIP, the first `paths` equals
+  PI's `paths` on **0 differing files**, and in IPP `paths` before `images`
+  equals `paths` after `images` on every page of every file.
 - Every public reader (`paths`, `images`, `glyphs` V1/V2/V3, `words` V1/V2,
   `lines` V1, `annotations`, `widgets`, `fields`, `inspect`, `trailer_size`)
   on page 0 of every file plus document readers, in orders A, reversed B and
@@ -718,7 +720,10 @@ opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
   file (`general` id 48, `annotations` and `widgets`) — **identical to
   `main_A` vs `main_B` on `main` itself** (a pre-existing order dependence on
   `main`); branch's values in A and B equal `main`'s in A and B exactly.
-- `tests/test_graphics_read_order.py` and the other #243 test files are
-  unchanged and pass. Full suite on commit `dc29471` (code-identical tree):
-  7,043 passed.
+- Round-2 tests (`tests/test_fresh_view_preparation.py`) include the reviewer's
+  damaged `/Kids` fixture (object 6 with 20 stray `)`, plus `>`, nested-array
+  and unclosed variants on `/Page` and `/Pages` nodes): all give the damaged
+  colour `Unknown(unreadable)` matching `main`, and clean `[5 0 R]` controls
+  keep their known blue and green fills. Full suite on commit `fa5ffcf` (same
+  code as the round-2 release commit): 7,221 passed.
 
