@@ -24,22 +24,6 @@ may break callers.
   `AppearanceKind`: the streams `/AP` of each annotation names, with its
   `/BBox` and `/Matrix` and its data, all together no longer than
   `max_bytes` ("Annotations", #192).
-
-### Changed
-
-- `appearances()` (still unreleased above, #192): absent, failed and value are
-  distinct in every step of its reading; a failed reading is never taken for
-  absence (`null` and dangling entries stay absent, also when they follow a
-  failed sibling; two states naming one failed object both give `unreadable`)
-  or for a known reference, and failed items give no `ref`, `/BBox` or `/Matrix`
-  (a stream whose QPDF step stayed silent keeps them when only `data` decoding
-  fails or `max_bytes` refuses its data). When the call's quiet views run out,
-  an entry of `/Annots` cannot be listed, or a failed entry cannot give an
-  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
-  `Unknown` (`unreadable`) instead of `()`, partial or invented items.
-  Planning and stream steps and the `max_bytes` budget order do not depend on
-  `/Annots` order (`deadline_seconds` check and `max_bytes` docstrings stated
-  explicitly in docs) ("Annotations").
 - `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
   memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
   and PyMuPDF on the forms and general corpora beside part 1's constructed-
@@ -47,6 +31,28 @@ may break callers.
 
 ### Changed
 
+- `appearances()` (still unreleased above, #192): absent, failed and value are
+  distinct in every step of its reading. Clean `null` or missing or dangling
+  entries are absent; a failed reading gives `unreadable` and never a known
+  `ref` (`ref`, `bbox` and `matrix` are None on failed rows). Where QPDF gives
+  any warning while planning the page's appearances, the shared intermediate
+  plans are used only for counting (`max_items_per_page` is checked first)
+  and every planned item of the page is returned as that failed row with
+  `data` unknown `unreadable`; clean siblings and earlier keys do not keep
+  their streams or results. Only after a warning-free planning pass do
+  stream-data steps read streams, and a warning in a stream-data step then
+  affects only the rows naming that stream (a stream whose step stayed silent
+  keeps `ref`, `bbox` and `matrix` when only `data` decoding fails or
+  `max_bytes` refuses its data). When the call's quiet views run out, an entry
+  of `/Annots` cannot be listed, or a failed entry cannot give an
+  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
+  `Unknown` (`unreadable`) instead of `()`, partial or invented items. Raw
+  spans of uncompressed objects come from header-adjusted offsets with exact
+  object headers; spans of compressed objects come from decoded object-stream
+  bytes. The header origin is cached with its value stored before its ready
+  flag. Planning and stream steps and the `max_bytes` budget order do not
+  depend on `/Annots` order (`deadline_seconds` check and `max_bytes`
+  docstrings stated explicitly in docs) ("Annotations").
 - The versioning rule says what 1.0 promises in more places: which error a
   function raises for which condition, type annotations, the exclusion of
   the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
