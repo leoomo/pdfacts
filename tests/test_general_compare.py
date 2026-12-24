@@ -196,6 +196,26 @@ def _mangle_other_files(r):
     r["files"]["b.pdf"] = opened_entry()
 
 
+def _mangle_blank_digest(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["digest"] = ""
+
+
+def _mangle_negative_count(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["count"] = -1
+
+
+def _mangle_missing_seconds(r):
+    del r["files"]["a.pdf"]["functions"]["words-v2"]["seconds"]
+
+
+def _mangle_missing_open_seconds(r):
+    del r["files"]["a.pdf"]["open_seconds"]
+
+
+def _mangle_extra_key(r):
+    r["files"]["a.pdf"]["extra"] = "text of the document"
+
+
 def _mangle_missing_top(r):
     del r["findings"]
 
@@ -215,6 +235,11 @@ def _mangle_both_lists(r):
         _mangle_missing_function,
         _mangle_missing_peak,
         _mangle_other_files,
+        _mangle_blank_digest,
+        _mangle_negative_count,
+        _mangle_missing_seconds,
+        _mangle_missing_open_seconds,
+        _mangle_extra_key,
         _mangle_missing_top,
         _mangle_both_lists,
     ],
@@ -227,6 +252,11 @@ def _mangle_both_lists(r):
         "missing function",
         "missing peak memory",
         "other files",
+        "blank digest",
+        "negative count",
+        "missing seconds",
+        "missing open seconds",
+        "extra key",
         "missing top key",
         "file in files and errors",
     ],

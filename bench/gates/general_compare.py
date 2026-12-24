@@ -23,6 +23,7 @@ only.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Sequence
 
@@ -69,37 +70,76 @@ def _is_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+OPENED_KEYS = frozenset({"page_count", "warnings_at_open", "warnings", "open_seconds", "functions"})
+FACT_KEYS = frozenset({"digest", "count", "unknown", "errors", "seconds"})
+
+
+def _count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _seconds(value: object) -> bool:
+    return _is_number(value) and value >= 0
+
+
+def _unit(value: object) -> bool:
+    return _count(value) or value == "document"
+
+
+def valid_facts(facts: object) -> bool:
+    """What one function gave over a file: exactly its keys, a SHA-256 digest,
+    counts that are not negative, the units of each error, and its time."""
+    return (
+        isinstance(facts, dict)
+        and set(facts) == FACT_KEYS
+        and isinstance(facts["digest"], str)
+        and _DIGEST.fullmatch(facts["digest"]) is not None
+        and _count(facts["count"])
+        and _seconds(facts["seconds"])
+        and isinstance(facts["unknown"], dict)
+        and all(
+            isinstance(k, str) and k and _count(n) and n > 0 for k, n in facts["unknown"].items()
+        )
+        and isinstance(facts["errors"], dict)
+        and all(
+            isinstance(k, str)
+            and k
+            and isinstance(units, list)
+            and units
+            and all(map(_unit, units))
+            for k, units in facts["errors"].items()
+        )
+    )
+
+
+def valid_opened(entry: object, more: frozenset[str] = frozenset()) -> bool:
+    """A file that opened, read by every function: exactly the keys of a child's
+    entry and `more`, counts that are not negative and the time of opening."""
+    return (
+        isinstance(entry, dict)
+        and set(entry) == OPENED_KEYS | more
+        and all(_count(entry[k]) for k in ("page_count", "warnings_at_open", "warnings"))
+        and _seconds(entry["open_seconds"])
+        and isinstance(entry["functions"], dict)
+        and set(entry["functions"]) == set(FUNCTIONS)
+        and all(map(valid_facts, entry["functions"].values()))
+    )
+
+
 def _valid_file_entry(entry: object) -> bool:
-    """A complete entry: an expected error, or every function; with the peak
-    memory of the child that read it."""
-    if not isinstance(entry, dict) or type(entry.get("peak_kib")) is not int:
+    """A complete entry of a receipt: an expected error, or every function; with
+    the time of opening and the peak memory of the child that read it."""
+    if not isinstance(entry, dict) or not _count(entry.get("peak_kib")):
         return False
     if "error" in entry:
         return (
             set(entry) == {"error", "open_seconds", "peak_kib"}
             and isinstance(entry["error"], str)
             and bool(entry["error"])
+            and _seconds(entry["open_seconds"])
         )
-    if not {"page_count", "warnings_at_open", "warnings", "functions"} <= set(entry):
-        return False
-    if any(type(entry[k]) is not int for k in ("page_count", "warnings_at_open", "warnings")):
-        return False
-    functions = entry["functions"]
-    if not isinstance(functions, dict) or set(functions) != set(FUNCTIONS):
-        return False
-    for facts in functions.values():
-        if not isinstance(facts, dict):
-            return False
-        if not {"digest", "count", "unknown", "errors"} <= set(facts):
-            return False
-        if (
-            not isinstance(facts["digest"], str)
-            or type(facts["count"]) is not int
-            or not isinstance(facts["unknown"], dict)
-            or not isinstance(facts["errors"], dict)
-        ):
-            return False
-    return True
+    return valid_opened(entry, frozenset({"peak_kib"}))
 
 
 def read_receipt(path: str) -> tuple[dict | None, int]:

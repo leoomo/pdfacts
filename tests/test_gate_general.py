@@ -551,7 +551,7 @@ def test_11_every_selected_row_gets_one_outcome_and_all_futures_are_collected(
     assert not (set(receipt["files"]) & set(receipt["errors"]))
 
 
-def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, object]:
+def judged(*, wall: float = 0.1, errors: dict | None = None, spoil=None) -> tuple[str, object]:
     """What judge() says of a complete report of PLAIN whose child took `wall`
     of 2 seconds and whose lines-v1 gave `errors`."""
     functions = {
@@ -567,6 +567,8 @@ def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, objec
         "open_seconds": 0.1,
         "functions": functions,
     }
+    if spoil is not None:
+        spoil(entry)
     result = {
         "exit": 0,
         "wall": wall,
@@ -576,6 +578,24 @@ def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, objec
         "report": {"entry": entry, "sha256": sha},
     }
     return general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda e: e["functions"]["words-v2"].update(digest=""),
+        lambda e: e["functions"]["words-v2"].update(count=-1),
+        lambda e: e["functions"]["words-v2"].pop("seconds"),
+        lambda e: e.pop("open_seconds"),
+        lambda e: e.update(extra=CONTENT_TEXT),
+    ],
+    ids=["blank digest", "negative count", "no seconds", "no open seconds", "extra key"],
+)
+def test_12c_a_report_with_a_malformed_entry_is_a_finding(spoil):
+    """Review of #194: nothing the child wrote reaches the receipt unchecked."""
+    kind, reason = judged(spoil=spoil)
+    assert kind == "finding" and "malformed" in reason
+    assert CONTENT_TEXT not in reason
 
 
 def test_12_a_child_that_ends_after_its_deadline_is_a_finding():

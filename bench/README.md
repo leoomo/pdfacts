@@ -347,7 +347,9 @@ of warnings is taken twice, `warnings_at_open` after `open()` and `warnings`
 after every function has read the file.
 
 The child writes one complete entry or one error and the SHA-256 of the
-bytes it read; anything else, a missing key among them, is a finding. A
+bytes it read; anything else, a missing or an extra key among them, a digest
+that is not a SHA-256, a negative count or a missing time, is a finding, and
+`general_compare.py` refuses the same in a receipt. A
 finding is: a crash, a time or memory limit, an `EngineError` from any
 function, an error other than `expect`,
 an `expect` that does not come, a page count other than the manifest's, a

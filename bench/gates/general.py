@@ -75,6 +75,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 
 from digest import Digest  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import general_compare  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "bench" / "corpus" / "general.csv"
 RULES = (TextRules.V1, TextRules.V2, TextRules.V3)
@@ -272,7 +276,8 @@ def child_main(argv: list[str]) -> int:
 
 
 def _valid_report(report: object) -> bool:
-    """Exactly one complete entry or one error, every key present."""
+    """Exactly one complete entry or one error, every key present and no other,
+    each value of its kind (general_compare checks the entry as a receipt does)."""
     if not isinstance(report, dict):
         return False
     sha = report.get("sha256")
@@ -281,33 +286,12 @@ def _valid_report(report: object) -> bool:
     if "error" in report:
         return (
             set(report) == {"error", "pdfacts", "seconds", "sha256"}
-            and isinstance(report["seconds"], (int, float))
+            and general_compare._seconds(report["seconds"])
             and isinstance(report["error"], str)
             and bool(report["error"])
             and isinstance(report["pdfacts"], bool)
         )
-    if set(report) != {"entry", "sha256"} or not isinstance(report["entry"], dict):
-        return False
-    entry = report["entry"]
-    if not {"page_count", "warnings_at_open", "warnings", "functions", "open_seconds"} <= set(
-        entry
-    ):
-        return False
-    if any(type(entry[k]) is not int for k in ("page_count", "warnings_at_open", "warnings")):
-        return False
-    functions = entry["functions"]
-    if not isinstance(functions, dict) or set(functions) != set(ALL_FUNCTIONS):
-        return False
-    for facts in functions.values():
-        if not isinstance(facts, dict):
-            return False
-        if not {"digest", "count", "unknown", "errors", "seconds"} <= set(facts):
-            return False
-        if not isinstance(facts["digest"], str) or type(facts["count"]) is not int:
-            return False
-        if not isinstance(facts["unknown"], dict) or not isinstance(facts["errors"], dict):
-            return False
-    return True
+    return set(report) == {"entry", "sha256"} and general_compare.valid_opened(report["entry"])
 
 
 def child_command(row: dict, path: Path, out: Path, memory: int) -> list[str]:
