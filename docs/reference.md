@@ -825,15 +825,19 @@ once: items naming the same stream share its data (with `/N` and `/R`
 naming one 3-byte stream and `max_bytes=3`, both items have those three
 bytes in `data`). Which steps read streams and how the budget is spent do
 not depend on the order of `/Annots`. Where the page's list of annotations
-is unknown it gives the same `Unknown` as `annotations()`: `invalid-in-file`
-where `/Annots` is not an array (and QPDF has lost no value),
-`engines-disagree` where QPDF and PDFium count different entries, and
-`unreadable` where QPDF's values for the file are unknown, the page's
-object number is unknown, or QPDF has warned that it misread an object of
-the file. It also gives `Unknown` with reason `unreadable` where an entry
-of `/Annots` fails so that an `AnnotationRef` with its subtype name cannot
-be made, or where the eight quiet views of the call run out (detail saying
-the views are spent); `/AP` itself is read only in quiet views.
+is unknown it gives the same `Unknown` as `annotations()`: an `Unknown` of
+QPDF's file values or of the page's object number is forwarded unchanged
+(its reason and detail are kept, so its reason can be `invalid-in-file` or
+`engines-disagree`); `invalid-in-file` is given where `/Annots` is not an
+array (and QPDF has lost no value), `engines-disagree` where QPDF and PDFium
+count different entries, and `unreadable` where QPDF has warned that it
+misread an object of the file. It also gives `Unknown` with reason
+`unreadable` where an entry of `/Annots` fails so that an `AnnotationRef`
+with its subtype name cannot be made, where the written bytes of `/Annots`
+cannot be bound unambiguously to its entries (their byte spans are never
+taken by array position), or where the eight quiet views of the call run
+out (detail saying the views are spent); `/AP` itself is read only in quiet
+views.
 The deadline (`deadline_seconds`) is also checked on a page already loaded.
 
 ### AppearanceStream

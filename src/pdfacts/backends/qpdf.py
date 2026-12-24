@@ -633,9 +633,15 @@ class QpdfDocument:
                 planned = _plan_page_segments(quiet, page_objgen, self._data)
             if isinstance(planned, _ApFailed):
                 return planned.detail
-            check_items(sum(_seg_count(seg) for _entry, segs in planned for seg in segs))
+            places, holder_plans, total_items = planned
+            check_items(total_items)
+            groups = tuple(
+                (replace(holder_plans[canon][0], index=pos), holder_plans[canon][1])
+                for pos, _entry_base, canon in places
+                if holder_plans[canon][1] is not None
+            )
             with _translated():
-                return _planned_stream_rows(quiet, planned, max_bytes)
+                return _planned_stream_rows(quiet, groups, max_bytes)
         except _ViewsSpent:
             return _AP_SPENT
         finally:
@@ -4825,6 +4831,10 @@ _AP_KIND = "the entry of /AP is not a stream or a dictionary of states"
 _AP_STATE = "the state entry of /AP is not a stream"
 _AP_WARNED = "QPDF warns while an appearance stream is read"
 _AP_SPENT = "the appearance streams were not read: the quiet views for this call are spent"
+_AP_SPANS_UNBOUND = (
+    "the written bytes of /Annots could not be bound unambiguously to the "
+    "annotation list, so entry plans were not made in array order"
+)
 
 
 class _ViewsSpent(BaseException):
@@ -5072,77 +5082,259 @@ def _raw_obj_body_start(data: bytes, offset: int, objgen: tuple[int, int]) -> in
     return _r_ws(data, m.end(), len(data))
 
 
+_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
+
+
+def _raw_key_name(data: bytes, ks: int, ke: int) -> bytes | None:
+    """Decoded bytes of raw PDF name token `data[ks:ke]` (leading `/` kept), with a
+    stray `#` read as the NUL QPDF reads it as (never a `/Annots` byte)."""
+    out = bytearray()
+    i = ks
+    while i < ke:
+        b = data[i]
+        if b == 0x23:  # #
+            if i + 2 < ke and data[i + 1] in _HEX_DIGITS and data[i + 2] in _HEX_DIGITS:
+                out.append(int(data[i + 1 : i + 3], 16))
+                i += 3
+            else:
+                # QPDF reads a stray `#` (no two hex digits) as NUL, which cannot
+                # make the decoded name `/Annots`; keep scanning other keys.
+                out.append(0)
+                i += 1
+        else:
+            out.append(b)
+            i += 1
+    return bytes(out)
+
+
+def _raw_ref_token(data: bytes, vs: int, ve: int) -> tuple[int, int] | None:
+    """(number, generation) where `data[vs:ve]` is exactly `<int> <ws> <int> <ws> R`, else None."""
+    n1s = p = vs
+    while p < ve and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == n1s:
+        return None
+    n1e = p
+    p = _r_ws(data, p, ve)
+    if p == n1e:
+        return None
+    n2s = p
+    while p < ve and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == n2s:
+        return None
+    n2e = p
+    q = _r_ws(data, p, ve)
+    if q == n2e or q + 1 != ve or data[q] != 0x52:
+        return None
+    return int(data[n1s:n1e]), int(data[n2s:n2e])
+
+
+def _objstm_header_ints(buf: bytes, first: int) -> list[int] | None:
+    """Unsigned decimal integers of an object stream's header `buf[:first]`, or None."""
+    nums: list[int] = []
+    ws = b"\x00\t\n\x0c\r "
+    p = 0
+    while True:
+        while p < first and buf[p] in ws:
+            p += 1
+        if p >= first:
+            return nums
+        st = p
+        while p < first and 0x30 <= buf[p] <= 0x39:
+            p += 1
+        if p == st or (p < first and buf[p] not in ws):
+            return None
+        nums.append(int(buf[st:p]))
+
+
+def _objstm_table(view: pikepdf.Pdf, xref: dict, objstm_num: int, cache: dict) -> tuple | None:
+    """(buf, first, nums, offsets) of object stream `objstm_num`, decoded from its
+    decrypted raw stream bytes locally (Flate only, Predictor 1 or none), or None
+    where anything warned or needs another filter/predictor. Cached for this scan."""
+    if objstm_num in cache:
+        return cache[objstm_num]
+    result = None
+    og = (objstm_num, 0)
+    ent = xref.get(og)
+    try:
+        view.get_warnings()
+        if ent is not None and ent.type == 1:
+            objstm = view.get_object(og)
+            if isinstance(objstm, pikepdf.Stream):
+                flt = objstm.get("/Filter")
+                if flt is None:
+                    flate, ok_flt = False, True
+                elif isinstance(flt, pikepdf.Name) and bytes(flt) == b"/FlateDecode":
+                    flate, ok_flt = True, True
+                elif (
+                    isinstance(flt, pikepdf.Array)
+                    and len(flt) == 1
+                    and isinstance(flt[0], pikepdf.Name)
+                    and bytes(flt[0]) == b"/FlateDecode"
+                ):
+                    flate, ok_flt = True, True
+                else:
+                    flate, ok_flt = False, False
+                dp = objstm.get("/DecodeParms")
+                if isinstance(dp, pikepdf.Array) and len(dp) == 1:
+                    dp = dp[0]
+                ok_dp = dp is None or (
+                    isinstance(dp, pikepdf.Dictionary) and _integer(dp.get("/Predictor", 1)) == 1
+                )
+                n = _integer(objstm.get("/N"))
+                first = _integer(objstm.get("/First"))
+                raw = None
+                if ok_flt and ok_dp and n is not None and first is not None and 0 <= n <= first:
+                    raw = objstm.read_raw_bytes()
+                if raw is not None and not view.get_warnings():
+                    ok_stream = True
+                    if flate:
+                        dec = zlib.decompressobj()
+                        try:
+                            buf = dec.decompress(raw) + dec.flush()
+                        except zlib.error:
+                            buf = b""
+                            ok_stream = False
+                        ok_stream = ok_stream and dec.eof
+                    else:
+                        buf = raw
+                    if ok_stream and first <= len(buf):
+                        toks = _objstm_header_ints(buf, first)
+                        if toks is not None and len(toks) == 2 * n:
+                            nums = tuple(toks[0::2])
+                            offsets = tuple(toks[1::2])
+                            body_len = len(buf) - first
+                            if all(offsets[k] <= offsets[k + 1] for k in range(n - 1)) and (
+                                n == 0 or (0 <= offsets[0] and offsets[-1] <= body_len)
+                            ):
+                                result = (buf, first, nums, offsets)
+    except (pikepdf.PdfError, zlib.error):
+        result = None
+    view.get_warnings()
+    cache[objstm_num] = result
+    return result
+
+
+def _raw_value_span(
+    view: pikepdf.Pdf,
+    data: bytes,
+    xref: dict,
+    og: tuple[int, int],
+    cache: dict,
+) -> tuple[bytes, int, int] | None:
+    """(buffer, start, end) of object `og`'s raw written value bytes, whether the
+    object is uncompressed in `data` or a contained object of an object stream,
+    or None where its raw bytes cannot be read cleanly without QPDF's object parser."""
+    ent = xref.get(og)
+    if ent is None:
+        return None
+    if ent.type == 1:
+        if ent.offset is None:
+            return None
+        body = _raw_obj_body_start(data, int(ent.offset), og)
+        if body is None:
+            return None
+        end = _r_value_end(data, body, len(data))
+        if end is None or end <= body:
+            return None
+        return data, body, end
+    if ent.type == 2:
+        t = _objstm_table(view, xref, int(ent.obj_stream_number), cache)
+        if t is None:
+            return None
+        buf, first, nums, offsets = t
+        idx = int(ent.obj_stream_index) if ent.obj_stream_index is not None else -1
+        if idx < 0 or idx >= len(nums) or nums[idx] != og[0]:
+            return None
+        lo = first + offsets[idx]
+        hi = first + (offsets[idx + 1] if idx + 1 < len(offsets) else len(buf) - first)
+        if lo >= hi or hi > len(buf):
+            return None
+        st = _r_ws(buf, lo, hi)
+        end = _r_value_end(buf, st, hi)
+        if end is None or end <= st or _r_ws(buf, end, hi) != hi:
+            return None
+        return buf, st, end
+    return None
+
+
 def _raw_annots_element_spans(
     pdf: pikepdf.Pdf,
     data: bytes,
     annots: pikepdf.Array,
     page_objgen: tuple[int, int],
-) -> list[tuple[int, int]] | None:
-    """Raw byte spans of each top-level `/Annots` element in file `data` (no QPDF reads).
+) -> tuple[bytes, list[tuple[int, int]]] | None:
+    """(buffer, element spans) of each top-level `/Annots` element in raw written
+    bytes, or None when raw `/Annots` cannot be bound to `annots` unambiguously.
 
-    Pure bytes work only: never resolves an object or emits a warning. Used to
-    give a direct annotation entry a canonical content key (its written bytes)
-    so planning order never depends on its position in `/Annots`.
+    Pure local bytes work on objects xref says belong to `page_objgen` (and to
+    `annots.objgen` when `/Annots` is indirect and its raw reference in the page
+    is that same objgen); never resolves `/Annots` entries. A direct `/Annots`
+    array is taken from its page's unique `/Annots` key. The page must have
+    exactly one raw `/Annots` key (so first-occurrence-by-length binding is never
+    done); a `#xx` spelling of the key such as `/Ann#6fts` is decoded. Object
+    streams are decoded from their raw Flate bytes with local zlib only.
     """
     try:
         xref = pdf.get_xref_table()
     except pikepdf.PdfError:
         return None
-    arr_span: tuple[int, int] | None = None
+    cache: dict = {}
+    page_raw = _raw_value_span(pdf, data, xref, page_objgen, cache)
+    if page_raw is None:
+        return None
+    src_page, ps, pe = page_raw
+    if pe - ps < 4 or src_page[ps : ps + 2] != b"<<" or src_page[pe - 2 : pe] != b">>":
+        return None
+    pend = pe - 2
+    pos = ps + 2
+    hits: list[tuple[int, int]] = []
+    while True:
+        pos = _r_ws(src_page, pos, pend)
+        if pos >= pend:
+            break
+        if src_page[pos] != 0x2F:
+            return None
+        ks = pos
+        ke = pos + 1
+        while ke < pend and src_page[ke] not in _R_NAME_STOP:
+            ke += 1
+        name = _raw_key_name(src_page, ks, ke)
+        if name is None:
+            return None
+        vs = _r_ws(src_page, ke, pend)
+        ve = _r_value_end(src_page, vs, pend)
+        if ve is None or ve <= vs:
+            return None
+        if name == b"/Annots":
+            hits.append((vs, ve))
+        pos = ve
+    if len(hits) != 1:
+        return None
+    vs, ve = hits[0]
     if annots.is_indirect:
-        og = (int(annots.objgen[0]), int(annots.objgen[1]))
-        ent = xref.get(og)
-        if ent is None or ent.type != 1 or ent.offset is None:
+        aog = (int(annots.objgen[0]), int(annots.objgen[1]))
+        if _raw_ref_token(src_page, vs, ve) != aog:
             return None
-        body = _raw_obj_body_start(data, int(ent.offset), og)
-        if body is None:
+        arr_raw = _raw_value_span(pdf, data, xref, aog, cache)
+        if arr_raw is None:
             return None
-        s = body
-        e = _r_value_end(data, s, len(data))
-        if e is None or s >= len(data) or data[s] != 0x5B:
-            return None
-        arr_span = (s, e)
+        buf, s, e = arr_raw
     else:
-        ent = xref.get(page_objgen)
-        if ent is None or ent.type != 1 or ent.offset is None:
-            return None
-        body = _raw_obj_body_start(data, int(ent.offset), page_objgen)
-        if body is None or data[body : body + 2] != b"<<":
-            return None
-        pos = body + 2
-        end = len(data)
-        while True:
-            pos = _r_ws(data, pos, end)
-            if pos >= end or data[pos : pos + 2] == b">>":
-                return None
-            if data[pos] != 0x2F:
-                return None
-            ks = pos
-            ke = pos + 1
-            while ke < end and data[ke] not in _R_NAME_STOP:
-                ke += 1
-            vs = _r_ws(data, ke, end)
-            ve = _r_value_end(data, vs, end)
-            if ve is None:
-                return None
-            if data[ks:ke] == b"/Annots":
-                if data[vs] != 0x5B:
-                    return None
-                arr_span = (vs, ve)
-                break
-            pos = ve
-    if arr_span is None or arr_span[0] + 2 > arr_span[1] or data[arr_span[1] - 1] != 0x5D:
+        buf, s, e = src_page, vs, ve
+    if e - s < 2 or buf[s] != 0x5B or buf[e - 1] != 0x5D:
         return None
     elements: list[tuple[int, int]] = []
-    pos = _r_ws(data, arr_span[0] + 1, arr_span[1] - 1)
-    inner_end = arr_span[1] - 1
+    pos = _r_ws(buf, s + 1, e - 1)
+    inner_end = e - 1
     while pos < inner_end:
-        ve = _r_value_end(data, pos, inner_end)
+        ve = _r_value_end(buf, pos, inner_end)
         if ve is None or ve <= pos:
             return None
         elements.append((pos, ve))
-        pos = _r_ws(data, ve, inner_end)
-    return elements if len(elements) == len(annots) else None
+        pos = _r_ws(buf, ve, inner_end)
+    return (buf, elements) if len(elements) == len(annots) else None
 
 
 def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes) -> tuple:
@@ -5158,24 +5350,37 @@ def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes
     else:
         arr_base = (int(page_objgen[0]), int(page_objgen[1]))
         arr_keys = ("/Annots",)
-    spans = _raw_annots_element_spans(view, data, annots, page_objgen)
-    places = []
+    raw_entries: list[tuple[int, tuple[int, int] | None]] = []
     for pos in range(len(annots)):
         try:
             item = annots[pos]
         except pikepdf.PdfError:
             item = None
-        if isinstance(item, pikepdf.Dictionary) and item.is_indirect:
-            objgen = (int(item.objgen[0]), int(item.objgen[1]))
-            entry_base = (objgen, ())
-            canon: tuple[str, object] = ("obj", objgen)
+        og = (
+            (int(item.objgen[0]), int(item.objgen[1]))
+            if isinstance(item, pikepdf.Dictionary) and item.is_indirect
+            else None
+        )
+        raw_entries.append((pos, og))
+    spans_info = (
+        None
+        if all(og is not None for _p, og in raw_entries)
+        else _raw_annots_element_spans(view, data, annots, page_objgen)
+    )
+    if any(og is None for _p, og in raw_entries) and spans_info is None:
+        # Never fall back to planning a direct entry in array position order: refuse
+        # the whole call with the documented Unknown instead.
+        heard = bool(view.get_warnings())
+        return ("unbound", _AP_SPANS_UNBOUND), heard
+    src_buf, spans = spans_info if spans_info is not None else (b"", [])
+    places = []
+    for pos, og in raw_entries:
+        if og is not None:
+            entry_base: _Holder = (og, ())
+            canon: tuple[str, object] = ("obj", og)
         else:
             entry_base = (arr_base, arr_keys + (pos,))
-            canon = (
-                ("raw", data[spans[pos][0] : spans[pos][1]])
-                if spans is not None
-                else ("pos", (arr_base, arr_keys + (pos,)))
-            )
+            canon = ("raw", src_buf[spans[pos][0] : spans[pos][1]])
         places.append((pos, entry_base, canon))
     heard = bool(view.get_warnings())
     return ("places", tuple(places)), heard
@@ -5407,15 +5612,24 @@ def _kind_segment(
 
 def _plan_page_segments(
     quiet: _QuietView, page_objgen: tuple[int, int], data: bytes
-) -> tuple | _ApFailed:
-    """(AnnotationEntry, segments) per annotation, or _ApFailed for whole-call failure.
+) -> tuple[tuple, dict, int] | _ApFailed:
+    """(places, holder_plans, total_items) or _ApFailed for whole-call failure.
+
+    `holder_plans` maps each canonical holder key to `(entry, segments or None)`
+    once per distinct canonical holder, and `places` is `/Annots` `(pos, holder,
+    canon)` in place order. `total_items` is the exact number of items the groups
+    will yield, computed by arithmetic from each group's multiplicity and its
+    segments' counts WITHOUT building the per-place product. Callers run
+    `check_items(total_items)` before expanding rows.
 
     An indirect annotation has one canonical plan per object (objgen key). A
     direct annotation in `/Annots` has one canonical plan per identical raw
-    written byte span (so identical direct entries share one plan and never
-    burn views once each). Groups are planned in canonical key order (`repr`
-    of content/object keys, never array positions), and `groups` is assembled
-    in `/Annots` place order so items follow `/Annots` with `index` its place.
+    written byte span (never an array position); where raw bytes cannot be
+    bound unambiguously the whole call fails. An indirect `/AP` is keyed by its
+    `/AP` object and entry letter (`kind_key`), not by the annotation's key, so
+    all annotations sharing that `/AP` object share its kind and states plans
+    and the very same `segments` tuple. Groups are planned in canonical key
+    order (`repr` of content/object keys, never array positions).
     """
     pres = _ap_read(
         quiet,
@@ -5423,6 +5637,8 @@ def _plan_page_segments(
         lambda view, o=page_objgen, d=data: _ap_places_step(view, o, d),
         warned_apart=True,
     )
+    if isinstance(pres, _ApValue) and pres.tag == "unbound":
+        return _ApFailed("unreadable", _AP_SPANS_UNBOUND)
     if not (isinstance(pres, _ApValue) and pres.tag == "places"):
         return _AP_FAIL_UNREAD
     places = pres.data
@@ -5431,6 +5647,7 @@ def _plan_page_segments(
         members.setdefault(canon, []).append((pos, entry_base))
 
     cache: dict = {}
+    seg_memo: dict = {}
     holder_plans: dict = {}
     for canon in sorted(members, key=repr):
         rholder = min(members[canon], key=lambda t: t[0])[1]
@@ -5462,33 +5679,43 @@ def _plan_page_segments(
             continue
         ap_holder = (rholder[0], rholder[1] + ("/AP",))
         ap_ref = _ap_read(quiet, ("ap_ref", canon), lambda view, h=ap_holder: _ap_ref_step(view, h))
-        segments: list[_Seg] = []
+        if isinstance(ap_ref, _ApValue) and ap_ref.tag == "dict" and ap_ref.data is not None:
+            seg_owner = ("ap_obj", ap_ref.data)
+            if seg_owner in seg_memo:
+                holder_plans[canon] = (raw_entry, seg_memo[seg_owner])
+                continue
+            ap_objgen: tuple[int, int] | None = ap_ref.data
+            segments: list[_Seg] = []
+            for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+                kind_holder: _Holder = (ap_objgen, (key,))
+                kind_key = (ap_objgen, key)
+                seg = _kind_segment(quiet, kind_holder, kind_key, kind_letter, cache)
+                if seg is not None:
+                    segments.append(seg)
+            segs_t = tuple(segments)
+            seg_memo[seg_owner] = segs_t
+            holder_plans[canon] = (raw_entry, segs_t)
+            continue
+        segments = []
         if isinstance(ap_ref, _ApFailed):
             segments.append(_Seg(None, "fixed", (None, ap_ref)))
         elif isinstance(ap_ref, _ApValue):
             if ap_ref.tag == "other":
                 segments.append(_Seg(None, "fixed", (None, _AP_FAIL_NODICT)))
             elif ap_ref.tag == "dict":
-                ap_objgen = ap_ref.data
                 for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
-                    kind_holder = (
-                        (ap_objgen, (key,))
-                        if ap_objgen is not None
-                        else (ap_holder[0], ap_holder[1] + (key,))
-                    )
-                    kind_key = (canon, ap_objgen, key)
+                    kind_holder = (ap_holder[0], ap_holder[1] + (key,))
+                    kind_key = (canon, key)
                     seg = _kind_segment(quiet, kind_holder, kind_key, kind_letter, cache)
                     if seg is not None:
                         segments.append(seg)
         holder_plans[canon] = (raw_entry, tuple(segments))
 
-    groups = []
-    for pos, _entry_base, canon in places:
-        raw_entry, segs = holder_plans[canon]
-        if segs is None:
-            continue
-        groups.append((replace(raw_entry, index=pos), segs))
-    return tuple(groups)
+    total_items = 0
+    for canon, (_entry, segs) in holder_plans.items():
+        if segs is not None:
+            total_items += len(members[canon]) * sum(_seg_count(seg) for seg in segs)
+    return tuple(places), holder_plans, total_items
 
 
 def _seg_rows(seg: _Seg) -> Iterator[tuple]:
@@ -5546,11 +5773,13 @@ def _planned_stream_rows(
     give ref, bbox and matrix all None and data Unknown.
     """
     objgens: set[tuple[int, int]] = set()
-    seen_plans: set = set()
+    seen_ids: set[int] = set()
     for _entry, segments in groups:
-        if segments in seen_plans:
+        # `groups` stays alive for the whole function, so every `segments` tuple
+        # in it is kept alive and its id() is never reused during this loop.
+        if id(segments) in seen_ids:
             continue
-        seen_plans.add(segments)
+        seen_ids.add(id(segments))
         for seg in segments:
             for _kind, _state_b, objgen, _fail in _seg_rows(seg):
                 if objgen is not None:

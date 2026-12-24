@@ -774,10 +774,13 @@ entry `/N`, then the rollover entry `/R`, then the down entry `/D`. Within a
 states dictionary they follow the state names in byte order of their names.
 
 Where the page's list of annotations is unknown, `appearances()` gives the
-same unknown as `annotations()`. That holds where QPDF's values for the file
-are unknown, where the page's object number is unknown, where `/Annots` is
-not an array, where the two engines count different numbers of entries, and
-where QPDF has already warned that it misread an object of the file. It also
+same unknown as `annotations()`. An unknown of QPDF's file values or of the
+page's object number is forwarded unchanged (its reason and detail are kept,
+so `invalid-in-file` and `engines-disagree` both occur there). Otherwise
+`invalid-in-file` holds where `/Annots` is not an array (and QPDF has lost no
+value), `engines-disagree` where the two engines count different numbers of
+entries, and `unreadable` where QPDF has already warned that it misread an
+object of the file. It also
 gives the errors of `pages[i]` and raises `LimitExceededError` for
 `max_items_per_page` when the page's list of annotations is over that limit.
 `appearances()` does not run the appearance selection of `annotations()`.
@@ -888,19 +891,40 @@ before returning items even when the page was already loaded (`LimitExceededErro
   accordingly, gives the same whole-call unknown where views run out, and
   repeated calls on a document give the same answer.
 - `max_items_per_page` bounds the number of items, and is checked before any
-  item is built or any stream data is read (unless the views-spent `Unknown`
-  of the call was already reached while counting). Shared states entries are
-  kept once and counted by their lengths before any item is expanded. Plans
-  are made once per canonical plan key and shared by every item with that key:
-  for an indirect annotation the key is its object and generation; for a
-  direct annotation in `/Annots` the key is its written byte span in the raw
-  file (never an array index), so identical direct entries share one plan and
-  distinct direct entries are planned in canonical key order rather than
-  `/Annots` order. State and `/AP` steps use canonical cache keys separate
-  from the path walked in a view, so a representative holder's array index
-  never changes plan order. Without this limit a small file can ask for very
-  many: one that names the same `/AP` of 100 states in 100 annotations asks
-  for 10,000.
+  item is built, any per-place product is retained or any stream data is read
+  (unless the views-spent `Unknown` of the call was already reached while
+  planning the shared plans). The count is computed by arithmetic: for each
+  canonical holder group, the item count of its segments (a states plan's
+  non-absent entries, or 1 for a failed states dictionary, stream or failed
+  segment) times the number of `/Annots` places in that group, summed over the
+  groups; no product is kept for that count. Plans are made once per canonical
+  plan key and shared by every place with that key: for an indirect annotation
+  the key is its object and generation; for a direct annotation in `/Annots`
+  the key is its written byte span in the file, never an array index, so
+  identical direct entries share one plan and distinct direct entries are
+  planned in canonical key order rather than `/Annots` order. For a direct
+  entry the raw byte span is bound to the resolved `/Annots` only when the
+  page's raw dictionary has exactly one `/Annots` key (its `#xx` spelling
+  decoded, never the first of several `/Annots` keys matched by length alone)
+  and, where `/Annots` is an indirect array, the raw `/Annots` value in the
+  page is a reference to that array's object and generation. Raw array bytes
+  are read locally (from the uncompressed object or from a Flate object stream
+  without a predictor whose header entry for that object index holds that
+  object number), without resolving `/Annots` entries. Where raw byte spans
+  cannot be read or bound unambiguously and a direct entry needs one,
+  planning never falls back to array positions: `appearances()` gives one
+  whole-call `Unknown` with reason `unreadable` whose detail says the written
+  bytes of `/Annots` could not be bound unambiguously. An indirect `/AP`'s
+  kind and states plans are keyed by the `/AP` object and the `/N`, `/R` or
+  `/D` letter (a states dictionary that is itself an indirect object is keyed
+  by its own object), not by each annotation's key, so all annotations naming
+  one `/AP` object share one kind plan, one states plan and one segment tuple:
+  a broken child of that states dictionary is not planned afresh per
+  annotation and never spends a fresh set of quiet views per annotation.
+  State and `/AP` steps use canonical cache keys separate from the path walked
+  in a view, so a representative holder's array index never changes plan
+  order. Without the item limit a small file can ask for very many: one that
+  names the same `/AP` of 100 states in 100 annotations asks for 10,000.
 
 ## Forms
 

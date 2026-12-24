@@ -2351,7 +2351,7 @@ def test_r6_finding2_shared_indirect_ap_limit_checked_without_product_and_flat_m
         assert raised.value.allowed == n and raised.value.found == n * n
         peaks[n] = peak
     assert row_calls == []
-    assert peaks[200] < peaks[50] * 3, peaks
+    assert peaks[200] < 500_000, peaks
     assert max(peaks.values()) < 2_000_000, peaks
 
 
@@ -2430,3 +2430,41 @@ def test_r6_finding3_file_values_and_page_number_unknown_forwarded_and_documente
         ref_num = document.pages[0].ref.object_number
     assert isinstance(ref_num, Unknown) and ref_num.reason is UnknownReason.ENGINES_DISAGREE
     assert found2 == ref_num and found2.reason is UnknownReason.ENGINES_DISAGREE
+
+
+def test_r6_finding1_page_in_objstm_direct_annots_is_content_keyed():
+    bad = b"<< /Subtype /Text /AP << /D 50 0 R >> >>"
+    good = b"<< /Subtype /Text >>"
+    # Construction: page 3 itself sits in object stream 7 with a direct /Annots
+    # array of 8 identical /D-failed entries and 1 no-/AP entry (verified to fail
+    # on the pre-fix source as [8 items, whole-call spent Unknown]).
+    for order in ([good] + [bad] * 8, [bad] * 8 + [good]):
+        page = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots ["
+            + b" ".join(order)
+            + b"] >>"
+        )
+        data = build_with_object_stream(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                50: b"]",
+            },
+            [(3, page)],
+            {3: 0},
+            1,
+        )
+        with pdfacts.open(data) as doc:
+            r1 = pdfacts.appearances(doc, 0, 1000)
+            r2 = pdfacts.appearances(doc, 0, 1000)
+        assert r1 == r2
+        _assert_eight_down_failed(r1, order, bad)
+
+
+def test_r6_finding1_unavailable_spans_refuse_with_documented_unknown(monkeypatch):
+    monkeypatch.setattr(qpdf_backend, "_raw_annots_element_spans", lambda *args, **kwargs: None)
+    d = page_file(b"<< /Subtype /Text /AP << /N 20 0 R >> >>", {20: AP_20_BODY})
+    with pdfacts.open(d) as doc:
+        found = pdfacts.appearances(doc, 0, 1000)
+    assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE, found
+    assert found.detail == qpdf_backend._AP_SPANS_UNBOUND, found.detail
