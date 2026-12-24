@@ -1,13 +1,14 @@
 """Run a gate on three platforms and write one receipt per platform.
 
-The gate is one compare.py knows, m1, m4a, m4b, m5a or m5b: bench/gates/<gate>.py. The
-dependency group "bench" is installed for each, the libraries a gate compares
-with; the library's own tests run without it (tools/checks.py). The host
-(macOS) runs in a fresh copy of the working tree, Linux arm64 and Linux
-x86_64 in the containers of tools/checks.py, over the same snapshot of the
-tree. The corpus is not part of the snapshot: each run places it with
-bench/corpus/fetch.py --from, from a read-only source, checking every hash.
-The receipts name the commit and go to bench/out/. Standard library only.
+The gate is one compare.py knows, m1, m4a, m4b, m5a, m5b or damage:
+bench/gates/<gate>.py. The dependency group "bench" is installed for each, the
+libraries a gate compares with; the library's own tests run without it
+(tools/checks.py). The host (macOS) runs in a fresh copy of the working tree,
+Linux arm64 and Linux x86_64 in the containers of tools/checks.py, over the
+same snapshot of the tree. The corpus is not part of the snapshot: each run
+places it with bench/corpus/fetch.py --from, from a read-only source, checking
+every hash. The receipts name the commit and go to bench/out/. Standard library
+only.
 
     python3 bench/gates/run.py GATE
 
