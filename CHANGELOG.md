@@ -25,6 +25,16 @@ may break callers.
   `/BBox` and `/Matrix` and its data, all together no longer than
   `max_bytes` ("Annotations", #192).
 
+### Changed
+
+- `appearances()` (still unreleased above, #192): absent, failed and value are
+  distinct in every step of its reading; a failed reading is never taken for
+  absence (`null` and dangling entries stay absent) or for a known reference,
+  and failed items give no `ref`, `/BBox` or `/Matrix`. When the call's quiet
+  views run out or an entry of `/Annots` cannot be listed, `appearances()`
+  gives one whole-call `Unknown` (`unreadable`) instead of partial or invented
+  items ("Annotations").
+
 ## 0.3.0 (2026-12-24)
 
 This release adds two opt-in text rule sets, annotation reading, the scripts of

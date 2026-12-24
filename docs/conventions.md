@@ -758,7 +758,9 @@ gives the errors of `pages[i]` and raises `LimitExceededError` for
 An unknown or an error that only reading an annotation's own entries or
 selecting its appearance would meet in `annotations()` is not shared.
 `/AP` and its streams are read in quiet views of this call, and their warnings
-do not enter the document's warnings.
+do not enter the document's warnings. The entries come from the `/Annots` list
+already checked above; where reading an entry itself fails, the call never gives
+an empty tuple in place of the entries it could not list.
 
 - `annotation` is the `AnnotationRef` of the annotation, with the object
   number and generation QPDF reads. For a non-widget it equals the reference
@@ -777,9 +779,11 @@ do not enter the document's warnings.
   entry that is not a states dictionary, where the whole states dictionary
   could not be read, and where the state key has no bytes.
 - `ref` is the `ObjectRef` of the stream. It is None where no stream is named
-  by the item or where the object named is not a stream.
+  by the item, where the object named is not a stream, or where the item's
+  reading failed: a failed reading never gives a known reference.
 - `bbox` and `matrix` are the stream's `/BBox` and `/Matrix` by the rules of
-  `AnnotationAppearance`, and are None where no stream is named.
+  `AnnotationAppearance`, and are None where no stream is named or where the
+  item's reading failed. On those rows `ref`, `bbox` and `matrix` are all None.
 - `data` is the stream's bytes read under the bound, or an `Unknown`.
 - `max_bytes` bounds all stream data read in one call together, and it is
   read by the same stream and filter rules as `scripts()`. A stream that
@@ -788,27 +792,52 @@ do not enter the document's warnings.
   `not-read`, and later streams are still read where they fit. Damaged or
   truncated Flate data is unknown, `unreadable`. Filter caches live only
   inside the view that made them and are discarded with that view.
-- An annotation without `/AP` gives no items. Null and a dangling reference
-  that QPDF reads as null without warning count as absent. An `/AP` that is
-  no dictionary, an entry under `/N`, `/R` or `/D` that is neither a stream
-  nor a states dictionary, or a state value that is no stream gives one item
-  with `data` unknown, `invalid-in-file`. A value that QPDF gives as null
-  because its object warned is not absent and gives `unreadable` instead.
-  Nothing read in a view that warned is given as known. Each `/AP` and each
-  stream is read in its own quiet step, and a step whose view warns is
-  thrown away with its view. Where `/AP` warns on reading, that `/AP` gives
-  one item with `data` unknown, `unreadable`. Where a states dictionary
-  warns while its names are listed, that kind gives one item with `data`
-  unknown, `unreadable`. A stream whose own step warns is unknown,
-  `unreadable` for every item naming it, while a stream whose step stayed
-  silent keeps its bytes. An item not yet read when the eight quiet views
-  are spent gives `data` unknown, `unreadable`. These warnings stay in the
-  quiet views and cost no other fact of the page.
+- Absent, failed and value are three separate outcomes of every reading in
+  this path, never two. Absent means the entry is not written, is `null`, or
+  is a dangling reference that QPDF reads as null without warning; an absent
+  entry or `/AP` gives no items. Failed means QPDF warned while reading that
+  entry or object, or the object was read as null because it warned; a failed
+  reading is never absent and never an empty tuple. Value means the reading
+  finished without a warning; a value that is no appearance stream still
+  gives `invalid-in-file` below.
+- An `/AP` that is no dictionary, an entry under `/N`, `/R` or `/D` that is
+  neither a stream nor a states dictionary, or a state value that is read
+  cleanly without warning and is no stream gives one item with `data` unknown,
+  `invalid-in-file`. An entry that warned is `unreadable` instead: only the
+  entry whose reading warned is `unreadable`, while its `null` or dangling
+  siblings stay absent and its clean siblings keep their streams. Nothing
+  read in a view that warned is given as known. Each `/AP` and each stream is
+  read in its own quiet step, and a step whose view warns is thrown away with
+  its view. A states dictionary's names are listed in one quiet step and its
+  values in another; in the values step each entry's warnings are drained
+  before the next entry is read, and if any entry warned the view is closed
+  after its values are kept, so no entry's warning is credited to a sibling
+  and no later step reuses a view in which an object's warning was spent.
+  Where `/AP` warns on reading, that `/AP` gives one item with `data`
+  unknown, `unreadable`. Where a states dictionary warns while its names are
+  listed, that kind gives one item with `data` unknown, `unreadable`. A stream
+  whose own step warns is unknown, `unreadable` for every item naming it (with
+  `ref`, `bbox` and `matrix` None), while a stream whose step stayed silent
+  keeps its bytes. These warnings stay in the quiet views and cost no other
+  fact of the page.
+- Nothing is inferred from a step that was not run. Wherever the eight quiet
+  views of the call run out, whether while planning entries or while reading
+  stream data, `appearances()` as a whole gives one `Unknown` with reason
+  `unreadable` whose detail says that the quiet views for this call are spent
+  (no item is made up with a kind not read, and no already-read item is kept
+  beside unrun ones). The same `/Annots` orders give the same whole-call
+  unknown, and repeated calls on a document give it again.
 - `max_items_per_page` bounds the number of items, and is checked before any
-  item is built or any stream data is read. Shared states entries are kept
-  once and counted by their lengths before any item is expanded. Without
-  this limit a small file can ask for very many: one that names the same
-  `/AP` of 100 states in 100 annotations asks for 10,000.
+  item is built or any stream data is read (unless the views-spent `Unknown`
+  of the call was already reached while counting). Shared states entries are
+  kept once and counted by their lengths before any item is expanded. A direct
+  subtree (`/AP`, a `/N`, `/R` or `/D` entry, or a states dictionary) is keyed
+  by its nearest indirect owner and the keys or indices leading from there:
+  for an indirect annotation's own direct `/AP` and states that owner is the
+  annotation itself, not its position in `/Annots`, so listing one indirect
+  annotation many times plans its direct subtrees once. Without this limit a
+  small file can ask for very many: one that names the same `/AP` of 100 states
+  in 100 annotations asks for 10,000.
 
 ## Forms
 

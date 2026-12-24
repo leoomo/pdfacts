@@ -254,7 +254,7 @@ class AppearanceStreamRow:
     kind: str | None
     # Bytes of the state name, None where the stream is directly at N/R/D or invalid.
     state: bytes | None
-    # Objgen of the stream; None on an invalid entry (no stream named).
+    # Objgen of the stream; None where no stream is named or the reading failed.
     ref: tuple[int, int] | None
     # /BBox and /Matrix as Written, or the detail str where QPDF warned reading them.
     bbox: Written | str | None

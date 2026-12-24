@@ -603,7 +603,8 @@ def test_ten_broken_streams_spent_views_whole_unknown_and_no_other_fact_lost():
                 assert list(doc.warnings) == warn_open
             ap = pdfacts.appearances(doc, 0, 1000)
             assert list(doc.warnings) == warn_open
-            # Item 2: nothing inferred from _SPENT; when the call's views run out the whole call is Unknown.
+            # Item 2: nothing inferred from _SPENT; when the call's views run out,
+            # the whole call is Unknown.
             assert isinstance(ap, Unknown) and ap.reason is UNREADABLE
             assert ap.detail == qpdf_backend._AP_SPENT and "views" in ap.detail
             g2_after = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V2)
@@ -1540,11 +1541,13 @@ def test_annotation_ref_qualified_when_widgets_withholds_number():
     assert found[0].annotation.object_number == 5 and found[0].annotation.generation == 0
     assert found[0].data == DRAWN
 
+
 # --- Review round 3 items 1-5 (tri-state absent / failed / value, red first) -----
 
 
 def test_review3_item1_failed_annots_read_is_not_none_uses_checked_list():
-    # Lead's case: page /Resources << >> /Annots [5 0 R] /Other /x#G; 5 a /Text with clean /N stream (foo).
+    # Lead's case: page /Resources << >> /Annots [5 0 R] /Other /x#G;
+    # 5 a /Text annotation with a clean /N stream holding b'foo'.
     data = build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -1630,7 +1633,8 @@ def test_review3_item2_views_spent_no_invented_r_and_d_kinds():
 
 
 def test_review3_item2_views_spent_during_stream_reads_whole_unknown():
-    # Planning stays silent (clean stream dicts); >8 stream reads warn on broken /BBox objects and spend views.
+    # Planning stays silent (clean stream dicts); >8 stream reads warn on
+    # broken /BBox objects and spend the call's views.
     objects = {}
     listed_parts = []
     for i in range(12):
@@ -1647,7 +1651,8 @@ def test_review3_item2_views_spent_during_stream_reads_whole_unknown():
 
 
 def test_review3_item4_stream_step_warning_gives_no_ref_or_geometry():
-    # Five broken /BBox objects: stream steps warn (5 <= BOUND so no _SPENT), siblings that are clean keep bytes.
+    # Five broken /BBox objects: stream steps warn (fewer than BOUND so no _SPENT);
+    # clean siblings keep their bytes.
     objects = {}
     listed_parts = []
     for i in range(5):
@@ -1666,7 +1671,9 @@ def test_review3_item4_stream_step_warning_gives_no_ref_or_geometry():
     for row in broken_rows:
         assert isinstance(row.data, Unknown) and row.data.reason is UNREADABLE
         assert row.ref is None and row.bbox is None and row.matrix is None
-    assert clean_row.data == b"clean sibling stream" and clean_row.ref == ObjectRef(object_number=70, generation=0)
+    assert clean_row.data == b"clean sibling stream" and clean_row.ref == ObjectRef(
+        object_number=70, generation=0
+    )
 
 
 @pytest.mark.parametrize(
@@ -1678,7 +1685,9 @@ def test_review3_item3_null_or_dangling_sibling_absent_only_broken_unreadable(x_
     # /N << /Good 10 0 R /X ... /Bad 12 0 R >>; 12 holds "]".
     ap = b"/AP << /N << /Good 10 0 R " + x_entry + b" /Bad 12 0 R >> >>"
     objects = {30: b"<< >>", 10: stream(b"good10"), 12: b"]"}
-    data = page_file(b"5 0 R", {5: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] " + ap + b" >>", **objects})
+    data = page_file(
+        b"5 0 R", {5: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] " + ap + b" >>", **objects}
+    )
     found = appearances_of(data)
     assert not isinstance(found, Unknown) and len(found) == 2
     bad_row, good_row = found
@@ -1705,7 +1714,9 @@ def test_review3_item4_warned_nonstream_object_gives_no_ref_for_all(body12):
     data = page_file(b"5 0 R", objects)
     found = appearances_of(data)
     assert not isinstance(found, Unknown) and len(found) == 3
-    assert [(s.kind.value if s.kind else None, s.state.text if s.state else None) for s in found] == [
+    assert [
+        (s.kind.value if s.kind else None, s.state.text if s.state else None) for s in found
+    ] == [
         ("N", "X"),
         ("N", "Y"),
         ("D", None),
@@ -1721,9 +1732,7 @@ def _item5_direct_repeated_pdf(n_places: int, n_states: int) -> bytes:
     states = b" ".join(b"/S%d %d 0 R" % (i, 300 + i) for i in range(n_states))
     objects = {300 + i: stream(b"") for i in range(n_states)}
     objects[5] = (
-        b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N << "
-        + states
-        + b" >> >> >>"
+        b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N << " + states + b" >> >> >>"
     )
     listed = b" ".join(b"5 0 R" for _ in range(n_places))
     return page_file(listed, objects)
@@ -1773,4 +1782,3 @@ def test_review3_item5_repeated_annotation_rows_correct_and_planned_once(monkeyp
     assert sorted(s.annotation.annotation_index for s in found) == sorted(
         i for i in range(450) for _ in range(3)
     )
-

@@ -613,19 +613,27 @@ class QpdfDocument:
 
     def appearance_streams(
         self, index: int, max_bytes: int, check_items: Callable[[int], None]
-    ) -> tuple[AppearanceStreamRow, ...]:
+    ) -> tuple[AppearanceStreamRow, ...] | str:
         """The /AP appearance streams of the page's annotations under one
         `max_bytes` bound, read in a quiet view made for the call and in steps
-        that each keep their facts only where their view stayed silent."""
+        that each keep their facts only where their view stayed silent.
+
+        Returns the detail of why the whole call is unreadable (a str) when the
+        quiet views of the call run out or an entry cannot be listed: a failed
+        reading never gives a partial tuple."""
         self._check_open()
         page_objgen = self._annotated_page(index)
         quiet = _QuietView(self._data, self._password)
         try:
             with _translated():
-                groups = _plan_page_segments(quiet, page_objgen)
-            check_items(sum(_seg_count(seg) for _entry, segs in groups for seg in segs))
+                planned = _plan_page_segments(quiet, page_objgen)
+            if isinstance(planned, _ApFailed):
+                return planned.detail
+            check_items(sum(_seg_count(seg) for _entry, segs in planned for seg in segs))
             with _translated():
-                return _planned_stream_rows(quiet, groups, max_bytes)
+                return _planned_stream_rows(quiet, planned, max_bytes)
+        except _ViewsSpent:
+            return _AP_SPENT
         finally:
             quiet.close()
             quiet.forget()
@@ -4678,27 +4686,66 @@ _AP_NO_DICT = "the /AP of the annotation is not a dictionary"
 _AP_KIND = "the entry of /AP is not a stream or a dictionary of states"
 _AP_STATE = "the state entry of /AP is not a stream"
 _AP_WARNED = "QPDF warns while an appearance stream is read"
-_AP_SPENT = "the appearance stream was not read: the quiet views are spent"
+_AP_SPENT = "the appearance streams were not read: the quiet views for this call are spent"
+
+
+class _ViewsSpent(BaseException):
+    """Control flow only: a step of one appearance_streams call found the views spent.
+
+    A BaseException so _translated and step wrappers do not turn it into an engine
+    error. Caught only in QpdfDocument.appearance_streams, which makes the whole call
+    Unknown (`unreadable`, _AP_SPENT) instead of rows inferred from _SPENT.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class _ApAbsent:
+    """The entry is not there: not written, literal null, or a dangling reference
+    that QPDF read as null without warning."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ApFailed:
+    """A reading that failed, or a value that is no appearance stream (reason, detail)."""
+
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ApValue:
+    """A value read without warning: `tag` says what `data` holds."""
+
+    tag: str
+    data: object = None
+
+
+type _ApResult = _ApAbsent | _ApFailed | _ApValue
+
+_AP_ABSENT = _ApAbsent()
+_AP_FAIL_UNREAD = _ApFailed("unreadable", _AP_WARNED)
+_AP_FAIL_KIND = _ApFailed("invalid-in-file", _AP_KIND)
+_AP_FAIL_STATE = _ApFailed("invalid-in-file", _AP_STATE)
+_AP_FAIL_NODICT = _ApFailed("invalid-in-file", _AP_NO_DICT)
 
 
 class _ApStates(NamedTuple):
-    """Kind-independent plan of one states dictionary, shared by its kinds.
+    """Kind-independent plan of one states dictionary, shared by kinds and placements.
 
-    Each entry is (state bytes or None, objgen or None, tag): "s" a stream
-    candidate by objgen, "i" no stream named (invalid-in-file), "u" an object
-    QPDF could not give (unreadable, never absent). `detail` non-None means the
-    states dictionary itself could not be read and expands to one item.
+    `entries` holds (state bytes or None, _ApFailed or _ApValue("stream", objgen))
+    for each non-absent state entry (`_ApAbsent` entries are not in it). `fail`
+    non-None means the states dictionary itself failed and gives one item.
     """
 
     entries: tuple
-    detail: str | None = None
+    fail: _ApFailed | None = None
 
 
 class _Seg(NamedTuple):
     """One segment of an annotation's plan, not yet expanded to rows."""
 
     kind: str | None
-    mode: str  # "fixed" (one non-stream row), "stream" (one stream), "states"
+    mode: str  # "fixed" (one _ApFailed row), "stream" (one stream), "states"
     payload: object
 
 
@@ -4706,8 +4753,30 @@ def _seg_count(seg: _Seg) -> int:
     if seg.mode == "states":
         plan = seg.payload
         assert isinstance(plan, _ApStates)
-        return 1 if plan.detail is not None else len(plan.entries)
+        return 1 if plan.fail is not None else len(plan.entries)
     return 1
+
+
+def _ap_read(
+    quiet: _QuietView, key: object, fn: Callable, *, warned_apart: bool = False
+) -> _ApResult:
+    """The one boundary between _QuietView steps and the tri-state appearance path.
+
+    Every step function returns a plain `(tag, payload)` tuple for a value or
+    `("absent", None)` for an absent entry. `_UNREAD` from quiet.read becomes
+    `_ApFailed("unreadable", _AP_WARNED)` (never absent); `_SPENT` raises
+    `_ViewsSpent` (never rows or kinds inferred from spent views). No other
+    function of the appearance path inspects `_UNREAD` or `_SPENT`.
+    """
+    res = quiet.read(key, fn, warned_apart=warned_apart)
+    if res is _SPENT:
+        raise _ViewsSpent
+    if res is _UNREAD:
+        return _AP_FAIL_UNREAD
+    tag, payload = res
+    if tag == "absent":
+        return _AP_ABSENT
+    return _ApValue(tag, payload)
 
 
 def _view_filters(quiet: _QuietView) -> _Filters:
@@ -4737,12 +4806,42 @@ def _ap_path(view: pikepdf.Pdf, holder: _Holder) -> object:
     return node
 
 
-def _annots_length(view: pikepdf.Pdf, page_objgen: tuple[int, int]) -> int:
-    annots = view.get_object(page_objgen).get("/Annots")
-    return len(annots) if isinstance(annots, pikepdf.Array) else 0
+def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int]) -> tuple:
+    """Canonical holders of each /Annots entry from the list already checked by the caller."""
+    page = view.get_object(page_objgen)
+    annots = page.get("/Annots") if isinstance(page, (pikepdf.Dictionary, pikepdf.Stream)) else None
+    view.get_warnings()  # page-level warnings (e.g. an unrelated stray-# key) are not any entry's
+    if not isinstance(annots, pikepdf.Array):
+        return ("places", ()), False
+    if annots.is_indirect:
+        arr_base = (int(annots.objgen[0]), int(annots.objgen[1]))
+        arr_keys: tuple[str | int, ...] = ()
+    else:
+        arr_base = (int(page_objgen[0]), int(page_objgen[1]))
+        arr_keys = ("/Annots",)
+    places = []
+    for pos in range(len(annots)):
+        try:
+            item = annots[pos]
+        except pikepdf.PdfError:
+            item = None
+        if isinstance(item, pikepdf.Dictionary) and item.is_indirect:
+            entry_base = ((int(item.objgen[0]), int(item.objgen[1])), ())
+        else:
+            entry_base = (arr_base, arr_keys + (pos,))
+        places.append((pos, entry_base))
+    heard = bool(view.get_warnings())
+    return ("places", tuple(places)), heard
 
 
-def _ap_ref_tag(view: pikepdf.Pdf, holder: _Holder) -> tuple[str, tuple[int, int] | None]:
+def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tuple:
+    """((entry, heard), heard) pair for _QuietView.read(warned_apart=True)."""
+    entry = _annotation_entry(0, _ap_path(view, holder), subtypes)
+    heard = bool(view.get_warnings())
+    return ("entry", (entry, heard)), heard
+
+
+def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
     value = _ap_path(view, holder)
     if value is None:
         return ("absent", None)
@@ -4751,227 +4850,215 @@ def _ap_ref_tag(view: pikepdf.Pdf, holder: _Holder) -> tuple[str, tuple[int, int
     return ("dict", _objgen(value) if value.is_indirect else None)
 
 
-def _ap_kind_value(view: pikepdf.Pdf, holder: _Holder) -> tuple | None:
+def _ap_kind_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
     value = _ap_path(view, holder)
     if value is None:
-        return None
+        return ("absent", None)
     if isinstance(value, pikepdf.Stream):
-        return ("stream", _objgen(value)) if value.is_indirect else ("invalid",)
+        return ("stream", _objgen(value)) if value.is_indirect else ("invalid", None)
     if isinstance(value, pikepdf.Dictionary):
-        return ("states", _objgen(value) if value.is_indirect else None, holder)
-    return ("invalid",)
+        return ("states", _objgen(value) if value.is_indirect else None)
+    return ("invalid", None)
 
 
-def _states_entries(named: dict, found: dict | None) -> tuple:
-    """Kind-independent entries from _names_in (and _sound where run)."""
-    out = []
-    for key in sorted(named):
-        if not isinstance(key, bytes):
-            continue
-        raw = key[1:] if key.startswith(b"/") else key
-        state_bytes = None if b"\x00" in raw else raw
-        if found is None:
-            place = named[key]
-            if place is None:
+def _ap_state_names_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
+    """State key bytes via _names_in (keys only); (value, heard) for _QuietView.read.
+
+    Listing keys resolves values and burns their once-only QPDF warnings here: when
+    QPDF warned (`heard`), _QuietView closes this view so the values step reads each
+    value in a view whose warnings have not been spent.
+    """
+    res = _names_in(view, holder)
+    named = res[0][0] if isinstance(res, tuple) and res and isinstance(res[0], tuple) else {}
+    heard = bool(res[1]) if isinstance(res, tuple) and len(res) > 1 else True
+    if not isinstance(named, dict):
+        named, heard = {}, True
+    return ("keys", tuple(sorted(named))), heard
+
+
+def _ap_state_values_step(view: pikepdf.Pdf, holder: _Holder, keys: tuple) -> tuple:
+    """All state values of one states dictionary in one step, each warned for itself.
+
+    After each entry's read the view's warnings are drained and attributed to that
+    entry alone; null and silently dangling values are _ApAbsent and left out.
+    `warned=any_warned` back to _QuietView keeps `entries` in its cache yet closes
+    this view if any entry warned, so an object warned of here warns again for a
+    later step (e.g. a stream named by both /N/<s> and /R) in a fresh view.
+    """
+    holding = _ap_path(view, holder)
+    if not isinstance(holding, pikepdf.Dictionary):
+        return ("vals", ()), False
+    entries = []
+    any_warned = False
+    with pikepdf.explicit_conversion():
+        for key_bytes in keys:
+            view.get_warnings()
+            pdf_failed = False
+            try:
+                v = holding.get(_name_of(key_bytes))
+            except pikepdf.PdfError:
+                v, pdf_failed = None, True
+            warned = bool(view.get_warnings())
+            any_warned = any_warned or warned or pdf_failed
+            tri: _ApResult = _AP_ABSENT
+            if warned or pdf_failed:
+                tri = _AP_FAIL_UNREAD
+            elif v is None:
+                tri = _AP_ABSENT
+            elif isinstance(v, pikepdf.Stream) and v.is_indirect:
+                tri = _ApValue("stream", _objgen(v))
+            else:
+                tri = _AP_FAIL_STATE
+            if isinstance(tri, _ApAbsent):
                 continue
-            if isinstance(place, tuple):
-                out.append((state_bytes, place, "s"))
-            else:
-                out.append((state_bytes, None, "i"))
-            continue
-        place = found.get(key)
-        if place is None:
-            continue
-        if isinstance(place, tuple):
-            out.append((state_bytes, place, "s"))
-        elif place is _IN_PLACE:
-            out.append((state_bytes, None, "i"))
-        else:
-            # _UNREAD: a child object QPDF warned on (or made null with a warning).
-            orig = named.get(key)
-            if isinstance(orig, tuple):
-                out.append((state_bytes, orig, "s"))
-            else:
-                out.append((state_bytes, None, "u"))
-    return tuple(out)
+            raw = key_bytes[1:] if key_bytes.startswith(b"/") else key_bytes
+            state_b = None if b"\x00" in raw else raw
+            entries.append((state_b, tri))
+    view.get_warnings()
+    return ("vals", tuple(entries)), any_warned
 
 
-def _states_plan(
-    quiet: _QuietView,
-    cache: dict,
-    cache_key: object,
-    states_holder: _Holder,
-) -> _ApStates:
-    """The kind-independent states plan: _names_in, then _sound when QPDF
-    warned. Only values of silent steps (or _sound's per-object verdicts) are kept."""
-    if cache_key in cache:
-        return cache[cache_key]
-    names = quiet.read(
-        ("ap_names", cache_key),
-        lambda view, h=states_holder: _names_in(view, h),
+def _states_plan(quiet: _QuietView, cache: dict, states_holder: _Holder) -> _ApStates:
+    """States plan of one states dictionary in tri-state, shared by canonical holder."""
+    if states_holder in cache:
+        return cache[states_holder]
+    kres = _ap_read(
+        quiet,
+        ("ap_names", states_holder),
+        lambda view, h=states_holder: _ap_state_names_step(view, h),
         warned_apart=True,
     )
-    if names is _SPENT:
-        result = _ApStates((), _AP_SPENT)
-    elif names is _UNREAD or not isinstance(names, tuple) or not isinstance(names[0], dict):
-        result = _ApStates((), _AP_WARNED)
-    elif not names[1]:
-        result = _ApStates(_states_entries(names[0], None))
-    else:
-        named = names[0]
-        sounded = quiet.read(
-            ("ap_sound", cache_key),
-            lambda view, h=states_holder, n=named: _sound(view, h, n),
+    if isinstance(kres, _ApValue):
+        vres = _ap_read(
+            quiet,
+            ("ap_svals", states_holder),
+            lambda view, h=states_holder, ks=kres.data: _ap_state_values_step(view, h, ks),
             warned_apart=True,
         )
-        if sounded is _SPENT:
-            result = _ApStates((), _AP_SPENT)
-        elif (
-            sounded is _UNREAD or not isinstance(sounded, tuple) or not isinstance(sounded[0], dict)
-        ):
-            result = _ApStates((), _AP_WARNED)
-        else:
-            result = _ApStates(_states_entries(named, sounded[0]))
-    cache[cache_key] = result
+        result = _ApStates(vres.data, None) if isinstance(vres, _ApValue) else _ApStates((), vres)
+    else:
+        result = _ApStates((), kres if isinstance(kres, _ApFailed) else _AP_FAIL_UNREAD)
+    cache[states_holder] = result
     return result
 
 
 def _kind_segment(
-    quiet: _QuietView,
-    kind_holder: _Holder,
-    kind_letter: str,
-    states_cache: dict,
+    quiet: _QuietView, kind_holder: _Holder, kind_letter: str, cache: dict
 ) -> _Seg | None:
-    kv = quiet.read(
-        ("ap_kind", kind_holder),
-        lambda view, h=kind_holder: _ap_kind_value(view, h),
+    kv = _ap_read(
+        quiet, ("ap_kind", kind_holder), lambda view, h=kind_holder: _ap_kind_step(view, h)
     )
-    if kv is None:
+    if isinstance(kv, _ApAbsent):
         return None
-    if kv is _SPENT:
-        return _Seg(kind_letter, "fixed", (None, "unreadable", _AP_SPENT))
-    if kv is _UNREAD or not isinstance(kv, tuple):
-        return _Seg(kind_letter, "fixed", (None, "unreadable", _AP_WARNED))
-    tag = kv[0]
-    if tag == "stream":
-        return _Seg(kind_letter, "stream", kv[1])
-    if tag == "states":
-        objgen, holder = kv[1], kv[2]
-        states_holder = (objgen, ()) if objgen is not None else holder
-        cache_key = objgen if objgen is not None else ("at", states_holder)
-        return _Seg(
-            kind_letter, "states", _states_plan(quiet, states_cache, cache_key, states_holder)
-        )
-    if tag == "invalid":
-        return _Seg(kind_letter, "fixed", (None, "invalid-in-file", _AP_KIND))
-    return None
+    if isinstance(kv, _ApFailed):
+        return _Seg(kind_letter, "fixed", (None, kv))
+    if kv.tag == "stream":
+        return _Seg(kind_letter, "stream", kv.data)
+    if kv.tag == "states":
+        objgen = kv.data
+        states_holder = (objgen, ()) if objgen is not None else kind_holder
+        return _Seg(kind_letter, "states", _states_plan(quiet, cache, states_holder))
+    return _Seg(kind_letter, "fixed", (None, _AP_FAIL_KIND))
 
 
-def _entry_plan_read(
-    view: pikepdf.Pdf, holder: _Holder, pos: int, subtypes: dict
-) -> tuple[tuple[AnnotationEntry, bool], bool]:
-    """(AnnotationEntry, warned) pair for _QuietView.read(warned_apart=True)."""
-    entry = _annotation_entry(pos, _ap_path(view, holder), subtypes)
-    heard = bool(view.get_warnings())
-    return (entry, heard), heard
+def _plan_page_segments(quiet: _QuietView, page_objgen: tuple[int, int]) -> tuple | _ApFailed:
+    """(AnnotationEntry, segments) per annotation, or _ApFailed for whole-call failure.
 
-
-def _plan_page_segments(quiet: _QuietView, page_objgen: tuple[int, int]) -> tuple:
-    """(AnnotationEntry, segments) per annotation with non-empty subtype bytes.
-
-    No stream data is read here: only /AP containers and states names, in
-    per-container steps so a warned step costs only its own container.
+    Direct subtrees are keyed by their nearest indirect owner: an indirect
+    annotation's own objgen, else the enclosing indirect array or page and path.
     """
-    count = quiet.read(("ap_count", page_objgen), lambda view: _annots_length(view, page_objgen))
-    if count is _UNREAD or count is _SPENT or not isinstance(count, int):
-        return ()
-    states_cache: dict = {}
+    pres = _ap_read(
+        quiet,
+        ("ap_places", page_objgen),
+        lambda view, o=page_objgen: _ap_places_step(view, o),
+        warned_apart=True,
+    )
+    if not (isinstance(pres, _ApValue) and pres.tag == "places"):
+        return _AP_FAIL_UNREAD
+    cache: dict = {}
     groups = []
-    for pos in range(count):
-        entry_holder = (page_objgen, ("/Annots", pos))
-        res = quiet.read(
-            ("ap_entry", entry_holder),
-            lambda view, h=entry_holder, p=pos: _entry_plan_read(
-                view, h, p, quiet.converted.ap_subtypes
-            ),
+    for pos, entry_base in pres.data:
+        res = _ap_read(
+            quiet,
+            ("ap_entry", entry_base),
+            lambda view, h=entry_base: _entry_plan_step(view, h, quiet.converted.ap_subtypes),
             warned_apart=True,
         )
-        if (
-            not isinstance(res, tuple)
-            or len(res) != 2
-            or not isinstance(res[0], AnnotationEntry)
-            or not isinstance(res[1], bool)
-        ):
-            continue
-        entry, entry_warned = res
+        if not (isinstance(res, _ApValue) and res.tag == "entry"):
+            return _AP_FAIL_UNREAD
+        raw_entry, entry_warned = res.data
+        entry = replace(raw_entry, index=pos)
         if not isinstance(entry.subtype, bytes) or not entry.subtype:
             continue
         if entry_warned:
-            groups.append((entry, (_Seg(None, "fixed", (None, "unreadable", _AP_WARNED)),)))
+            groups.append((entry, (_Seg(None, "fixed", (None, _AP_FAIL_UNREAD)),)))
             continue
-        ap_holder = (page_objgen, ("/Annots", pos, "/AP"))
-        ap_ref = quiet.read(("ap_ref", ap_holder), lambda view, h=ap_holder: _ap_ref_tag(view, h))
+        ap_holder = (entry_base[0], entry_base[1] + ("/AP",))
+        ap_ref = _ap_read(
+            quiet, ("ap_ref", ap_holder), lambda view, h=ap_holder: _ap_ref_step(view, h)
+        )
         segments: list[_Seg] = []
-        if ap_ref is _SPENT or ap_ref is _UNREAD:
-            detail = _AP_SPENT if ap_ref is _SPENT else _AP_WARNED
-            segments.append(_Seg(None, "fixed", (None, "unreadable", detail)))
-        elif isinstance(ap_ref, tuple) and ap_ref[0] == "other":
-            segments.append(_Seg(None, "fixed", (None, "invalid-in-file", _AP_NO_DICT)))
-        elif isinstance(ap_ref, tuple) and ap_ref[0] == "dict":
-            ap_objgen = ap_ref[1]
-            for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
-                kind_holder = (
-                    (ap_objgen, (key,))
-                    if ap_objgen is not None
-                    else (page_objgen, ("/Annots", pos, "/AP", key))
-                )
-                seg = _kind_segment(quiet, kind_holder, kind_letter, states_cache)
-                if seg is not None:
-                    segments.append(seg)
+        if isinstance(ap_ref, _ApFailed):
+            segments.append(_Seg(None, "fixed", (None, ap_ref)))
+        elif isinstance(ap_ref, _ApValue):
+            if ap_ref.tag == "other":
+                segments.append(_Seg(None, "fixed", (None, _AP_FAIL_NODICT)))
+            elif ap_ref.tag == "dict":
+                ap_objgen = ap_ref.data
+                for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+                    kind_holder = (
+                        (ap_objgen, (key,))
+                        if ap_objgen is not None
+                        else (ap_holder[0], ap_holder[1] + (key,))
+                    )
+                    seg = _kind_segment(quiet, kind_holder, kind_letter, cache)
+                    if seg is not None:
+                        segments.append(seg)
         groups.append((entry, tuple(segments)))
     return tuple(groups)
 
 
-def _iter_row_requests(seg: _Seg) -> Iterator[tuple]:
-    """Yield (kind, state, objgen, reason, detail) of a segment after the limit check."""
-    if seg.mode == "fixed":
-        state_b, reason, detail = seg.payload
-        yield (seg.kind, state_b, None, reason, detail)
-        return
+def _seg_rows(seg: _Seg) -> Iterator[tuple]:
+    """(kind, state, objgen or None, _ApFailed or None) of a segment, after limit check.
+
+    objgen is given exactly for stream candidates (fail None); failed items carry
+    their _ApFailed and no objgen, so no known ref can come from a failed read.
+    """
     if seg.mode == "stream":
-        yield (seg.kind, None, seg.payload, None, None)
+        yield (seg.kind, None, seg.payload, None)
+        return
+    if seg.mode == "fixed":
+        state_b, fail = seg.payload
+        yield (seg.kind, state_b, None, fail)
         return
     plan = seg.payload
-    assert isinstance(plan, _ApStates)
-    if plan.detail is not None:
-        yield (seg.kind, None, None, "unreadable", plan.detail)
+    if plan.fail is not None:
+        yield (seg.kind, None, None, plan.fail)
         return
-    for state_b, objgen, tag in plan.entries:
-        if tag == "s":
-            yield (seg.kind, state_b, objgen, None, None)
-        elif tag == "i":
-            yield (seg.kind, state_b, None, "invalid-in-file", _AP_STATE)
+    for state_b, tri in plan.entries:
+        if isinstance(tri, _ApFailed):
+            yield (seg.kind, state_b, None, tri)
         else:
-            yield (seg.kind, state_b, None, "unreadable", _AP_WARNED)
+            yield (seg.kind, state_b, tri.data, None)
 
 
-def _ap_stream_part(
+def _ap_stream_step(
     view: pikepdf.Pdf,
     objgen: tuple[int, int],
     bound: int,
     filters: _Filters,
     kept: _Kept,
-) -> tuple | None:
-    """One stream in its step's view; None where the object is no stream."""
+) -> tuple:
+    """One stream read in its step's view; "stream" with values or "not_stream" if no stream."""
     target = view.get_object(objgen)
     if not isinstance(target, pikepdf.Stream):
-        return None
+        return ("not_stream", None)
     b = target.get("/BBox")
     m = target.get("/Matrix")
     bbox_w = None if b is None else _written(b, 0, kept)
     matrix_w = None if m is None else _written(m, 0, kept)
     data, reason, detail = _stream_under_bound(target, bound, filters)
-    return bbox_w, matrix_w, data, reason, detail
+    return ("stream", (bbox_w, matrix_w, data, reason, detail))
 
 
 def _planned_stream_rows(
@@ -4979,75 +5066,50 @@ def _planned_stream_rows(
 ) -> tuple[AppearanceStreamRow, ...]:
     """Rows built after the limit check; each stream read in its own view step.
 
-    A step whose view warned gives _UNREAD and discards the view (and with it
-    `quiet.converted`'s filter cache), so bytes of a warned view never leave it.
+    Failed or warned steps give ref, bbox and matrix all None and data Unknown.
     """
     left = max_bytes
     charged: set[tuple[int, int]] = set()
     rows: list[AppearanceStreamRow] = []
     for entry, segments in groups:
         for seg in segments:
-            for kind, state_b, objgen, reason, detail in _iter_row_requests(seg):
-                if objgen is None:
-                    rows.append(
-                        AppearanceStreamRow(
-                            annotation=entry,
-                            kind=kind,
-                            state=state_b,
-                            ref=None,
-                            bbox=None,
-                            matrix=None,
-                            data=None,
-                            reason=reason,
-                            detail=detail or "",
-                        )
+            for kind, state_b, objgen, fail in _seg_rows(seg):
+                ref = bbox = matrix = data = None
+                reason = fail.reason if fail is not None else None
+                detail = fail.detail if fail is not None else ""
+                if objgen is not None:
+                    part = _ap_read(
+                        quiet,
+                        ("ap_stream", objgen),
+                        lambda view, o=objgen, bound=left: _ap_stream_step(
+                            view, o, bound, _view_filters(quiet), quiet.converted
+                        ),
                     )
-                    continue
-                part = quiet.read(
-                    ("ap_stream", objgen),
-                    lambda view, o=objgen, bound=left: _ap_stream_part(
-                        view, o, bound, _view_filters(quiet), quiet.converted
-                    ),
-                )
-                data = part[2] if isinstance(part, tuple) else None
-                if objgen not in charged:
-                    charged.add(objgen)
-                    left -= len(data or b"")
-                if part is None:
-                    # Non-stream object in a states dictionary: no ref or geometry.
-                    rows.append(
-                        AppearanceStreamRow(
-                            annotation=entry,
-                            kind=kind,
-                            state=state_b,
-                            ref=None,
-                            bbox=None,
-                            matrix=None,
-                            data=None,
-                            reason="invalid-in-file",
-                            detail=_AP_STATE,
-                        )
+                    stream_vals = (
+                        part.data if isinstance(part, _ApValue) and part.tag == "stream" else None
                     )
-                    continue
-                if part is _SPENT:
-                    bbox = matrix = _AP_SPENT
-                    data_v, reason_v, detail_v = None, "unreadable", _AP_SPENT
-                elif part is _UNREAD:
-                    bbox = matrix = _AP_WARNED
-                    data_v, reason_v, detail_v = None, "unreadable", _AP_WARNED
-                else:
-                    bbox, matrix, data_v, reason_v, detail_v = part
+                    if objgen not in charged:
+                        charged.add(objgen)
+                        left -= len((stream_vals[2] if stream_vals else None) or b"")
+                    if stream_vals is not None:
+                        ref = objgen
+                        bbox, matrix, data, reason, detail = stream_vals
+                        detail = detail or ""
+                    elif isinstance(part, _ApValue):  # "not_stream" read cleanly without warning
+                        reason, detail = "invalid-in-file", _AP_STATE
+                    else:  # _ApFailed: stream step warned or failed
+                        reason, detail = part.reason, part.detail
                 rows.append(
                     AppearanceStreamRow(
                         annotation=entry,
                         kind=kind,
                         state=state_b,
-                        ref=objgen,
+                        ref=ref,
                         bbox=bbox,
                         matrix=matrix,
-                        data=data_v,
-                        reason=reason_v,
-                        detail=detail_v or "",
+                        data=data,
+                        reason=reason,
+                        detail=detail,
                     )
                 )
     return tuple(rows)

@@ -357,8 +357,11 @@ class FeatureAccess:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
 
-    def appearance_streams(self, index: int, max_bytes: int) -> tuple[AppearanceStreamRow, ...]:
-        """QPDF's /AP appearance streams under one bound, as plain rows."""
+    def appearance_streams(
+        self, index: int, max_bytes: int
+    ) -> tuple[AppearanceStreamRow, ...] | str:
+        """QPDF's /AP appearance streams under one bound as plain rows, or a str
+        saying why the whole call is unreadable."""
         limit = self.max_items_per_page
 
         def check_items(found: int) -> None:

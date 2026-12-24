@@ -39,7 +39,15 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "BorderStyle",
         "DeviceColour",
     ),
-    "Annotations": ("annotations", "Annotation", "AnnotationAppearance", "AnnotationRef"),
+    "Annotations": (
+        "annotations",
+        "Annotation",
+        "AnnotationAppearance",
+        "appearances",
+        "AppearanceStream",
+        "AppearanceKind",
+        "AnnotationRef",
+    ),
     "Paths and images": (
         "paths",
         "images",

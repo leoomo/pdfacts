@@ -31,11 +31,26 @@ class AppearanceKind(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AppearanceStream:
-    """One appearance stream of one annotation's /AP.
+    """One appearance stream (or one failed appearance entry) of an annotation's /AP.
 
-    `bbox` and `matrix` are the stream's /BBox and /Matrix as in
-    `AnnotationAppearance`; `data` is its bytes read and decoded under the
-    bound, or `Unknown`.
+    - `annotation`: the `AnnotationRef` of the annotation the item belongs to.
+    - `kind`: the `/AP` entry (`AppearanceKind.NORMAL`, `ROLLOVER` or `DOWN`), or None
+      where `/AP` or the entry itself was no kind or failed before its kind was read.
+    - `state`: the `Name` of the state in a states dictionary, also where that state
+      entry is not a stream or failed, or None for a stream directly under `/N`, `/R`
+      or `/D` and where no state is named.
+    - `ref`: the `ObjectRef` of the stream, or None where no stream is named, the
+      object is not a stream, or the reading failed. Never a reference from a failed read.
+    - `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream is
+      named or its reading failed. None whenever `ref` is None.
+    - `matrix`: the stream's `/Matrix` (`Matrix` or `Unknown`), or None where no
+      stream is named or its reading failed. None whenever `ref` is None.
+    - `data`: the stream's bytes read and decoded under `max_bytes`, or `Unknown`
+      with the reason and detail (`unreadable`, `invalid-in-file` or `not-read`).
+
+    Absent, failed and value are kept apart while reading: an entry that is null or a
+    dangling reference read as null without warning is absent and gives no item; a
+    reading that failed gives `Unknown` with reason `unreadable` and never a known `ref`.
     """
 
     annotation: AnnotationRef
@@ -146,7 +161,9 @@ def appearances(
     Order: /Annots, then N, R, D, then the state names in byte order; widgets
     included. All data read in the call together is bounded by `max_bytes`
     (an int of at least 0, never a bool). Unknown where the page's list of
-    annotations is unknown; /AP itself is read only in quiet views.
+    annotations is unknown or where the eight quiet views of the call run
+    out (reason `unreadable`, detail saying the views are spent); /AP itself
+    is read only in quiet views.
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
@@ -183,5 +200,7 @@ def appearances(
         rows = access.appearance_streams(page_index, max_bytes)
         if access.lost_a_value():
             return _LOST
+        if isinstance(rows, str):
+            return Unknown(UnknownReason.UNREADABLE, rows)
     document._deadline()
     return _row_facts(rows, page_index)
