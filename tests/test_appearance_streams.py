@@ -1782,3 +1782,224 @@ def test_review3_item5_repeated_annotation_rows_correct_and_planned_once(monkeyp
     assert sorted(s.annotation.annotation_index for s in found) == sorted(
         i for i in range(450) for _ in range(3)
     )
+
+
+# --- Review 4 findings (fd7ce99): failed entries, shared broken state objects, view budget ---
+
+_FAIL_UNREAD_DATA = Unknown(UNREADABLE, _AP_WARNED)
+
+
+@pytest.mark.parametrize("call_order", ["appearances-first", "annotations-first"])
+@pytest.mark.parametrize(
+    "annots, objects",
+    [
+        pytest.param(b"5 0 R", {5: b"]"}, id="entry-object-close-bracket"),
+        pytest.param(b"5 0 R", {5: b"42 junk"}, id="entry-object-int-junk"),
+        pytest.param(
+            b"5 0 R",
+            {
+                5: b"<< /Type /Annot /Subtype 12 0 R /AP << /N 20 0 R >> >>",
+                12: b"]",
+                20: stream(b"hello"),
+            },
+            id="subtype-object-close-bracket",
+        ),
+        pytest.param(
+            b"5 0 R 6 0 R",
+            {
+                5: b"]",
+                6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N 20 0 R >> >>",
+                20: stream(b"hi"),
+            },
+            id="broken-then-valid-annotation",
+        ),
+        pytest.param(
+            b"6 0 R 5 0 R",
+            {
+                5: b"]",
+                6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N 20 0 R >> >>",
+                20: stream(b"hi"),
+            },
+            id="valid-then-broken-annotation",
+        ),
+    ],
+)
+def test_review4_item1_warned_entry_without_ref_is_not_dropped(annots, objects, call_order):
+    # What was written: an /Annots entry (or its /Subtype) whose object QPDF resolves
+    # as null/int with a warning. No AnnotationRef with subtype name can be made for
+    # it, so appearances() must not give () nor only the valid sibling's rows.
+    data = page_file(annots, objects)
+    with pdfacts.open(data) as doc:
+        warn0 = list(doc.warnings)
+        if call_order == "appearances-first":
+            found = pdfacts.appearances(doc, 0, 100)
+            assert list(doc.warnings) == warn0
+            ann = pdfacts.annotations(doc, 0)
+        else:
+            ann = pdfacts.annotations(doc, 0)
+            warn_after_ann = list(doc.warnings)
+            found = pdfacts.appearances(doc, 0, 100)
+            assert list(doc.warnings) == warn_after_ann
+    assert isinstance(ann, Unknown) and ann.reason is UNREADABLE, ann
+    assert isinstance(found, Unknown), found
+    assert found.reason is UNREADABLE, found
+    assert found.detail in (
+        _AP_WARNED,
+        "QPDF warns that it mis-read an object of the file",
+    ), found
+
+
+def test_review4_item1_warned_entry_with_usable_subtype_keeps_item_level_unknown():
+    # Guard for scope: where entry reading warned (here a duplicate /Type key in
+    # annotation 5) but entry is a dictionary with /Subtype /Text, AnnotationRef is
+    # still made (kind 'Text', object 5) and one failed item is given for that entry.
+    data = page_file(
+        b"5 0 R",
+        {
+            5: (
+                b"<< /Type /Annot /Type /Annot /Subtype /Text /Rect [0 0 10 10]"
+                b" /AP << /N 20 0 R >> /F 4 >>"
+            ),
+            20: stream(b"ok"),
+        },
+    )
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 1, found
+    s = found[0]
+    assert s.annotation.object_number == 5 and s.annotation.kind == "Text", s.annotation
+    assert s.kind is None and s.state is None, s
+    assert s.ref is None and s.bbox is None and s.matrix is None
+    assert s.data == _FAIL_UNREAD_DATA, s.data
+
+
+@pytest.mark.parametrize("body", [b"]", b"42 junk"], ids=["close-bracket", "int-trailing-junk"])
+@pytest.mark.parametrize(
+    "state_keys", [b"/A 12 0 R /B 12 0 R", b"/B 12 0 R /A 12 0 R"], ids=["AB", "BA"]
+)
+def test_review4_item2_states_sharing_broken_object_all_unreadable(body, state_keys):
+    data = one_widget_file(b"/AP << /N << " + state_keys + b" >> >>", {12: body})
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 2, found
+    assert [s.state.text for s in found] == ["A", "B"], [s.state for s in found]
+    for s in found:
+        assert s.kind is pdfacts.AppearanceKind.NORMAL
+        assert s.ref is None and s.bbox is None and s.matrix is None
+        assert s.data == _FAIL_UNREAD_DATA, (body, s)
+
+    # Two failed items, so max_items_per_page=1 refuses before building rows.
+    with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitExceededError) as exc:
+            pdfacts.appearances(doc, 0, 100)
+    assert exc.value.limit == "max_items_per_page" and exc.value.found == 2, exc.value
+
+
+def test_review4_item2_genuine_null_dangling_and_clean_siblings_after_failure_kept():
+    # Keys in byte order: /A (broken 12) first, then clean stream /B 10, literal
+    # null /C, dangling /D 40, second ref to broken 12 /E, direct int /F 5.
+    data = one_widget_file(
+        b"/AP << /N << /A 12 0 R /B 10 0 R /C null /D 40 0 R /E 12 0 R /F 5 >> >>",
+        {10: stream(b"good10"), 12: b"]"},
+    )
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 4, found
+    assert [s.state.text for s in found] == ["A", "B", "E", "F"], [s.state for s in found]
+    a, b_row, e, f = found
+    assert a.data == _FAIL_UNREAD_DATA and a.ref is None and a.bbox is None and a.matrix is None
+    assert e.data == _FAIL_UNREAD_DATA and e.ref is None and e.bbox is None and e.matrix is None
+    assert b_row.data == b"good10" and b_row.ref == ObjectRef(object_number=10, generation=0), b_row
+    assert f.data == Unknown(INVALID, qpdf_backend._AP_STATE), f
+    assert f.ref is None and f.bbox is None and f.matrix is None
+
+
+def test_review4_item2_broken_sibling_last_keeps_earlier_absent_and_clean():
+    # /Z 12 0 R broken sorts last: clean stream /A, literal null /B, dangling /C
+    # all read in a warning-free view before /Z warns.
+    data = one_widget_file(
+        b"/AP << /N << /A 10 0 R /B null /C 40 0 R /Z 12 0 R >> >>",
+        {10: stream(b"good10"), 12: b"42 junk"},
+    )
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 2, found
+    assert [s.state.text for s in found] == ["A", "Z"], [s.state for s in found]
+    assert found[0].data == b"good10" and found[0].ref == ObjectRef(object_number=10, generation=0)
+    assert found[1].data == _FAIL_UNREAD_DATA and found[1].ref is None
+
+
+def _review4_item3_objects(broken_indices):
+    obj = {}
+    for i in range(9):
+        obj[10 + i] = b"<< /Subtype /Text /Rect [0 0 10 10] /AP << /N %d 0 R >> >>" % (30 + i)
+        obj[30 + i] = stream(b"x", b"/BBox 50 0 R" if i in broken_indices else b"/BBox [0 0 1 1]")
+    obj[50] = b"]"
+    return obj
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(list(range(9)), id="clean-first"),
+        pytest.param(list(reversed(range(9))), id="clean-last"),
+        pytest.param([8, 0, 7, 1, 6, 2, 5, 3, 4], id="clean-fourth"),
+        pytest.param([3, 1, 0, 5, 7, 8, 6, 4, 2], id="clean-third"),
+    ],
+)
+def test_review4_item3_eight_warned_streams_plus_one_clean_independent_of_order(order):
+    obj = _review4_item3_objects(set(range(1, 9)))
+    data = page_file(b" ".join(b"%d 0 R" % (10 + i) for i in order), obj)
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 9, found
+    assert [s.annotation.annotation_index for s in found] == list(range(9))
+    assert [s.annotation.object_number for s in found] == [10 + i for i in order]
+    by_i = {s.annotation.object_number - 10: s for s in found}
+    clean_s = by_i[0]
+    assert clean_s.data == b"x" and clean_s.ref == ObjectRef(object_number=30, generation=0)
+    assert clean_s.bbox == Rect(0, 0, 1, 1) and clean_s.matrix is None
+    for i in range(1, 9):
+        s = by_i[i]
+        assert s.data == _FAIL_UNREAD_DATA, (i, s)
+        assert s.ref is None and s.bbox is None and s.matrix is None
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(list(range(9)), id="0-to-8"),
+        pytest.param(list(reversed(range(9))), id="8-to-0"),
+        pytest.param([4, 0, 8, 1, 7, 2, 6, 3, 5], id="shuffled"),
+    ],
+)
+def test_review4_item3_nine_warned_streams_spent_whole_unknown_in_all_orders(order):
+    obj = _review4_item3_objects(set(range(9)))
+    data = page_file(b" ".join(b"%d 0 R" % (10 + i) for i in order), obj)
+    found = appearances_of(data)
+    assert isinstance(found, Unknown), found
+    assert found.reason is UNREADABLE and found.detail == qpdf_backend._AP_SPENT, found
+
+
+def test_appearances_checks_deadline_even_when_page_already_loaded():
+    # Nonblocking review note: deadline_seconds is checked even where pages[0]
+    # was already loaded before the deadline passed.
+    now = [0.0]
+    data = one_widget_file(b"/AP << /N 20 0 R >>")
+    with pdfacts.open(
+        data, limits=pdfacts.Limits(deadline_seconds=1), _clock=lambda: now[0]
+    ) as doc:
+        _ = doc.pages[0]
+        now[0] = 2.0
+        with pytest.raises(pdfacts.LimitExceededError) as exc:
+            pdfacts.appearances(doc, 0, 100)
+    assert exc.value.limit == "deadline_seconds", exc.value
+
+
+def test_review4_nonblocking_flate_data_failure_keeps_ref_and_bbox():
+    # Nonblocking review note pinned in a test too: a stream whose QPDF step is
+    # silent but whose Flate data is damaged keeps ref and BBox and gives data
+    # Unknown(unreadable); the bound counts decoded bytes returned.
+    bad_flate = stream(b"bad", b"/Filter /FlateDecode /BBox [0 0 1 1]")
+    data = one_widget_file(b"/AP << /N 20 0 R >>", {20: bad_flate})
+    found = appearances_of(data)
+    assert isinstance(found, tuple) and len(found) == 1, found
+    s = found[0]
+    assert s.ref == ObjectRef(object_number=20, generation=0), s.ref
+    assert s.bbox == Rect(0, 0, 1, 1), s.bbox
+    assert isinstance(s.data, Unknown) and s.data.reason is UNREADABLE, s.data
