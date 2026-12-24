@@ -579,7 +579,7 @@ inline image's header never count as string tokens for this rule, and where
 the stream holds a raw `0x0B` byte a `BI` outside strings refuses this rule's
 relaxation: header strings and an unfinished inline image (a `BI` without
 `ID`/`EI`) never hide a `0x0B` from the rule. Where the stream holds no `0x0B`
-byte this rule relaxes nothing; QPDF consumes an unfinished `BI`
+byte this rule changes nothing; QPDF consumes an unfinished `BI`
 without `ID`/`EI` without emitting an operator, so the colours of such a
 stream are read as they are without this rule. Every raw `0x0B` outside
 a string token's span keeps the rule, also next to delimiters where the
@@ -1871,8 +1871,8 @@ only as far as the engines were measured to read alike:
   O): ...` from inline `BDC` property lists or any inline dictionary of a
   content stream) never relax: they count as warnings while reading the
   content for `V2`/`V3` text (`glyphs()`, `words()`, `lines()`) and for the
-  path-by-path colours QPDF confirms where a pattern colour is set, which
-  they leave unknown as any warning there does. Object-form warnings that meet conditions 1 to 3 above (for
+  path-by-path colours QPDF confirms where a pattern colour is set; both are
+  then unknown, as for every warning there that is not relaxed. Object-form warnings that meet conditions 1 to 3 above (for
   example `/Length` written twice on an uncompressed font stream's dictionary
   at header byte 0) do not count when QPDF gives them while reading content;
   non-eligible duplicate-key warnings (object-stream objects included) and
@@ -1885,7 +1885,7 @@ only as far as the engines were measured to read alike:
 - **Warnings still given.** A relaxed warning that QPDF gives in the
   document's main QPDF views is kept in `Document.warnings` (each distinct
   message once, as QPDF's warnings are collected there). Otherwise
-  `Document.warnings` is collected as it was before #195: content warnings of a
+  #195 changes nothing in `Document.warnings`: content warnings of a
   joined scratch content stream are not newly moved into `Document.warnings`,
   warnings QPDF gives only inside a quiet per-value view are not among
   `Document.warnings`, and `inspect()`'s separate warnings stay in
@@ -1949,9 +1949,9 @@ pages, with the same text and paths as without limits (measured, #212):
 For #212's measurement one exception held: 16 pages of one file raised
 `LimitUncheckedError` with `max_forms_per_page`, for QPDF mis-read an object
 there, and without the limit their `TextRules.V2` text was unknown, `unreadable`.
-Since #195's relaxation (measured on the change that merged it, 6257f66, on
-the 171-file corpus set with `max_forms_per_page` 5,000 and
-`max_items_per_page` 50,000), no page of
+Since #195's relaxation (measured at 6257f66, the change that merged it, on
+169 of the 171 corpus files, the two others not at hand, with
+`max_forms_per_page` 5,000 and `max_items_per_page` 50,000), no page of
 those corpora raises `LimitUncheckedError` in that count (0 such pages; the
 same 10 files fail to open with or without the limits), and those 16 pages
 now have known `TextRules.V2` glyphs and words, with glyph counts equal to `V1`
