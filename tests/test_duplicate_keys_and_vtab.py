@@ -857,36 +857,26 @@ def _objstm_place(swap: bool, which: str) -> bytes:
 
 @pytest.mark.parametrize("which", ["ExtGState_in_objstm"])
 @pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
-def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
+def test_object_stream_dup_key_keeps_main_refusal(which: str, swap: bool):
+    # Round 8: object streams never relax (xref type 2, not type 1). Even the
+    # integer pair /LW 1 /LW 4 in an ObjStm keeps main's answers (measured on main).
     data = _objstm_place(swap, which)
-    obj_num = {"annot_in_objstm": 30, "font_in_objstm": 32, "ExtGState_in_objstm": 31}[which]
-    key = {
-        "annot_in_objstm": b"/Rect",
-        "font_in_objstm": b"/Encoding",
-        "ExtGState_in_objstm": b"/LW",
-    }[which]
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
-        _ = q.structure()
-        assert q.misread() is False, q.warnings()
-        assert q.lost_a_value() is False, q.warnings()
-        assert q.parsed_streams(0) == (0 if which != "ExtGState_in_objstm" else 0)
-        assert q.page_uses_pattern(0) is False
+        found = q.structure()
+        assert found.misread is True, found
+        assert q.parsed_streams(0) is None
+        assert q.page_uses_pattern(0) is None
     finally:
         q.close()
-    with pdfacts.open(data, limits=Limits(max_forms_per_page=100)) as doc:
-        _ = pdfacts.paths(doc, 0)
+    with pdfacts.open(data) as doc:
+        assert pdfacts.annotations(doc, 0) == ()
         ins = pdfacts.inspect(doc)
-        assert not isinstance(ins.objects, Unknown)
-        ann = pdfacts.annotations(doc, 0)
-        assert isinstance(ann, tuple)
-        dw = list(doc.warnings)
-        assert any(
-            "object stream " in w
-            and f"(object {obj_num} 0," in w
-            and re.fullmatch(OBJ_DUP_SENTENCE.format(key=re.escape(key.decode())), w)
-            for w in dw
-        ), dw
+        assert isinstance(ins.objects, Unknown) and ins.objects.reason is UnknownReason.UNREADABLE
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize("which", ["annot_in_objstm", "font_in_objstm"])
@@ -1166,22 +1156,29 @@ def _bdc_text_pdf(bdc_dict: bytes, *, parts: int = 1) -> bytes:
 
 @pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
 @pytest.mark.parametrize("order", [b"/K 1 /K 2", b"/K 2 /K 1"], ids=["1-then-2", "2-then-1"])
-def test_bdc_content_dup_key_V2_V3_known_and_warning_kept(order: bytes, parts: int):
+def test_bdc_content_dup_key_keeps_main_text_refusal(order: bytes, parts: int):
+    # Round 8: content-stream BDC dictionaries never relax. Main gives V2/V3
+    # unreadable "QPDF warns while it reads the content" (measured on main).
     data = _bdc_text_pdf(b"<< " + order + b" >>", parts=parts)
+    warn_c = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
     with pdfacts.open(data) as doc:
         for rules in (TextRules.V2, TextRules.V3):
             g = pdfacts.glyphs(doc, 0, rules=rules)
-            assert isinstance(g, tuple), g
-            assert [x.text for x in g] == ["H", "i"], g
+            assert g == warn_c, (rules, g)
         words = pdfacts.words(doc, 0, rules=TextRules.V2)
-        assert isinstance(words, tuple) and [w.text for w in words] == ["Hi"], words
+        assert words == warn_c, words
         dw = list(doc.warnings)
-        assert _has_dup_warning(dw, b"/K", CONTENT_DUP_SENTENCE), dw
+        # Main: content of one stream warns into the main view; a joined scratch
+        # stream of two parts is not collected into Document.warnings on main.
+        if parts == 1:
+            assert _has_dup_warning(dw, b"/K", CONTENT_DUP_SENTENCE), dw
+        else:
+            assert not _has_bdc_dup_warning(dw), dw
 
 
 @pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
 @pytest.mark.parametrize("order", [b"/K 1 /K 2", b"/K 2 /K 1"], ids=["1-then-2", "2-then-1"])
-def test_bdc_content_dup_key_colours_known(order: bytes, parts: int):
+def test_bdc_content_dup_key_colours_keep_main_answer(order: bytes, parts: int):
     if parts == 1:
         data = _pattern_page_with_content(_PC + b"/OC << " + order + b" >> BDC q Q EMC")
     else:
@@ -1199,16 +1196,17 @@ def test_bdc_content_dup_key_colours_known(order: bytes, parts: int):
             },
             1,
         )
+    # Round 8: BDC duplicate-key warning in content keeps colours unread as main.
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
-        assert q.page_painted(0, 10) is not None
+        assert q.page_painted(0, 10) is None
     finally:
         q.close()
     with pdfacts.open(data) as doc:
         p = pdfacts.paths(doc, 0)
         assert isinstance(p, tuple) and [x.fill_colour for x in p] == [
-            PATTERN_FILL_UNKNOWN,
-            RED,
+            UNPAIRED_FILL_UNKNOWN,
+            UNPAIRED_FILL_UNKNOWN,
         ], p
 
 
@@ -1665,7 +1663,7 @@ def _assert_encrypted_pages_known(data: bytes):
 
 @pytest.mark.parametrize("key", _RELAXED_ENC_KEYS)
 @pytest.mark.parametrize("placement", ["indirect", "objstm"])
-def test_encrypt_dup_key_both_take_last_relaxed(key: str, placement: str):
+def test_encrypt_dup_key_only_uncompressed_relaxed(key: str, placement: str):
     order = "right_then_wrong" if key == "/Length" else "wrong_then_right"
     body = _encrypt_body_for(key.encode(), order)
     data = _pack_encrypt(body, placement)
@@ -1679,22 +1677,26 @@ def test_encrypt_dup_key_both_take_last_relaxed(key: str, placement: str):
         finally:
             q.close()
     else:
-        # In ObjStm placement the ObjStm is unencrypted for bootstrap, so pdfacts's own
-        # separate objects_as_written rule sets qpdf_unknown; check the QpdfDocument predicates
-        # directly (the encryption-dict rule under test) and QPDF's warnings list.
+        # Round 8: /Encrypt in an ObjStm is never relaxed. Main's answers on
+        # QpdfDocument (measured on main): misread and lost_a_value True,
+        # structure misread True, parsed_streams None, LimitUncheckedError on limit 2.
         q = qpdf_backend.QpdfDocument.open(data, _ENC_USER_PW)
         try:
             q.page_count()
-            _ = q.structure()
-            assert q.misread() is False, q.warnings()
-            assert q.lost_a_value() is False, q.warnings()
+            assert q.structure().misread is True
+            assert q.misread() is True, q.warnings()
+            assert q.lost_a_value() is True, q.warnings()
+            assert q.parsed_streams(0) is None
             ws = q.warnings()
             assert _has_dup_warning(ws, key.encode(), OBJ_DUP_SENTENCE), ws
         finally:
             q.close()
-        with pdfacts.open(data, password=_ENC_USER_PW) as doc:
-            dw = list(doc.warnings)
-            assert _has_dup_warning(dw, key.encode(), OBJ_DUP_SENTENCE), dw
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            with pdfacts.open(
+                data, password=_ENC_USER_PW, limits=Limits(max_forms_per_page=2)
+            ) as doc:
+                pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
 
     # Item 5 for indirect placement: warning stays in Document.warnings even after relaxation.
     if placement == "indirect":
@@ -2099,9 +2101,9 @@ def test_review_1_2_plain_identical_keys_with_valid_values_still_relax(entries: 
         assert [x.text for x in g2] == ["H", "i"]
 
 
-def test_review_1_2_objstm_plain_duplicate_still_relaxes():
-    # Object-stream form inside the consent: identical plain key in an ObjStm
-    # font dictionary (a non-stream compressed object).
+def test_review_1_2_objstm_plain_duplicate_keeps_main_refusal():
+    # Round 8: ObjStm plain integer duplicate leaves the allowlist entirely;
+    # main gives V2/V3 LOST and LimitUncheckedError on limit 1 (measured on main).
     inner = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /K 1 /K 2 >>"
     data = build_with_object_stream(
         {
@@ -2115,11 +2117,15 @@ def test_review_1_2_objstm_plain_duplicate_still_relaxes():
         {12: 0},
         1,
     )
-    with pdfacts.open(data) as doc:
-        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert not isinstance(g, Unknown), (g, doc.warnings)
-        assert [x.text for x in g] == ["H", "i"]
-        assert any("duplicated key /K" in w for w in doc.warnings), doc.warnings
+    for rules in (TextRules.V2, TextRules.V3):
+        with pdfacts.open(data) as doc:
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert g == _LOST_V2, (g, doc.warnings)
+            assert any("duplicated key /K" in w for w in doc.warnings), doc.warnings
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 # --- Item 3: unfinished inline image and header strings -------------------------
@@ -2167,30 +2173,23 @@ def _has_bdc_dup_warning(warnings) -> bool:
 
 
 @pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
-def test_review_4_joined_dup_warning_in_document_warnings_after_paths_and_early_limit(parts: int):
-    with pdfacts.open(
-        _bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts), limits=Limits(max_items_per_page=1)
-    ) as doc:
-        pdfacts.paths(doc, 0)
-        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
-        with pytest.raises(pdfacts.LimitExceededError):
-            pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
+def test_review_4_joined_content_dup_keeps_main_refusal(parts: int):
+    # Round 8: no scratch-view warning collection for content relaxation (main's
+    # Document.warnings and main's V2 answer are kept; measured on main).
+    data = _bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts)
+    warn_c = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
+    with pdfacts.open(data) as doc:
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == warn_c
+        dw = list(doc.warnings)
+        if parts == 1:
+            assert _has_bdc_dup_warning(dw), dw
+        else:
+            assert not _has_bdc_dup_warning(dw), dw
 
 
-@pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
-def test_review_4_joined_dup_warning_collected_by_stream_counting(parts: int):
-    q = qpdf_backend.QpdfDocument.open(_bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts), None)
-    try:
-        _ = q.parsed_streams(0)
-        assert _has_bdc_dup_warning(q.warnings()), q.warnings()
-    finally:
-        q.close()
-
-
-def test_review_4_joined_dup_warning_drained_on_text_unread_early_return():
-    # `5 q` has an operand q does not take: V2 raises TextUnread inside _read_text_of
-    # (invalid-in-file), an early return path; the joined BDC duplicate warning is still drained.
+def test_review_4_content_dup_with_invalid_operand_keeps_main_answer():
+    # `5 q` has an operand q does not take: V2 returns invalid-in-file as on main,
+    # and main does not collect the joined scratch warning into Document.warnings.
     content = b"5 q /OC << /K 1 /K 2 >> BDC (Hi) Tj EMC ET"
     half = len(content) // 2
     data = build(
@@ -2207,8 +2206,8 @@ def test_review_4_joined_dup_warning_drained_on_text_unread_early_return():
     )
     with pdfacts.open(data) as doc:
         g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert isinstance(g, Unknown) and g.reason is UnknownReason.INVALID, g
-        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
+        assert g == Unknown(UnknownReason.INVALID, "q with operands ISO 32000-1 does not allow"), g
+        assert not _has_bdc_dup_warning(doc.warnings), doc.warnings
 
 
 # --- Item 5: #0A in key, tight content prefix, doubled suffix -------------------
@@ -2233,17 +2232,15 @@ def test_review_5_decoded_lf_or_cr_in_key_regex_whole_but_value_keeps_main_refus
             assert any("dictionary has duplicated key /X" in w for w in doc.warnings)
 
 
-def test_review_5_content_prefix_regex_rejects_arbitrary_text():
-    fake = (
-        "content stream unrelated text(content, offset 9): "
-        "dictionary has duplicated key /K; last occurrence overrides earlier ones"
-    )
-    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(fake) is None
-    real = (
-        "content stream objects stream 4 0 (content, offset 19): "
-        "dictionary has duplicated key /K; last occurrence overrides earlier ones"
-    )
-    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(real) is not None
+def test_review_5_content_form_warning_never_relaxed_in_live_file():
+    # Round 8: content-form warnings are never relaxed, whatever their prefix.
+    data = _bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=1)
+    with pdfacts.open(data) as doc:
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _WARN_IN_CONTENT
+        content_ws = [w for w in doc.warnings if "(content, offset " in w and "duplicated key" in w]
+        assert content_ws, doc.warnings
+        for w in content_ws:
+            assert qpdf_backend._MISREAD.search(w) is None, w
 
 
 @pytest.mark.parametrize("at_end", [False, True], ids=["suffix-mid-key", "suffix-end-of-key"])
@@ -2371,7 +2368,7 @@ def test_stream_dict_Length_dup_with_stream_bytes_containing_close_dict_still_re
         assert not isinstance(g, Unknown), (g, doc.warnings)
 
 
-def test_objstm_second_entry_dict_Length_dup_relaxes():
+def test_objstm_second_entry_inner_dict_dup_keeps_main_refusal():
     # Duplicate key on the second inner object of an object stream: warning offset
     # is relative to the object stream's decompressed bytes (not the inner object).
     b10 = b"<< /A 1 >>"
@@ -2390,8 +2387,8 @@ def test_objstm_second_entry_dict_Length_dup_relaxes():
     )
     with pdfacts.open(data) as doc:
         g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert not isinstance(g, Unknown), (g, doc.warnings)
-        assert [x.text for x in g] == ["H", "i"]
+        assert g == _LOST_V2, (g, doc.warnings)
+        assert any("duplicated key /K" in w for w in doc.warnings), doc.warnings
 
 
 # --- Second review of #195 (task 146 at 411ac05): stricter direct-value rule ----
@@ -3208,3 +3205,170 @@ def test_r7_encrypt_Filter_name_values_keep_main_refusal(order: str):
     else:
         with pytest.raises(pdfacts.EngineError):
             pdfacts.open(data, password=_ENC_USER_PW)
+
+
+# --- Round 8: header at byte 0, exact type-1 location, no ObjStm/content relaxation ---
+
+_WARN_IN_CONTENT = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
+
+
+@pytest.mark.parametrize("which", ["plain_x", "prefixed_y"])
+def test_r8_1_header_prefix_keeps_main_answer(which: str):
+    # Verbatim reviewer construction (task 180): y prepends i spaces and puts a
+    # decoy `6 0 obj` body at offset i so offsets relative to %PDF- are shifted.
+    x = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={
+            6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 8 8] /Contents (a) /Contents (a\rb) >>"
+        },
+    )
+    i = x.index(b"6 0 obj")
+    y = b"6 0 obj\n<< /Contents 1 /Contents 2 >>\nendobj\n"
+    y = b" " * i + y + x
+    data = x if which == "plain_x" else y
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert ann == LOST, ann
+        assert doc._qpdf.misread() is True
+        assert any("duplicated key /Contents" in w for w in doc.warnings)
+        ins = pdfacts.inspect(doc)
+        assert isinstance(ins.objects, Unknown) and ins.objects.reason is UnknownReason.UNREADABLE
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+
+
+def test_r8_1_unprefixed_integer_dup_control_still_relaxes():
+    # Positive control: the very same uncompressed object at byte 0 with
+    # integer values /F 1 /F 4 does relax.
+    plain = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={6: b"<< /Type /Annot /Subtype /Square /Rect [1 1 4 4] /F 1 /F 4 >>"},
+    )
+    with pdfacts.open(plain) as doc:
+        got = pdfacts.annotations(doc, 0)
+        assert isinstance(got, tuple) and got[0].annotation_flags == 4, got
+        assert doc._qpdf.misread() is False
+
+
+def test_r8_1_integer_dup_with_32_byte_prefix_keeps_main_answer():
+    # Integer values /F 1 /F 4 with a 32-space prefix before %PDF- (inside the
+    # old 64-byte search window) keep main's refusal: header is not at byte 0.
+    plain = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={6: b"<< /Type /Annot /Subtype /Square /Rect [1 1 4 4] /F 1 /F 4 >>"},
+    )
+    prefixed = b" " * 32 + plain
+    with pdfacts.open(prefixed) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert ann == LOST, ann
+        assert doc._qpdf.misread() is True
+    with pdfacts.open(prefixed, limits=Limits(max_forms_per_page=2)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+
+
+@pytest.mark.parametrize("which", ["deep_x", "comment_z"])
+def test_r8_2_comment_header_search_keeps_main_answer(which: str):
+    # Verbatim reviewer construction (task 180): z puts a fake header/comment
+    # layout at the xref location so a 64-byte search finds `6 0 obj` inside a
+    # `%` comment and then checks depth of `null`.
+    x = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={
+            6: b" " * 40
+            + b"<< /Type /Annot /Subtype /Text /Rect [0 0 8 8] /F 1 /F 4 /Other "
+            + b"[" * 32
+            + b"0"
+            + b"]" * 32
+            + b" >>"
+        },
+    )
+    z = x.replace(b"6 0 obj\n" + b" " * 40, b"6%6 0 obj null\n0 obj\n".ljust(48))
+    data = x if which == "deep_x" else z
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert ann == LOST, ann
+        assert doc._qpdf.misread() is True
+        assert any("duplicated key /F" in w for w in doc.warnings)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+
+
+def test_r8_2_shallow_body_after_comment_header_keeps_main_answer():
+    # Same comment-header decoy with a shallow body (depth 1, integers).
+    base = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={6: b" " * 40 + b"<< /Type /Annot /Subtype /Text /Rect [0 0 8 8] /F 1 /F 4 >>"},
+    )
+    zs = base.replace(b"6 0 obj\n" + b" " * 40, b"6%6 0 obj null\n0 obj\n".ljust(48))
+    with pdfacts.open(zs) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert ann == LOST, ann
+        assert doc._qpdf.misread() is True
+    with pdfacts.open(zs, limits=Limits(max_forms_per_page=2)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+
+
+@pytest.mark.parametrize("n", [1, 31, 32, 63, 64])
+def test_r8_3_bdc_nested_integer_dup_keeps_main_answer(n: int):
+    # Verbatim reviewer construction (task 180): duplicate /A 1 /A 2 inside n
+    # nested BDC dictionaries; content-stream duplicates never relax.
+    data = _page_pdf(b"/Span " + b"<< /K " * n + b"<< /A 1 /A 2 >>" + b" >>" * n + b" BDC EMC")
+    with pdfacts.open(data) as doc:
+        for rules in (TextRules.V2, TextRules.V3):
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert g == _WARN_IN_CONTENT, (rules, g)
+        assert any("(content, offset " in w and "duplicated key /A" in w for w in doc.warnings), (
+            doc.warnings
+        )
+
+
+@pytest.mark.parametrize("cut", [0, 1, 2, 4])
+def test_r8_4_truncated_objstm_flate_keeps_main_answer(cut: int):
+    # Verbatim reviewer construction (task 180): object 4 (page dict) inside an
+    # ObjStm whose Flate stream is cut by `cut` bytes; ObjStm never relaxes now.
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        3: stream(b"q Q"),
+    }
+    raw = (
+        b"4 0 << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 3 0 R"
+        b" /Resources << >> /K 1 /K 2 >>"
+    )
+    comp = zlib.compress(raw)
+    b = build_with_object_stream(objects, [(4, b" " * 300)], {4: 0}, 1)
+    s = stream(
+        comp[: len(comp) - cut],
+        b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode",
+    )
+    i = b.index(b"7 0 obj\n") + 8
+    j = b.index(b"\nendobj", i)
+    b = b[:i] + s.ljust(j - i) + b[j:]
+
+    if cut == 0:
+        want_w = [
+            "stream <input> object stream 7 (object 4 0, offset 6): dictionary has duplicated"
+            " key /K; last occurrence overrides earlier ones"
+        ]
+    else:
+        want_w = [
+            "stream <input> (offset 254): input stream is complete but output may still be valid",
+            "stream <input> object stream 7 (object 4 0, offset 6): dictionary has duplicated"
+            " key /K; last occurrence overrides earlier ones",
+        ]
+    with pdfacts.open(b) as d:
+        assert d._qpdf.misread() is True
+        assert pdfacts.glyphs(d, 0, rules="v2") == LOST
+        assert list(d.warnings) == want_w, list(d.warnings)
+    with pdfacts.open(b, limits=Limits(max_forms_per_page=2)) as d:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(d, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
