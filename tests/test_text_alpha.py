@@ -1784,12 +1784,13 @@ def test_a_close_finishes_what_an_interrupt_between_two_closes_left(
     )
     document = pdfacts.open(data)
     pdfacts.glyphs(document, 0, rules=TextRules.V2)
-    assert len(sources) == 4
+    # The two views of open(), the view of the text, the quiet one and the colours'.
+    assert len(sources) == 5
     arm(call, first_closed)
     with pytest.raises(KeyboardInterrupt):
         document.close()
     document.close()
-    assert [source.closed for source in sources] == [True] * 4
+    assert [source.closed for source in sources] == [True] * 5
 
 
 @pytest.mark.parametrize("first_closed", [False, True])
