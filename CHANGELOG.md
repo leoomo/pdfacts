@@ -34,18 +34,23 @@ may break callers.
 
 ### Changed
 
-- `paths()` (#276): paths whose known line width, points or colour PDFium
-  substituted for a malformed listed operator (`(3) w`, `cm` with fewer than
-  six numbers, `Do` without one name, `0 1 rg` on a page without a pattern,
-  and non-colour operator faults on pattern pages, even after an exempt
-  colour-operator fault in the same scope) now give one whole-page
-  `Unknown` with reason `invalid-in-file`; `J` and `j` also accept
-  whole-valued reals such as `1.0`. Pages where an exception in the new
-  operand scan prevents checking operands give `Unknown` with reason
-  `unreadable`, except that an annotation whose facts are already unknown
-  keeps its documented unknown placeholder; warnings alone keep main's
-  answer (content parse warnings stay a documented boundary of #297).
-  `images()` does not change.
+- `paths()` no longer reports as known a line width, points or colour that
+  PDFium substituted silently for a malformed path operand (#276). A listed
+  path operator whose operands are wrong in type or count (`(3) w`, `cm` with
+  fewer than six numbers, `Do` without one name, `0 1 rg`) gives one
+  whole-page `Unknown` with reason `invalid-in-file`. A colour-operator fault
+  in a scope that sets a pattern colour keeps the answer of the colour rules
+  instead, and does not hide a later fault of another operator. `J` and `j`
+  accept whole-valued reals such as `1.0`. The scan reads a copy of the
+  content in which 0x80 and 0xFF are white space and a raw 0x0B byte is not,
+  as PDFium reads them; QPDF reads the opposite. Where the scan itself cannot
+  read the content, the page gives `Unknown` with reason `unreadable`, except
+  that an annotation whose facts are already unknown keeps its unknown
+  placeholder; a warning alone changes nothing. Content parse warnings, such
+  as an unclosed `<<` or an inline image QPDF ends early, are named as
+  boundaries (#297). `images()` does not change. The conventions also describe
+  a non-integer `/Rotate` under the page check rule and three omissions of
+  `TextRules.V1`, without changing either.
 
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
@@ -160,21 +165,6 @@ may break callers.
     as do quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
-
-- `paths()` no longer reports values PDFium substituted silently for malformed
-  path operands (#276). On every page, a listed path operator with operands
-  wrong in type or count gives whole-page `Unknown` with reason
-  `invalid-in-file` (except a colour-operator fault on a scope that sets a
-  pattern colour, which keeps the documented colour-rules answer and does not
-  hide a later non-colour fault; a raw `0x0B` byte is kept from splitting
-  tokens for QPDF alone in the scan's copy), and an exception in the operand scan itself
-  gives `Unknown` with reason `unreadable` (warnings alone leave main's
-  answer; an annotation whose facts are already unknown keeps its
-  placeholder); `images()` is unaffected. Content parse warnings such as an
-  unclosed `<<` and inline images ended early by QPDF are documented as
-  boundaries (#297). Conventions also document non-integer `/Rotate` under
-  the page check rule and three `TextRules.V1` omissions without changing
-  those behaviours.
 
 - An object that writes many keys twice no longer takes time quadratic in
   its size: the rules of #195 parsed the whole object again for each of its
