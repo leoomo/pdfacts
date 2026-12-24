@@ -449,3 +449,21 @@ def test_modules_import_no_pdf_library_bindings():
                     assert alias.name.split(".")[0] not in forbidden, (rel, alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".")[0] not in forbidden, (rel, node.module)
+
+
+def test_tables_puts_blank_line_between_task_sections():
+    block = {
+        "question": "q",
+        "reference": "pdfacts",
+        "files_total": 1,
+        "columns": {"pdfacts": {"a.pdf": ok(1.0)}},
+    }
+    receipt = {
+        "tasks": {
+            "open-pages": dict(block, question="open"),
+            "fields": dict(block, question="fields"),
+        }
+    }
+    md = tl.tables(receipt)
+    assert "### open" in md and "### fields" in md
+    assert "\n\n### fields" in md

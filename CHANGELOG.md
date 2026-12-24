@@ -20,6 +20,10 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- - `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
+  memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
+  and PyMuPDF on the forms and general corpora beside part 1's constructed-
+  fact table, with pinned versions and adapters (#200).
 
 ## 0.3.0 (2026-12-24)
 

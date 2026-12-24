@@ -614,7 +614,7 @@ def tables(receipt: dict) -> str:
     for task in TASKS:
         if task in receipt["tasks"]:
             parts.append(table_for_task(task, receipt["tasks"][task]))
-    return "\n".join(p.rstrip() for p in parts).rstrip() + "\n"
+    return "\n\n".join(p.strip() for p in parts) + "\n"
 
 
 def git_commit() -> str:
