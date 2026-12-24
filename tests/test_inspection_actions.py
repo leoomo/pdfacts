@@ -823,7 +823,7 @@ def test_a_stream_whose_data_is_in_another_file_is_not_read():
 # large floor would hide the growth this test looks for (#255).
 SMALL_PARENT = (
     "import subprocess, sys; "
-    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]]).returncode)"
+    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]], timeout=120).returncode)"
 )
 
 

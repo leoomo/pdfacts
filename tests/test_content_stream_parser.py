@@ -637,7 +637,7 @@ def test_what_ends_a_program_ends_the_reading_at_once():
 # large floor would hide the growth this test looks for (#255).
 SMALL_PARENT = (
     "import subprocess, sys; "
-    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]]).returncode)"
+    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]], timeout=120).returncode)"
 )
 
 
@@ -680,7 +680,7 @@ def test_memory_does_not_grow_with_the_operators_of_a_content(unit):
         1,
     )
     done = subprocess.run(
-        [sys.executable, "-c", SMALL_PARENT, _CHILD], input=data, capture_output=True, timeout=120
+        [sys.executable, "-c", SMALL_PARENT, _CHILD], input=data, capture_output=True, timeout=180
     )
     assert done.returncode == 0, done.stderr[-1000:]
     (*first, before), (*second, after) = (
