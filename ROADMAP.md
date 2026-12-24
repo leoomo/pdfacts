@@ -275,7 +275,7 @@ interface meets a real caller early.
 
 Version 1.0 is released with this milestone. Two releases were made in it on
 2026-10-06: 0.1.0, the release the consumer switches on, and 0.2.0, the
-interface as the review before 1.0 left it. 0.3.0 followed on @DATE@, with
+interface as the review before 1.0 left it. 0.3.0 followed on 2026-12-24, with
 what M4b and M5b added and both engines brought up to date. The switch itself
 waits in the first consumer's project.
 
