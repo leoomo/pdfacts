@@ -38,6 +38,9 @@ def annotations(document: "Document", page_index: int) -> "tuple[Annotation, ...
     Each with its place and object, its rectangle and flags, and its
     /Contents, its /C colour and the appearance its /AP selects, as the file
     writes them. Or why they are unknown.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")

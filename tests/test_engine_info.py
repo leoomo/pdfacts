@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import re
 import tomllib
@@ -59,10 +60,15 @@ def test_engine_identity_is_complete():
     assert info.pdfium_origin
     # The engine must not be able to run document scripts.
     assert "V8" not in info.pdfium_flags and "XFA" not in info.pdfium_flags
-    assert set(info.as_dict()) == {
+    assert set(dataclasses.asdict(info)) == {
         "pdfacts", "pypdfium2", "pdfium", "pdfium_origin", "pdfium_flags", "pikepdf", "qpdf",
         "font_policy",
     }  # fmt: skip
+
+
+def test_engine_info_has_no_as_dict():
+    # dataclasses.asdict gives the same; a method becomes permanent at 1.0 (#272).
+    assert not hasattr(pdfacts.EngineInfo, "as_dict")
 
 
 def test_both_engines_read_a_document_built_here():
