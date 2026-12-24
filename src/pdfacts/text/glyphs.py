@@ -12,10 +12,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from pdfacts.backends.protocols import ContentGlyph, TextCharacter
-from pdfacts.core.geometry import Point, Quad, _finite_float
-from pdfacts.core.made import finite_point, made, point, quad
+from pdfacts.backends.protocols import ContentGlyph, TextCharacter, TextPaint
+from pdfacts.core.geometry import DisplayColour, Point, Quad, _finite_float
+from pdfacts.core.made import finite_point, made, maker, quad
 from pdfacts.core.refs import GlyphRef, _is_int
+from pdfacts.core.strings import Name, decode_name
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.angles import degrees_of
@@ -28,9 +29,20 @@ _UNREADABLE = UnknownReason.UNREADABLE
 _INVALID = UnknownReason.INVALID
 _NOT_READ = UnknownReason.NOT_READ
 
+_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
+_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
+
 # The alphas where the glyph's rule set does not read them (TextRules.V1):
 # one Unknown object, shared by every glyph of the rule set.
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
+# Likewise the name of the font and the fill colour.
+_FONT_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the font's name")
+_COLOUR_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the fill colour")
+
+_NO_COLOUR = Unknown(_UNREADABLE, "PDFium gives no colour")
+_UNPAIRED = Unknown(
+    UnknownReason.ENGINES_DISAGREE, "PDFium does not make the text QPDF's tokens show"
+)
 
 # Below it a number above 0 comes near what a float holds as 0.
 _LEAST_ALPHA = Decimal("1e-300")
@@ -60,22 +72,38 @@ class Glyph:
     """What one place of a page's text draws: a character PDFium reads from the
     content, or several it gives at one origin, a ligature it expanded.
 
-    `text` is the characters as PDFium maps the codes, U+0002 standing for a
-    hyphen at the end of a line; unknown where PDFium finds no character for a
-    code. `direction` is the angle of the baseline, in degrees counterclockwise
-    from the x axis, from 0 up to 360. `size` is the font size across the
-    baseline. `box` is the advance box, its corners in the order: the start of
-    the baseline at the descent, its end at the descent, its end at the
-    ascent, its start at the ascent; it is known only where the origin, the
-    direction and the size are. `upright` is true where the baseline runs left
-    to right as the page is shown, within one degree; it is known only where
-    the direction is. `render_mode` is 0 to 7 as Tr sets it; 3 and 7 paint
-    nothing. `fill_alpha` and `stroke_alpha`, from 0 to 1, are the alpha
-    constants the glyph is filled and stroked with, times those of the
-    transparency groups it is drawn in; None where the render mode does not
-    fill or not stroke. `TextRules.V1` does not read them. They are not the
-    opacity of the text on the page: a pattern, the content of a Type 3 glyph
-    and what lies over the text are not looked at.
+    - `ref`: The page, the place in the content order and the rule set that
+      counts it.
+    - `text`: The characters as the font or PDFium maps the code, with
+      `TextRules.V1` U+0002 for a hyphen at the end of a line; unknown where
+      no character is found for a code.
+    - `origin`: Where the glyph begins on the baseline, in user space.
+    - `direction`: The angle of the baseline, in degrees counterclockwise from
+      the x axis, from 0 up to 360.
+    - `size`: The font size across the baseline, in user space.
+    - `box`: The advance box, its corners in the order: the start of the
+      baseline at the descent, its end at the descent, its end at the ascent,
+      its start at the ascent; known only where the origin, the direction and
+      the size are.
+    - `upright`: Whether the baseline runs left to right as the page is shown,
+      within one degree; known only where the direction is.
+    - `render_mode`: 0 to 7 as `Tr` sets it; 3 and 7 paint nothing.
+    - `hyphen`: Whether it is a hyphen at the end of a line: as PDFium says
+      with `TextRules.V1`; a hyphen that nothing but white space follows on
+      its line with `V2` and `V3`.
+    - `fill_alpha`, `stroke_alpha`: From 0 to 1, the alpha constants the glyph
+      is filled and stroked with, times those of the transparency groups it is
+      drawn in; None where the render mode does not fill or not stroke.
+      They are not the opacity of the text on the page: a pattern, the
+      content of a Type 3 glyph and what lies over the text are not looked at.
+    - `font_name`: The `/BaseFont` of the font as the file writes it, a
+      subset's prefix included. None where the font has none.
+    - `fill_colour`: The colour the content fills the glyph with, as PDFium
+      converts it for display, the way of `Path.fill_colour`. None where the
+      render mode does not fill, unknown on a page that sets a pattern colour.
+
+    `TextRules.V1` does not read the alphas, the font's name and the colour:
+    they are unknown, `not-read`.
     """
 
     ref: GlyphRef
@@ -89,6 +117,8 @@ class Glyph:
     hyphen: bool | Unknown
     fill_alpha: float | None | Unknown = _ALPHAS_NOT_READ
     stroke_alpha: float | None | Unknown = _ALPHAS_NOT_READ
+    font_name: Name | None | Unknown = _FONT_NOT_READ
+    fill_colour: DisplayColour | None | Unknown = _COLOUR_NOT_READ
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, GlyphRef):
@@ -113,6 +143,10 @@ class Glyph:
                 )
             if not 0 <= self.render_mode <= 7:
                 raise ValueError(f"render_mode is 0 to 7, not {self.render_mode}")
+        if self.font_name is not None:
+            _known(self.font_name, (Name,), "font_name")
+        if self.fill_colour is not None:
+            _known(self.fill_colour, (DisplayColour,), "fill_colour")
         for name in ("fill_alpha", "stroke_alpha"):
             value = getattr(self, name)
             if value is None or isinstance(value, Unknown):
@@ -125,16 +159,15 @@ class Glyph:
             for name, paints in (
                 ("fill_alpha", self.render_mode not in _NO_FILL),
                 ("stroke_alpha", self.render_mode not in _NO_STROKE),
+                ("fill_colour", self.render_mode not in _NO_FILL),
             ):
                 value = getattr(self, name)
                 if paints and value is None:
                     raise ValueError(
                         f"{name} is None only where the render mode paints nothing with it"
                     )
-                if not paints and isinstance(value, float):
-                    raise ValueError(
-                        f"{name} is a number only where the render mode paints with it"
-                    )
+                if not paints and isinstance(value, float | DisplayColour):
+                    raise ValueError(f"{name} is known only where the render mode paints with it")
         if isinstance(self.direction, Unknown) and not isinstance(self.upright, Unknown):
             raise ValueError("upright follows from the direction, which is unknown")
         if not isinstance(self.box, Unknown) and any(
@@ -188,11 +221,13 @@ def _text_of(cluster: list[TextCharacter]) -> str | Unknown:
 
 def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharacter]) -> Glyph:
     first = cluster[0]
-    origin: Point | Unknown = (
-        point(*first.origin)
-        if first.origin is not None
-        else Unknown(_UNREADABLE, "PDFium gives no origin")
-    )
+    origin: Point | Unknown
+    if first.origin is None:
+        origin = Unknown(_UNREADABLE, "PDFium gives no origin")
+    elif all(map(math.isfinite, first.origin)):
+        origin = finite_point(*first.origin)
+    else:
+        origin = _BEYOND
     direction, size, along = _frame(first)
     box: Quad | Unknown
     if isinstance(origin, Unknown) or isinstance(along, Unknown):
@@ -228,6 +263,8 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         hyphen=hyphen,
         fill_alpha=_ALPHAS_NOT_READ,
         stroke_alpha=_ALPHAS_NOT_READ,
+        font_name=_FONT_NOT_READ,
+        fill_colour=_COLOUR_NOT_READ,
     )
 
 
@@ -244,11 +281,15 @@ def _frame(
     sign = 1.0 if character.font_size > 0 else -1.0
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
-    if length == 0 or area == 0:
-        why = Unknown(_UNREADABLE, "the glyph matrix has no extent")
-        return why, why, why
+    if not (math.isfinite(length) and math.isfinite(area) and math.isfinite(character.font_size)):
+        return _BEYOND, _BEYOND, _BEYOND
+    size = abs(character.font_size) * area / length if length else 0.0
+    if size == 0:
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND
     unit = (sign * a / length, sign * b / length)
-    return degrees_of(*unit), abs(character.font_size) * area / length, unit
+    return degrees_of(*unit), size, unit
 
 
 def _box(
@@ -258,7 +299,7 @@ def _box(
     cluster: list[TextCharacter],
     ascent: float,
     descent: float,
-) -> Quad:
+) -> Quad | Unknown:
     """The advance box: along the baseline, the extent of PDFium's loose
     boxes; across, the descent and the ascent of the font at the glyph's size."""
     assert not isinstance(size, Unknown)
@@ -273,84 +314,174 @@ def _box(
     start, end = min(projected), max(projected)
     low, high = descent * size, ascent * size
     vx, vy = -uy, ux
-
-    def at(u: float, v: float) -> Point:
-        return point(origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
-
-    return quad(at(start, low), at(end, low), at(end, high), at(start, high))
+    places = [
+        (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
+        for u, v in ((start, low), (end, low), (end, high), (start, high))
+    ]
+    if not all(math.isfinite(z) for place in (*corners, *places) for z in place):
+        return _BEYOND
+    return quad(*(finite_point(x, y) for x, y in places))
 
 
 # --- TextRules.V2 ---------------------------------------------------------------------
 
 
-_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
-
-
-def content_glyphs_of(
-    page_index: int, rotation: int, codes: Sequence[ContentGlyph]
-) -> tuple[Glyph, ...]:
+def content_glyphs_of(page_index: int, rotation: int, codes: Sequence[ContentGlyph]) -> list[Glyph]:
     """The page's glyphs of TextRules.V2: one for each code the content
     shows, in content order, white space included (docs/conventions.md,
     "Glyphs, words and lines"). Whether a glyph is a hyphen at the end of its
-    line follows from the lines; it is False here, and the reader sets it.
+    line follows from the lines; it is False here, and the reader sets it, as
+    it does the fill colour (set_fill_colours).
     """
-    return tuple(
-        _content_glyph(page_index, index, rotation, code) for index, code in enumerate(codes)
-    )
-
-
-def _content_glyph(page_index: int, index: int, rotation: int, code: ContentGlyph) -> Glyph:
-    text: str | Unknown
-    if code.text_invalid:
-        text = Unknown(
-            _INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE"
-        )
-    elif code.text:
-        text = code.text
-    else:
-        text = Unknown(_UNREADABLE, "the font maps the code to no text")
-    a, b, c, d, e, f = code.matrix
-    origin: Point | Unknown = (
-        finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else _BEYOND
-    )
-    length = math.hypot(a, b)
-    area = abs(a * d - b * c)
-    direction: float | Unknown
-    size: float | Unknown
-    box: Quad | Unknown
-    upright: bool | Unknown
-    if not (math.isfinite(length) and math.isfinite(area)):
-        direction = size = box = upright = _BEYOND
-    elif length == 0 or area == 0:
-        direction = size = box = upright = Unknown(_UNREADABLE, "the glyph matrix has no extent")
-    else:
-        ux, uy = a / length, b / length
-        direction = degrees_of(ux, uy)
-        size = area / length
-        shown = (direction - rotation) % 360
-        upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
-        if isinstance(origin, Unknown):
+    # One Name for a font's glyphs, which are given one object of its bytes.
+    names: dict[int, Name | Unknown | None] = {}
+    glyphs = []
+    # What the glyphs of one shown string have in common is worked out for the
+    # first of them: the linear part of the matrix gives `turn`, the render mode
+    # and the alphas give `paint`.
+    linear = turn = mode = fill = stroke = paint = None
+    for index, code in enumerate(codes):
+        a, b, c, d, e, f = code.matrix
+        if turn is None or linear != (a, b, c, d):
+            linear = (a, b, c, d)
+            turn = _turn(a, b, c, d, rotation)
+        if (
+            paint is None
+            or code.render_mode != mode
+            or code.fill_alpha is not fill
+            or code.stroke_alpha is not stroke
+        ):
+            mode, fill, stroke = code.render_mode, code.fill_alpha, code.stroke_alpha
+            paint = _paint(mode, fill, stroke)
+        written = code.font_name
+        if id(written) not in names:
+            names[id(written)] = (
+                decode_name(written)
+                if isinstance(written, bytes)
+                else written and Unknown(UnknownReason(written[0]), written[1])
+            )
+        text: str | Unknown
+        if code.text_invalid:
+            text = _NOT_UTF_16
+        else:
+            text = code.text or _NO_TEXT
+        origin = finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else _BEYOND
+        direction, size, upright, along, length = turn
+        box: Quad | Unknown
+        if isinstance(size, Unknown):
+            box = size
+        elif isinstance(origin, Unknown):
             box = origin
         else:
-            box = _content_box(origin, (ux, uy), size, code.width * length, code)
-    render_mode: int | Unknown = code.render_mode
-    if not 0 <= code.render_mode <= 7:
+            box = _content_box(origin, along, size, code.width * length, code)
+        render_mode, fill_alpha, stroke_alpha = paint
+        glyphs.append(
+            _make_glyph(
+                _make_ref(page_index, index, TextRules.V2),
+                text,
+                origin,
+                direction,
+                size,
+                box,
+                upright,
+                render_mode,
+                False,
+                fill_alpha,
+                stroke_alpha,
+                names[id(written)],
+                _COLOUR_NOT_READ,
+            )
+        )
+    return glyphs
+
+
+def set_fill_colours(
+    glyphs: Sequence[Glyph],
+    shows: Sequence[tuple[int, float, float]],
+    paints: Sequence[TextPaint] | Unknown,
+) -> None:
+    """Give glyphs no caller has yet the colour PDFium fills them with.
+
+    `shows` are the operators that show the glyphs, `paints` what PDFium makes
+    of them. They are taken one by one, and each pair has to begin at the same
+    place; else no colour of the page is known."""
+    if not isinstance(paints, Unknown) and not (
+        len(paints) == len(shows)
+        and all(_same_place(glyphs, show, paint) for show, paint in zip(shows, paints, strict=True))
+    ):
+        paints = _UNPAIRED
+    ends = [first for first, _, _ in shows[1:]] + [len(glyphs)]
+    for position, ((first, _, _), end) in enumerate(zip(shows, ends, strict=True)):
+        colour: DisplayColour | Unknown
+        if isinstance(paints, Unknown):
+            colour = paints
+        elif (channels := paints[position].fill_colour) is None:
+            colour = _NO_COLOUR
+        else:
+            colour = DisplayColour(*channels)
+        for glyph in glyphs[first:end]:
+            mode = glyph.render_mode
+            if isinstance(mode, Unknown):
+                filled = mode
+            else:
+                filled = None if mode in _NO_FILL else colour
+            object.__setattr__(glyph, "fill_colour", filled)
+
+
+def _same_place(glyphs: Sequence[Glyph], show: tuple[int, float, float], paint: TextPaint) -> bool:
+    """Whether the text begins at one place. PDFium cuts the widths of a font to
+    whole thousandths, so that text placed by the text before it lies up to a
+    thousandth of the size further back for each code of that (measured): a
+    tenth of the size is allowed. PDFium's 32-bit floats need a distance for
+    small text too."""
+    first = show[0]
+    size = glyphs[first].size if first < len(glyphs) else 0.0
+    allowed = 0.0 if isinstance(size, Unknown) else size / 10
+    return paint.origin is not None and math.dist(show[1:], paint.origin) <= max(allowed, 2e-3)
+
+
+# The fields of each, in their order.
+_make_glyph = maker(Glyph)
+_make_ref = maker(GlyphRef)
+
+_NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
+_NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
+
+type _Turn = tuple[float | Unknown, float | Unknown, bool | Unknown, tuple[float, float], float]
+
+
+def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
+    """What a glyph's matrix but for its translation says: the direction, the size
+    and whether the glyph is upright; the unit vector along the baseline, and the
+    length there of one unit of text space."""
+    length = math.hypot(a, b)
+    area = abs(a * d - b * c)
+    if not (math.isfinite(length) and math.isfinite(area)):
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
+    # Two numbers above 0 can have a quotient that is 0, or infinite, to a float.
+    size = area / length if length else 0.0
+    if size == 0:
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
+    ux, uy = a / length, b / length
+    direction = degrees_of(ux, uy)
+    shown = (direction - rotation) % 360
+    upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
+    return direction, size, upright, (ux, uy), length
+
+
+def _paint(
+    mode: int, fill: Decimal | tuple[str, str], stroke: Decimal | tuple[str, str]
+) -> tuple[int | Unknown, float | None | Unknown, float | None | Unknown]:
+    """The render mode, the fill alpha and the stroke alpha of a glyph."""
+    render_mode: int | Unknown = mode
+    if not 0 <= mode <= 7:
         render_mode = Unknown(_INVALID, "Tr sets a render mode ISO 32000-1 does not allow")
-    fill = _glyph_alpha(code.fill_alpha, render_mode, render_mode not in _NO_FILL)
-    stroke = _glyph_alpha(code.stroke_alpha, render_mode, render_mode not in _NO_STROKE)
-    return made(
-        Glyph,
-        ref=made(GlyphRef, page_index=page_index, glyph_index=index, rules=TextRules.V2),
-        text=text,
-        origin=origin,
-        direction=direction,
-        size=size,
-        box=box,
-        upright=upright,
-        render_mode=render_mode,
-        hyphen=False,
-        fill_alpha=fill,
-        stroke_alpha=stroke,
+    return (
+        render_mode,
+        _glyph_alpha(fill, render_mode, render_mode not in _NO_FILL),
+        _glyph_alpha(stroke, render_mode, render_mode not in _NO_STROKE),
     )
 
 
@@ -390,10 +521,10 @@ def _content_box(
     ux, uy = along
     vx, vy = -uy, ux
     x, y = origin.x, origin.y
-    xs = x + start * ux + low * vx, x + end * ux + low * vx
-    xs += x + end * ux + high * vx, x + start * ux + high * vx
-    ys = y + start * uy + low * vy, y + end * uy + low * vy
-    ys += y + end * uy + high * vy, y + start * uy + high * vy
+    # The corners, from the origin along the baseline and then across it.
+    x0, y0, x1, y1 = x + start * ux, y + start * uy, x + end * ux, y + end * uy
+    xs = (x0 + low * vx, x1 + low * vx, x1 + high * vx, x0 + high * vx)
+    ys = (y0 + low * vy, y1 + low * vy, y1 + high * vy, y0 + high * vy)
     if not (all(map(math.isfinite, xs)) and all(map(math.isfinite, ys))):
         return _BEYOND
     return quad(*map(finite_point, xs, ys))

@@ -7,6 +7,9 @@ widths and sizes.
 
 from __future__ import annotations
 
+import math
+import random
+
 import pytest
 
 from pdfacts.backends.content_text import IDENTITY, TextMachine, TextUnread, TooMany, then
@@ -76,12 +79,55 @@ def test_word_spacing_is_not_for_a_two_byte_code_32():
     assert origins(machine) == [(0.0, 0.0), (2.5, 0.0)]
 
 
+@pytest.mark.parametrize("seed", range(20))
+def test_a_string_is_its_codes_shown_one_by_one(seed):
+    """What a string's glyphs share is worked out once; each has the numbers
+    it has when it is shown alone, not only numbers near them."""
+    rng = random.Random(seed)
+    font = rng.choice([ONE_BYTE, TWO_BYTES])
+    # Beyond 1e200 the products are not finite.
+    numbers = [0.0, -0.0, 1.0, -0.7, 0.1, 12.3, 1e-7] + ([1e200, -1e300] if seed % 4 == 0 else [])
+
+    def machine() -> TextMachine:
+        return started(font, 9.7)
+
+    whole, single = machine(), machine()
+    for _ in range(30):
+        ctm, matrix = (tuple(rng.choice(numbers) for _ in range(6)) for _ in range(2))
+        state = [rng.choice(numbers) for _ in range(4)]
+        codes = [rng.choice([32, 32, 65, 66, 90]) for _ in range(rng.randint(1, 6))]
+        shown = [bytes([0, c]) if font is TWO_BYTES else bytes([c]) for c in codes]
+        for one in (whole, single):
+            one.save()
+            one.concat(ctm)
+            one.set_matrix(matrix)
+            one.char_spacing(state[0])
+            one.word_spacing(state[1])
+            one.horizontal_scaling(state[2] * 100)
+            one.rise(state[3])
+        whole.show(b"".join(shown))
+        for data in shown:
+            single.show(data)
+        for one in (whole, single):
+            one.show(shown[0])  # where the string left the text matrix
+            one.restore()
+    # A linear part that is not finite is so either way, as inf or as nan.
+    assert [facts(g) for g in whole.glyphs] == [facts(g) for g in single.glyphs]
+
+
+def facts(glyph) -> tuple:
+    """What a glyph's facts are made of; a number that is not finite as None."""
+    place = [x + 0.0 if math.isfinite(x) else None for x in glyph.matrix]
+    linear = place[:4] if None not in place[:4] else None
+    return (glyph.text, glyph.width, linear, place[4:])
+
+
 def test_tj_numbers_move_against_the_writing_direction():
     machine = started()
     machine.show(b"A")
-    machine.adjust(-500.0)
+    machine.show(-500.0)
     machine.show(b"A")
-    machine.adjust(200.0)
+    machine.show(200.0)
     machine.show(b"A")
     # 5 + 500/1000 * 10 = 10; then 10 + 5 - 2 = 13.
     assert origins(machine) == [(0.0, 0.0), (10.0, 0.0), (13.0, 0.0)]
@@ -158,6 +204,21 @@ def test_a_forms_extra_q_does_not_restore_what_was_saved_before_it():
     machine.begin()
     machine.show(b"A")
     assert origins(machine) == [(100.0, 0.0)]
+
+
+def test_a_string_moves_along_a_turned_baseline():
+    """A quarter turn, with a rise and both spacings: the string goes up the
+    page, the rise goes left, and the next string begins where it ends."""
+    machine = started()
+    machine.set_matrix((0.0, 1.0, -1.0, 0.0, 100.0, 200.0))
+    machine.rise(2.0)
+    machine.char_spacing(1.0)
+    machine.word_spacing(3.0)
+    machine.show(b"A A")
+    machine.show(b"A")
+    # A: 5 + 1; the space: 2.5 + 1 + 3.
+    assert origins(machine) == [(98.0, 200.0), (98.0, 206.0), (98.0, 212.5), (98.0, 218.5)]
+    assert {g.matrix[:4] for g in machine.glyphs} == {(0.0, 10.0, -10.0, 0.0)}
 
 
 def test_the_matrix_takes_the_ctm_after_the_text_matrix():

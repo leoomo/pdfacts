@@ -36,13 +36,19 @@ class ColourSpace(StrEnum):
 class Image:
     """An image placed on the page: where, and what PDFium reports of it.
 
-    `corners` are the unit square of the image space in user space, in the
-    order (0, 0), (1, 0), (1, 1), (0, 1); the image's first row begins at
-    (0, 1) (ISO 32000-1, 8.9.4). The pixel size is from 1 to 2^31 - 1 either
-    way. `colour_space` is None when PDFium decodes the image and reports no
-    colour space: an image mask, or an image without /ColorSpace; so it is
-    None only where `bits_per_pixel` is known. `bits_per_pixel` is as PDFium
-    decodes the image, not as the file writes it.
+    - `ref`: What draws it and its place in the drawing order.
+    - `corners`: The unit square of the image space in user space, in the
+      order (0, 0), (1, 0), (1, 1), (0, 1); the image's first row begins at
+      (0, 1) (ISO 32000-1, 8.9.4).
+    - `pixel_width`, `pixel_height`: The size in pixels, each from 1 to 2^31 -
+      1.
+    - `colour_space`: A `ColourSpace`; None where PDFium decodes the image and
+      reports none: an image mask, or an image without `/ColorSpace`. So it is
+      None only where `bits_per_pixel` is known.
+    - `bits_per_pixel`: As PDFium decodes the image, not as the file writes
+      it.
+    - `annotation_flags`: The `/F` of the annotation whose appearance places
+      the image; None for the page's content.
     """
 
     ref: GraphicRef

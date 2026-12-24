@@ -16,19 +16,26 @@ from pdfacts.core.values import _check_str_tuple
 
 @dataclass(frozen=True, kw_only=True)
 class EngineInfo:
-    """The versions a fact depends on, and the font policy."""
+    """The versions a fact depends on, and the font policy.
 
-    # The version of pdfacts, and those of the two bindings and of the engines in them.
+    - `pdfacts`: The version of pdfacts.
+    - `pypdfium2`, `pdfium`: The version of the binding, and that of the
+      PDFium in it.
+    - `pdfium_origin`, `pdfium_flags`: Who built PDFium, and the flags of the
+      build, as pypdfium2 names them.
+    - `pikepdf`, `qpdf`: The version of the binding, and that of the QPDF in
+      it.
+    - `font_policy`: The active `FontPolicy`, which changes the facts; None until
+      the runtime has started.
+    """
+
     pdfacts: str
     pypdfium2: str
     pdfium: str
-    # Who built PDFium, and the flags of the build, as pypdfium2 names them.
     pdfium_origin: str
     pdfium_flags: tuple[str, ...]
     pikepdf: str
     qpdf: str
-    # The font policy changes the facts, so a receipt has to name it; None
-    # until the runtime has started.
     font_policy: runtime.FontPolicy | None
 
     def __post_init__(self) -> None:

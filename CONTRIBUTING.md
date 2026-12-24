@@ -48,11 +48,40 @@ and Linux x86_64, in one run:
 python3 tools/checks.py --all
 ```
 
+[docs/reference.md](docs/reference.md) is made from the signatures and the
+docstrings. A test fails when it is not what `uv run python tools/reference.py`
+writes.
+
 State what was run and what the result was. If a test fails, show the
 output; if a step was skipped, say that it was skipped. The corpus the
 gates read (`bench/corpus/`) is not part of the repository; its files are
 never committed, only listed in `bench/corpus/manifest.csv`, and the gates
 place them from a read-only source of the project.
+
+## Making a release
+
+Publishing needs the maintainer's go-ahead for that version. The steps:
+
+1. Every gate in `bench/gates/` that the changes since the last release can
+   touch has passed on the three platforms, the time gate `m4b_time.py` on a quiet
+   machine alone, and the comparison of a caller has been run again outside this
+   repository. An engine upgrade touches them all.
+2. A pull request sets `version` in `pyproject.toml`, brings `uv.lock` in line with
+   `uv lock`, where nothing but that version may change, renames "Unreleased" in
+   [CHANGELOG.md](CHANGELOG.md) to the version and its date, says there what a
+   caller has to change, and records the gates in
+   [docs/capabilities.md](docs/capabilities.md). It sets the version in the address
+   under "Installation" of the [README](README.md) too. It is merged like any other.
+3. The merge commit is tagged `vX.Y.Z`, and the wheel and the source archive are
+   built from a clean checkout of the tag with `uv build`.
+4. The GitHub release holds that section of the changelog, both files and their
+   SHA-256.
+5. The published files are downloaded, their SHA-256 compared, and the wheel
+   installed into an empty environment outside the checkout, where the quick start
+   of the README is run with it.
+
+What a version number promises is rule 7 of
+[docs/architecture.md](docs/architecture.md).
 
 ## The rules
 
@@ -80,6 +109,31 @@ The eight rules of [AGENTS.md](AGENTS.md), in short:
 - Nothing private: no names, paths, rules or data of any project that uses
   pdfacts, in code, documents, commit messages, issues or pull requests.
 - Report what happened.
+
+## A change of what is read
+
+A change that can alter a fact, an engine upgrade above all, is measured on
+real files before it is merged. `bench/gates/run.py` runs a gate on the 104
+forms of the corpus on all three platforms, and `bench/gates/compare.py` says
+whether the platforms agree. [ROADMAP.md](ROADMAP.md) says what each gate
+accepts, [bench/README.md](bench/README.md) how to get the files. The pull
+request says which gates ran, on which commit, and which facts changed.
+
+## A release
+
+A release is made by the maintainer, or with their consent for that release.
+
+1. A pull request gives `version` in `pyproject.toml`, runs `uv lock`, and puts
+   what stands under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) under the
+   version and its date. From 1.0 on, "Structures only grow" in
+   [docs/architecture.md](docs/architecture.md) says which part of the version
+   goes up.
+2. The gates run on that commit, on all three platforms, and the time gate
+   `bench/gates/m4b_time.py` on a machine that does nothing else.
+3. After the merge, on the merge commit: `uv build`; the tag `vX.Y.Z`; a GitHub
+   release with the changelog's section, the wheel and the sdist.
+4. The release is installed from the tag into a fresh environment, and
+   `pdfacts.engine_info()` names the version and the engines.
 
 ## Reporting a security problem
 

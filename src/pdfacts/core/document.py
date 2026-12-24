@@ -27,6 +27,7 @@ from pdfacts.backends.protocols import (
     AppearanceDrawing,
     AppearanceStreamRow,
     Box,
+    ColoursUsed,
     ContentText,
     DecryptedOtherwise,
     Drawing,
@@ -42,6 +43,7 @@ from pdfacts.backends.protocols import (
     Painted,
     QuietAnnotation,
     RawBitmap,
+    TextPaint,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
@@ -105,16 +107,19 @@ class Page(_InThisProcess):
 
     @property
     def index(self) -> int:
+        """The page's place in the document, from 0."""
         self._document._check_open()
         return self._geometry.index
 
     @property
     def geometry(self) -> PageGeometry:
+        """The visible box, the rotation and the transforms to display space."""
         self._document._check_open()
         return self._geometry
 
     @property
     def ref(self) -> PageRef:
+        """The page's index and its object in the file."""
         self._document._check_open()
         return self._ref
 
@@ -338,6 +343,16 @@ class FeatureAccess:
         self._check_forms(index)
         return _qpdf_call(lambda: qpdf.page_content_text(index, cap))
 
+    def text_uses_pattern(self, index: int, used: ColoursUsed) -> bool | None:
+        """Whether the text's content sets a pattern colour, by what QPDF read there."""
+        return _qpdf_call(lambda: self._qpdf_ready().text_uses_pattern(index, used))
+
+    def page_text_paints(self, index: int) -> tuple[TextPaint, ...] | None:
+        """What PDFium makes of each operator of the page's content that shows text."""
+        pdfium = self._pdfium_ready()
+        self._check_forms(index)
+        return _pdfium_call(lambda: pdfium.page_text_paints(index))
+
     def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
@@ -406,9 +421,10 @@ class Document(_InThisProcess):
         # Pages whose count passed max_forms_per_page; QPDF counts each once.
         self._forms_passed: set[int] = set()
         self._read: dict[int, Page] = {}
-        # The text reader's last page: the page and the rule set, and its
-        # glyphs, words and lines.
-        self._last_text: tuple[object, object] | None = None
+        # The text reader's last page: the page and the rule set, its glyphs,
+        # words and lines, and what the colours of the glyphs are still to be
+        # read by, None where they are.
+        self._last_text: tuple[object, object, ContentText | None] | None = None
         self._pages = Pages(self)
         self._closed = False
         # Whether a close() ran to its end; one that was interrupted did not.
@@ -427,6 +443,7 @@ class Document(_InThisProcess):
 
     @property
     def pages(self) -> Pages:
+        """The pages, each read when it is first asked for."""
         self._check_open()
         return self._pages
 
@@ -449,6 +466,7 @@ class Document(_InThisProcess):
 
     @property
     def closed(self) -> bool:
+        """Whether close() was called; it can be asked of a closed document."""
         return self._closed
 
     def close(self) -> None:
@@ -676,7 +694,7 @@ def open(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Document:
     """Open a PDF file from its bytes.
 
@@ -689,8 +707,6 @@ def open(
     when max_objects is set and the object count is unknown or
     max_forms_per_page is set and QPDF cannot count, and EngineError
     when an engine fails otherwise. MemoryError passes unchanged.
-
-    `_clock` is for tests: the deadline counts from the start of open().
     """
     started = _clock()
     limits = classified(data, password, limits)

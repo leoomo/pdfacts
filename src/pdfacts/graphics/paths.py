@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pdfacts.core.geometry import Point, Quad, Rect, _finite_float
+from pdfacts.core.geometry import DisplayColour, Point, Quad, Rect, _finite_float
 from pdfacts.core.refs import GraphicRef, _is_int
 from pdfacts.core.values import Unknown
 
@@ -30,6 +30,13 @@ __all__ = [
 
 
 class SegmentKind(StrEnum):
+    """What a segment does.
+
+    - `MOVE`: Begins a subpath, drawing nothing.
+    - `LINE`: A straight line from the segment before.
+    - `CURVE`: A cubic Bézier curve from the segment before.
+    """
+
     MOVE = "move"
     LINE = "line"
     CURVE = "curve"
@@ -39,9 +46,10 @@ class SegmentKind(StrEnum):
 class Segment:
     """One segment of a subpath, its points in user space.
 
-    A move and a line have one point, the one they go to; a curve has three,
-    its two control points and its end. `closes` is set on the segment that
-    closes its subpath, the last one.
+    - `kind`: A `SegmentKind`.
+    - `points`: The point it goes to; for a curve three, its two control
+      points and its end.
+    - `closes`: Whether it closes its subpath; only the last segment may.
     """
 
     kind: SegmentKind
@@ -61,11 +69,20 @@ class Segment:
 
     @property
     def end(self) -> Point:
+        """The last of the points: where the next segment begins."""
         return self.points[-1]
 
 
 class ShapeKind(StrEnum):
-    """What a subpath is under the rules of docs/conventions.md, "Paths and images"."""
+    """What a subpath is under the rules of docs/conventions.md, "Paths and images".
+
+    - `LINE`: A move and one line, not closed.
+    - `RECTANGLE`: Four corners, closed or drawn back to the first, with edges
+      that keep to the axes in turn.
+    - `QUAD`: Four corners drawn back to the first, with any other edges.
+    - `POLYLINE`: Any other subpath without a curve.
+    - `CURVES`: A subpath with a curve.
+    """
 
     LINE = "line"
     RECTANGLE = "rectangle"
@@ -78,9 +95,10 @@ class ShapeKind(StrEnum):
 class Subpath:
     """A move, the segments that follow it, and the shape they make.
 
-    Only the last segment may close the subpath. The shape follows from the
-    segments; `rect` is set for a rectangle and `quad` for a quad, both are
-    None otherwise.
+    - `segments`: The move first, and at least that one.
+    - `shape`: The `ShapeKind` the segments make.
+    - `rect`: The rectangle, for RECTANGLE; None otherwise.
+    - `quad`: The four corners in the order drawn, for QUAD; None otherwise.
     """
 
     segments: tuple[Segment, ...]
@@ -106,6 +124,7 @@ class Subpath:
 
     @property
     def closed(self) -> bool:
+        """Whether the last segment closes the subpath."""
         return self.segments[-1].closes
 
 
@@ -154,50 +173,49 @@ def _near(a: float, b: float) -> bool:
 
 
 class FillRule(StrEnum):
+    """Which points are inside a path (ISO 32000-1, 8.5.3.3).
+
+    - `NONZERO`: By the nonzero winding number rule, the operators f and B.
+    - `EVEN_ODD`: By the even-odd rule, the operators f* and B*.
+    """
+
     NONZERO = "nonzero"
     EVEN_ODD = "even-odd"
 
 
 class LineCap(StrEnum):
+    """The end of a line that is not closed (ISO 32000-1, 8.4.3.3).
+
+    - `BUTT`: Squared off at the end.
+    - `ROUND`: A half circle around the end.
+    - `SQUARE`: Squared off half a line width beyond the end.
+    """
+
     BUTT = "butt"
     ROUND = "round"
     SQUARE = "square"
 
 
 class LineJoin(StrEnum):
+    """The corner of two lines (ISO 32000-1, 8.4.3.4).
+
+    - `MITER`: The outer edges go on until they meet.
+    - `ROUND`: A circle around the corner.
+    - `BEVEL`: Cut off straight.
+    """
+
     MITER = "miter"
     ROUND = "round"
     BEVEL = "bevel"
 
 
 @dataclass(frozen=True, slots=True)
-class DisplayColour:
-    """A colour as PDFium converts it for display: 8-bit red, green, blue and alpha.
-
-    Not the colour space and components the file writes; PDFium clamps what
-    lies outside the range.
-    """
-
-    red: int
-    green: int
-    blue: int
-    alpha: int
-
-    def __post_init__(self) -> None:
-        for name in ("red", "green", "blue", "alpha"):
-            value = getattr(self, name)
-            if not _is_int(value):
-                raise TypeError(f"{name} must be an int, not {type(value).__name__}")
-            if not 0 <= value <= 255:
-                raise ValueError(f"{name} is from 0 to 255, not {value}")
-
-
-@dataclass(frozen=True, slots=True)
 class Dash:
-    """A dash pattern in user space: the lengths of dashes and gaps, and the phase.
+    """A dash pattern in user space. A solid line has none.
 
-    Lengths of 0 or more, at least one of them above 0 (ISO 32000-1, 8.4.3.6);
-    a solid line has no Dash.
+    - `lengths`: The lengths of dashes and gaps in turn, 0 or more and at
+      least one above 0 (ISO 32000-1, 8.4.3.6).
+    - `phase`: How far into the pattern the line begins.
     """
 
     lengths: tuple[float, ...]
@@ -219,11 +237,19 @@ class Dash:
 class Path:
     """A path the page draws, in user space.
 
-    `fill` is None when the path is not filled, and so is `fill_colour`, then
-    only. The stroke's colour, width, cap and join are None when it is not
-    stroked, then only; `dash` is None then and for a solid line.
-    `annotation_flags` is the /F of the annotation whose appearance draws the
-    path, None for the page's content.
+    - `ref`: What draws it and its place in the drawing order.
+    - `subpaths`: The `Subpath`s in the order drawn.
+    - `fill`: The `FillRule`; None where the path is not filled.
+    - `stroke`: Whether the path is stroked.
+    - `fill_colour`: A `DisplayColour`; None where the path is not filled,
+      then only.
+    - `stroke_colour`, `line_width`, `line_cap`, `line_join`: The
+      `DisplayColour`, the width in user space, the `LineCap` and the
+      `LineJoin` of the stroke; None where the path is not stroked, then only.
+    - `dash`: The `Dash`; None for a solid line and where the path is not
+      stroked.
+    - `annotation_flags`: The `/F` of the annotation whose appearance draws
+      the path; None for the page's content.
     """
 
     ref: GraphicRef
