@@ -736,16 +736,21 @@ class QpdfDocument:
                 # while the view opens counts as one of the tree.
                 opened: list[str] = []
                 self._heard(opened, view)
-                warned = any(map(_loses_a_value, opened))
+                rules = self._dup_rules_for(view)
+                warned = any(map(rules.loses_a_value, opened))
 
                 def drain() -> None:
                     nonlocal warned
                     said: list[str] = []
                     self._heard(said, view)
                     # A stray-# name is kept by QPDF and answered per value by its
-                    # own convention ("Text strings and names"), as _loses_a_value
-                    # excludes _KEPT_NAME. All messages are recorded above.
-                    if any(_KEPT_NAME.search(message) is None for message in said):
+                    # own convention ("Text strings and names"), as loses_a_value
+                    # excludes _KEPT_NAME; a duplicated key relaxed by #195 is no
+                    # mis-read either. All messages are recorded above.
+                    if any(
+                        _KEPT_NAME.search(message) is None and not rules.relaxed(message)
+                        for message in said
+                    ):
                         warned = True
 
                 try:
