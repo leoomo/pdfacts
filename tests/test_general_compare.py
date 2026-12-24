@@ -228,6 +228,18 @@ def _mangle_endless_seconds(r):
     r["files"]["a.pdf"]["open_seconds"] = float("inf")
 
 
+def _mangle_error_of_a_list(r):
+    r["files"]["a.pdf"] = {"error": [], "open_seconds": 0.1, "peak_kib": 10}
+
+
+def _mangle_error_of_a_dict(r):
+    r["files"]["a.pdf"] = {"error": {}, "open_seconds": 0.1, "peak_kib": 10}
+
+
+def _mangle_seconds_beyond_a_float(r):
+    r["files"]["a.pdf"]["open_seconds"] = 10**400
+
+
 def _mangle_missing_top(r):
     del r["findings"]
 
@@ -255,6 +267,9 @@ def _mangle_both_lists(r):
         _mangle_unknown_without_reason,
         _mangle_error_of_no_pdfacts_class,
         _mangle_endless_seconds,
+        _mangle_error_of_a_list,
+        _mangle_error_of_a_dict,
+        _mangle_seconds_beyond_a_float,
         _mangle_missing_top,
         _mangle_both_lists,
     ],
@@ -275,6 +290,9 @@ def _mangle_both_lists(r):
         "unknown without a reason",
         "error of no pdfacts class",
         "endless seconds",
+        "error of a list",
+        "error of a dict",
+        "seconds beyond a float",
         "missing top key",
         "file in files and errors",
     ],
@@ -378,6 +396,18 @@ def test_10_the_table_from_receipts_counts_from_the_receipt():
 def _table_refuses(*receipts) -> None:
     with pytest.raises(ValueError):
         general_table.table_from_receipts(list(receipts), manifest_rows())
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [_mangle_error_of_a_list, _mangle_error_of_a_dict, _mangle_seconds_beyond_a_float],
+    ids=["error of a list", "error of a dict", "seconds beyond a float"],
+)
+def test_11b_the_table_refuses_values_no_receipt_holds(mangle):
+    """Review of #194: refused as malformed, not raised from the check."""
+    broken = receipt()
+    mangle(broken)
+    _table_refuses(broken, copy.deepcopy(broken))
 
 
 def test_11_the_table_refuses_findings_partial_or_disagreeing_receipts():

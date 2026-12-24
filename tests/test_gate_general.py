@@ -592,6 +592,7 @@ def judged(*, wall: float = 0.1, errors: dict | None = None, spoil=None) -> tupl
         lambda e: e["functions"]["words-v2"].update(errors={CONTENT_TEXT: [0]}),
         lambda e: e["functions"]["words-v2"].update(errors={"ValueError": [0]}),
         lambda e: e.update(open_seconds=float("inf")),
+        lambda e: e.update(open_seconds=10**400),
     ],
     ids=[
         "blank digest",
@@ -603,6 +604,7 @@ def judged(*, wall: float = 0.1, errors: dict | None = None, spoil=None) -> tupl
         "text for an error",
         "error of no pdfacts class",
         "endless seconds",
+        "seconds beyond a float",
     ],
 )
 def test_12c_a_report_with_a_malformed_entry_is_a_finding(spoil):

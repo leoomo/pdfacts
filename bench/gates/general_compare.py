@@ -105,7 +105,13 @@ def _count(value: object) -> bool:
 
 
 def _seconds(value: object) -> bool:
-    return _is_number(value) and math.isfinite(value) and value >= 0
+    """A time that is not negative and that a float holds, as the table writes it."""
+    if not _is_number(value) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _unknown_key(key: object) -> bool:
@@ -162,6 +168,7 @@ def _valid_file_entry(entry: object) -> bool:
     if "error" in entry:
         return (
             set(entry) == {"error", "open_seconds", "peak_kib"}
+            and isinstance(entry["error"], str)
             and entry["error"] in ERRORS
             and _seconds(entry["open_seconds"])
         )
