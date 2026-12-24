@@ -119,7 +119,8 @@ def words_and_lines(
     LINE or more either way, or along by LINE or more either way, begins a
     new line; along by SPACE or more forward ends a word; a smaller step, or
     a step back, keeps the glyph in the word. A glyph of white space ends a
-    word and is in none, and moves the pen like any glyph. A line without a
+    word and is in none, and moves the pen like any glyph. A step that is beyond
+    what a float holds begins a new line. A line without a
     word is none.
     """
     lines: list[list[list[int]]] = []
@@ -127,7 +128,7 @@ def words_and_lines(
     spaces: list[list[Point]] = []
     # The direction the line being built holds (V3); unused before it begins.
     held: float | None = None
-    pen: Point | None = None
+    pen: tuple[float, float] | None = None
     turned = rules is TextRules.V3
     for glyph in glyphs:
         box = glyph.box
@@ -143,10 +144,13 @@ def words_and_lines(
             spaces.append([])
             held = direction
         else:
-            dx, dy = x - pen.x, y - pen.y
+            dx, dy = x - pen[0], y - pen[1]
             step = (dx * ux + dy * uy) / size
             off = (-dx * uy + dy * ux) / size
-            if abs(off) >= LINE or abs(step) >= LINE or (turned and _turned(direction, held)):
+            # Written so that a step beyond a float, infinite or no number, is no
+            # small one.
+            near = abs(off) < LINE and abs(step) < LINE
+            if not near or (turned and _turned(direction, held)):
                 lines.append([[]])
                 spaces.append([])
                 held = direction
@@ -166,7 +170,7 @@ def words_and_lines(
             (p3.x - x) * ux + (p3.y - y) * uy,
             (p4.x - x) * ux + (p4.y - y) * uy,
         )
-        pen = point(x + end * ux, y + end * uy)
+        pen = (x + end * ux, y + end * uy)
     by_index = {glyph.ref.glyph_index: glyph for glyph in glyphs}
     marker = rules is TextRules.V1
     words: list[Word] = []
