@@ -20,6 +20,10 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `appearances(document, page_index, max_bytes)`, `AppearanceStream` and
+  `AppearanceKind`: the streams `/AP` of each annotation names, with its
+  `/BBox` and `/Matrix` and its data, all together no longer than
+  `max_bytes` ("Annotations", #192).
 - `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
   accepted a member's value; `reason` is still read as an `UnknownReason`
   (#272).
@@ -30,6 +34,28 @@ may break callers.
 
 ### Changed
 
+- `appearances()` (still unreleased above, #192): absent, failed and value are
+  distinct in every step of its reading. Clean `null` or missing or dangling
+  entries are absent; a failed reading gives `unreadable` and never a known
+  `ref` (`ref`, `bbox` and `matrix` are None on failed rows). Where QPDF gives
+  any warning while planning the page's appearances, the shared intermediate
+  plans are used only for counting (`max_items_per_page` is checked first)
+  and every planned item of the page is returned as that failed row with
+  `data` unknown `unreadable`; clean siblings and earlier keys do not keep
+  their streams or results. Only after a warning-free planning pass do
+  stream-data steps read streams, and a warning in a stream-data step then
+  affects only the rows naming that stream (a stream whose step stayed silent
+  keeps `ref`, `bbox` and `matrix` when only `data` decoding fails or
+  `max_bytes` refuses its data). When the call's quiet views run out, an entry
+  of `/Annots` cannot be listed, or a failed entry cannot give an
+  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
+  `Unknown` (`unreadable`) instead of `()`, partial or invented items. Raw
+  spans of uncompressed objects come from header-adjusted offsets with exact
+  object headers; spans of compressed objects come from decoded object-stream
+  bytes. The header origin is cached with its value stored before its ready
+  flag. Planning and stream steps and the `max_bytes` budget order do not
+  depend on `/Annots` order (`deadline_seconds` check and `max_bytes`
+  docstrings stated explicitly in docs) ("Annotations").
 - When pdfacts translates an engine failure, it no longer chains that failure
   or its underlying engine exception to the public error. The detail of
   `RecoveryFailedError` still includes QPDF's message (#272).
