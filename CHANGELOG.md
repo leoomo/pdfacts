@@ -39,12 +39,21 @@ may break callers.
   selected: each Type 3 font in a `/Font` that a counted stream's resources
   hold, or that an array of any `/ExtGState` there refers to, counts once for
   the page, as 257 times its largest glyph procedure (every code, and one parse
-  more), four times that where a procedure's bytes hold `Tf`, `gs` or `Do`.
-  Before, its glyph procedures were counted from where the page selects it,
-  their names and the font's encoding, and PDFium could parse more: it takes a
+  more). A font written in place is known by the object that holds it. Before,
+  its glyph procedures were counted from where the page selects it, their
+  names and the font's encoding, and PDFium could parse more: it takes a
   font's name from operands and keys QPDF reads otherwise, a boolean among
-  them. A page whose `/Font` holds an object QPDF mis-reads is refused with
-  `LimitUncheckedError`, also where the page does not use it (#266).
+  them. The page is refused with `LimitUncheckedError` where such a font has a
+  glyph procedure whose bytes hold `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`, in a
+  comment too, and where its `/Font` holds an object QPDF mis-reads, also
+  where the page does not use it (#266).
+- `max_forms_per_page` refuses a page with `LimitUncheckedError` where a stream
+  it counts holds the byte 0x80 or 0xFF and the resources of that stream, or
+  those it falls back on, hold a form, a Type 3 font, a soft mask group or a
+  tiling pattern. PDFium reads both bytes as white space, QPDF as part of a
+  token, so `/Fx\xff Do` drew the form that the count left out. On the corpora
+  this refuses 10 pages of 3 files, where the bytes open a UTF-16 string in
+  marked content (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

@@ -119,13 +119,13 @@ def lenient() -> dict[str, tuple[bytes, int]]:
                     b" /FontBBox [0 0 1000 1000] /FirstChar 97 /LastChar 97 /Widths [1000]"
                     b" /Encoding << /Differences [97 /a] >> /CharProcs << /a 12 0 R >>"
                     b" /Resources << /XObject << /X 100 0 R >> >> >>",
-                    12: stream(b"1000 0 d0 /X Do"),
+                    12: stream(b"1000 0 d0 0 0 m 1 1 l S"),
                     **chain(),
                 },
             ),
-            # Each code, 256 and one parse more, four times, as the glyph,
-            # which draws a form (#266).
-            (256 + 1) * 4 * (1 + SIX),
+            # Each code, 256 and one parse more, as the glyph, which draws no
+            # form (#266).
+            256 + 1,
         ),
         # Upper bounds: PDFium takes no stream as an /ExtGState or a font.
         "an /ExtGState and its /SMask streams": (
@@ -154,14 +154,14 @@ def lenient() -> dict[str, tuple[bytes, int]]:
                         b" /Resources 13 0 R",
                     ),
                     11: stream(b"", b"/a 12 0 R"),
-                    12: stream(b"1000 0 d0 /X Do"),
+                    12: stream(b"1000 0 d0 0 0 m 1 1 l S"),
                     13: stream(b"", b"/XObject << /X 100 0 R >>"),
                     **chain(),
                 },
             ),
-            # Each code, 256 and one parse more, four times, as the glyph,
-            # which draws a form (#266).
-            (256 + 1) * 4 * (1 + SIX),
+            # Each code, 256 and one parse more, as the glyph, which draws no
+            # form (#266).
+            256 + 1,
         ),
     }
 

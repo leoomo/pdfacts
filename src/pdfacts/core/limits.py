@@ -53,7 +53,10 @@ class Limits:
       more than PDFium parses where an exact count is not simple, as for the
       glyph procedures of a Type 3 font, which count for every Type 3 font
       the page can reach, whether or not it is selected (#266). When QPDF
-      cannot count them, the page is refused with LimitUncheckedError.
+      cannot count them, the page is refused with LimitUncheckedError: also
+      where a glyph procedure of such a font may make PDFium parse another
+      stream, and where a stream that can reach something counted holds
+      0x80 or 0xFF, which PDFium reads as white space.
     """
 
     max_bytes: int | None = None
