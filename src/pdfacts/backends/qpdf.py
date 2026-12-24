@@ -33,6 +33,7 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     AnnotationAppearance,
     AnnotationEntry,
+    AppearanceStreamRow,
     Box,
     ColoursUsed,
     Components,
@@ -396,6 +397,8 @@ class QpdfDocument:
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
+        self._hdr_origin_ready = False
+        self._hdr_origin: int | None = None
         self._closed = False
 
     @classmethod
@@ -555,8 +558,9 @@ class QpdfDocument:
                 return PageAnnotations((), annots is not None, ())
             entries: list[AnnotationEntry] = []
             widgets: list[WidgetEntry] = []
+            subtypes: dict = {}
             for position, item in enumerate(annots):
-                entry = _annotation_entry(position, item)
+                entry = _annotation_entry(position, item, subtypes)
                 entries.append(entry)
                 if entry.subtype != b"Widget":
                     continue
@@ -588,8 +592,9 @@ class QpdfDocument:
             resources = _inherited(self._unwalked.get_object(objgen), "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
             found: list[OtherAnnotation] = []
+            subtypes: dict = {}
             for position, item in enumerate(annots):
-                entry = _annotation_entry(position, item)
+                entry = _annotation_entry(position, item, subtypes)
                 if (
                     isinstance(entry.subtype, bytes)
                     and entry.subtype != b"Widget"
@@ -633,6 +638,78 @@ class QpdfDocument:
         if found is _SPENT:
             return _ANNOT_QUIET_SPENT
         return found
+
+    def _annot_header_origin(self) -> int | None:
+        """Origin QPDF accepted for `%PDF-` offsets on this file, or None to refuse.
+
+        Opened in one tiny QPDF view of its own (cached once per document) so
+        QPDF's open-time `"can't find PDF header"` warning is heard even though
+        `_QuietView` discards open warnings. Computed independently of what any
+        earlier reader drained from `_unwalked` or `_walked`."""
+        self._check_open()
+        if self._hdr_origin_ready:
+            return self._hdr_origin
+        sources: list = []
+        view = None
+        origin: int | None = None
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            open_warnings = [str(m) for m in view.get_warnings()]
+            origin = _pdf_header_offset(self._data, open_warnings)
+        except (pikepdf.PasswordError, pikepdf.PdfError):
+            origin = None
+        finally:
+            closables = ([view] if view is not None else []) + list(sources)
+            if closables:
+                with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                    close_each(*closables)
+        self._hdr_origin = origin
+        self._hdr_origin_ready = True
+        return origin
+
+    def appearance_streams(
+        self, index: int, max_bytes: int, check_items: Callable[[int], None]
+    ) -> tuple[AppearanceStreamRow, ...] | str:
+        """The /AP appearance streams of the page's annotations under one
+        `max_bytes` bound, read in a quiet view made for the call and in steps
+        that each keep their facts only where their view stayed silent.
+
+        Returns the detail of why the whole call is unreadable (a str) when the
+        quiet views of the call run out or an entry cannot be listed: a failed
+        reading never gives a partial tuple."""
+        self._check_open()
+        page_objgen = self._annotated_page(index)
+        quiet = _QuietView(self._data, self._password)
+        try:
+            with _translated():
+                planned = _plan_page_segments(
+                    quiet, page_objgen, self._data, self._annot_header_origin()
+                )
+            if isinstance(planned, _ApFailed):
+                return planned.detail
+            places, holder_plans, total_items, plan_failed = planned
+            check_items(total_items)
+            if plan_failed:
+                with _translated():
+                    return _failed_plan_rows(places, holder_plans)
+            groups = tuple(
+                (replace(holder_plans[canon][0], index=pos), holder_plans[canon][1])
+                for pos, _entry_base, canon in places
+                if holder_plans[canon][1] is not None
+            )
+            with _translated():
+                return _planned_stream_rows(quiet, groups, max_bytes)
+        except _ViewsSpent:
+            return _AP_SPENT
+        finally:
+            quiet.close()
+            quiet.forget()
 
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
@@ -2085,6 +2162,9 @@ class _Kept:
         self.appearances: dict[tuple[int, int], SelectedAppearance] = {}
         self.tree: FieldTree | None = None
         self.tree_walked = False
+        # For a per-call _QuietView: the filters of its open view, and subtype names.
+        self.filters: _Filters | None = None
+        self.ap_subtypes: dict = {}
 
 
 def _written(value: object, depth: int, kept: _Kept) -> Written:
@@ -3099,6 +3179,7 @@ class _QuietView:
         self._unclosed: list[pikepdf.Pdf | _Input] = []
         self._kept: dict[object, object] = {}
         self.openings = 0
+        self.warned_steps = 0
 
     def read(self, key, function, *, warned_apart: bool = False):
         """What the step `key` gives: _UNREAD where it fails or QPDF warns,
@@ -3127,6 +3208,7 @@ class _QuietView:
                 self.close()
             raise
         if warned:
+            self.warned_steps += 1
             self.close()
         self._kept[key] = value
         if not warned:
@@ -3271,10 +3353,10 @@ class _States(_Named):
         return _GROUP_SPENT if found is _SPENT else found
 
 
-# Where a dictionary of the resources is, /ExtGState or /ColorSpace, for a view
-# that is opened later: the object it lies in, and the keys that lead from there
-# to it.
-type _Holder = tuple[tuple[int, int], tuple[str, ...]]
+# Where a dictionary is for a view opened later (a resource dictionary such as
+# /ExtGState or /ColorSpace, or a container a reader reaches by keys and array
+# indices): the object it lies in, and the keys or indices leading to it.
+type _Holder = tuple[tuple[int, int], tuple[str | int, ...]]
 
 
 def _holder(view: pikepdf.Pdf, objgen: tuple[int, int], kind: str) -> _Holder | None:
@@ -3304,9 +3386,16 @@ def _resources_of(node):
 
 def _held(view: pikepdf.Pdf, holder: _Holder):
     objgen, keys = holder
-    held = view.get_object(objgen)
+    held: object = view.get_object(objgen)
     for key in keys:
-        held = _resources_of(held)[0] if key == "/Resources" else held.get(key)
+        if isinstance(key, int):
+            held = held[key] if isinstance(held, pikepdf.Array) and 0 <= key < len(held) else None
+        elif isinstance(held, (pikepdf.Dictionary, pikepdf.Stream)):
+            held = _resources_of(held)[0] if key == "/Resources" else held.get(key)
+        else:
+            return None
+        if held is None:
+            return None
     return held.stream_dict if isinstance(held, pikepdf.Stream) else held
 
 
@@ -3873,17 +3962,28 @@ def _normal_appearances(annot: object, compressed: frozenset[int]) -> list[pikep
     return []
 
 
-def _annotation_entry(position: int, item: object) -> AnnotationEntry:
-    """The entry at `position` of a page's /Annots, as the file writes it."""
+def _subtype_name_entry(value: object) -> bytes | str | None:
+    return _name_entry(value, "/Subtype")
+
+
+def _annotation_entry(position: int, item: object, subtypes: dict | None = None) -> AnnotationEntry:
+    """The entry at `position` of a page's /Annots, as the file writes it.
+
+    With `subtypes`, an indirect /Subtype is read once per object in `subtypes`.
+    """
     dictionary = isinstance(item, pikepdf.Dictionary)
     objgen = item.objgen if dictionary and item.is_indirect else None
     subtype = item.get("/Subtype") if dictionary else None
+    if subtypes is not None and subtype is not None:
+        sub_entry = _read_once(subtype, subtypes, _subtype_name_entry)
+    else:
+        sub_entry = _name_entry(subtype, "/Subtype")
     return AnnotationEntry(
         position,
         objgen[0] if objgen else None,
         objgen[1] if objgen else None,
         dictionary,
-        _name_entry(subtype, "/Subtype"),
+        sub_entry,
     )
 
 
@@ -4975,6 +5075,1145 @@ def _script(value: object, bound: int, filters: _Filters) -> _Bounded:
         data = bytes(value)
         return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
     return None, "invalid-in-file", _SCRIPT_ABSENT if value is None else _SCRIPT_KIND
+
+
+_AP_NO_DICT = "the /AP of the annotation is not a dictionary"
+_AP_KIND = "the entry of /AP is not a stream or a dictionary of states"
+_AP_STATE = "the state entry of /AP is not a stream"
+_AP_WARNED = "QPDF warns while an appearance stream is read"
+_AP_SPENT = "the appearance streams were not read: the quiet views for this call are spent"
+_AP_SPANS_UNBOUND = (
+    "the written bytes of /Annots could not be bound unambiguously to the "
+    "annotation list, so entry plans were not made in array order"
+)
+
+
+class _ViewsSpent(BaseException):
+    """Control flow only: a step of one appearance_streams call found the views spent.
+
+    A BaseException so _translated and step wrappers do not turn it into an engine
+    error. Caught only in QpdfDocument.appearance_streams, which makes the whole call
+    Unknown (`unreadable`, _AP_SPENT) instead of rows inferred from _SPENT.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class _ApAbsent:
+    """The entry is not there: not written, literal null, or a dangling reference
+    that QPDF read as null without warning."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ApFailed:
+    """A reading that failed, or a value that is no appearance stream (reason, detail)."""
+
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ApValue:
+    """A value read without warning: `tag` says what `data` holds."""
+
+    tag: str
+    data: object = None
+
+
+type _ApResult = _ApAbsent | _ApFailed | _ApValue
+
+_AP_ABSENT = _ApAbsent()
+_AP_FAIL_UNREAD = _ApFailed("unreadable", _AP_WARNED)
+_AP_FAIL_KIND = _ApFailed("invalid-in-file", _AP_KIND)
+_AP_FAIL_STATE = _ApFailed("invalid-in-file", _AP_STATE)
+_AP_FAIL_NODICT = _ApFailed("invalid-in-file", _AP_NO_DICT)
+
+
+class _ApStates(NamedTuple):
+    """Kind-independent plan of one states dictionary, shared by kinds and placements.
+
+    `entries` holds (state bytes or None, _ApFailed or _ApValue("stream", objgen))
+    for each non-absent state entry (`_ApAbsent` entries are not in it). `fail`
+    non-None means the states dictionary itself failed and gives one item.
+    """
+
+    entries: tuple
+    fail: _ApFailed | None = None
+
+
+class _Seg(NamedTuple):
+    """One segment of an annotation's plan, not yet expanded to rows."""
+
+    kind: str | None
+    mode: str  # "fixed" (one _ApFailed row), "stream" (one stream), "states"
+    payload: object
+
+
+def _seg_count(seg: _Seg) -> int:
+    if seg.mode == "states":
+        plan = seg.payload
+        assert isinstance(plan, _ApStates)
+        return 1 if plan.fail is not None else len(plan.entries)
+    return 1
+
+
+def _ap_read(
+    quiet: _QuietView, key: object, fn: Callable, *, warned_apart: bool = False
+) -> _ApResult:
+    """The one boundary between _QuietView steps and the tri-state appearance path.
+
+    Every step function returns a plain `(tag, payload)` tuple for a value or
+    `("absent", None)` for an absent entry. `_UNREAD` from quiet.read becomes
+    `_ApFailed("unreadable", _AP_WARNED)` (never absent); `_SPENT` raises
+    `_ViewsSpent` (never rows or kinds inferred from spent views). No other
+    function of the appearance path inspects `_UNREAD` or `_SPENT`.
+    """
+    res = quiet.read(key, fn, warned_apart=warned_apart)
+    if res is _SPENT:
+        raise _ViewsSpent
+    if res is _UNREAD:
+        return _AP_FAIL_UNREAD
+    tag, payload = res
+    if tag == "absent":
+        return _AP_ABSENT
+    return _ApValue(tag, payload)
+
+
+def _view_filters(quiet: _QuietView) -> _Filters:
+    """The filter cache of the open view: discarded with that view."""
+    filters = quiet.converted.filters
+    if filters is None:
+        filters = quiet.converted.filters = _Filters()
+    return filters
+
+
+def _ap_path(view: pikepdf.Pdf, holder: _Holder) -> object:
+    """The value at holder's path without a stream's dict conversion, None where
+    an intermediate holds no path to it. Warnings go to the view's queue."""
+    base, keys = holder
+    node: object = view.get_object(base)
+    for key in keys:
+        if isinstance(key, int):
+            if not isinstance(node, pikepdf.Array) or not 0 <= key < len(node):
+                return None
+            node = node[key]
+        elif isinstance(node, (pikepdf.Dictionary, pikepdf.Stream)):
+            node = node.get(key)
+        else:
+            return None
+        if node is None:
+            return None
+    return node
+
+
+def _ap_parent_path(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, object] | None:
+    """(parent node, last key) of holder's non-empty path, None if parent path missing."""
+    base, keys = holder
+    if not keys:
+        return None
+    node: object = view.get_object(base)
+    for key in keys[:-1]:
+        if isinstance(key, int):
+            if not isinstance(node, pikepdf.Array) or not 0 <= key < len(node):
+                return None
+            node = node[key]
+        elif isinstance(node, (pikepdf.Dictionary, pikepdf.Stream)):
+            node = node.get(key)
+        else:
+            return None
+        if node is None:
+            return None
+    return node, keys[-1]
+
+
+_R_WS = frozenset(b"\x00\t\n\x0c\r ")
+_R_NAME_STOP = frozenset(b"\x00\t\n\x0c\r ()<>[]{}/%")
+
+
+def _r_ws(data: bytes, i: int, end: int) -> int:
+    while i < end:
+        b = data[i]
+        if b in _R_WS:
+            i += 1
+        elif b == 0x25:  # %
+            i += 1
+            while i < end and data[i] not in (0x0D, 0x0A):
+                i += 1
+        else:
+            break
+    return i
+
+
+def _r_lit_end(data: bytes, i: int, end: int) -> int | None:
+    depth = 1
+    i += 1
+    while i < end and depth:
+        b = data[i]
+        if b == 0x5C:
+            i += 2
+            continue
+        if b == 0x28:
+            depth += 1
+        elif b == 0x29:
+            depth -= 1
+        i += 1
+    return i if depth == 0 and i <= end else None
+
+
+def _r_value_end(data: bytes, i: int, end: int, depth: int = 0) -> int | None:
+    """Byte end of one raw PDF value in `[i, end)` (indirect `N G R` as one value)."""
+    i = _r_ws(data, i, end)
+    if i >= end or depth > 128:
+        return None
+    b = data[i]
+    if b == 0x2F:  # name
+        j = i + 1
+        while j < end and data[j] not in _R_NAME_STOP:
+            j += 1
+        return j
+    if b == 0x28:  # literal string
+        return _r_lit_end(data, i, end)
+    if b == 0x3C:
+        if i + 1 < end and data[i + 1] == 0x3C:  # <<
+            pos = i + 2
+            while True:
+                pos = _r_ws(data, pos, end)
+                if pos >= end:
+                    return None
+                if data[pos : pos + 2] == b">>":
+                    return pos + 2
+                if data[pos] != 0x2F:
+                    return None
+                ke = pos + 1
+                while ke < end and data[ke] not in _R_NAME_STOP:
+                    ke += 1
+                ve = _r_value_end(data, ke, end, depth + 1)
+                if ve is None:
+                    return None
+                pos = ve
+        e = data.find(b">", i + 1, end)
+        return None if e == -1 else e + 1
+    if b == 0x5B:  # array
+        pos = i + 1
+        while True:
+            pos = _r_ws(data, pos, end)
+            if pos >= end:
+                return None
+            if data[pos] == 0x5D:
+                return pos + 1
+            ve = _r_value_end(data, pos, end, depth + 1)
+            if ve is None:
+                return None
+            pos = ve
+    if b in (0x29, 0x3E, 0x5D):
+        return None
+    j = i
+    while j < end and data[j] not in _R_NAME_STOP:
+        j += 1
+    if j == i:
+        return None
+    if data[i:j].isdigit():
+        p2 = _r_ws(data, j, end)
+        j2 = p2
+        while j2 < end and data[j2] not in _R_NAME_STOP:
+            j2 += 1
+        if data[p2:j2] and data[p2:j2].isdigit():
+            p3 = _r_ws(data, j2, end)
+            if p3 < end and data[p3] == 0x52 and (p3 + 1 == end or data[p3 + 1] in _R_NAME_STOP):
+                return p3 + 1
+    return j
+
+
+def _raw_obj_body_start(data: bytes, offset: int, objgen: tuple[int, int]) -> int | None:
+    """Start of object `objgen`'s body only where `n g obj` stands at exact byte
+    `offset` (the header-adjusted xref offset), with PDF white space and `%`
+    comments as separators, else None. Never searches ahead of `offset`."""
+    end = len(data)
+    if offset < 0 or offset >= end:
+        return None
+    p = offset
+    while p < end and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == offset or int(data[offset:p]) != objgen[0]:
+        return None
+    q = _r_ws(data, p, end)
+    if q == p or q >= end:
+        return None
+    g0 = q
+    while q < end and 0x30 <= data[q] <= 0x39:
+        q += 1
+    if q == g0 or int(data[g0:q]) != objgen[1]:
+        return None
+    q2 = _r_ws(data, q, end)
+    if q2 == q or data[q2 : q2 + 3] != b"obj":
+        return None
+    after = q2 + 3
+    if after < end and data[after] not in _R_NAME_STOP:
+        return None
+    return _r_ws(data, after, end)
+
+
+_AUTO_HEADER = object()
+
+
+def _pdf_header_offset(data: bytes, qpdf_open_warnings: Sequence[str] = ()) -> int | None:
+    """Origin QPDF used for xref offsets, or None where raw spans must refuse.
+
+    QPDF's header start must be at most byte 1023 and QPDF must not have warned
+    `"can't find PDF header"` when opening. The start bound `<= 1023` is applied
+    to the match's start separately from the version spelling, so versions such
+    as `%PDF-001.7` that QPDF accepts at 1023 are accepted here too."""
+    if any("can't find PDF header" in w for w in qpdf_open_warnings):
+        return None
+    heading = _HEADER.search(data)
+    if heading is None or heading.start() > 1023:
+        return None
+    return heading.start()
+
+
+def _take_view_warnings(view: pikepdf.Pdf, out: list[str]) -> list[str]:
+    """Drain `view`'s warning queue into `out` (in place) and return what was drained."""
+    got = [str(m) for m in view.get_warnings()]
+    if got:
+        out.extend(got)
+    return got
+
+
+_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
+
+
+def _raw_key_name(data: bytes, ks: int, ke: int) -> bytes | None:
+    """Decoded bytes of raw PDF name token `data[ks:ke]` (leading `/` kept), with a
+    stray `#` read as the NUL QPDF reads it as (never a `/Annots` byte)."""
+    out = bytearray()
+    i = ks
+    while i < ke:
+        b = data[i]
+        if b == 0x23:  # #
+            if i + 2 < ke and data[i + 1] in _HEX_DIGITS and data[i + 2] in _HEX_DIGITS:
+                out.append(int(data[i + 1 : i + 3], 16))
+                i += 3
+            else:
+                # QPDF reads a stray `#` (no two hex digits) as NUL, which cannot
+                # make the decoded name `/Annots`; keep scanning other keys.
+                out.append(0)
+                i += 1
+        else:
+            out.append(b)
+            i += 1
+    return bytes(out)
+
+
+def _raw_ref_token(data: bytes, vs: int, ve: int) -> tuple[int, int] | None:
+    """(number, generation) where `data[vs:ve]` is exactly `<int> <ws> <int> <ws> R`, else None."""
+    n1s = p = vs
+    while p < ve and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == n1s:
+        return None
+    n1e = p
+    p = _r_ws(data, p, ve)
+    if p == n1e:
+        return None
+    n2s = p
+    while p < ve and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == n2s:
+        return None
+    n2e = p
+    q = _r_ws(data, p, ve)
+    if q == n2e or q + 1 != ve or data[q] != 0x52:
+        return None
+    return int(data[n1s:n1e]), int(data[n2s:n2e])
+
+
+def _objstm_header_ints(buf: bytes, first: int) -> list[int] | None:
+    """Unsigned decimal integers of an object stream's header `buf[:first]`, or None."""
+    nums: list[int] = []
+    ws = b"\x00\t\n\x0c\r "
+    p = 0
+    while True:
+        while p < first and buf[p] in ws:
+            p += 1
+        if p >= first:
+            return nums
+        st = p
+        while p < first and 0x30 <= buf[p] <= 0x39:
+            p += 1
+        if p == st or (p < first and buf[p] not in ws):
+            return None
+        nums.append(int(buf[st:p]))
+
+
+def _objstm_table(
+    view: pikepdf.Pdf,
+    xref: dict,
+    objstm_num: int,
+    cache: dict,
+    warnings_out: list[str],
+) -> tuple | None:
+    """(buf, first, nums, offsets) of object stream `objstm_num`, decoded from its
+    decrypted raw stream bytes locally (Flate only, Predictor 1 or none), or None
+    where anything warned or needs another filter/predictor. Cached for this scan.
+
+    Every warning drained from `view` is appended to `warnings_out`, never
+    discarded, so a caller holding `view` can tell QPDF warned while it ran."""
+    if objstm_num in cache:
+        return cache[objstm_num]
+    result = None
+    og = (objstm_num, 0)
+    ent = xref.get(og)
+    try:
+        _take_view_warnings(view, warnings_out)
+        if ent is not None and ent.type == 1:
+            objstm = view.get_object(og)
+            if isinstance(objstm, pikepdf.Stream):
+                flt = objstm.get("/Filter")
+                if flt is None:
+                    flate, ok_flt = False, True
+                elif isinstance(flt, pikepdf.Name) and bytes(flt) == b"/FlateDecode":
+                    flate, ok_flt = True, True
+                elif (
+                    isinstance(flt, pikepdf.Array)
+                    and len(flt) == 1
+                    and isinstance(flt[0], pikepdf.Name)
+                    and bytes(flt[0]) == b"/FlateDecode"
+                ):
+                    flate, ok_flt = True, True
+                else:
+                    flate, ok_flt = False, False
+                dp = objstm.get("/DecodeParms")
+                if isinstance(dp, pikepdf.Array) and len(dp) == 1:
+                    dp = dp[0]
+                ok_dp = dp is None or (
+                    isinstance(dp, pikepdf.Dictionary) and _integer(dp.get("/Predictor", 1)) == 1
+                )
+                n = _integer(objstm.get("/N"))
+                first = _integer(objstm.get("/First"))
+                raw = None
+                _take_view_warnings(view, warnings_out)
+                before_raw = len(warnings_out)
+                if ok_flt and ok_dp and n is not None and first is not None and 0 <= n <= first:
+                    raw = objstm.read_raw_bytes()
+                during_raw = len(warnings_out) != before_raw
+                clean = not during_raw and not _take_view_warnings(view, warnings_out)
+                if raw is not None and clean:
+                    ok_stream = True
+                    if flate:
+                        dec = zlib.decompressobj()
+                        try:
+                            buf = dec.decompress(raw) + dec.flush()
+                        except zlib.error:
+                            buf = b""
+                            ok_stream = False
+                        ok_stream = ok_stream and dec.eof
+                    else:
+                        buf = raw
+                    if ok_stream and first <= len(buf):
+                        toks = _objstm_header_ints(buf, first)
+                        if toks is not None and len(toks) == 2 * n:
+                            nums = tuple(toks[0::2])
+                            offsets = tuple(toks[1::2])
+                            body_len = len(buf) - first
+                            if all(offsets[k] <= offsets[k + 1] for k in range(n - 1)) and (
+                                n == 0 or (0 <= offsets[0] and offsets[-1] <= body_len)
+                            ):
+                                result = (buf, first, nums, offsets)
+    except (pikepdf.PdfError, zlib.error):
+        result = None
+    finally:
+        _take_view_warnings(view, warnings_out)
+    cache[objstm_num] = result
+    return result
+
+
+def _raw_value_span(
+    view: pikepdf.Pdf,
+    data: bytes,
+    xref: dict,
+    og: tuple[int, int],
+    header: int | None,
+    cache: dict,
+    warnings_out: list[str],
+) -> tuple[bytes, int, int] | None:
+    """(buffer, start, end) of object `og`'s raw written value bytes, whether the
+    object is uncompressed in `data` or a contained object of an object stream,
+    or None where its raw bytes cannot be read cleanly. Uncompressed objects are
+    located only at `header + ent.offset` (QPDF's xref offset relative to
+    `%PDF-` plus the header's byte position) with an exact `n g obj` header."""
+    ent = xref.get(og)
+    if ent is None:
+        return None
+    if ent.type == 1:
+        if ent.offset is None or not isinstance(header, int):
+            return None
+        body = _raw_obj_body_start(data, header + int(ent.offset), og)
+        if body is None:
+            return None
+        end = _r_value_end(data, body, len(data))
+        if end is None or end <= body:
+            return None
+        return data, body, end
+    if ent.type == 2:
+        t = _objstm_table(view, xref, int(ent.obj_stream_number), cache, warnings_out)
+        if t is None:
+            return None
+        buf, first, nums, offsets = t
+        idx = int(ent.obj_stream_index) if ent.obj_stream_index is not None else -1
+        if idx < 0 or idx >= len(nums) or nums[idx] != og[0]:
+            return None
+        lo = first + offsets[idx]
+        hi = first + (offsets[idx + 1] if idx + 1 < len(offsets) else len(buf) - first)
+        if lo >= hi or hi > len(buf):
+            return None
+        st = _r_ws(buf, lo, hi)
+        end = _r_value_end(buf, st, hi)
+        if end is None or end <= st or _r_ws(buf, end, hi) != hi:
+            return None
+        return buf, st, end
+    return None
+
+
+def _raw_annots_element_spans(
+    pdf: pikepdf.Pdf,
+    data: bytes,
+    annots: pikepdf.Array,
+    page_objgen: tuple[int, int],
+    warnings_out: list[str] | None = None,
+    header: object = _AUTO_HEADER,
+) -> tuple[bytes, list[tuple[int, int]]] | None:
+    """(buffer, element spans) of each top-level `/Annots` element in raw written
+    bytes, or None when raw `/Annots` cannot be bound to `annots` unambiguously.
+
+    Pure local bytes work on objects xref says belong to `page_objgen` (and to
+    `annots.objgen` when `/Annots` is indirect and its raw reference in the page
+    is that same objgen); never resolves `/Annots` entries. Uncompressed objects
+    are read at the header-adjusted offset `header + ent.offset` with exact
+    `<num> <gen> obj` at that spot (comments/white space separators). The page
+    must have exactly one raw `/Annots` key; a `#xx` spelling is decoded. Any
+    warnings drained from `pdf` are appended to `warnings_out` if given.
+    """
+    out_warnings = warnings_out if warnings_out is not None else []
+    try:
+        try:
+            xref = pdf.get_xref_table()
+        except pikepdf.PdfError:
+            return None
+        header_pos = _pdf_header_offset(data) if header is _AUTO_HEADER else header
+        cache: dict = {}
+        page_raw = _raw_value_span(pdf, data, xref, page_objgen, header_pos, cache, out_warnings)
+        if page_raw is None:
+            return None
+        src_page, ps, pe = page_raw
+        if pe - ps < 4 or src_page[ps : ps + 2] != b"<<" or src_page[pe - 2 : pe] != b">>":
+            return None
+        pend = pe - 2
+        pos = ps + 2
+        hits: list[tuple[int, int]] = []
+        while True:
+            pos = _r_ws(src_page, pos, pend)
+            if pos >= pend:
+                break
+            if src_page[pos] != 0x2F:
+                return None
+            ks = pos
+            ke = pos + 1
+            while ke < pend and src_page[ke] not in _R_NAME_STOP:
+                ke += 1
+            name = _raw_key_name(src_page, ks, ke)
+            if name is None:
+                return None
+            vs = _r_ws(src_page, ke, pend)
+            ve = _r_value_end(src_page, vs, pend)
+            if ve is None or ve <= vs:
+                return None
+            if name == b"/Annots":
+                hits.append((vs, ve))
+            pos = ve
+        if len(hits) != 1:
+            return None
+        vs, ve = hits[0]
+        if annots.is_indirect:
+            aog = (int(annots.objgen[0]), int(annots.objgen[1]))
+            if _raw_ref_token(src_page, vs, ve) != aog:
+                return None
+            arr_raw = _raw_value_span(pdf, data, xref, aog, header_pos, cache, out_warnings)
+            if arr_raw is None:
+                return None
+            buf, s, e = arr_raw
+        else:
+            buf, s, e = src_page, vs, ve
+        if e - s < 2 or buf[s] != 0x5B or buf[e - 1] != 0x5D:
+            return None
+        elements: list[tuple[int, int]] = []
+        pos = _r_ws(buf, s + 1, e - 1)
+        inner_end = e - 1
+        while pos < inner_end:
+            ve = _r_value_end(buf, pos, inner_end)
+            if ve is None or ve <= pos:
+                return None
+            elements.append((pos, ve))
+            pos = _r_ws(buf, ve, inner_end)
+        return (buf, elements) if len(elements) == len(annots) else None
+    finally:
+        _take_view_warnings(pdf, out_warnings)
+
+
+def _ap_places_step(
+    view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes, header: int | None
+) -> tuple:
+    """(canonical holder, entry holder, canonical key) per /Annots place; page warnings apart."""
+    page = view.get_object(page_objgen)
+    annots = page.get("/Annots") if isinstance(page, (pikepdf.Dictionary, pikepdf.Stream)) else None
+    heard_page = bool(
+        view.get_warnings()
+    )  # page/ancestor warnings count in planning too (task-177)
+    if not isinstance(annots, pikepdf.Array):
+        return ("places", ()), heard_page
+    if annots.is_indirect:
+        arr_base = (int(annots.objgen[0]), int(annots.objgen[1]))
+        arr_keys: tuple[str | int, ...] = ()
+    else:
+        arr_base = (int(page_objgen[0]), int(page_objgen[1]))
+        arr_keys = ("/Annots",)
+    raw_entries: list[tuple[int, tuple[int, int] | None]] = []
+    for pos in range(len(annots)):
+        try:
+            item = annots[pos]
+        except pikepdf.PdfError:
+            item = None
+        og = (
+            (int(item.objgen[0]), int(item.objgen[1]))
+            if isinstance(item, pikepdf.Dictionary) and item.is_indirect
+            else None
+        )
+        raw_entries.append((pos, og))
+    # Capture the places step's warning flag before any raw helper runs, because
+    # raw helpers may read object streams in this view and drain its queue. Any
+    # warning of the step (entry resolution or raw helper) makes `heard` True so
+    # _QuietView.read(warned_apart=True) closes and discards this view before any
+    # entry is read (#243/task-170: entries are never read from a view whose
+    # warnings were drained).
+    heard_before_raw = heard_page or bool(view.get_warnings())
+    raw_warnings: list[str] = []
+    spans_info = (
+        None
+        if all(og is not None for _p, og in raw_entries)
+        else _raw_annots_element_spans(view, data, annots, page_objgen, raw_warnings, header)
+    )
+    _take_view_warnings(view, raw_warnings)
+    heard = heard_before_raw or bool(raw_warnings)
+    if any(og is None for _p, og in raw_entries) and spans_info is None:
+        # Never fall back to planning a direct entry in array position order: refuse
+        # the whole call with the documented Unknown instead.
+        return ("unbound", _AP_SPANS_UNBOUND), heard
+    src_buf, spans = spans_info if spans_info is not None else (b"", [])
+    places = []
+    for pos, og in raw_entries:
+        if og is not None:
+            entry_base: _Holder = (og, ())
+            canon: tuple[str, object] = ("obj", og)
+        else:
+            entry_base = (arr_base, arr_keys + (pos,))
+            canon = ("raw", src_buf[spans[pos][0] : spans[pos][1]])
+        places.append((pos, entry_base, canon))
+    return ("places", tuple(places)), heard
+
+
+def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tuple:
+    """((entry, heard), heard) pair for _QuietView.read(warned_apart=True).
+
+    Warnings of ancestors (page, /Annots) on the walk to the entry are drained
+    and counted in `heard` (`pre_warned or bool(view.get_warnings())`): they do
+    count, and as planning warnings they fail every planned item of the page.
+    """
+    base, keys = holder
+    pre_warned = False
+    if keys:
+        pk = _ap_parent_path(view, holder)
+        pre_warned = bool(view.get_warnings())
+        node = None
+        if pk is not None:
+            parent, last = pk
+            try:
+                if isinstance(parent, pikepdf.Array) and isinstance(last, int):
+                    node = parent[last] if 0 <= last < len(parent) else None
+                elif isinstance(parent, (pikepdf.Dictionary, pikepdf.Stream)) and isinstance(
+                    last, str
+                ):
+                    node = parent.get(last)
+            except (pikepdf.PdfError, TypeError, IndexError):
+                node = None
+    else:
+        node = view.get_object(base)
+        pre_warned = bool(view.get_warnings())
+    entry = _annotation_entry(0, node, subtypes)
+    heard = pre_warned or bool(view.get_warnings())
+    return ("entry", (entry, heard)), heard
+
+
+def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
+    pk = _ap_parent_path(view, holder)
+    value = None
+    if pk is not None:
+        parent, key = pk
+        if isinstance(parent, (pikepdf.Dictionary, pikepdf.Stream)) and isinstance(key, str):
+            value = parent.get(key)
+    if value is None:
+        return ("absent", None)
+    if isinstance(value, pikepdf.Stream) or not isinstance(value, pikepdf.Dictionary):
+        return ("other", None)
+    return ("dict", _objgen(value) if value.is_indirect else None)
+
+
+def _ap_kind_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
+    pk = _ap_parent_path(view, holder)
+    value = None
+    if pk is not None:
+        parent, key = pk
+        if isinstance(parent, (pikepdf.Dictionary, pikepdf.Stream)) and isinstance(key, str):
+            value = parent.get(key)
+    if value is None:
+        return ("absent", None)
+    if isinstance(value, pikepdf.Stream):
+        return ("stream", _objgen(value)) if value.is_indirect else ("invalid", None)
+    if isinstance(value, pikepdf.Dictionary):
+        return ("states", _objgen(value) if value.is_indirect else None)
+    return ("invalid", None)
+
+
+def _ap_state_names_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
+    """State key bytes via _names_in (keys only); (value, heard) for _QuietView.read.
+
+    Listing keys resolves values and burns their once-only QPDF warnings here: when
+    QPDF warned (`heard`), _QuietView closes this view so the values step reads each
+    value in a view whose warnings have not been spent.
+    """
+    res = _names_in(view, holder)
+    named = res[0][0] if isinstance(res, tuple) and res and isinstance(res[0], tuple) else {}
+    heard = bool(res[1]) if isinstance(res, tuple) and len(res) > 1 else True
+    if not isinstance(named, dict):
+        named, heard = {}, True
+    return ("keys", tuple(sorted(named))), heard
+
+
+def _state_bytes_of(key_bytes: bytes) -> bytes | None:
+    raw = key_bytes[1:] if key_bytes.startswith(b"/") else key_bytes
+    return None if b"\x00" in raw else raw
+
+
+def _ap_state_values_step(view: pikepdf.Pdf, holder: _Holder, keys: tuple) -> tuple:
+    """State values in one fast step for the clean case, plus where first warning was.
+
+    Returns (("vals", (tris, first_warn)), any_warned): `tris` holds one
+    _ApResult per key of `keys` (`_ApAbsent` for absent keys), `first_warn` the
+    index in `keys` of the first entry that warned (or None). Entries before
+    `first_warn` were read in a view with no warnings yet and are exact; keys
+    after it may share a failed object's cached value and are re-read one by
+    one in their own steps by _states_plan. `warned=any_warned` closes this
+    view when any entry warned.
+    """
+    holding = _ap_path(view, holder)
+    if not isinstance(holding, pikepdf.Dictionary):
+        return ("vals", ((), None)), bool(view.get_warnings())
+    tris = []
+    any_warned = False
+    first_warn: int | None = None
+    with pikepdf.explicit_conversion():
+        for idx, key_bytes in enumerate(keys):
+            if view.get_warnings():
+                any_warned = True
+            pdf_failed = False
+            try:
+                v = holding.get(_name_of(key_bytes))
+            except pikepdf.PdfError:
+                v, pdf_failed = None, True
+            warned = bool(view.get_warnings())
+            if (warned or pdf_failed) and first_warn is None:
+                first_warn = idx
+            any_warned = any_warned or warned or pdf_failed
+            if warned or pdf_failed:
+                tri: _ApResult = _AP_FAIL_UNREAD
+            elif v is None:
+                tri = _AP_ABSENT
+            elif isinstance(v, pikepdf.Stream) and v.is_indirect:
+                tri = _ApValue("stream", _objgen(v))
+            else:
+                tri = _AP_FAIL_STATE
+            tris.append(tri)
+    if view.get_warnings():
+        any_warned = True
+    return ("vals", (tuple(tris), first_warn)), any_warned
+
+
+def _ap_state_one_value_step(view: pikepdf.Pdf, holder: _Holder, key_bytes: bytes) -> tuple:
+    """One state entry's value in its own step (`warned_apart=False` to _QuietView).
+
+    _QuietView drains this step's warnings and closes the view on any warning,
+    so a broken object warns on its own lookup and no warning is swallowed or
+    shared with a sibling's reading. Null and dangling values give "absent".
+    """
+    holding = _ap_path(view, holder)
+    if not isinstance(holding, pikepdf.Dictionary):
+        return ("absent", None)
+    with pikepdf.explicit_conversion():
+        v = holding.get(_name_of(key_bytes))
+        if v is None:
+            return ("absent", None)
+        if isinstance(v, pikepdf.Stream) and v.is_indirect:
+            return ("stream", _objgen(v))
+        return ("invalid", None)
+
+
+def _states_plan(
+    quiet: _QuietView, cache: dict, states_path: _Holder, states_key: object
+) -> _ApStates:
+    """States plan of one states dictionary in tri-state, shared by canonical key.
+
+    `states_path` is the holder path walked in the view; `states_key` is the
+    canonical cache key (independent of `/Annots` position).
+    """
+    if states_key in cache:
+        return cache[states_key]
+    kres = _ap_read(
+        quiet,
+        ("ap_names", states_key),
+        lambda view, h=states_path: _ap_state_names_step(view, h),
+        warned_apart=True,
+    )
+    if not isinstance(kres, _ApValue):
+        result = _ApStates((), kres if isinstance(kres, _ApFailed) else _AP_FAIL_UNREAD)
+        cache[states_key] = result
+        return result
+
+    keys: tuple = kres.data
+    vres = _ap_read(
+        quiet,
+        ("ap_svals", states_key),
+        lambda view, h=states_path, ks=keys: _ap_state_values_step(view, h, ks),
+        warned_apart=True,
+    )
+    if not isinstance(vres, _ApValue):
+        result = _ApStates((), vres if isinstance(vres, _ApFailed) else _AP_FAIL_UNREAD)
+        cache[states_key] = result
+        return result
+
+    tris: tuple = vres.data[0]
+    first_warn: int | None = vres.data[1]
+    chosen: list[_ApResult] = list(tris) if first_warn is None else list(tris[: first_warn + 1])
+    if first_warn is not None:
+        # Keys after the first warning may have hit a failed object's cached
+        # value in the shared view: resolve each independently in sorted key order.
+        for key_bytes in keys[first_warn + 1 :]:
+            one = _ap_read(
+                quiet,
+                ("ap_sone", states_key, key_bytes),
+                lambda view, h=states_path, kb=key_bytes: _ap_state_one_value_step(view, h, kb),
+            )
+            if isinstance(one, _ApValue):
+                chosen.append(one if one.tag == "stream" else _AP_FAIL_STATE)
+            else:
+                chosen.append(one)
+    entries = tuple(
+        (_state_bytes_of(kb), tri)
+        for kb, tri in zip(keys, chosen, strict=True)
+        if not isinstance(tri, _ApAbsent)
+    )
+    result = _ApStates(entries, None)
+    cache[states_key] = result
+    return result
+
+
+def _kind_segment(
+    quiet: _QuietView,
+    kind_path: _Holder,
+    kind_key: object,
+    kind_letter: str,
+    cache: dict,
+) -> _Seg | None:
+    kv = _ap_read(quiet, ("ap_kind", kind_key), lambda view, h=kind_path: _ap_kind_step(view, h))
+    if isinstance(kv, _ApAbsent):
+        return None
+    if isinstance(kv, _ApFailed):
+        return _Seg(kind_letter, "fixed", (None, kv))
+    if kv.tag == "stream":
+        return _Seg(kind_letter, "stream", kv.data)
+    if kv.tag == "states":
+        objgen = kv.data
+        states_path = (objgen, ()) if objgen is not None else kind_path
+        states_key = ("objstates", objgen) if objgen is not None else (kind_key, "states")
+        return _Seg(kind_letter, "states", _states_plan(quiet, cache, states_path, states_key))
+    return _Seg(kind_letter, "fixed", (None, _AP_FAIL_KIND))
+
+
+def _plan_page_segments(
+    quiet: _QuietView,
+    page_objgen: tuple[int, int],
+    data: bytes,
+    header_origin: int | None,
+) -> tuple[tuple, dict, int, bool] | _ApFailed:
+    """(places, holder_plans, total_items, plan_failed) or _ApFailed whole-call failure.
+
+    `holder_plans` maps each canonical holder key to `(entry, segments or None)`
+    once per distinct canonical holder, and `places` is `/Annots` `(pos, holder,
+    canon)` in place order. `total_items` is the exact number of items the groups
+    will yield, computed by arithmetic from each group's multiplicity and its
+    segments' counts WITHOUT building the per-place product. Callers run
+    `check_items(total_items)` before expanding rows. Shared plans are left
+    unchanged for that count; `plan_failed` is True when QPDF warned during
+    planning, and the caller then emits failed rows only after `check_items`.
+
+    An indirect annotation has one canonical plan per object (objgen key). A
+    direct annotation in `/Annots` has one canonical plan per identical raw
+    written byte span (never an array position); where raw bytes cannot be
+    bound unambiguously the whole call fails. An indirect `/AP` is keyed by its
+    `/AP` object and entry letter (`kind_key`), not by the annotation's key, so
+    all annotations sharing that `/AP` object share its kind and states plans
+    and the very same `segments` tuple. Groups are planned in canonical key
+    order (`repr` of content/object keys, never array positions).
+    """
+    warned_at_start = quiet.warned_steps
+    pres = _ap_read(
+        quiet,
+        ("ap_places", page_objgen),
+        lambda view, o=page_objgen, d=data, h=header_origin: _ap_places_step(view, o, d, h),
+        warned_apart=True,
+    )
+    if isinstance(pres, _ApValue) and pres.tag == "unbound":
+        return _ApFailed("unreadable", _AP_SPANS_UNBOUND)
+    if not (isinstance(pres, _ApValue) and pres.tag == "places"):
+        return _AP_FAIL_UNREAD
+    places = pres.data
+    members: dict = {}
+    for pos, entry_base, canon in places:
+        members.setdefault(canon, []).append((pos, entry_base))
+
+    cache: dict = {}
+    seg_memo: dict = {}
+    holder_plans: dict = {}
+    for canon in sorted(members, key=repr):
+        rholder = min(members[canon], key=lambda t: t[0])[1]
+        res = _ap_read(
+            quiet,
+            ("ap_entry", canon),
+            lambda view, h=rholder: _entry_plan_step(view, h, quiet.converted.ap_subtypes),
+            warned_apart=True,
+        )
+        if not (isinstance(res, _ApValue) and res.tag == "entry"):
+            return _AP_FAIL_UNREAD
+        raw_entry, entry_warned = res.data
+        if entry_warned:
+            # A failed entry without a reference/subtype name for AnnotationRef
+            # is never dropped and never gives a partial tuple: fail whole call.
+            if (
+                not raw_entry.dictionary
+                or not isinstance(raw_entry.subtype, bytes)
+                or not raw_entry.subtype
+            ):
+                return _AP_FAIL_UNREAD
+            holder_plans[canon] = (
+                raw_entry,
+                (_Seg(None, "fixed", (None, _AP_FAIL_UNREAD)),),
+            )
+            continue
+        if not isinstance(raw_entry.subtype, bytes) or not raw_entry.subtype:
+            holder_plans[canon] = (raw_entry, None)
+            continue
+        ap_holder = (rholder[0], rholder[1] + ("/AP",))
+        ap_ref = _ap_read(quiet, ("ap_ref", canon), lambda view, h=ap_holder: _ap_ref_step(view, h))
+        if isinstance(ap_ref, _ApValue) and ap_ref.tag == "dict" and ap_ref.data is not None:
+            seg_owner = ("ap_obj", ap_ref.data)
+            if seg_owner in seg_memo:
+                holder_plans[canon] = (raw_entry, seg_memo[seg_owner])
+                continue
+            ap_objgen: tuple[int, int] | None = ap_ref.data
+            segments: list[_Seg] = []
+            for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+                kind_holder: _Holder = (ap_objgen, (key,))
+                kind_key = (ap_objgen, key)
+                seg = _kind_segment(quiet, kind_holder, kind_key, kind_letter, cache)
+                if seg is not None:
+                    segments.append(seg)
+            segs_t = tuple(segments)
+            seg_memo[seg_owner] = segs_t
+            holder_plans[canon] = (raw_entry, segs_t)
+            continue
+        segments = []
+        if isinstance(ap_ref, _ApFailed):
+            segments.append(_Seg(None, "fixed", (None, ap_ref)))
+        elif isinstance(ap_ref, _ApValue):
+            if ap_ref.tag == "other":
+                segments.append(_Seg(None, "fixed", (None, _AP_FAIL_NODICT)))
+            elif ap_ref.tag == "dict":
+                for key, kind_letter in (("/N", "N"), ("/R", "R"), ("/D", "D")):
+                    kind_holder = (ap_holder[0], ap_holder[1] + (key,))
+                    kind_key = (canon, key)
+                    seg = _kind_segment(quiet, kind_holder, kind_key, kind_letter, cache)
+                    if seg is not None:
+                        segments.append(seg)
+        holder_plans[canon] = (raw_entry, tuple(segments))
+
+    total_items = 0
+    for canon, (_entry, segs) in holder_plans.items():
+        if segs is not None:
+            total_items += len(members[canon]) * sum(_seg_count(seg) for seg in segs)
+    # Task-177/185 rule (same rule as #243): ANY warning QPDF gives while
+    # planning this page's appearances (page, ancestors, /Annots, entries, /AP,
+    # object streams — wherever QPDF resolves an object stream as a whole)
+    # leaves every planned appearance item with the documented failed row.
+    # Shared intermediate plans are kept untouched for the arithmetic count
+    # above (`total_items`, already computed) and `check_items` runs first;
+    # only then are failed rows built (never one failed _Seg per item per
+    # holder, which grew memory quadratically).
+    plan_failed = quiet.warned_steps != warned_at_start
+    return tuple(places), holder_plans, total_items, plan_failed
+
+
+def _failed_plan_rows(places: tuple, holder_plans: dict) -> tuple[AppearanceStreamRow, ...]:
+    """The failed rows of a page whose planning warned, built after `check_items`.
+
+    For each place whose holder has segments in the shared plan, emits one
+    failed `AppearanceStreamRow` per planned item of that holder's segments,
+    in place order. No intermediate failed `_Seg` tuples are allocated.
+    """
+    rows: list[AppearanceStreamRow] = []
+    for pos, _entry_base, canon in places:
+        raw_entry, segs = holder_plans[canon]
+        if segs is None:
+            continue
+        entry = replace(raw_entry, index=pos)
+        item_count = sum(_seg_count(seg) for seg in segs)
+        for _ in range(item_count):
+            rows.append(
+                AppearanceStreamRow(
+                    annotation=entry,
+                    kind=None,
+                    state=None,
+                    ref=None,
+                    bbox=None,
+                    matrix=None,
+                    data=None,
+                    reason=_AP_FAIL_UNREAD.reason,
+                    detail=_AP_FAIL_UNREAD.detail,
+                )
+            )
+    return tuple(rows)
+
+
+def _seg_rows(seg: _Seg) -> Iterator[tuple]:
+    """(kind, state, objgen or None, _ApFailed or None) of a segment, after limit check.
+
+    objgen is given exactly for stream candidates (fail None); failed items carry
+    their _ApFailed and no objgen, so no known ref can come from a failed read.
+    """
+    if seg.mode == "stream":
+        yield (seg.kind, None, seg.payload, None)
+        return
+    if seg.mode == "fixed":
+        state_b, fail = seg.payload
+        yield (seg.kind, state_b, None, fail)
+        return
+    plan = seg.payload
+    if plan.fail is not None:
+        yield (seg.kind, None, None, plan.fail)
+        return
+    for state_b, tri in plan.entries:
+        if isinstance(tri, _ApFailed):
+            yield (seg.kind, state_b, None, tri)
+        else:
+            yield (seg.kind, state_b, tri.data, None)
+
+
+def _ap_stream_step(
+    view: pikepdf.Pdf,
+    objgen: tuple[int, int],
+    bound: int,
+    filters: _Filters,
+    kept: _Kept,
+) -> tuple:
+    """One stream read in its step's view; "stream" with values or "not_stream" if no stream."""
+    target = view.get_object(objgen)
+    if not isinstance(target, pikepdf.Stream):
+        return ("not_stream", None)
+    b = target.get("/BBox")
+    m = target.get("/Matrix")
+    bbox_w = None if b is None else _written(b, 0, kept)
+    matrix_w = None if m is None else _written(m, 0, kept)
+    data, reason, detail = _stream_under_bound(target, bound, filters)
+    return ("stream", (bbox_w, matrix_w, data, reason, detail))
+
+
+def _planned_stream_rows(
+    quiet: _QuietView, groups: tuple, max_bytes: int
+) -> tuple[AppearanceStreamRow, ...]:
+    """Rows built after the limit check; each distinct stream read once in one view step.
+
+    Stream objgens are collected once per distinct segment plan (never by
+    building the annotations x states product up front) and stream steps run
+    in canonical objgen order. Only when every stream step finished without
+    running views out are rows expanded, in plan order. Failed or warned steps
+    give ref, bbox and matrix all None and data Unknown.
+    """
+    objgens: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+    for _entry, segments in groups:
+        # `groups` stays alive for the whole function, so every `segments` tuple
+        # in it is kept alive and its id() is never reused during this loop.
+        if id(segments) in seen_ids:
+            continue
+        seen_ids.add(id(segments))
+        for seg in segments:
+            for _kind, _state_b, objgen, _fail in _seg_rows(seg):
+                if objgen is not None:
+                    objgens.add(objgen)
+
+    left = max_bytes
+    stream_parts: dict[tuple[int, int], _ApResult] = {}
+    for objgen in sorted(objgens):
+        part = _ap_read(
+            quiet,
+            ("ap_stream", objgen),
+            lambda view, o=objgen, bound=left: _ap_stream_step(
+                view, o, bound, _view_filters(quiet), quiet.converted
+            ),
+        )
+        stream_parts[objgen] = part
+        stream_vals = part.data if isinstance(part, _ApValue) and part.tag == "stream" else None
+        left -= len((stream_vals[2] if stream_vals else None) or b"")
+
+    rows: list[AppearanceStreamRow] = []
+    for entry, segments in groups:
+        for seg in segments:
+            for kind, state_b, objgen, fail in _seg_rows(seg):
+                ref = bbox = matrix = data = None
+                reason = fail.reason if fail is not None else None
+                detail = fail.detail if fail is not None else ""
+                if objgen is not None:
+                    part = stream_parts[objgen]
+                    stream_vals = (
+                        part.data if isinstance(part, _ApValue) and part.tag == "stream" else None
+                    )
+                    if stream_vals is not None:
+                        ref = objgen
+                        bbox, matrix, data, reason, detail = stream_vals
+                        detail = detail or ""
+                    elif isinstance(part, _ApValue):  # "not_stream" read cleanly
+                        reason, detail = "invalid-in-file", _AP_STATE
+                    else:  # _ApFailed: stream step warned or failed
+                        reason, detail = part.reason, part.detail
+                rows.append(
+                    AppearanceStreamRow(
+                        annotation=entry,
+                        kind=kind,
+                        state=state_b,
+                        ref=ref,
+                        bbox=bbox,
+                        matrix=matrix,
+                        data=data,
+                        reason=reason,
+                        detail=detail,
+                    )
+                )
+    return tuple(rows)
 
 
 class _Filters:
