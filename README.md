@@ -111,7 +111,7 @@ uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.3.0/pdf
 installed with `uv sync`. This README describes the repository as it is; some
 of what it shows, `appearances()` and `max_script_bytes` among them, came
 after 0.3.0 and is listed under "Unreleased" in the
-[CHANGELOG](CHANGELOG.md).
+[CHANGELOG](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md).
 
 Run Python in that environment, with `uv run python`:
 
