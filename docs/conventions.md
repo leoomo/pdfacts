@@ -593,14 +593,22 @@ An absent `/DecodeParms` means default parameters for every filter, whether
 Anything else gives `Unknown` (`unreadable`). This applies to the streams the
 walk reads and to every object stream container. Two more checks run on those
 streams and containers (#169 round 8). First, `written_as` is known only when
-the PDF header starts at byte 0 (`%PDF-` at the first byte): any prefix before
-it makes `written_as` `Unknown` (`unreadable`) for every subpath in the
-document, and `/Filter` and `/DecodeParms` must be present identically in the
+a valid PDF header (`_HEADER`, `%PDF-x.y` with digits) starts at byte 0: a
+prefix or a non-version header line at byte 0 makes `written_as` `Unknown`
+(`unreadable`) for every subpath in the document, and `/Filter` and `/DecodeParms` must be present identically in the
 raw dictionary and QPDF's — a key present in only one refuses before any value
 is fetched. Second, every numeric token in a raw `/Filter` or `/DecodeParms`
 value (sign and decimal point included, at any nesting depth in arrays and
 dictionaries) must be at most 10 bytes long; a longer token gives `Unknown`
-(`unreadable`). Before any resolved value is
+(`unreadable`). Every other raw integer token the label depends on goes
+through one strict unsigned-integer reader (1 to 10 ASCII digits on a token
+boundary): both header numbers (object number and relative offset) of every
+slot of every object stream container at container precheck before any
+compressed entry is trusted, and the page's `/Contents` value, the body of an
+indirect `/Contents` array and every array member — each reference token pair
+of at most 10 bytes per number, with QPDF's array and every stream member bound
+to the written object number and generation (and an indirect array bound to
+its reference); any failure gives `Unknown` (`unreadable`). Before any resolved value is
 followed, every object stream named by a type-2 cross-reference entry is
 checked: its container must be an uncompressed type-1 stream object at
 generation 0 whose own `/Filter` and `/DecodeParms` pass the direct-only rule

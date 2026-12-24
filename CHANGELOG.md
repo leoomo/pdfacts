@@ -103,7 +103,10 @@ may break callers.
   is known only when the PDF header starts at byte 0 so any prefix refuses for
   the whole document, `/Filter` and `/DecodeParms` must be present identically
   in the raw dictionary and QPDF's, and any numeric token longer than 10 bytes
-  in `/Filter` or `/DecodeParms` refuses).
+  in `/Filter` or `/DecodeParms` refuses, the byte-0 header must match
+  `%PDF-x.y`, and object-stream header number/offset tokens and `/Contents`
+  reference tokens — including indirect `/Contents` array bodies — must be at
+  most 10 bytes with QPDF's array members bound to the written streams).
   While a retired walk view failed to close with `pikepdf.PdfError` or an
   engine failure, `written_as` stays unknown without opening new walk views
   until it closes at a later call or `close()`; `MemoryError` and programming

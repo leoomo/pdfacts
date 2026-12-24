@@ -242,7 +242,27 @@ by reason/value are unchanged: forms `rectangle-operator` 38,017, `segments`
 32,499, `unreadable` 488; general `rectangle-operator` 10,928, `segments`
 24,873, `unreadable` 8,604, `engines-disagree` 22. Per-subpath label comparison
 (`Unknown` by reason only) shows 0 known→Unknown, 0 Unknown→known and 0
-known→different-known changes on either corpus. Full suite run on the round-6 code
+known→different-known changes on either corpus.**Round-8 corpus check** (byte-0 PDF header origin required for `written_as`,
+`/Filter` and `/DecodeParms` key presence identical in raw and QPDF
+dictionaries, and numeric tokens of at most 10 bytes in `/Filter` and
+`/DecodeParms`, compared with round-6 commit `2445c1f`'s `src`): all 171 files
+SHA-256 verified, 104 forms and 64 general files opened. `written_as` counts
+by reason/value are unchanged: forms `rectangle-operator` 38,017, `segments`
+32,499, `unreadable` 488; general `rectangle-operator` 10,928, `segments`
+24,873, `unreadable` 8,604, `engines-disagree` 22. Per-subpath label comparison
+(`Unknown` by reason only) shows 0 known→Unknown, 0 Unknown→known and 0
+known→different-known changes on either corpus.
+
+**Round-9 corpus check** (`_HEADER` matching `%PDF-x.y` at byte 0, strict
+10-byte integer token reader on all object-stream header number/offset pairs
+at container precheck and on `/Contents` values, indirect array bodies and
+members bound to their streams, compared with round-8 commit `7e18ac6`'s
+`src`): all 171 files SHA-256 verified, 104 forms and 64 general files opened.
+`written_as` counts by reason/value are unchanged: forms `rectangle-operator`
+38,017, `segments` 32,499, `unreadable` 488; general `rectangle-operator`
+10,928, `segments` 24,873, `unreadable` 8,604, `engines-disagree` 22.
+Per-subpath label comparison (`Unknown` by reason only) shows 0 known→Unknown,
+0 Unknown→known and 0 known→different-known changes vs round 8. Full suite run on the round-6 code
 and test changes: 6,963 passed (re-run on the final tree; see report for result).
 
 Per-file variation and profile (reviewer task-156 measurements on

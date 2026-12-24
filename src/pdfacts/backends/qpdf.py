@@ -1057,7 +1057,7 @@ class QpdfDocument:
         the PDF header starts at byte 0; any prefix gives None.
         """
         self._check_open()
-        if not self._data.startswith(b"%PDF-"):
+        if _HEADER.match(self._data) is None:
             return None
         if self._written_retired:
             # A previous retirement close failed: retry at the next non-session
@@ -1094,7 +1094,7 @@ class QpdfDocument:
     ) -> tuple[WalkedPath, ...] | None:
         """As page_path_walk(), for the normal appearance at `position`."""
         self._check_open()
-        if not self._data.startswith(b"%PDF-"):
+        if _HEADER.match(self._data) is None:
             return None
         if self._written_retired:
             # A previous retirement close failed: retry at the next non-session
@@ -4827,6 +4827,19 @@ class _RawNumber:
         self.length = length
 
 
+class _RawRef(tuple):
+    """A `(number, generation)` reference tuple from `_rawvalue` carrying each
+    numeric token's byte length (`n_len`, `g_len`). A plain tuple to every
+    `isinstance(..., tuple)` or equality consumer; lengths are for round 9's
+    raw `/Contents` token checks."""
+
+    def __new__(cls, number: int, generation: int, n_len: int, g_len: int):
+        item = super().__new__(cls, (number, generation))
+        item.n_len = n_len
+        item.g_len = g_len
+        return item
+
+
 # One regex for white space and comments together: skips a run of either in
 # C, with no per-byte Python loop.
 _RAW_SKIP_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)*")
@@ -4894,9 +4907,31 @@ def _uint_text(text: bytes) -> bool:
     return 0 < len(text) <= 40 and text.isdigit()
 
 
+def _strict_uint(buf: bytes, pos: int, end: int | None = None) -> tuple[int, int]:
+    """One strict unsigned integer token (object numbers, generations and
+    object-stream offsets) starting at or after `pos` and before `end` (`len(buf)`
+    by default): ASCII digits of 1 to 10 bytes on a token boundary, else
+    `_CannotCount`. Returns `(value, position after digits)`. One reader shared
+    by object-stream header pairs and raw `/Contents` checks (#169 round 9)."""
+    limit = len(buf) if end is None else end
+    pos = _rawskip(buf, pos)
+    if pos >= limit:
+        raise _CannotCount("an integer token is past its bound")
+    m = _RAW_DIGITS_RE.match(buf, pos, limit)
+    if m is None:
+        raise _CannotCount("expected an ASCII unsigned integer token")
+    e = m.end()
+    if e - pos > 10:
+        raise _CannotCount("a numeric token is longer than 10 bytes")
+    if e < len(buf) and not _raw_boundary(buf[e]):
+        raise _CannotCount("a numeric token is not on a token boundary")
+    return int(m.group()), e
+
+
 def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
     """One value from raw PDF syntax and the position after it. Values come
-    back in a small alphabet: a reference as (number, generation), a name as
+    back in a small alphabet: a reference as a (number, generation) tuple
+    (_RawRef carrying token lengths), a name as
     bytes with its slash, a dictionary as a dict keyed by those name bytes, an
     array as a list of its element values, null as None, and scalar other
     values (strings and booleans) as _RAW_OTHER, and numbers that are not a
@@ -4981,7 +5016,7 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
                         and buf[r] == 0x52  # 'R'
                         and (r + 1 == n or _raw_boundary(buf[r + 1]))
                     ):
-                        return (first, int(text2)), r + 1
+                        return _RawRef(first, int(text2), end1 - pos, end2 - q), r + 1
         return _RawNumber(end1 - pos), end1
     p = pos
     while p < n and not _raw_boundary(buf[p]):
@@ -5040,6 +5075,17 @@ class _RawObjects:
         self._objstm_prechecked = False
 
     def dict_at(self, objgen: tuple[int, int]) -> dict:
+        value = self.value_at(objgen)
+        if not isinstance(value, dict):
+            raise _CannotCount(
+                "a resource or page reference does not hold a dictionary in raw bytes"
+            )
+        return value
+
+    def value_at(self, objgen: tuple[int, int]) -> object:
+        """The raw parsed value of an object (dictionary, array or scalar), so
+        indirect `/Contents` array bodies can be checked before QPDF resolves
+        their members (#169 round 9). Cached per clean view like `dict_at`."""
         if objgen in self._dicts:
             return self._dicts[objgen]
         if self._table is None:
@@ -5056,10 +5102,6 @@ class _RawObjects:
             value = self._from_objstm(entry, num)
         else:
             raise _CannotCount("reference names an object the xref does not hold directly")
-        if not isinstance(value, dict):
-            raise _CannotCount(
-                "a resource or page reference does not hold a dictionary in raw bytes"
-            )
         if len(self._dicts) < 4096:
             self._dicts[objgen] = value
         return value
@@ -5080,6 +5122,23 @@ class _RawObjects:
         if not isinstance(stm, pikepdf.Stream) or stm.objgen != (stm_num, 0):
             raise _CannotCount("an object stream container is not a generation-0 stream object")
         _check_decode_refs(stm, self)
+        # Round 9: check both numeric tokens (object number and relative
+        # offset) of every header slot with the strict <=10-byte token reader
+        # at container precheck, before any compressed entry is trusted.
+        count = _integer(stm.get("/N"))
+        first = _integer(stm.get("/First"))
+        if count is None or first is None or not (0 <= count <= 1_000_000) or first < 0:
+            raise _CannotCount("an object stream with an unreadable /N or /First")
+        try:
+            body = stm.read_bytes()
+        except (pikepdf.PdfError, ValueError) as exc:
+            raise _CannotCount("an object stream container whose data cannot be read") from exc
+        if first > len(body):
+            raise _CannotCount("an object stream whose /First is past its data")
+        pos = 0
+        for _slot in range(count):
+            _, pos = _strict_uint(body, pos, first)
+            _, pos = _strict_uint(body, pos, first)
         return stm
 
     def precheck_objstm_containers(self) -> None:
@@ -5119,12 +5178,8 @@ class _RawObjects:
             rels: list[int] = []
             pos = 0
             for _i in range(n):
-                pos = _rawskip(body, pos)
-                onum, pos = _rawint_token(body, pos)
-                pos = _rawskip(body, pos)
-                rel, pos = _rawint_token(body, pos)
-                if onum is None or rel is None or onum < 0 or rel < 0:
-                    raise _CannotCount("an object stream's header holds a non-integer")
+                onum, pos = _strict_uint(body, pos, first)
+                rel, pos = _strict_uint(body, pos, first)
                 nums.append(onum)
                 rels.append(rel)
             self._objstm = (stm_num, body, first, nums, rels)
@@ -5648,6 +5703,73 @@ def _paint_subpaths(
         raise _CannotCount("a byte 0x0B outside a string, which QPDF reads otherwise")
 
 
+def _strict_ref_pair(value: object) -> tuple[int, int]:
+    """A raw reference `(n, g)` whose object and generation number tokens are
+    each 1 to 10 bytes long, or `_CannotCount` (#169 round 9)."""
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise _CannotCount("a /Contents reference is not a reference token pair")
+    nl = getattr(value, "n_len", None)
+    gl = getattr(value, "g_len", None)
+    if not isinstance(nl, int) or not isinstance(gl, int):
+        raise _CannotCount("a /Contents reference has no strict token lengths")
+    if nl < 1 or gl < 1 or nl > 10 or gl > 10:
+        raise _CannotCount("a /Contents reference numeric token is longer than 10 bytes")
+    n, g = value[0], value[1]
+    if not isinstance(n, int) or not isinstance(g, int) or n < 0 or g < 0:
+        raise _CannotCount("a /Contents reference holds non-integer numbers")
+    return n, g
+
+
+def _check_contents_array_raw(raw_arr: list) -> list[tuple[int, int]]:
+    """The expected `(number, generation)` of each member of a raw `/Contents`
+    array, all checked by the strict reference token rule."""
+    return [_strict_ref_pair(item) for item in raw_arr]
+
+
+def _bind_array_streams(expected: list[tuple[int, int]], got: object) -> None:
+    if not isinstance(got, pikepdf.Array) or len(got) != len(expected):
+        raise _CannotCount("QPDF reads a different /Contents array than written")
+    for (num, gen), item in zip(expected, got, strict=True):
+        if (
+            not isinstance(item, pikepdf.Stream)
+            or not item.is_indirect
+            or item.objgen != (num, gen)
+        ):
+            raise _CannotCount("a /Contents array member does not bind to its written stream")
+
+
+def _check_written_contents(
+    page_raw: dict, page: pikepdf.Dictionary, raw_objs: _RawObjects
+) -> None:
+    """Check the page's raw `/Contents` value, indirect array body and each
+    member with strict numeric token lengths before QPDF's resolved entries
+    are used, and bind QPDF's stream(s) to the written numbers (#169 round 9).
+    Raises `_CannotCount` where any written token or binding is uncertain."""
+    if b"/Contents" not in page_raw:
+        return
+    raw_c = page_raw[b"/Contents"]
+    if isinstance(raw_c, list):
+        expected = _check_contents_array_raw(raw_c)
+        _bind_array_streams(expected, page.get("/Contents"))
+        return
+    if isinstance(raw_c, tuple):
+        ref = _strict_ref_pair(raw_c)
+        target_raw = raw_objs.value_at(ref)
+        if isinstance(target_raw, list):
+            expected = _check_contents_array_raw(target_raw)
+            got = page.get("/Contents")
+            if not isinstance(got, pikepdf.Array) or not got.is_indirect or got.objgen != ref:
+                raise _CannotCount("an indirect /Contents array does not bind to its reference")
+            _bind_array_streams(expected, got)
+            return
+        got = page.get("/Contents")
+        if not isinstance(got, pikepdf.Stream) or not got.is_indirect or got.objgen != ref:
+            raise _CannotCount("the page's /Contents does not bind to its written stream")
+        return
+    _check_filter_number_lengths(raw_c)
+    raise _CannotCount("the page's /Contents is not a stream or array reference")
+
+
 def _page_content_for_walk(
     page: pikepdf.Dictionary,
     compressed: frozenset[int],
@@ -5705,7 +5827,8 @@ def _page_subpaths_walk(
         page = view.get_object(objgen)
         # Validate the written page dictionary's own names (e.g. a literal
         # 0x80 byte after /Contents) and nested inline dicts, even with no Do.
-        raw_objs.dict_at(objgen)
+        page_raw = raw_objs.dict_at(objgen)
+        _check_written_contents(page_raw, page, raw_objs)
         counter = _ParsedStreams(compressed)
         owner = _page_content_for_walk(page, compressed, counter._scratch, raw_objs)
         if owner is None:
