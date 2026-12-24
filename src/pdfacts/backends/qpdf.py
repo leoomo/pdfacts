@@ -5292,8 +5292,6 @@ def _paint_subpaths(
     the two engines do not end alike (_ends_alike). `forms` is local to one
     top-level walk and holds one form's result per context and depth. `subs`
     of one path never grows past `max_subs` even while paths are discarded."""
-    if raw_objs is not None and owner.is_indirect:
-        _check_decode_refs(owner, raw_objs)
     raw = owner.read_bytes()
     if not raw and isinstance(owner, pikepdf.Stream):
         raw_stored = owner.read_raw_bytes()
@@ -5394,6 +5392,8 @@ def _paint_subpaths(
                 )
                 key = (drawn.objgen, depth + 1, inner.key, inner.fallback_key)
                 if key not in forms:
+                    if raw_objs is not None:
+                        _check_decode_refs(drawn, raw_objs)
                     part_w: list[WalkedPath] = []
                     _paint_subpaths(
                         drawn,
@@ -5435,7 +5435,10 @@ def _page_content_for_walk(
     is decoded once here and reused in the join."""
     contents = page.get("/Contents")
     if isinstance(contents, pikepdf.Stream):
-        # Decoded once by _paint_subpaths, which checks its raw bytes if empty.
+        # Real page stream (checked here, before the join/synthetic stream);
+        # decoded once by _paint_subpaths, which checks raw bytes if empty.
+        if raw_objs is not None:
+            _check_decode_refs(contents, raw_objs)
         return contents
     if contents is not None and not isinstance(contents, pikepdf.Array):
         return None
@@ -5522,6 +5525,8 @@ def _appearance_subpaths_walk(
         selected = _selected_appearance(item) if isinstance(item, pikepdf.Dictionary) else None
         if not isinstance(selected, pikepdf.Stream):
             return None
+        if raw_objs is not None:
+            _check_decode_refs(selected, raw_objs)
         context = top.drawing(selected)
 
         def appearance_raw() -> _RawCtx:

@@ -1663,3 +1663,28 @@ def test_r4_4_5_second_interrupt_during_cleanup_still_restores_clean_state():
                 )
     assert hit_count >= 2, f"second interrupt never fired on cleanup lines: {hit_count}"
     assert not failures, f"double interrupt cleanup failures: {failures[:10]}"
+
+
+def test_r4_page_contents_array_synthetic_stream_not_checked_against_file_xref():
+    # `/Contents` is an array (here indirect array 8, and also direct array):
+    # the walk joins decoded parts into a synthetic stream in a scratch Pdf,
+    # which has its own indirect objgen (e.g. (3,0)). That synthetic stream
+    # must never be looked up as object (3,0) of the real file (which here is
+    # an ObjStm stream with /Filter /FlateDecode).
+    part_a = b"0 0 5 5 re "
+    part_b = b"f"
+    for contents_ref in (b"[5 0 R 6 0 R]", b"8 0 R"):
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Resources << >> /Contents "
+            + contents_ref
+            + b" >>",
+            5: stream(part_a),
+            6: stream(part_b),
+            8: b"[5 0 R 6 0 R]",
+        }
+        data = build(objs, 1)
+        found = _paths(data)
+        assert isinstance(found, tuple) and len(found) == 1, (contents_ref, found)
+        assert written_as_of(found) == [(R,)], (contents_ref, found[0].subpaths[0].written_as)
