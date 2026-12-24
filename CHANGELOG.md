@@ -26,14 +26,12 @@ may break callers.
 
 ### Changed
 
-- A public error no longer carries an engine's exception: its `__cause__` and
-  `__context__` hold no object of pikepdf, pypdfium2 or `pdfacts.backends`.
-  `recover(b"%PDF-1.7\n")` raised `RecoveryFailedError` from an `EngineFailure`
-  raised from pikepdf's `PdfError`, so a caller could reach an engine's type
-  through `__cause__`. The engine's message stays in `detail` (#272).
+- When pdfacts translates an engine failure, it no longer chains that failure
+  or its underlying engine exception to the public error. The detail of
+  `RecoveryFailedError` still includes QPDF's message (#272).
 - `glyphs()`, `words()` and `lines()` take `rules` by name only:
-  `glyphs(document, page_index, rules=TextRules.V2)`. Given by position, it
-  raises `TypeError`, as every other option of the interface does (#272).
+  `glyphs(document, page_index, rules=TextRules.V2)`. Passing rules by
+  position raises `TypeError` (#272).
 - `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
   `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
   reads `time.monotonic` as before (#272).

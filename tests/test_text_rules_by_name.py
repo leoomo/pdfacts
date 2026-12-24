@@ -1,7 +1,6 @@
 """`rules` of glyphs, words and lines is given by name only (#272).
 
-Every other option of the interface already is; given by position, it
-raises Python's TypeError.
+Passing rules by position raises TypeError.
 """
 
 from __future__ import annotations

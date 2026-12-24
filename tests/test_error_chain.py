@@ -12,7 +12,13 @@ import pikepdf
 import pytest
 
 import pdfacts
-from pdfacts import Limits, PdfactsError
+from pdfacts import (
+    DamagedFileError,
+    EngineError,
+    Limits,
+    PdfactsError,
+    RecoveryFailedError,
+)
 from pdfacts.backends import pdfium as pdfium_backend
 from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.protocols import EngineFailure, FailureKind
@@ -61,45 +67,85 @@ def opened_page() -> None:
         document.pages[0]
 
 
+# Name: what is patched, the call, and the public error with the detail the
+# construction gives: "the engine failed" where the engine is made to fail;
+# None where the engine's own message is the detail.
+FAILED = "the engine failed"
 CASES = {
-    "open: no PDF": (None, lambda: pdfacts.open(b"%PDF-1.7\n")),
-    "recover: nothing to rebuild": (None, lambda: pdfacts.recover(b"%PDF-1.7\n")),
+    "open: no PDF": (None, lambda: pdfacts.open(b"%PDF-1.7\n"), DamagedFileError, None),
+    "recover: nothing to rebuild": (
+        None,
+        lambda: pdfacts.recover(b"%PDF-1.7\n"),
+        RecoveryFailedError,
+        None,
+    ),
     "open: PDFium cannot open": (
         (pdfium_backend.PdfiumDocument, "open", failing(FailureKind.FORMAT)),
         lambda: pdfacts.open(PAGE),
+        DamagedFileError,
+        FAILED,
     ),
     "open: a page PDFium cannot check": (
         (pdfium_backend.PdfiumDocument, "check_pages", failing(FailureKind.FORMAT)),
         lambda: pdfacts.open(PAGE),
+        DamagedFileError,
+        FAILED,
     ),
     "a PDFium call": (
         (pdfium_backend.PdfiumDocument, "page_count", failing()),
         lambda: pdfacts.open(PAGE),
+        EngineError,
+        FAILED,
     ),
     "a QPDF call": (
         (qpdf_backend.QpdfDocument, "warnings", failing()),
         lambda: pdfacts.open(PAGE).warnings,
+        EngineError,
+        FAILED,
     ),
     "the form count": (
         (qpdf_backend.QpdfDocument, "parsed_streams", failing()),
         opened_page,
+        EngineError,
+        FAILED,
     ),
     "recover: QPDF cannot rebuild": (
         (qpdf_backend, "rewrite_recovered", failing()),
         lambda: pdfacts.recover(PAGE),
+        EngineError,
+        FAILED,
     ),
     "decrypt: QPDF cannot write": (
         (qpdf_backend, "rewrite_decrypted", failing()),
         lambda: pdfacts.decrypt(encrypt(PAGE, user="", owner="o")),
+        EngineError,
+        FAILED,
     ),
 }
 
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_public_error_carries_no_engine_object(monkeypatch, name):
-    patch, call = CASES[name]
+    patch, call, kind, detail = CASES[name]
     if patch is not None:
         monkeypatch.setattr(*patch)
     with pytest.raises(PdfactsError) as raised:
         call()
+    assert type(raised.value) is kind
+    if detail is not None:
+        assert raised.value.detail == detail
     assert engine_free(raised.value) == []
+
+
+def test_the_caller_s_own_context_is_kept():
+    """recover() called while the caller handles an exception of its own: the
+    public error's context is that exception, as Python sets it; pdfacts adds
+    no cause."""
+    own = ValueError("the caller's own")
+    try:
+        raise own
+    except ValueError:
+        with pytest.raises(RecoveryFailedError) as raised:
+            pdfacts.recover(b"%PDF-1.7\n")
+    assert raised.value.__context__ is own
+    assert raised.value.__cause__ is None
