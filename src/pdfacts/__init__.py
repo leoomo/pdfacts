@@ -2,6 +2,7 @@
 
 from importlib import metadata as _metadata
 
+from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import Annotation, AnnotationAppearance
 from pdfacts.annotation.reader import annotations
 from pdfacts.core.bitmap import Bitmap, PixelFormat
@@ -95,6 +96,8 @@ __all__ = [
     "Annotation",
     "AnnotationAppearance",
     "AnnotationRef",
+    "AppearanceKind",
+    "AppearanceStream",
     "Bitmap",
     "BorderStyle",
     "Capability",
@@ -176,6 +179,7 @@ __all__ = [
     "Word",
     "__version__",
     "annotations",
+    "appearances",
     "capabilities",
     "configure",
     "decrypt",
