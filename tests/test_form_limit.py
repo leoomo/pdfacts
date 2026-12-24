@@ -989,8 +989,8 @@ def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawin
 # PDFium takes a font's name from operands and keys QPDF can read otherwise, so
 # every Type 3 font in a /Font the page's streams use, and every one an array of
 # any /ExtGState there refers to, counts once for the page: each code, 256, and
-# one parse more, as its largest glyph; four times that where a glyph's bytes
-# hold Tf, gs or Do, since it may then load a glyph again at each of four levels
+# one parse more, as its largest glyph. A glyph whose bytes hold Tf, gs, Do,
+# sh, scn or SCN may make PDFium parse another stream, and the page is refused
 # (read in PDFium's source, chromium/8216, and measured with PDFium 161.0.8216.0).
 
 
@@ -1411,9 +1411,10 @@ def test_a_font_written_in_place_is_known_by_the_object_that_holds_it(monkeypatc
     ids=["TrueType", "Type 3"],
 )
 def test_a_font_key_that_is_no_utf8(font, count):
-    """The review's case: /#FF, a key that is no UTF-8, which pikepdf gives
-    with surrogate escapes. A TrueType font under it counts 0, at a limit of 1."""
-    data = page_file(b"q Q", b"<< /Font << /#FF 63 0 R >> >>", {63: font, 62: GLYPH, 66: GLYPH})
+    """A review's case: a key that is no UTF-8, which pikepdf gives with
+    surrogate escapes; /#FE, since 0xFF is refused (the review of #266). A
+    TrueType font under it counts 0, at a limit of 1."""
+    data = page_file(b"q Q", b"<< /Font << /#FE 63 0 R >> >>", {63: font, 62: GLYPH, 66: GLYPH})
     with pdfacts.open(data, limits=Limits(max_forms_per_page=max(count, 1))) as document:
         document.pages[0]
         assert document._qpdf.parsed_streams(0) == count
@@ -1424,9 +1425,9 @@ def recording(monkeypatch) -> list:
     made: list = []
     real = qpdf_backend._ParsedStreams.page
 
-    def page(self, page):
+    def page(self, page, written):
         made.append(self)
-        return real(self, page)
+        return real(self, page, written)
 
     monkeypatch.setattr(qpdf_backend._ParsedStreams, "page", page)
     return made
@@ -1468,3 +1469,200 @@ def test_nothing_waits_to_be_counted_after_an_interrupt(monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             document.pages[0]
     assert [counter._pending for counter in made] == [[]]
+
+
+# Bytes outside the tokens of content (the review of #266, round 8): where an
+# inline image ends, and the names of the dictionaries the count reads.
+DRAW_TWICE = b"/Fx Do 1 0 0 1 60 0 cm /Fx Do"
+BOX = {10: form(b"0 0 50 50 re f")}
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [b"x EI\xff% ", b"x EI % "],
+    ids=["0xFF after the EI inside", "a space after the EI inside"],
+)
+def test_an_inline_image_qpdf_ends_early_leaves_the_page_unchecked(samples):
+    """The review's case: six gray samples of 8 bits, x EI and two more bytes,
+    then the image's EI. PDFium takes six bytes (ReadInlineStream) and then
+    draws both forms, 5000 dark bytes; QPDF ends the image at the EI inside,
+    where the % that follows hides both Do."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID " + samples + b"EI " + DRAW_TWICE
+    unchecked(page_file(content, FX, BOX))
+
+
+@pytest.mark.parametrize(
+    "header, samples",
+    [
+        (b"/W 6 /H 1 /CS /G /BPC 8", b"abcdef"),
+        (b"/Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"abcdef"),
+        (b"/W 9 /H 2", b"abcd"),
+    ],
+    ids=["gray", "RGB, keys in full", "1 bit with no colour space"],
+)
+def test_an_unfiltered_inline_image_qpdf_ends_where_pdfium_does_is_counted(header, samples):
+    """The data QPDF takes is the size PDFium takes, then white space."""
+    content = b"BI " + header + b" ID " + samples + b"\nEI " + DRAW_TWICE
+    counted(page_file(content, FX, BOX), 2)
+
+
+@pytest.mark.parametrize(
+    "header, samples, refused",
+    [
+        (b"/W 1 /H 1 /F /AHx", b"6EI1>", True),
+        (b"/W 1 /H 1 /F /AHx", b"61>", False),
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"a EI", True),
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"a", False),
+        # PDFium sizes this one 3 bytes (no /Cs1 among the resources: 3
+        # components), aEI: QPDF ends it at the first EI, after a.
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"aEI", True),
+    ],
+    ids=[
+        "filtered, EI inside",
+        "filtered",
+        "colour space by name, EI inside",
+        "by name",
+        "EI after QPDF's end",
+    ],
+)
+def test_an_inline_image_pdfium_may_size_otherwise_holds_no_ei(header, samples, refused):
+    """A filtered image, or one whose colour space is not sized here: PDFium
+    decodes it or sizes it to find its end, so QPDF's data must not hold EI,
+    nor the rest of the stream an EI that ends no image for QPDF."""
+    content = b"BI " + header + b" ID " + samples + b" EI " + DRAW_TWICE
+    data = page_file(content, FX, BOX)
+    if refused:
+        unchecked(data)
+    else:
+        counted(data, 2)
+
+
+def test_an_inline_image_qpdf_finds_no_end_of_leaves_the_page_unchecked():
+    """QPDF reads to the end of the stream for the image's data and warns of
+    it in the scratch document; PDFium may end it earlier."""
+    unchecked(page_file(DRAW_TWICE + b" BI /W 0 /H 1 ID EI " + DRAW_TWICE, FX, BOX))
+
+
+def test_an_inline_image_of_uncertain_end_where_nothing_is_counted_counts():
+    """The refusal holds only where something counted is reachable."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID x EI % EI " + DRAW_TWICE
+    data = page_file(content, b"<< >>")
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_a_resource_key_and_operand_both_ending_in_0xff_leave_the_page_unchecked():
+    """The review's case: /Fx\xff in the content and as the key. PDFium reads
+    /Fx in both and draws the form twice, 5000 dark bytes; QPDF's key keeps
+    the byte, so the count found no form."""
+    unchecked(page_file(DRAW_TWICE.replace(b"Fx", b"Fx\xff"), FX.replace(b"Fx", b"Fx\xff"), BOX))
+
+
+@pytest.mark.parametrize("key", [b"/Type3", b"/CharProcs"])
+def test_a_type_3_font_whose_name_ends_in_0xff_leaves_the_page_unchecked(key):
+    """The review's case: /Subtype /Type3\xff, or the key /CharProcs\xff.
+    PDFium reads the font and its glyph a, which draws two forms (288 dark
+    bytes); QPDF sees no Type 3 font, or no procedures."""
+    glyph = stream(b"100 0 0 0 100 100 d1 /Fx Do /Fx Do")
+    data = page_file(
+        b"BT /T3 12 Tf 10 10 Td (ab) Tj ET",
+        b"<< /Font << /T3 63 0 R >> >>",
+        {
+            63: type3_font().replace(key, key + b"\xff"),
+            62: glyph,
+            66: GLYPH,
+            10: form(b"0 0 100 100 re f"),
+        },
+    )
+    unchecked(data)
+
+
+@pytest.mark.parametrize(
+    "content, resources, objects, annots",
+    [
+        (
+            b"/Fx Do",
+            b"<< /XObject << /Fx 10 0 R >> >>",
+            {10: LINE.replace(b"/Form", b"/Form#FF")},
+            b"",
+        ),
+        (b"/Fx Do", b"<< /XObject\x80 << /Fx 10 0 R >> >>", {10: LINE}, b""),
+        (
+            b"/G1 gs",
+            b"<< /ExtGState << /G1 << /SMask\xff << /S /Luminosity /G 64 0 R >> >> >> >>",
+            {64: stream(b"/Fx Do", GROUP), 10: LINE},
+            b"",
+        ),
+        (b"", FX, {60: SQUARE.replace(b"/AP", b"/AP\xff") % b"", 10: LINE}, b"[60 0 R]"),
+        (
+            b"q Q",
+            b"<< /Font << /F 63 0 R >> >>",
+            {63: TRUETYPE.replace(b"/TrueType", b"/TrueType\xff")},
+            b"",
+        ),
+    ],
+    ids=[
+        "a form's subtype written #FF",
+        "a key of the resources",
+        "a key of a state",
+        "a key of an annotation",
+        "a font's subtype",
+    ],
+)
+def test_a_name_holding_0x80_or_0xff_in_a_dictionary_read_leaves_the_page_unchecked(
+    content, resources, objects, annots
+):
+    """Wherever the count reads a dictionary, a key or a name it holds with
+    0x80 or 0xFF is refused, written raw or escaped, which QPDF gives alike."""
+    unchecked(page_file(content, resources, objects, annots=annots))
+
+
+def test_an_ei_after_a_filtered_inline_image_that_ends_no_image_leaves_the_page_unchecked():
+    """PDFium may end a filtered image past QPDF's EI, at the next EI it
+    reads as a word; here one in a later string. An EI that ends a later
+    image for QPDF is no such doubt."""
+    image = b"BI /W 1 /H 1 /F /AHx ID 61> EI "
+    unchecked(page_file(image + b"BT (WEIGHT) Tj ET " + DRAW_TWICE, FX, BOX))
+    counted(page_file(image + DRAW_TWICE + b" " + image, FX, BOX), 2)
+
+
+@pytest.mark.parametrize("key", [b"/Fx\xff", b"/Fx#FF"], ids=["raw", "escaped"])
+def test_a_key_holding_0xff_in_a_compressed_object_stream_is_found(key):
+    """The resources are in an object stream compressed with /FlateDecode, so
+    the key is not in the file's bytes; the names are looked for in the
+    object streams too."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+            b" /Resources 9 0 R /Contents 5 0 R >>",
+            5: stream(DRAW_TWICE),
+            10: form(b"0 0 50 50 re f"),
+        },
+        [(9, b"<< /XObject << " + key + b" 10 0 R >> >>")],
+        {9: 0},
+        1,
+        deflate=True,
+    )
+    assert b"Fx\xff" not in data and b"Fx#FF" not in data
+    unchecked(data)
+
+
+def test_a_key_after_a_string_that_holds_the_end_of_a_dictionary_is_found():
+    """The names of an object are read past its strings, here one that holds
+    >> and the word stream, as QPDF reads it."""
+    resources = b"<< /A (>> stream endobj) /XObject << /Fx\xff 10 0 R >> >>"
+    unchecked(page_file(DRAW_TWICE.replace(b"Fx", b"Fx\xff"), resources, BOX))
+
+
+def test_a_name_in_the_data_of_a_stream_is_no_key():
+    """Bytes of a stream's data that look like a name holding 0xFF give no
+    key to look up: the count reads to the end of the dictionary."""
+    image = stream(b"/Im\xff junk", b"/Type /XObject /Subtype /Image /Width 1 /Height 1")
+    data = page_file(DRAW_TWICE, FX, {**BOX, 11: image})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 2
+        assert document._qpdf._written_names._keys == frozenset()

@@ -55,7 +55,10 @@ class Limits:
       the page can reach, whether or not it is selected (#266). When QPDF
       cannot count them, the page is refused with LimitUncheckedError, also
       where a glyph procedure of such a font may make PDFium parse another
-      stream.
+      stream, where an inline image may end elsewhere for PDFium than for
+      QPDF while something counted is reachable, and where a key of a
+      dictionary the count reads, or its /Subtype or /Type, holds 0x80 or
+      0xFF.
     """
 
     max_bytes: int | None = None

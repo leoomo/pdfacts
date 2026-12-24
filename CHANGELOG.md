@@ -52,6 +52,16 @@ may break callers.
   and an operator is told after one. QPDF reads them as part of a token, so
   the form of `/Fx\xff Do` and the pattern of `scn\x80`, which PDFium draws,
   were left out of the count (#266).
+- `max_forms_per_page` refuses a page with `LimitUncheckedError` where a key
+  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80
+  or 0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in
+  the name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a
+  form. It
+  refuses one too where an inline image may end elsewhere for PDFium than
+  where QPDF ends it and the resources hold something counted: an unfiltered
+  image whose size is known must end where PDFium's size ends it, and the
+  data of any other must not hold `EI`, nor the rest of the stream an `EI`
+  that ends no image (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
