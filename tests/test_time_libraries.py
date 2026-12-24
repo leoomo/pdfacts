@@ -28,14 +28,14 @@ MIB = 1024 * 1024
 
 
 @pytest.fixture(autouse=True)
-def _constructed_git_commit(monkeypatch, tmp_path):
+def _constructed_git_commit(monkeypatch, tmp_path_factory):
     """Tests inject a constructed commit so no .git checkout is needed; git_commit stays strict.
 
-    The machine identity is kept under the test's own directory, so no test
-    writes into the user's state directory.
+    The machine identity is kept in a temporary directory of its own, beside
+    the test's directory, so no test writes into the user's state directory.
     """
     monkeypatch.setattr(tl, "git_commit", lambda: "a" * 40)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state-home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("xdg-state-home")))
 
 
 def ok(time_s: float, rss: int = 10 * MIB, count: int = 5, low: bool = False) -> dict:
