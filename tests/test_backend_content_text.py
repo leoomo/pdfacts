@@ -81,8 +81,8 @@ def test_word_spacing_is_not_for_a_two_byte_code_32():
 
 @pytest.mark.parametrize("seed", range(20))
 def test_a_string_is_its_codes_shown_one_by_one(seed):
-    """What a string's glyphs share is worked out once; each has the matrix,
-    to the last bit, that it has when it is shown alone."""
+    """What a string's glyphs share is worked out once; each has the numbers
+    it has when it is shown alone, not only numbers near them."""
     rng = random.Random(seed)
     font = rng.choice([ONE_BYTE, TWO_BYTES])
     # Beyond 1e200 the products are not finite.
@@ -204,6 +204,21 @@ def test_a_forms_extra_q_does_not_restore_what_was_saved_before_it():
     machine.begin()
     machine.show(b"A")
     assert origins(machine) == [(100.0, 0.0)]
+
+
+def test_a_string_moves_along_a_turned_baseline():
+    """A quarter turn, with a rise and both spacings: the string goes up the
+    page, the rise goes left, and the next string begins where it ends."""
+    machine = started()
+    machine.set_matrix((0.0, 1.0, -1.0, 0.0, 100.0, 200.0))
+    machine.rise(2.0)
+    machine.char_spacing(1.0)
+    machine.word_spacing(3.0)
+    machine.show(b"A A")
+    machine.show(b"A")
+    # A: 5 + 1; the space: 2.5 + 1 + 3.
+    assert origins(machine) == [(98.0, 200.0), (98.0, 206.0), (98.0, 212.5), (98.0, 218.5)]
+    assert {g.matrix[:4] for g in machine.glyphs} == {(0.0, 10.0, -10.0, 0.0)}
 
 
 def test_the_matrix_takes_the_ctm_after_the_text_matrix():
