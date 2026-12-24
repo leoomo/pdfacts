@@ -234,6 +234,8 @@ def _default(value: object) -> str:
         return ""
     if isinstance(value, enum.Enum):
         return f" = {type(value).__name__}.{value.name}"
+    if isinstance(value, str):
+        return f' = "{value}"'
     return f" = {value!r}"
 
 
