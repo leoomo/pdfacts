@@ -2478,3 +2478,196 @@ def test_r7_clean_objstm_with_matching_array_filter_and_parms_stays_known():
         x = pdfacts.paths(d, 0)[0].subpaths[0]
         assert x.segments[1].end.x == pytest.approx(7.0)
         assert x.written_as is S
+
+
+# --- Round 8 (review task 193: header origin byte 0, absence both ways, long numbers) ---
+
+
+def _r8_reviewer_file(which: int) -> tuple[bytes, float]:
+    from synthetic.builder import build_with_object_stream
+
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f"
+
+    def delta(a: bytes, k: int) -> bytes:
+        return bytes((c - d) % 256 for c, d in zip(a, b"\0" * k + a, strict=False))
+
+    a = b"%\n" + s + b"\n%"
+    raw = delta(a, 1) + (b"%\n" + r + b"\n%").ljust(len(a))
+    long_num = b"0" * 256 + b"2"  # 257-byte numeric token: QPDF 2, PDFium 0
+
+    def content(parms: bytes) -> bytes:
+        return page_file(
+            r,
+            extra={5: stream(zlib.compress(raw), b"/Filter /FlateDecode /DecodeParms " + parms)},
+        )
+
+    f = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+    o = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Contents 6 0 R /Resources << >> >>"
+        ),
+        10: b"2",
+        11: stream(s, f),
+        12: stream(r, f),
+    }
+    b = build_with_object_stream(o, [(6, b" " * 700)], {6: 0}, 1)
+    i = b.index(b"7 0 obj\n") + len(b"7 0 obj\n")
+    j = b.index(b"\nendobj", i)
+
+    def container(pred: bytes) -> bytes:
+        v = delta(b"6 0 %\n [11 0 R] %", 5) + b"\n[12 0 R] "
+        v = v.ljust((len(v) + 4) // 5 * 5)
+        obj = stream(
+            zlib.compress(v),
+            b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode "
+            b"/DecodeParms << /Columns %d /Colors 5 /Predictor " % (len(v) // 5) + pred + b" >>",
+        )
+        return b[:i] + obj.ljust(j - i) + b[j:]
+
+    x = content(b"[<< /Columns %d /Predictor 2 >>]" % len(a))
+    if which == 0:
+        data = (
+            x.split(b"\nxref\n")[0]
+            .replace(b"%PDF-", b"%DEF-")
+            .replace(b"/Filter", b"/Fxxxxx")
+            .replace(b"/DecodeParms", b"/XecodeParms")
+            + b"\n"
+            + x
+        )
+        drawn_x1 = 5.0  # construction r: 0 0 5 5 re f
+    elif which == 1:
+        data = b[:i].replace(b"%PDF-", b"%DEF-") + b"<< >>\n" + container(b"10 1 R")
+        drawn_x1 = 7.0  # construction s: 0 0 m 7 0 l ... (7-wide segments)
+    elif which == 2:
+        data = content(b"<< /Columns %d /Predictor " % len(a) + long_num + b" >>")
+        drawn_x1 = 5.0
+    else:
+        data = container(long_num)
+        drawn_x1 = 5.0
+    return data, drawn_x1
+
+
+@pytest.mark.parametrize(
+    "which",
+    [0, 1, 2, 3],
+    ids=["prefix-raw-dict", "prefix-container", "long-num-stream", "long-num-container"],
+)
+def test_r8_reviewer_four_cases_give_unreadable_never_wrong_label(which):
+    data, drawn_x1 = _r8_reviewer_file(which)
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and p and p[0].subpaths
+        sub = p[0].subpaths[0]
+        # PDFium's drawn x coordinate from construction, never a wrong label.
+        assert sub.segments[1].end.x == pytest.approx(drawn_x1)
+        assert isinstance(sub.written_as, Unknown), sub.written_as
+        assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert d.warnings == ()
+        # Every subpath of the page refuses under whole-document prefix rule.
+        assert all(
+            isinstance(s.written_as, Unknown) and s.written_as.reason is UnknownReason.UNREADABLE
+            for pa in p
+            for s in pa.subpaths
+        )
+
+
+def test_r8_any_nonzero_header_origin_refuses_even_clean_file():
+    # A completely clean `re` page with 1 or 36 prefix bytes: byte-0 header rule.
+    for pre in (b" ", b"\n%comment\n"):
+        with pdfacts.open(pre + page_file(b"0 0 5 5 re f")) as d:
+            sub = pdfacts.paths(d, 0)[0].subpaths[0]
+            assert sub.segments[1].end.x == pytest.approx(5.0)
+            assert isinstance(sub.written_as, Unknown)
+            assert sub.written_as.reason is UnknownReason.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("num", "known"),
+    [
+        (b"0" * 9 + b"1", True),  # 10 bytes, value 1 -> valid Predictor 1, known
+        (b"0" * 10 + b"1", False),  # 11 bytes, value 1 -> refused by >10 rule
+    ],
+    ids=["at-10-byte-limit", "over-10-bytes-11"],
+)
+def test_r8_numeric_token_length_boundary(num, known):
+    assert len(num) == (10 if known else 11)
+    data = page_file(
+        b"0 0 5 5 re f",
+        extra={
+            5: stream(
+                zlib.compress(b"0 0 5 5 re f"),
+                b"/Filter /FlateDecode /DecodeParms << /Predictor " + num + b" >>",
+            )
+        },
+    )
+    with pdfacts.open(data) as d:
+        ws = [s.written_as for p in pdfacts.paths(d, 0) for s in p.subpaths]
+        if known:
+            assert ws and all(w is R for w in ws), ws
+        else:
+            assert ws and all(
+                isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
+            ), ws
+
+
+def test_r8_number_length_check_recurses_arrays_and_dicts():
+    q = qpdf_backend
+    long_num = q._RawNumber(12)
+    short_num = q._RawNumber(10)
+    # Unit check on raw values: nested arrays and dicts must both reach numbers.
+    checker = getattr(q, "_check_filter_number_lengths", None)
+    assert checker is not None
+    assert checker({b"/A": [1, {b"/B": short_num}]}, None) is None
+    for nested in (
+        [long_num],
+        {b"/K": long_num},
+        [{b"/A": [short_num, long_num]}],
+        {b"/Outer": {b"/Inner": [long_num]}},
+    ):
+        with pytest.raises(q._CannotCount):
+            checker(nested, 0)
+
+
+def test_r8_key_absence_checked_both_ways_before_get():
+    # Unit check through _check_decode_refs helper or raw membership: raw has
+    # /Filter while QPDF dict has none (or reverse) refuses without .get.
+    # Verified via a stub stream object recording .get calls.
+    class FakeStream:
+        is_indirect = True
+        objgen = (5, 0)
+
+        def __init__(self, keys):
+            self._keys = set(keys)
+            self.get_calls = []
+
+        def __contains__(self, key):
+            return key in self._keys
+
+        def get(self, key):
+            self.get_calls.append(key)
+            return None
+
+    class FakeRaw:
+        def __init__(self, d):
+            self.d = d
+
+        def dict_at(self, objgen):
+            return self.d
+
+    for raw_d, q_keys in (
+        ({b"/Filter": b"/FlateDecode"}, set()),  # in raw, absent in QPDF
+        ({}, {"/Filter"}),  # absent in raw, present in QPDF
+        (
+            {b"/DecodeParms": {b"/Predictor": 1}},
+            {"/DecodeParms"} - {"/DecodeParms"},
+        ),  # raw has /DecodeParms, QPDF none
+        ({}, {"/DecodeParms"}),  # QPDF has /DecodeParms, raw none
+    ):
+        fs = FakeStream(q_keys)
+        with pytest.raises(qpdf_backend._CannotCount):
+            qpdf_backend._check_decode_refs(fs, FakeRaw(raw_d))
+        assert fs.get_calls == [], f".get called before absence check: {fs.get_calls}"
