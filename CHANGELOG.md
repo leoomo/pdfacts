@@ -47,13 +47,11 @@ may break callers.
   glyph procedure whose bytes hold `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`, in a
   comment too, and where its `/Font` holds an object QPDF mis-reads, also
   where the page does not use it (#266).
-- `max_forms_per_page` refuses a page with `LimitUncheckedError` where a stream
-  it counts holds the byte 0x80 or 0xFF and the resources of that stream, or
-  those it falls back on, hold a form, a Type 3 font, a soft mask group or a
-  tiling pattern. PDFium reads both bytes as white space, QPDF as part of a
-  token, so `/Fx\xff Do` drew the form that the count left out. On the corpora
-  this refuses 10 pages of 3 files, where the bytes open a UTF-16 string in
-  marked content (#266).
+- `max_forms_per_page` reads the bytes 0x80 and 0xFF as white space, as PDFium
+  does, where it splits a stream into names and operators: a name ends at one,
+  and an operator is told after one. QPDF reads them as part of a token, so
+  the form of `/Fx\xff Do` and the pattern of `scn\x80`, which PDFium draws,
+  were left out of the count (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

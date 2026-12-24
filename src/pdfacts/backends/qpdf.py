@@ -2484,44 +2484,6 @@ def _within(holder: tuple | None, *path: object) -> tuple | None:
 _ALONE = _Context(None, ("none",), None, None)
 
 
-def _holds_countable(resources: object) -> bool:
-    """Whether `resources` hold anything a stream that uses them can make PDFium
-    parse: a form, a Type 3 font, the group of a soft mask or a tiling pattern,
-    under any key (#266). Taken with values(), as _normal_appearances takes
-    them."""
-    resources = _dict_of(resources)
-    if resources is None:
-        return False
-    group = _dict_of(resources.get("/XObject"))
-    for value in group.values() if group is not None else ():
-        drawn = _dict_of(value)
-        if drawn is not None and _subtype_is(drawn.get("/Subtype"), b"Form"):
-            return True
-    group = _dict_of(resources.get("/Font"))
-    for value in group.values() if group is not None else ():
-        font = _dict_of(value)
-        if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
-            return True
-    group = _dict_of(resources.get("/Pattern"))
-    for value in group.values() if group is not None else ():
-        pattern = _dict_of(value)
-        if pattern is not None and pattern.get("/PatternType") == 1:
-            return True
-    group = _dict_of(resources.get("/ExtGState"))
-    for value in group.values() if group is not None else ():
-        state = _dict_of(value)
-        for entry in state.values() if state is not None else ():
-            # A soft mask under any key PDFium may take for /SMask.
-            mask = _dict_of(entry)
-            if mask is not None and mask.get("/G") is not None:
-                return True
-            for item in entry if isinstance(entry, pikepdf.Array) else ():
-                font = _dict_of(item)
-                if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
-                    return True
-    return False
-
-
 _OPERATOR = pikepdf.ObjectType.operator
 _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
 # No operator a content reader looks at takes more than six operands (cm, Tm,
@@ -2730,9 +2692,11 @@ _TYPE3_CODES = 256 + 1
 _PARSES_MORE = re.compile(rb"Tf|gs|Do|sh|scn|SCN")
 # The bytes PDFium reads as white space and QPDF as part of a token, a name
 # or an operator (kPDFCharTypes, core/fpdfapi/parser/fpdf_parser_utility.cpp,
-# chromium/8216, line 28): where a stream holds one, the two read other
-# tokens, and a name or an operator the count follows can differ (#266).
+# chromium/8216, line 28). The count reads them as spaces, as PDFium does: a
+# name ends at one, and an operator is told after one (#266). In a string or
+# a comment that changes nothing the count looks at.
 _PDFIUM_WHITE = re.compile(rb"[\x80\xff]")
+_AS_SPACES = bytes.maketrans(b"\x80\xff", b"  ")
 
 
 class _ParsedStreams:
@@ -2750,9 +2714,8 @@ class _ParsedStreams:
     of the /Font of every resources a stream counted here uses, and those an
     array of any /ExtGState there refers to.
 
-    A stream that holds a byte PDFium reads as white space and QPDF does not
-    (_PDFIUM_WHITE) makes the page uncountable where its resources hold
-    anything that is counted (_holds_countable).
+    The bytes PDFium reads as white space and QPDF does not are read as
+    spaces (_PDFIUM_WHITE).
 
     What is parsed once is counted once for the page, after the content and
     apart from the forms that use it, so the count does not depend on the order
@@ -2773,10 +2736,6 @@ class _ParsedStreams:
         self._once: set = set()
         self._pending: list[Callable[[], int]] = []
         self._fonts: dict[object, _Type3Font] = {}
-        # Whether a stream holds a byte of _PDFIUM_WHITE, and whether resources
-        # hold anything counted, by stream and by resources.
-        self._white: dict[tuple[int, int], bool] = {}
-        self._countable: dict[object, bool] = {}
 
     def page(self, page: pikepdf.Dictionary) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
@@ -2813,7 +2772,6 @@ class _ParsedStreams:
             # outlives the page, whatever ended it, an interrupt among them.
             self._pending.clear()
             self._fonts.clear()
-            self._countable.clear()
         return total
 
     def _page_content(self, page: pikepdf.Dictionary) -> pikepdf.Stream:
@@ -2836,11 +2794,6 @@ class _ParsedStreams:
         """What parsing `owner` at `depth` makes PDFium parse besides it."""
         self._reach(context)
         found = self._read(owner, key)
-        if self._holds_white(owner, key) and self._reaches_countable(context):
-            raise _CannotCount(
-                "a stream holds a byte PDFium reads as white space, 0x80 or 0xFF,"
-                " where its resources hold a stream that is counted"
-            )
         total = 0
         for (operator, _), (name, times) in found.items():
             if operator == "Do":
@@ -2924,34 +2877,19 @@ class _ParsedStreams:
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
 
-        _parse_content(owner, read, _PARSE_OPS_MAP)
+        _parse_content(self._as_pdfium_reads(owner), read, _PARSE_OPS_MAP)
         if key is not None:
             self._instructions[key] = found
         return found
 
-    def _holds_white(self, owner, key) -> bool:
-        """Whether the decoded bytes of `owner` hold a byte of _PDFIUM_WHITE."""
-        if key is not None and key in self._white:
-            return self._white[key]
-        found = bool(_PDFIUM_WHITE.search(owner.read_bytes()))
-        if key is not None:
-            self._white[key] = found
-        return found
-
-    def _reaches_countable(self, context: _Context) -> bool:
-        """Whether the resources of `context`, or those it falls back on, hold
-        anything that is counted (_holds_countable)."""
-        for resources, owner, where in (
-            (context.resources, context.owner, context.key),
-            (context.fallback, context.fallback_owner, context.fallback_key),
-        ):
-            name = owner if owner is not None else where
-            found = self._countable.get(name)
-            if found is None:
-                found = self._countable[name] = _holds_countable(resources)
-            if found:
-                return True
-        return False
+    def _as_pdfium_reads(self, owner) -> pikepdf.Stream:
+        """`owner`, or, where its decoded bytes hold 0x80 or 0xFF, a stream of
+        those bytes with each of them a space (_PDFIUM_WHITE), apart from the
+        document."""
+        data = owner.read_bytes()
+        if _PDFIUM_WHITE.search(data) is None:
+            return owner
+        return pikepdf.Stream(self._scratch, data.translate(_AS_SPACES))
 
     def _reach(self, context: _Context) -> None:
         """Take each Type 3 font a stream in `context` can reach, whether or

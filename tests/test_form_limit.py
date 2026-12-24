@@ -1198,57 +1198,83 @@ def test_a_type3_glyph_that_may_parse_another_stream_leaves_the_page_unchecked(m
     unchecked(parses_more()[name])
 
 
-def white() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
-    """Name: the page's content and resources, and the objects: a stream holds
-    0x80 or 0xFF, which PDFium reads as white space and QPDF as part of a token,
-    where its resources hold something counted."""
+def white() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
+    """Name: the page's content and resources, the objects, and the count: a
+    stream holds 0x80 or 0xFF, which PDFium reads as white space and QPDF as
+    part of a token, and the count as a space, as PDFium does."""
     glyphs = {62: GLYPH, 66: GLYPH, 63: type3_font(resources=b"")}
     pattern = stream(
         SHOWS_AB, PATTERN.split(b" /Resources")[0] + b" /Resources << /Font << /T3 63 0 R >> >>"
     )
+    image = b"BI /W 2 /H 1 /CS /G /BPC 8 ID \x80\xff EI "
     return {
         "0x80 after Tf": (
             b"BT /T3 12 Tf\x80 10 10 Td (ab) Tj ET",
             b"<< /Font << /T3 63 0 R >> >>",
             glyphs,
+            ALL_CODES,
         ),
         "0x80 between the name and the size": (
             b"BT /T3\x8012 Tf 10 10 Td (ab) Tj ET",
             b"<< /Font << /T3 63 0 R >> >>",
             glyphs,
+            ALL_CODES,
         ),
         "0xFF after gs": (
             b"/S gs\xff BT 10 10 Td (ab) Tj ET",
             b"<< /ExtGState << /S << /Font [63 0 R 12] >> >> >>",
             glyphs,
+            ALL_CODES,
         ),
-        # The review's case: QPDF reads the operator scn\x80 and counts 0;
-        # PDFium paints the pattern, whose cell shows both glyphs.
+        # The review's case: QPDF reads the operator scn\x80 and counted 0;
+        # PDFium paints the pattern, whose cell shows both glyphs (864 dark
+        # bytes, as without the 0x80).
         "0x80 after scn": (
             b"/Pattern cs /P1 scn\x80 0 0 100 100 re f",
             b"<< /Pattern << /P1 61 0 R >> >>",
             {**glyphs, 61: pattern},
+            1 + ALL_CODES,
         ),
-        "0xFF after the name of Do": (b"/Fx\xff Do", FX, {10: LINE}),
-        "0x80 in a string, a form among the resources": (b"BT (a\x80) Tj ET", FX, {10: LINE}),
-        "0xFF in a form's content, the page's resources holding a form": (
-            b"/F Do",
+        # PDFium draws the form, 7500 dark bytes of a filled form as for /Fx Do.
+        "0xFF after the name of Do, 0x80 before Do": (
+            b"/Fx\xff Do /Fx\x80Do",
+            FX,
+            {10: LINE},
+            2,
+        ),
+        "0x80 in a string": (b"BT (a\x80) Tj ET", FX, {10: LINE}, 0),
+        "0x80 and 0xFF in an inline image, a form drawn after it": (
+            image + b"/Fx Do /Fx Do",
+            FX,
+            {10: LINE},
+            2,
+        ),
+        "0xFF in a form's content, after Do": (
+            b"/F Do /F Do",
             b"<< /XObject << /F 20 0 R /Fx 10 0 R >> >>",
-            {20: form(b"0 0 m 1 1 l S % \xff"), 10: LINE},
+            {20: form(b"/Fx Do\xff"), 10: LINE},
+            2 * (1 + 1),
         ),
-        "0xFF in an appearance, the page's resources holding a form": (
+        "0xFF in an appearance, after Do": (
             b"",
             FX,
-            {10: form(b"0 0 m 1 1 l S % \xff"), 60: SQUARE % b""},
+            {60: SQUARE_20, 20: form(b"/Fx Do\xff", FX), 10: LINE},
+            1 + 1,
         ),
     }
 
 
 @pytest.mark.parametrize("name", list(white()))
-def test_0x80_or_0xff_leaves_the_page_unchecked_where_something_counted_is_reachable(name):
-    content, resources, objects = white()[name]
+def test_0x80_and_0xff_are_read_as_white_space_as_pdfium_reads_them(name):
+    content, resources, objects, count = white()[name]
     annots = b"[60 0 R]" if 60 in objects else b""
-    unchecked(page_file(content, resources, objects, annots=annots))
+    data = page_file(content, resources, objects, annots=annots)
+    if count > 1:
+        counted(data, count)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == count
 
 
 def test_0x80_after_scn_counts_without_it():
