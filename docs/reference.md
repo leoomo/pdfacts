@@ -571,6 +571,12 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
 
+`Unknown` with reason `unreadable` where QPDF fails to read `/AcroForm` or
+`/Fields` (it warns while resolving one of them). A field's `value` is
+`Unknown` with reason `unreadable` where QPDF fails to read its `/V`.
+A clean `null` or missing key stays absent (`None` for `/V`, no field for
+`/AcroForm`).
+
 ### Widget
 
 ```python
@@ -639,7 +645,8 @@ inherited from the fields above it where its own dictionary has none.
 - `value`, `default_value`: The `/V` and the `/DV`: a string for a text, a
   tuple of strings for a combo box or a list box, a Name for a check box or
   a radio button. None where there is none; unknown, `not-read`, for a
-  signature and for a text written as a stream.
+  signature and for a text written as a stream; unknown, `unreadable`,
+  for `value` where QPDF fails to read `/V`.
 - `options`: The `/Opt` of a combo box or a list box. None where there is
   none, and for other types.
 - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.

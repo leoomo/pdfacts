@@ -13,7 +13,7 @@ import pytest
 import pdfacts
 from pdfacts import Unknown, UnknownReason
 from pdfacts.forms.model import FieldType
-from synthetic.builder import build
+from synthetic.builder import build, build_with_object_stream
 from test_annotations import page
 
 _TREE_UNREAD = Unknown(UnknownReason.UNREADABLE, "QPDF cannot read /AcroForm or /Fields")
@@ -183,3 +183,105 @@ def test_251_two_fields_sharing_one_value_target(value_body, expected):
         assert isinstance(r1, tuple) and len(r1) == 2, r1
         assert [f.name for f in r1] == ["a", "b"], [f.name for f in r1]
         assert [f.value for f in r1] == expected, [f.value for f in r1]
+
+
+@pytest.mark.parametrize("prior", ["none", "widgets", "fields-first"])
+def test_251_broken_and_clean_values_side_by_side(prior):
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 8 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            5: b"<< /FT /Tx /T (a) /V 6 0 R >>",
+            8: b"<< /FT /Tx /T (b) /V 9 0 R >>",
+            6: b"]",
+            9: b"(fine)",
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        if prior == "widgets":
+            pdfacts.widgets(doc, 0)
+        elif prior == "fields-first":
+            pdfacts.fields(doc)
+        got = pdfacts.fields(doc)
+        got_again = pdfacts.fields(doc)
+    assert got == got_again
+    assert isinstance(got, tuple) and len(got) == 2
+    assert [f.name for f in got] == ["a", "b"]
+    assert [f.value for f in got] == [_V_UNREAD, "fine"]
+
+
+@pytest.mark.parametrize("prior", ["none", "widgets", "fields-first"])
+@pytest.mark.parametrize("broken", [True, False])
+def test_251_objstm_field_dicts_shared_value(broken, prior):
+    val_body = b"]" if broken else b"(shared)"
+    expected_val = _V_UNREAD if broken else "shared"
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 9 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            6: val_body,
+        },
+        [(5, b"<< /FT /Tx /T (a) /V 6 0 R >>"), (9, b"<< /FT /Tx /T (b) /V 6 0 R >>")],
+        {5: 0, 9: 1},
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        if prior == "widgets":
+            pdfacts.widgets(doc, 0)
+        elif prior == "fields-first":
+            pdfacts.fields(doc)
+        got = pdfacts.fields(doc)
+        got_again = pdfacts.fields(doc)
+    assert got == got_again
+    assert isinstance(got, tuple) and len(got) == 2, got
+    assert [f.name for f in got] == ["a", "b"]
+    assert [f.value for f in got] == [expected_val, expected_val]
+
+
+@pytest.mark.parametrize("broken", [True, False])
+def test_251_v_target_only_looks_at_top_level_v(broken):
+    v_ref = b"6 0 R" if broken else b"9 0 R"
+    expected = _V_UNREAD if broken else "top"
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            5: (
+                b"<< /FT /Tx /T (a) /Note (/V 6 0 R \\( nested \\)) "
+                b"/Other << /V 6 0 R >> /Arr [ /V 6 0 R ] /V " + v_ref + b" >>"
+            ),
+            6: b"]",
+            9: b"(top)",
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.fields(doc)
+        got_again = pdfacts.fields(doc)
+    assert got == got_again
+    assert isinstance(got, tuple) and len(got) == 1
+    assert got[0].value == expected, got[0].value
+
+
+def test_251_inherited_unreadable_v_from_parent_node():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            5: b"<< /FT /Tx /T (par) /V 6 0 R /Kids [8 0 R] >>",
+            8: b"<< /T (kid) /Parent 5 0 R >>",
+            6: b"]",
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.fields(doc)
+        got_again = pdfacts.fields(doc)
+    assert got == got_again
+    assert isinstance(got, tuple) and len(got) == 1, got
+    assert got[0].name == "par.kid" and got[0].value == _V_UNREAD, got[0]

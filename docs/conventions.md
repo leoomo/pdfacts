@@ -866,6 +866,18 @@ unknown when the tree is invalid or cut, or the terminal field has no object
 number. A `Field` returned by `fields()` that has an object number equals the
 `field` of every widget of it whose check passed.
 
+Where QPDF warns while resolving `/AcroForm` or `/Fields` in the view the
+field tree is built in, `fields()` is `Unknown` with reason `unreadable`;
+a clean `null` or missing `/AcroForm` still gives no fields. Where QPDF warns
+while resolving a field's `/V`, that field's `value` is `Unknown` with reason
+`unreadable`, and so is it for every field sharing that `/V` reference and for
+a `/V` inherited from a field above it that QPDF could not read. A clean
+`null` or missing `/V` still gives `value` `None`. The field tree and these
+checks are read in a QPDF view of their own, built once when `fields()` or
+`widgets()` first needs the tree and kept, so neither the answers nor these
+`Unknown` values depend on whether `widgets()` or another reader ran first or
+on how often `fields()` is called.
+
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
 `fields()` begins.

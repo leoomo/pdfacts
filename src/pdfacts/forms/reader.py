@@ -160,6 +160,8 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
     nodes = _nodes(tree)
     if tree is None:
         return ()
+    if tree.unreadable:
+        return _unreadable("QPDF cannot read /AcroForm or /Fields")
     if tree.invalid:
         return _invalid("the field tree of /AcroForm is not valid")
     if tree.cut:
@@ -170,9 +172,11 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             continue
         # The field chain: the node's entry, then each tree ancestor's.
         chain = [node.entry]
+        chain_indices = [index]
         parent = node.parent
         while parent is not None:
             chain.append(tree.nodes[parent].entry)
+            chain_indices.append(parent)
             parent = tree.nodes[parent].parent
         entry = node.entry
         ref = _field_ref(entry, nodes, index)
@@ -181,6 +185,8 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
             facts = {name: _invalid("the field tree is not valid here") for name in facts}
             facts["ref"] = ref
             facts["in_form"] = True
+        elif tree.v_unreadable and any(tree.v_unreadable[i] for i in chain_indices):
+            facts["value"] = _unreadable("QPDF cannot read the /V of the field")
         fields.append(
             Field(
                 ref=ref,
@@ -694,7 +700,14 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 
 def fields(document: Document) -> tuple[Field, ...] | Unknown:
-    """The terminal fields of the document, depth first from /AcroForm /Fields."""
+    """The terminal fields of the document, depth first from /AcroForm /Fields.
+
+    `Unknown` with reason `unreadable` where QPDF fails to read `/AcroForm` or
+    `/Fields` (it warns while resolving one of them). A field's `value` is
+    `Unknown` with reason `unreadable` where QPDF fails to read its `/V`.
+    A clean `null` or missing key stays absent (`None` for `/V`, no field for
+    `/AcroForm`).
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     with document._access() as access:

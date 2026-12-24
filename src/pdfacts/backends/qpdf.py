@@ -613,12 +613,40 @@ class QpdfDocument:
         return found
 
     def field_tree(self) -> FieldTree | None:
-        """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
+        """The document's field tree from /AcroForm /Fields; None without /AcroForm.
+
+        Built once in a view of its own, so what an earlier reader resolved (and
+        the warning QPDF gave for it once) cannot change what this walk sees.
+        """
         self._check_open()
         if self._kept.tree_walked:
             return self._kept.tree
-        with _translated():
-            tree = _field_tree(self._unwalked, self._kept)
+        sources: list[_Input] = []
+        view: pikepdf.Pdf | None = None
+        try:
+            with _translated():
+                view = _opened(
+                    self._data,
+                    self._password,
+                    sources,
+                    attempt_recovery=False,
+                    inherit_page_attributes=False,
+                )
+                opened_said: list[str] = []
+                self._heard(opened_said, view)
+                header = _raw_header_origin(self._data, opened_said)
+
+                def drain() -> list[str]:
+                    said: list[str] = []
+                    self._heard(said, view)
+                    return said
+
+                tree = _field_tree(view, _Kept(), drain, self._data, header)
+        finally:
+            closables = ([] if view is None else [view]) + sources
+            if closables:
+                with suppress(EngineFailure), _translated():
+                    close_each(*closables)
         self._kept.tree = tree
         self._kept.tree_walked = True
         return tree
@@ -2152,6 +2180,8 @@ class _TreeWalk:
         # array's, filled in when its walk ends.
         self.array_waiting: dict[tuple[int, int], list[int]] = {}
         self.cut = False
+        self.vprobe: _FieldValueProbe | None = None
+        self.v_unreadable: list[bool] = []
 
 
 def _tree_entry(
@@ -2171,6 +2201,7 @@ def _tree_entry(
         return index
     index = len(walk.entries)
     walk.index_of[key] = index
+    walk.v_unreadable.append(walk.vprobe.check(entry) if walk.vprobe is not None else False)
     walk.entries.append(_field_entry(entry, walk.kept))
     walk.dictionaries.append(entry)
     walk.kids.append(None)
@@ -2243,17 +2274,350 @@ def _kids_entries(
     return tuple(kids)
 
 
-def _field_tree(pdf: pikepdf.Pdf, kept: _Kept) -> FieldTree | None:
+# PDF white space and delimiters for the raw token scan below (no engine call).
+_RAW_WS = frozenset(b"\x00\t\n\x0c\r ")
+_RAW_DELIMS = frozenset(b"()<>[]{}/%")
+_RAW_REF_AFTER_INT = re.compile(rb"([0-9]+)[\x00\t\n\x0c\r ]+R(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|\Z)")
+_RAW_REF_VALUE = re.compile(
+    rb"([0-9]+)[\x00\t\n\x0c\r ]+([0-9]+)[\x00\t\n\x0c\r ]+R(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|\Z)"
+)
+_RAW_INT_WS_INT_WS_OBJ = re.compile(
+    rb"([0-9]+)[\x00\t\n\x0c\r ]+([0-9]+)[\x00\t\n\x0c\r ]+obj(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|\Z)"
+)
+_RAW_OBJS_HEADER_INT = re.compile(rb"[0-9]+(?=[\x00\t\n\x0c\r ]|$)")
+
+
+def _raw_header_origin(data: bytes, open_warnings: Sequence[str]) -> int | None:
+    """Byte position of `%PDF-` where QPDF used it as origin, else None.
+
+    QPDF looks for the header only in its first 1024 bytes (start at most
+    1023), and says so by warning when it cannot find it."""
+    if any("can't find PDF header" in w for w in open_warnings):
+        return None
+    match = _HEADER.search(data)
+    if match is None or match.start() > 1023:
+        return None
+    return match.start()
+
+
+def _raw_skip_ws(buf: bytes, p: int, end: int) -> int:
+    while p < end:
+        if buf[p] in _RAW_WS:
+            p += 1
+        elif buf[p] == 0x25:  # '%'
+            while p < end and buf[p] not in (0x0A, 0x0D):
+                p += 1
+        else:
+            break
+    return p
+
+
+def _raw_skip_literal_string(buf: bytes, p: int, end: int) -> int | None:
+    depth = 1
+    p += 1
+    while p < end:
+        c = buf[p]
+        if c == 0x5C:  # backslash escape
+            p += 2
+            continue
+        if c == 0x28:
+            depth += 1
+        elif c == 0x29:
+            depth -= 1
+            if depth == 0:
+                return p + 1
+        p += 1
+    return None
+
+
+def _raw_skip_value(buf: bytes, p: int, end: int) -> int | None:
+    """Offset just past one PDF value starting at `p`, or None if unbalanced."""
+    if p >= end:
+        return None
+    c = buf[p]
+    if c == 0x28:
+        return _raw_skip_literal_string(buf, p, end)
+    if c == 0x3C:  # '<'
+        if p + 1 < end and buf[p + 1] == 0x3C:
+            q = p + 2
+            while True:
+                q = _raw_skip_ws(buf, q, end)
+                if q >= end:
+                    return None
+                if buf[q : q + 2] == b">>":
+                    return q + 2
+                nxt = _raw_skip_value(buf, q, end)
+                if nxt is None or nxt <= q:
+                    return None
+                q = nxt
+        q = p + 1
+        while q < end and buf[q] != 0x3E:
+            q += 1
+        return q + 1 if q < end else None
+    if c == 0x5B:  # '['
+        q = p + 1
+        while True:
+            q = _raw_skip_ws(buf, q, end)
+            if q >= end:
+                return None
+            if buf[q] == 0x5D:
+                return q + 1
+            nxt = _raw_skip_value(buf, q, end)
+            if nxt is None or nxt <= q:
+                return None
+            q = nxt
+    if c in (0x29, 0x3E, 0x5D):
+        return None
+    q = p
+    while q < end and buf[q] not in _RAW_WS and buf[q] not in _RAW_DELIMS:
+        q += 1
+    if q > p:
+        if 0x30 <= c <= 0x39:
+            r0 = _raw_skip_ws(buf, q, end)
+            m = _RAW_REF_AFTER_INT.match(buf, r0, end)
+            if m is not None:
+                return m.end()
+        return q
+    if c == 0x2F:  # '/'
+        q = p + 1
+        while q < end and buf[q] not in _RAW_WS and buf[q] not in _RAW_DELIMS:
+            q += 1
+        return q
+    return None
+
+
+def _raw_dict_v_target(buf: bytes, start: int, end: int) -> tuple[int, int] | None:
+    """Target objgen of `/V` in a dictionary's bytes where `/V` is written once
+    at its top level as `N G R`, else None. Pure byte reading; resolves nothing."""
+    p = _raw_skip_ws(buf, start, end)
+    if buf[p : p + 2] != b"<<":
+        return None
+    q = p + 2
+    found: tuple[int, int] | None = None
+    seen = 0
+    while True:
+        q = _raw_skip_ws(buf, q, end)
+        if q >= end:
+            return None
+        if buf[q : q + 2] == b">>":
+            return found if seen == 1 else None
+        if buf[q] != 0x2F:
+            return None
+        kstart = q
+        q = _raw_skip_value(buf, q, end)
+        if q is None:
+            return None
+        key = buf[kstart:q]
+        vstart = _raw_skip_ws(buf, q, end)
+        if key == b"/V":
+            seen += 1
+            m = _RAW_REF_VALUE.match(buf, vstart, end)
+            if m is not None:
+                found = (int(m.group(1)), int(m.group(2)))
+            else:
+                found = None
+        nxt = _raw_skip_value(buf, vstart, end)
+        if nxt is None or nxt <= vstart:
+            return None
+        q = nxt
+
+
+def _raw_obj_dict_start(data: bytes, offset: int, og: tuple[int, int]) -> int | None:
+    """Body start only where exact `<n> <g> obj` stands at byte `offset`."""
+    end = len(data)
+    if offset < 0 or offset >= end:
+        return None
+    m = _RAW_INT_WS_INT_WS_OBJ.match(data, offset, end)
+    if m is None or int(m.group(1)) != og[0] or int(m.group(2)) != og[1]:
+        return None
+    return _raw_skip_ws(data, m.end(), end)
+
+
+def _plain_int_of(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class _FieldValueProbe:
+    """Whether QPDF fails to read each field node's `/V` in a fresh view.
+
+    QPDF gives a broken indirect object's parse warning only the first time it
+    resolves it in a view. So `/V` target references are read from exact raw
+    object bytes (uncompressed via the header-adjusted xref offset, and from
+    plain object streams decoded locally) and their result is kept per target
+    objgen: every field naming a broken `/V` target gets True. A node whose raw
+    `/V` reference cannot be located still gets True when its own
+    `entry.get("/V")` warns. Every warning drained is forwarded through `drain`
+    (into the document's warnings), never dropped.
+    """
+
+    def __init__(
+        self,
+        view: pikepdf.Pdf,
+        data: bytes,
+        header: int | None,
+        drain: Callable[[], list[str]],
+    ) -> None:
+        self.view = view
+        self.data = data
+        self.header = header
+        self.drain = drain
+        self.xref = view.get_xref_table()
+        self.objstms: dict[int, tuple[bytes, int, tuple[int, ...], tuple[int, ...]] | None] = {}
+        self.target_bad: dict[tuple[int, int], bool] = {}
+
+    def _objstm_table(
+        self, objstm_num: int
+    ) -> tuple[bytes, int, tuple[int, ...], tuple[int, ...]] | None:
+        if objstm_num in self.objstms:
+            return self.objstms[objstm_num]
+        result: tuple[bytes, int, tuple[int, ...], tuple[int, ...]] | None = None
+        og = (objstm_num, 0)
+        try:
+            self.drain()
+            st = self.view.get_object(og)
+            ws0 = self.drain()
+            if not ws0 and isinstance(st, pikepdf.Stream):
+                self.drain()
+                flt = st.get("/Filter")
+                dp = st.get("/DecodeParms")
+                n = _plain_int_of(st.get("/N"))
+                first = _plain_int_of(st.get("/First"))
+                ws1 = self.drain()
+                flt_ok = (
+                    flt is None
+                    or (isinstance(flt, pikepdf.Name) and bytes(flt) == b"/FlateDecode")
+                    or (
+                        isinstance(flt, pikepdf.Array)
+                        and len(flt) == 1
+                        and isinstance(flt[0], pikepdf.Name)
+                        and bytes(flt[0]) == b"/FlateDecode"
+                    )
+                )
+                dp_ok = dp is None or (
+                    isinstance(dp, pikepdf.Dictionary)
+                    and _plain_int_of(dp.get("/Predictor", 1)) == 1
+                )
+                if not ws1 and flt_ok and dp_ok and n is not None and first is not None and n >= 0:
+                    self.drain()
+                    raw = st.read_raw_bytes()
+                    ws2 = self.drain()
+                    if not ws2 and first <= len(raw):
+                        buf = raw
+                        ok = True
+                        if flt is not None:
+                            dec = zlib.decompressobj()
+                            try:
+                                buf = dec.decompress(raw) + dec.flush()
+                            except zlib.error:
+                                ok = False
+                            ok = ok and dec.eof
+                        if ok and first <= len(buf):
+                            toks: list[int] = []
+                            p = 0
+                            head = buf[:first]
+                            while p < len(head):
+                                p = _raw_skip_ws(head, p, first)
+                                if p >= first:
+                                    break
+                                m = _RAW_OBJS_HEADER_INT.match(head, p, first)
+                                if m is None:
+                                    toks = []
+                                    break
+                                toks.append(int(m.group(0)))
+                                p = m.end()
+                            if len(toks) == 2 * n:
+                                nums = tuple(toks[0::2])
+                                offsets = tuple(toks[1::2])
+                                body_len = len(buf) - first
+                                if all(offsets[k] <= offsets[k + 1] for k in range(n - 1)) and (
+                                    n == 0 or (0 <= offsets[0] and offsets[-1] <= body_len)
+                                ):
+                                    result = (buf, first, nums, offsets)
+        except (pikepdf.PdfError, zlib.error, ValueError, TypeError, KeyError):
+            result = None
+        finally:
+            self.drain()
+        self.objstms[objstm_num] = result
+        return result
+
+    def _v_target(self, og: tuple[int, int]) -> tuple[int, int] | None:
+        ent = self.xref.get(og)
+        if ent is None:
+            return None
+        if ent.type == 1:
+            if ent.offset is None or self.header is None:
+                return None
+            body = _raw_obj_dict_start(self.data, self.header + int(ent.offset), og)
+            if body is None:
+                return None
+            return _raw_dict_v_target(self.data, body, len(self.data))
+        if ent.type == 2 and ent.obj_stream_number is not None:
+            table = self._objstm_table(int(ent.obj_stream_number))
+            if table is None:
+                return None
+            buf, first, nums, offsets = table
+            idx = ent.obj_stream_index if ent.obj_stream_index is not None else -1
+            if not (0 <= idx < len(nums)) or nums[idx] != og[0]:
+                return None
+            lo = first + offsets[idx]
+            hi = first + (offsets[idx + 1] if idx + 1 < len(offsets) else len(buf) - first)
+            if lo >= hi or hi > len(buf):
+                return None
+            return _raw_dict_v_target(buf, lo, hi)
+        return None
+
+    def check(self, entry: pikepdf.Dictionary) -> bool:
+        target = None
+        if entry.is_indirect:
+            try:
+                target = self._v_target(entry.objgen)
+            except (pikepdf.PdfError, ValueError, TypeError, KeyError):
+                target = None
+        if target is not None and target in self.target_bad:
+            return self.target_bad[target]
+        self.drain()
+        try:
+            entry.get("/V")
+        except (pikepdf.PdfError, ValueError):
+            bad = True
+        else:
+            bad = False
+        bad = bool(self.drain()) or bad
+        if target is not None:
+            self.target_bad[target] = bad
+        return bad
+
+
+def _field_tree(
+    pdf: pikepdf.Pdf,
+    kept: _Kept,
+    drain: Callable[[], list[str]] | None = None,
+    data: bytes = b"",
+    header: int | None = None,
+) -> FieldTree | None:
     """The field tree from /AcroForm /Fields, each node once, depth first."""
+    if drain is None:
+
+        def drain() -> list[str]:
+            return [str(message) for message in pdf.get_warnings()]
+
+    walk = _TreeWalk(kept)
+    if data:
+        walk.vprobe = _FieldValueProbe(pdf, data, header, drain)
+    drain()
     acroform = pdf.Root.get("/AcroForm")
+    if drain():
+        return FieldTree((), (), False, False, True)
     if acroform is None:
         return None
     if not isinstance(acroform, pikepdf.Dictionary):
         return FieldTree((), (), True, False)
+    drain()
     fields = acroform.get("/Fields")
+    if drain():
+        return FieldTree((), (), False, False, True)
     if not isinstance(fields, pikepdf.Array):
         return FieldTree((), (), True, False)
-    walk = _TreeWalk(kept)
     holder = fields.objgen if fields.is_indirect else "fields"
     roots = []
     invalid = False
@@ -2267,7 +2631,8 @@ def _field_tree(pdf: pikepdf.Pdf, kept: _Kept) -> FieldTree | None:
             walk.entries, walk.kids, walk.parents, walk.matches, walk.reached, strict=True
         )
     )
-    return FieldTree(nodes, tuple(roots), invalid, walk.cut)
+    v_flags = tuple(walk.v_unreadable) if any(walk.v_unreadable) else ()
+    return FieldTree(nodes, tuple(roots), invalid, walk.cut, False, v_flags)
 
 
 def _inherited(page: pikepdf.Dictionary, key: str) -> object:
