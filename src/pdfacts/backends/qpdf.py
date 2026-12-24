@@ -348,6 +348,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        prep_plan: tuple[tuple[tuple[int, int], ...], tuple[int, ...]] | None = None,
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -369,6 +370,9 @@ class QpdfDocument:
         # drained from that view, never warnings from another view (#243).
         self._pairing_view: pikepdf.Pdf | None = None
         self._pairing_said: list[str] | None = None
+        # File-level preparation replay plan computed once at open (#277), or
+        # None to run full `_prepared` on fresh colour views (broken objects).
+        self._prep_plan = prep_plan
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -416,6 +420,18 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
+                prep_plan = None
+                if objects_as_written and pages == as_written and as_written is not None:
+                    prep_plan = (
+                        _page_tree_objgen_order(unwalked),
+                        tuple(
+                            dict.fromkeys(
+                                entry.obj_stream_number
+                                for entry in table.values()
+                                if entry.type == 2
+                            )
+                        ),
+                    )
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -435,6 +451,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            prep_plan=prep_plan,
         )
 
     def page_count(self) -> int:
@@ -1060,7 +1077,7 @@ class QpdfDocument:
                 attempt_recovery=False,
                 inherit_page_attributes=False,
             )
-            _prepared(view)
+            self._prepare_colour_view(view)
             said: list[str] = []
             self._heard(said, view)
             self._pairing_view, self._pairing_said = view, said
@@ -1091,9 +1108,10 @@ class QpdfDocument:
         starts from the same unread object caches whatever earlier readers or
         pages decoded in `_unwalked`, so QPDF's warnings given once per view
         (such as an object stream's Flate warning) are heard on every call.
-        Warnings of `_prepared` are drained into `said` (when given) and into
+        Warnings of preparation are drained into `said` (when given) and into
         the document's deduplicated warnings before the block runs. Nothing in `_unwalked`
-        is read or resolved here.
+        is read or resolved here; for cleanly prepared files the view is
+        prepared by replaying open's file-level plan (#277).
         """
         sources: list[_Input] = []
         view: pikepdf.Pdf | None = None
@@ -1105,7 +1123,7 @@ class QpdfDocument:
                 attempt_recovery=False,
                 inherit_page_attributes=False,
             )
-            _prepared(view)
+            self._prepare_colour_view(view)
             self._heard(said, view)
             yield view
         finally:
@@ -1113,6 +1131,31 @@ class QpdfDocument:
             if closables:
                 with suppress(pikepdf.PasswordError, pikepdf.PdfError):
                     close_each(*closables)
+
+    def _prepare_colour_view(self, view: pikepdf.Pdf) -> None:
+        """Prepare a fresh colour or pairing view (#243, #277).
+
+        For a file whose open-time page-tree and object-stream checks passed,
+        open() computed once which indirect page-tree objects and object
+        streams QPDF loaded (in load order). Replay exactly those QPDF loads on
+        the fresh view instead of repeating the Python page-tree walk, xref
+        dict rebuild and object-stream header re-parsing: each fresh view still
+        starts with the same QPDF object and stream cache and hears the same
+        once-per-view warnings, with no call observing an earlier call.
+        Files that did not pass those checks run full `_prepared` unchanged.
+        """
+        if self._prep_plan is None:
+            _prepared(view)
+            return
+        tree_order, objstm_numbers = self._prep_plan
+        for objgen in tree_order:
+            view.get_object(objgen)
+        for stream_num in objstm_numbers:
+            stream = view.get_object(stream_num, 0)
+            if isinstance(stream, pikepdf.Stream):
+                stream.get("/N")
+                stream.get("/First")
+                stream.read_bytes()
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText:
         """The codes the page's content shows, as pdfacts reads the content on
@@ -1898,6 +1941,47 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
         else:
             pages.append(node.objgen)
     return tuple(pages)
+
+
+def _page_tree_objgen_order(pdf: pikepdf.Pdf) -> tuple[tuple[int, int], ...]:
+    """Indirect object numbers in the order `_page_objects_as_written` first
+    resolves them on `pdf`: root, `/Pages` and each dict node, `/Kids` arrays
+    and their elements in ascending array order (#277). Called at open on
+    `unwalked` right after `_prepared(unwalked)`, so those objects are already
+    cached there and collecting this order parses nothing new or warns anew."""
+    order: list[tuple[int, int]] = []
+    recorded: set[tuple[int, int]] = set()
+
+    def note(obj: object) -> None:
+        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
+            og = obj.objgen
+            if og not in recorded and og[0] != 0:
+                recorded.add(og)
+                order.append(og)
+
+    root = pdf.Root
+    note(root)
+    stack: list[object] = [root.get("/Pages")]
+    seen: set[tuple[int, int]] = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, pikepdf.Dictionary):
+            note(node)
+            continue
+        if node.is_indirect:
+            og = node.objgen
+            if og in seen:
+                break
+            seen.add(og)
+        note(node)
+        kids = node.get("/Kids")
+        if isinstance(kids, pikepdf.Array):
+            note(kids)
+            items = list(kids)
+            for item in items:
+                note(item)
+            stack.extend(reversed(items))
+    return tuple(order)
 
 
 def _objects_as_written(

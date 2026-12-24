@@ -505,6 +505,11 @@ appearance's colours are read in fresh prepared views of their own, so a
 warning QPDF gives once per view is heard the same way on every call whatever
 was read before, and a warning heard in a content's or an appearance's own
 colour walk leaves only that content's or appearance's colours unread (#243).
+Those fresh views still get the same prepared state without repeating its
+Python checks: open() computes once which page-tree objects and object streams
+file-level preparation loads and in what order, and each fresh view loads just
+those objects and streams in that order before its walk, so QPDF's cache and
+once-per-view warnings match a fully prepared view (#277).
 
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the

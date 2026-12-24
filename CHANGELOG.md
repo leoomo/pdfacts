@@ -30,6 +30,12 @@ may break callers.
 
 ### Changed
 
+- `paths()` and `images()` fresh QPDF colour and pairing views load the page-tree
+  objects and object streams prepared once at `open()` in their original load
+  order instead of repeating the Python page-tree walk, cross-reference dict
+  rebuild and object-stream header re-parsing on every view. Answers, warning
+  hearing and once-per-view warning behaviour are unchanged (#277).
+
 - When pdfacts translates an engine failure, it no longer chains that failure
   or its underlying engine exception to the public error. The detail of
   `RecoveryFailedError` still includes QPDF's message (#272).
