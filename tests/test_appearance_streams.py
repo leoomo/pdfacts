@@ -1862,19 +1862,26 @@ def test_review4_item2_states_sharing_broken_object_all_unreadable(body, state_k
     assert exc.value.limit == "max_items_per_page" and exc.value.found == 2, exc.value
 
 
-def test_review4_item2_genuine_null_dangling_and_clean_siblings_after_failure_kept():
-    # Keys in byte order: /A (broken 12) first, then clean stream /B 10, literal
-    # null /C, dangling /D 40, second ref to broken 12 /E, direct int /F 5.
+def test_review4_item2_planning_warning_all_planned_items_failed():
+    # Page-level planning rule: a warning while planning leaves every planned
+    # item of the page failed, including clean sibling /B and null/dangling
+    # entries after them (intermediate plan is for counting only).
+    # Construction: /A broken 12, clean /B 10 (good10), /C null, /D dangling 40,
+    # /E broken 12, /F int 5 -> 4 planned items (/C and /D absent, not planned).
     data = one_widget_file(
         b"/AP << /N << /A 12 0 R /B 10 0 R /C null /D 40 0 R /E 12 0 R /F 5 >> >>",
         {10: stream(b"good10"), 12: b"]"},
     )
     found = appearances_of(data)
-    # Planning warning -> all 4 planned items (absent ones already out of plan) failed rows.
     _assert_all_failed_rows(found, 4)
+    assert all(r.annotation.object_number == 5 and r.annotation.kind == "Widget" for r in found), (
+        found
+    )
+    assert [r.annotation.annotation_index for r in found] == [0, 0, 0, 0], found
+    assert all(r.data != b"good10" for r in found), found
 
 
-def test_review4_item2_broken_sibling_last_keeps_earlier_absent_and_clean():
+def test_review4_item2_broken_sibling_last_all_planned_items_failed():
     # /Z 12 0 R broken sorts last: clean stream /A, literal null /B, dangling /C
     # all read in a warning-free view before /Z warns.
     data = one_widget_file(
@@ -2782,3 +2789,165 @@ def test_r8_planning_warning_any_object_gives_failed_row_for_groups(pair_idx, gr
         assert row.ref is None and row.bbox is None and row.matrix is None, row
         assert row.data == want_data, row.data
         assert isinstance(row.annotation, pdfacts.AnnotationRef) and row.annotation.kind == "Text"
+
+
+# --- Review task 185 (#192 round 9): memory, page-level rule, origin cache -----
+
+
+def test_r9_planning_warning_peak_memory_roughly_linear():
+    # Verbatim reviewer construction (task 185, point 1): n indirect annotations
+    # share one /AP object 6 whose /N states dictionary holds one broken /A 50 0 R
+    # and n-1 stream entries /S0../S(n-2) naming stream 20. With limit n, the
+    # shared intermediate plan counts n holders * n states = n*n items, so
+    # check_items must raise LimitExceededError(found=n*n) without building
+    # per-holder n-tuples of failed segments (memory must not grow as n^2).
+    peaks = {}
+    for n in (50, 100, 200):
+        a = {100 + i: b"<< /Subtype /Text /AP 6 0 R >>" for i in range(n)}
+        data = page_file(
+            b" ".join(b"%d 0 R" % i for i in a),
+            {
+                **a,
+                6: b"<< /N << /A 50 0 R "
+                + b" ".join(b"/S%d 20 0 R" % i for i in range(n - 1))
+                + b" >> >>",
+                50: b"]",
+                20: AP_20_BODY,
+            },
+        )
+        assert not tracemalloc.is_tracing()
+        with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=n)) as doc:
+            tracemalloc.start()
+            try:
+                found = pdfacts.appearances(doc, 0, 10)
+                raise AssertionError(f"expected LimitExceededError, got {type(found)}")
+            except pdfacts.LimitExceededError as exc:
+                assert exc.limit == "max_items_per_page" and exc.allowed == n
+                assert exc.found == n * n, (n, exc.found)
+                _cur, peak = tracemalloc.get_traced_memory()
+                peaks[n] = peak
+            finally:
+                tracemalloc.stop()
+        assert not tracemalloc.is_tracing()
+    # Roughly linear, not quadratic (pre-fix reviewer peaks ~433k / ~1.42M / ~5.66M).
+    assert peaks[200] < 6 * peaks[50], peaks
+    assert peaks[200] < 2_000_000, peaks
+
+
+def test_r9_planning_warning_emits_failed_rows_after_check_items():
+    # Construction: same shape with n=6 holders and 6 states (/A broken, 5 clean
+    # streams) and no limit: every one of the 6*6 = 36 planned items is emitted
+    # as a failed row in place order (6 per place, annotation_index 0..5 each 6 times).
+    n = 6
+    a = {100 + i: b"<< /Subtype /Text /AP 6 0 R >>" for i in range(n)}
+    data = page_file(
+        b" ".join(b"%d 0 R" % i for i in a),
+        {
+            **a,
+            6: b"<< /N << /A 50 0 R "
+            + b" ".join(b"/S%d 20 0 R" % i for i in range(n - 1))
+            + b" >> >>",
+            50: b"]",
+            20: AP_20_BODY,
+        },
+    )
+    found = appearances_of(data)
+    _assert_all_failed_rows(found, n * n)
+    assert [r.annotation.annotation_index for r in found] == [i for i in range(n) for _ in range(n)]
+    assert all(
+        r.annotation.kind == "Text" and r.annotation.object_number == 100 + (i // n)
+        for i, r in enumerate(found)
+    ), found
+
+
+def test_r9_compressed_page_rejected_header_origin_still_known_A(monkeypatch):
+    # Verbatim reviewer construction (task 185, point 3): page 3 inside an object
+    # stream has a direct /Annots array with one /N 20 0 R appearance; header is
+    # pushed to byte 1024 so QPDF warns it cannot find the header and the header
+    # origin is rejected. Compressed objects take spans from the decoded object
+    # stream (no file offsets), so this one item stays known: stream 20 holds b"A".
+    import synthetic.builder as builder_mod
+
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+        b" /Annots [<< /Subtype /Text /AP << /N 20 0 R >> >>] >>"
+    )
+    monkeypatch.setattr(builder_mod, "HEADER", b" " * 1024 + builder_mod.HEADER)
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            20: stream(b"A"),
+        },
+        [(3, page)],
+        {3: 0},
+        1,
+    )
+    data = data.split(b"startxref")[0].ljust(2048) + data[1024:]
+    with pdfacts.open(data) as doc:
+        assert any("can't find PDF header" in w for w in doc.warnings), doc.warnings
+        r = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+    assert r == r2
+    assert isinstance(r, tuple) and len(r) == 1, r
+    row = r[0]
+    assert row.kind is pdfacts.AppearanceKind.NORMAL and row.state is None, row
+    assert row.ref == ObjectRef(object_number=20, generation=0), row.ref
+    assert row.bbox is None and row.matrix is None and row.data == b"A", row
+    assert row.annotation.kind == "Text" and row.annotation.annotation_index == 0, row.annotation
+    assert row.annotation.object_number is None and row.annotation.generation is None, (
+        row.annotation
+    )
+
+
+def test_r9_annot_header_origin_interrupt_before_ready_next_read_still_A_B_B():
+    # Reviewer settrace construction (task 185, point 4): raise KeyboardInterrupt
+    # at the line `self._hdr_origin = origin` — on unfixed code `ready` is already
+    # True while `origin` has not been stored, so the cache stays stuck at None.
+    # With `origin` stored before `ready`, an interrupt there leaves `ready` False
+    # and the next read recomputes and gives A, B, B.
+    import inspect
+
+    lines, start_ln = inspect.getsourcelines(qpdf_backend.QpdfDocument._annot_header_origin)
+    matches = [
+        start_ln + i for i, line in enumerate(lines) if line.strip() == "self._hdr_origin = origin"
+    ]
+    assert len(matches) == 1, matches
+    target_line = matches[0]
+    data = _r8_header_files()[-1]  # d1023_plain: clean A, B, B after origin cache succeeds
+
+    def hook(frame, event, arg):
+        if (
+            frame.f_code.co_name == "_annot_header_origin"
+            and event == "line"
+            and frame.f_lineno == target_line
+        ):
+            raise KeyboardInterrupt
+        return hook
+
+    interrupted = False
+    with pdfacts.open(data) as doc:
+        sys.settrace(hook)
+        try:
+            pdfacts.appearances(doc, 0, 10)
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            sys.settrace(None)
+        assert interrupted, "hook never interrupted _annot_header_origin"
+        r1 = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+
+    assert isinstance(r1, tuple) and len(r1) == 3, r1
+    assert r1 == r2, (r1, r2)
+    assert [row.data for row in r1] == [b"A", b"B", b"B"], r1
+    assert [row.ref for row in r1] == [
+        ObjectRef(object_number=20, generation=0),
+        ObjectRef(object_number=21, generation=0),
+        ObjectRef(object_number=21, generation=0),
+    ], r1
+    assert [row.kind for row in r1] == [
+        pdfacts.AppearanceKind.NORMAL,
+        pdfacts.AppearanceKind.NORMAL,
+        pdfacts.AppearanceKind.DOWN,
+    ], r1
