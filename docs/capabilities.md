@@ -482,9 +482,9 @@ gates above.
 | m5a | 467 | 2585 findings of active content, 352 faults introduced | inspection, decryption, recovery, faults: 104 of 104 | 0 |
 | m5b | 467 | 118 annotations, 155720 words, 32099 lines of `TextRules.V3` | annotations, words, lines, session: 104 of 104 | 0 |
 
-The counts of m4b and m5b are those of October, with the engines of that time. No
-page was unknown as a whole. Against the same sources with QPDF 12.4.1, every value
-is the same; what `recover()` and `decrypt()` write differs in 25 files, those with a
+The counts of m4b and m5b match those of October, with the engines of that time. No
+page was unknown as a whole. Against the same sources with QPDF 12.4.1, every fact
+the gates compare is the same; what `recover()` and `decrypt()` write differs in 25 files, those with a
 stream whose `/Filter` is an array of one `/FlateDecode`, which QPDF 12.4.4 leaves as
 it is.
 

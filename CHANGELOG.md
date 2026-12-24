@@ -29,7 +29,8 @@ field. A pickle was never meant to be read by another version (rule 7 of
   a word's text keeping U+0002 as it is.
 - `TextRules.V3`, and `rules` of `glyphs()`, `words()` and `lines()`: with
   it the rotated glyphs take part in the words and lines, each line holding
-  one direction; its glyphs are V2's (decision of the maintainer, 2026-10-09,
+  one direction; its glyphs are V2's, but for `hyphen`, which looks at the rest of
+  the line (decision of the maintainer, 2026-10-09,
   #137).
 - `fill_alpha` and `stroke_alpha` of `Glyph`, with `TextRules.V2` and `V3`:
   the alpha constants of the content's `gs`, times those of the transparency
@@ -166,7 +167,9 @@ field. A pickle was never meant to be read by another version (rule 7 of
 - `glyphs()`, `words()` and `lines()` no longer raise `ZeroDivisionError` where the
   content has a text size of 0, or `ValueError` where a number it gives is beyond
   what a float holds. What such a glyph has no extent or no place for is unknown,
-  `unreadable`, and it is in no word and no line (#235).
+  `unreadable`, and it is in no word and no line. Where a float cannot hold the step
+  from one glyph to the next, the next begins a new line ("Glyphs, words and lines",
+  #235).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
 
 ### Conventions
