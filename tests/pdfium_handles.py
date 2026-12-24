@@ -26,7 +26,7 @@ def collect() -> None:
         pass
 
 
-LENGTH = len(pdfium._BEFORE_SLANT)
+LENGTH = max(len(pdfium._BEFORE_SLANT), len(pdfium._BEFORE_UPSET))
 
 
 def _of_the_fonts(data) -> bool:

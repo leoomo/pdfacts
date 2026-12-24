@@ -6,6 +6,7 @@ The only module allowed to import pypdfium2.
 from __future__ import annotations
 
 import ctypes
+import operator
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -205,15 +206,27 @@ def _calibrate() -> tuple[float, ...]:
     """The boxes of the fonts as they are set, taken where setting them is seen to
     change what setting them otherwise made of each: a slant a file holds sets
     nothing, and the measurement after it would only repeat the one before."""
-    half = len(_measure()) // 2
     for _ in range(_TRIES):
         _draw_outlines(_BEFORE_UPSET, _AFTER_UPSET)
         upset = _measure()
         _set_substitutes()
         found = _measure()
-        if found[:half] != upset[:half] and found[half:] != upset[half:]:
+        if all(map(operator.ne, _shapes(found), _shapes(upset))):
             return found
     raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
+
+
+def _shapes(found: tuple[float, ...]) -> tuple[tuple[float, ...], ...]:
+    """For each font, the width and height of the boxes of its three glyphs in a
+    measurement, to a thousandth. Unlike the places of the boxes, they do not
+    depend on the other font: the second font's glyphs begin where the first
+    font's end."""
+    sizes = [
+        (round(right - left, 3), round(top - bottom, 3))
+        for left, right, bottom, top in zip(*[iter(found)] * 4, strict=True)
+    ]
+    half = len(sizes) // 2
+    return tuple(sizes[:half]), tuple(sizes[half:])
 
 
 def _set_substitutes() -> None:

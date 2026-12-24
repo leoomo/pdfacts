@@ -623,8 +623,9 @@ pdfacts or by other code in the process, does not change the glyphs of
   makes one with a slant of its own, which it measures after: where as many
   slants in a row as it tries are already kept, as a file can write them, the
   page is not read (`EngineError`). The first time, a setting counts only where
-  the measurement sees it change what a setting to other weights made. The
-  slants begin at a place of their own in each process.
+  the measurement sees it change, in each of the two fonts, the sizes of the
+  glyphs a setting to other weights made. The slants begin at a place of their
+  own in each process.
 - Where the font without serifs has no `/Widths`, `N` and `Ñ` are a thousandth
   of the font size narrower than in a process that has drawn nothing, and each
   moves the glyphs after it as far.

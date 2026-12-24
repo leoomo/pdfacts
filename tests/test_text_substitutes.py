@@ -158,10 +158,16 @@ def descriptor_font(name: bytes, flags: int, weight: int, angle: int) -> bytes:
     ) % (name, name, flags, weight, angle)
 
 
-def holding_the_slants(first: int, count: int) -> bytes:
+# The name, flags and weight of a font PDFium gives each of its two fonts.
+WITHOUT_SERIFS = (b"Verdana", 32, 469)
+WITH_SERIFS = (b"Georgia", 34, 375)
+
+
+def holding_the_slants(first: int, count: int, font=WITHOUT_SERIFS) -> bytes:
     """A file whose fonts take the places of PDFium's outlines for the slants
-    `first` to `first + count - 1`: the weight of the font without serifs, widths
-    0, and those slants, drawn as outlines (Tr 1)."""
+    `first` to `first + count - 1`: the weight of one of the two fonts, the one
+    without serifs unless `font` says otherwise, widths 0, and those slants,
+    drawn as outlines (Tr 1)."""
     fonts = b" ".join(b"/A%d %d 0 R" % (n, 5 + n) for n in range(count))
     shown = b"BT 1 Tr 22 22 Td " + b" ".join(b"/A%d 24 Tf (H) Tj" % n for n in range(count))
     return build(
@@ -171,7 +177,7 @@ def holding_the_slants(first: int, count: int) -> bytes:
             3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 900 100] /Contents 4 0 R "
             b"/Resources << /Font << %s >> >> >>" % fonts,
             4: stream(shown + b" ET"),
-            **{5 + n: descriptor_font(b"Verdana", 32, 469, -(first + n)) for n in range(count)},
+            **{5 + n: descriptor_font(*font, -(first + n)) for n in range(count)},
         },
         1,
     )
@@ -215,22 +221,29 @@ def test_a_file_that_held_more_slants_than_are_tried_is_a_failure(monkeypatch):
                 pdfacts.glyphs(opened, 0)
 
 
-def test_the_first_time_a_slant_that_sets_nothing_is_not_taken_for_the_setting(monkeypatch):
+@pytest.mark.parametrize(
+    ("face", "font"), [(SANS, WITHOUT_SERIFS), (SERIF, WITH_SERIFS)], ids=["sans", "serif"]
+)
+def test_the_first_time_a_slant_that_sets_nothing_is_not_taken_for_the_setting(
+    monkeypatch, face, font
+):
     """Review of #241: the first time, the boxes after the fonts are set count only
-    where they differ from those after the fonts were set otherwise. Here another
-    user of PDFium holds the slant of the first try; the second try sets them."""
-    data = text(SANS, 600, codes=b"H")
+    where each font's differ from those after the fonts were set otherwise. Here
+    another user of PDFium holds the slant of the first try for one font; the
+    second try sets them. The glyphs of the font with serifs come after those of
+    the other, and move with them: their sizes tell whether it was set."""
+    data = text(face, 600, codes=b"H")
     expected = boxes(data)
     monkeypatch.setattr(pdfium, "_settled", None)
     monkeypatch.setattr(pdfium, "_slant", 7000)
     # The tries take 7000 to set otherwise, 7001 to set, 7002 and 7003 likewise.
-    held = pypdfium2.PdfDocument(holding_the_slants(7001, 1))[0]
+    held = pypdfium2.PdfDocument(holding_the_slants(7001, 1, font))[0]
     held.render()
-    other = pypdfium2.PdfDocument(text(SANS, 1000, 900, b"H"))[0]
+    other = pypdfium2.PdfDocument(text(face, 1000, 900, b"H"))[0]
     other.render(scale=0.01)
     assert boxes(data) == expected
     assert pdfium._slant == 7004
-    draw(text(SANS, 200, 900, b"H"))
+    draw(text(face, 200, 900, b"H"))
     assert boxes(data) == expected
 
 
