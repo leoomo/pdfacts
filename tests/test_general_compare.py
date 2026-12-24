@@ -317,7 +317,7 @@ def test_6b_fewer_than_two_receipts_or_unreadable_receipt(tmp_path):
 
 def test_7_other_gates_are_untouched_and_do_not_take_general(tmp_path, monkeypatch):
     assert "general" not in compare.GATES
-    assert set(compare.GATES) == {"m1", "m4a", "m4b", "m5a", "m5b"}
+    assert set(compare.GATES) == {"m1", "m4a", "m4b", "m5a", "m5b", "damage"}
     general_paths = []
     for n in range(2):
         p = tmp_path / f"g{n}.json"
