@@ -878,6 +878,68 @@ def test_a_close_of_the_view_broken_off_is_finished_by_the_next(monkeypatch, tim
     assert all(one.closed for one in inputs)
 
 
+def cut_object_stream_drawn_as_a_form(content: bytes) -> bytes:
+    """Two pages that draw object 9, null in an object stream; page 0 also draws
+    object 7, that object stream, as a form whose data is cut. Resolving 9 makes
+    QPDF warn once of the cut stream; drawing 7 makes it say the same words on
+    every read of it."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R"
+            b" /Resources << /XObject << /X 9 0 R /Z 7 0 R >> >> >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 6 0 R"
+            b" /Resources << /XObject << /X 9 0 R >> >> >>",
+            5: stream(content),
+            6: stream(b"/X Do"),
+        },
+        [(9, b"null")],
+        {9: 0},
+        1,
+    )
+    start, end = data.index(b"7 0 obj"), data.index(b"8 0 obj")
+    cut = zlib.compress(b"9 0 null ")[:-2]
+    head = (
+        data[:start]
+        + b"7 0 obj\n"
+        + stream(
+            cut,
+            b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Subtype /Form /BBox [0 0 10 10]",
+        )
+        + b"\nendobj\n"
+    )
+    tail = data[end:].replace(struct.pack(">BIH", 1, end, 0), struct.pack(">BIH", 1, len(head), 0))
+    return head + tail.replace(b"startxref\n%d" % end, b"startxref\n%d" % len(head))
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["drawing-first", "other-first"])
+def test_a_warning_said_once_and_again_in_the_same_words_still_closes_the_view(order):
+    # Review of #244: the first read heard the words twice, the second once; compared as
+    # sets, they matched, and the view that had resolved object 9 was read from again.
+    with pdfacts.open(cut_object_stream_drawn_as_a_form(b"/X Do /Z Do")) as document:
+        answers = {index: pdfacts.glyphs(document, index, rules=TextRules.V2) for index in order}
+    assert answers == {0: CONTENT_WARNS, 1: CONTENT_WARNS}
+
+
+def test_a_close_of_the_document_broken_off_closes_the_view_of_the_text_on_the_next(monkeypatch):
+    # Review of #244: broken off before the views were closed, the close kept the view's
+    # input and lost the view, which no further close closed.
+    document = pdfacts.open(page(b"q Q"))
+    pdfacts.words(document, 0, rules=TextRules.V2)
+    view = document._qpdf._text_reader
+    closed = []
+    real = view.close
+    monkeypatch.setattr(view, "close", lambda: (closed.append(view), real())[1])
+    with monkeypatch.context() as patched:
+        interrupt_at(patched, "close_each", 1)
+        with pytest.raises(KeyboardInterrupt):
+            document.close()
+    assert closed == []
+    document.close()
+    assert closed == [view]
+
+
 def test_another_reader_that_resolved_the_object_first_changes_no_answer():
     # paths() reads the page's content on QPDF's view of the values (page_painted).
     with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:

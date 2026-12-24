@@ -1043,8 +1043,10 @@ class QpdfDocument:
                 tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
             )
             return known, True
-        # The first read is not kept while the page is read again.
-        first = set(said)
+        # The first read is not kept while the page is read again. The warnings
+        # are counted, not only told apart: what QPDF says once of an object can
+        # be in the words it says again of a stream on every read.
+        first = Counter(said)
         del read, said
         # QPDF warns of the content and of the streams it decodes each time it
         # reads them, but of an object once, as it first resolves it, and gives
@@ -1059,7 +1061,7 @@ class QpdfDocument:
         again, said = self._read_page_text(view, objgen, cap)
         if isinstance(again, ContentText):
             return again, False
-        clean = not first - set(said)
+        clean = not first - Counter(said)
         # Of what QPDF said once, the page's own warnings decide, not those of
         # pages read before it.
         if not said and not all(map(_countable, first)):
@@ -1267,13 +1269,11 @@ class QpdfDocument:
                     *self._text_unclosed,
                     *self._sources,
                 )
+            self._text_unclosed = []
         finally:
             self._text_reader = None
-            # A view is freed at most once; an input an interrupt kept open is
-            # closed by a further call.
-            self._text_unclosed = [
-                part for part in self._text_unclosed if isinstance(part, _Input) and not part.closed
-            ]
+            # What the text's view is made of stays listed until it was closed:
+            # a further call closes it, and a view is freed at most once.
             self._fonts.clear()
             self._quiet_view.forget()
             self._colour_view.forget()
