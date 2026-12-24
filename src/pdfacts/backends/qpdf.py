@@ -79,6 +79,7 @@ _SPACE = rb"[\x00\t\n\x0b\x0c\r ]"
 # byte further than QPDF (review, round 8): where QPDF misses it, QPDF cannot
 # read the last revision, and the file is refused or rebuilt.
 _HEADER = re.compile(rb"%PDF-[0-9]+\.[0-9]+")
+_QPDF_HEADER_WARNING = "stream <input>: can't find PDF header"
 # startxref and the white space and comments before its offset, matched once
 # and never inside the run of another, so that the file is read once however
 # its startxrefs are laid out; possessive, so that a long run costs no memory.
@@ -376,6 +377,9 @@ class QpdfDocument:
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
+        # Derived once at open from whole-string equality against QPDF's exact
+        # header warning, never a substring (#220 round 7).
+        self._bad_pdf_header = _QPDF_HEADER_WARNING in initial_warnings
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -484,12 +488,11 @@ class QpdfDocument:
                 self._tokens_read_otherwise = None
             else:
                 with _translated():
-                    bad_header = any("can't find PDF header" in m for m in self._warnings)
                     detail = _tokens_read_otherwise(
                         self._data,
                         self._unwalked,
                         self._unwalked.get_xref_table(),
-                        bad_pdf_header=bad_header,
+                        bad_pdf_header=self._bad_pdf_header,
                     )
                 self._tokens_read_otherwise = detail
         return cast(str | None, self._tokens_read_otherwise)
