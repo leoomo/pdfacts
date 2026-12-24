@@ -1571,7 +1571,8 @@ only as far as the engines were measured to read alike:
      anything before the prefix or after the suffix (another warning
      included) makes it not relaxed.
   2. In the written bytes of that dictionary, the key occurs at least twice
-     with one identical raw spelling made only of regular name characters:
+     with one identical raw spelling made only of regular name characters of
+     at most 255 raw bytes (after `/`, before decoding):
      no byte QPDF or PDFium takes for white space (`0x00`, `0x09`, `0x0A`,
      `0x0B`, `0x0C`, `0x0D`, `0x20`, or PDFium's `0x80` and `0xFF`) and no
      delimiter (`( ) < > [ ] { } / %`) is in it, and every `#` is a `#xx`
@@ -1581,7 +1582,7 @@ only as far as the engines were measured to read alike:
      `/X#41` against `/XA` (same decoded name, different byte spellings), do
      not, and keep counting. A key whose decoded bytes QPDF prints with the
      U+FFFD replacement character keeps counting too (its raw spelling is
-     not matched by a lossy text. The containing dictionary's own bytes must
+     not matched by a lossy text). The containing dictionary's own bytes must
      also be scannable from its opening `<<` to its closing `>>` into complete
      name-value pairs with every value one well-formed object to this
      scanner: a dictionary the scanner cannot parse cleanly is not relaxed at
@@ -1598,6 +1599,31 @@ only as far as the engines were measured to read alike:
      `LimitUncheckedError` where the form-count check runs under
      `max_forms_per_page`), even when that reference would resolve to an
      existing object. Malformed values also keep counting.
+
+  Every name token inside a value (and every nested key of a nested
+  dictionary), like the duplicated key itself, has at most 255 raw bytes
+  after `/` before `#xx` decoding and valid `#xx` escapes; a longer raw name
+  is refused before decoding. Every scalar token inside a value is one of
+  `true`, `false`, `null`, or a decimal integer token of at most 256 ASCII
+  digits without a leading `+` that is not part of an `N G R` reference
+  (negative integers like `/P`'s `-4` are included when not before another
+  integer and `R`): `+6 0 R`, `6 +0 R` and `6 -0 R` references, `+`-signed
+  integers, numbers of 257+ bytes, a standalone `R` and any other scalar
+  word are refused, at any depth (inside object streams too). These limits
+  are PDFium 161.0.8216.0's own token limits from source (branch
+  `chromium/8216`, BSD-3-Clause): `word_buffer_` is `std::array<uint8_t,
+  257>` in `core/fpdfapi/parser/cpdf_syntax_parser.h` (line 131) and
+  `CPDF_SyntaxParser::GetNextWordInternal` in
+  `core/fpdfapi/parser/cpdf_syntax_parser.cpp` keeps a byte only while
+  `word_size_ < sizeof(word_buffer_) - 1` (lines 202 and 231) — slot 0 holds
+  `/` for a name (line 190), leaving 255 raw name bytes and 256 bytes for
+  non-delimiter words. Names of 256+ raw bytes and number words of 257+
+  bytes lose bytes in PDFium's buffer; and QPDF reads `N G R` as a reference
+  even with signed integer spellings such as `+6 0 R`, `6 +0 R` and `6 -0
+  R`. For all of these refusals the duplicate is simply not relaxed: the
+  answer is main's answer (`Unknown` where QPDF's mis-read rule makes it
+  unknown, and `LimitUncheckedError` under `max_forms_per_page` where main
+  raises it).
 
   Where those hold, the warning no longer counts as QPDF mis-reading an
   object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of

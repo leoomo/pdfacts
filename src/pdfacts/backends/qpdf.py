@@ -2460,11 +2460,50 @@ def _literal_end(data: bytes, i: int, end: int) -> int | None:
     return i if depth == 0 and i <= end else None
 
 
+# PDFium 161.0.8216.0 token buffer (branch chromium/8216, read-only, BSD-3-Clause):
+# core/fpdfapi/parser/cpdf_syntax_parser.h:131 has word_buffer_ of 257 bytes and
+# GetNextWordInternal in cpdf_syntax_parser.cpp stores bytes only while
+# `word_size_ < sizeof(word_buffer_) - 1` (< 256, lines 202 and 231).
+# - For a name, slot 0 holds `/` (line 190), so at most 255 raw bytes after `/` are
+#   kept before PDF_NameDecode (line 599); the 256th raw byte after `/` is dropped.
+# - For a non-delimiter word (number/keyword), at most 256 bytes are kept (line 231);
+#   a 257-byte token loses its last byte (measured by reviewer task 159: a 257-byte
+#   code `0`*255 + `65` became 6 in PDFium while QPDF read 65).
+_PDFIUM_NAME_RAW_MAX = 255
+_PDFIUM_NUMBER_RAW_MAX = 256
+_INT_TOKEN_RE = re.compile(rb"[+-]?[0-9]+")
+
+
+def _decode_raw_name(raw: bytes) -> bytes | None:
+    """Bytes of a PDF name token body after `#xx` decoding, None if any `#` is
+    not followed by exactly two hex digits (stray #)."""
+    decoded = bytearray()
+    k = 0
+    n = len(raw)
+    while k < n:
+        c = raw[k]
+        if c == 0x23:  # #
+            h = raw[k + 1 : k + 3]
+            if len(h) != 2 or any(ch not in _RAW_HEX for ch in h):
+                return None
+            decoded.append(int(h, 16))
+            k += 3
+        else:
+            decoded.append(c)
+            k += 1
+    return bytes(decoded)
+
+
 def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool] | None:
-    """After skipping white space, `(end, direct_without_refs)` of one PDF value
-    at `i`: `direct_without_refs` is True only for a direct object that holds no
-    indirect reference at any depth (inside nested arrays or dictionaries
-    included); None where no one well-formed value fits before `end`."""
+    """After skipping white space, `(end, safe_direct)` of one PDF value at `i`.
+
+    `safe_direct` is True only for a direct object whose every token both
+    engines provably read the same way (task-159 refuse-first rule): no
+    indirect reference at any depth (and no signed-ref spelling such as
+    `+6 0 R` or bare `R`), names of at most 255 raw bytes after `/` with valid
+    #xx escapes, and scalars limited to true/false/null and unsigned decimal
+    integers of at most 256 bytes without a leading `+` (and not an `N G R`
+    reference). None where no well-formed value fits."""
     i = _skip_raw_ws(data, i, end)
     if i >= end or depth > 128:
         return None
@@ -2473,7 +2512,9 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
         j = i + 1
         while j < end and data[j] not in _RAW_NAME_STOP:
             j += 1
-        return (j, True)
+        body = data[i + 1 : j]
+        ok = len(body) <= _PDFIUM_NAME_RAW_MAX and _decode_raw_name(body) is not None
+        return (j, ok)
     if b == 0x28:  # ( string
         e = _literal_end(data, i, end)
         return None if e is None else (e, True)
@@ -2492,6 +2533,12 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
                 ke = pos + 1
                 while ke < end and data[ke] not in _RAW_NAME_STOP:
                     ke += 1
+                raw_inner_key = data[pos + 1 : ke]
+                if (
+                    len(raw_inner_key) > _PDFIUM_NAME_RAW_MAX
+                    or _decode_raw_name(raw_inner_key) is None
+                ):
+                    return None
                 res = _value_at(data, ke, end, depth + 1)
                 if res is None:
                     return None
@@ -2521,27 +2568,35 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
     if j == i:
         return None
     tok = data[i:j]
-    if tok.isdigit():
+    if _INT_TOKEN_RE.fullmatch(tok):
+        # PDF integer token (optional sign and digits), as QPDF reads integers:
+        # N G R with ANY integer spelling is an indirect reference -> never relaxed.
         p2 = _skip_raw_ws(data, j, end)
         j2 = p2
         while j2 < end and data[j2] not in _RAW_NAME_STOP:
             j2 += 1
         tok2 = data[p2:j2]
-        if tok2 and tok2.isdigit():
+        if _INT_TOKEN_RE.fullmatch(tok2):
             p3 = _skip_raw_ws(data, j2, end)
             if (
                 p3 < end
                 and data[p3] == 0x52  # R
                 and (p3 + 1 == end or data[p3 + 1] in _RAW_NAME_STOP)
             ):
-                return (p3 + 1, False)  # indirect reference: never relaxed
-    return (j, True)
+                return (p3 + 1, False)  # indirect reference (signed or not): refused
+        if tok.startswith(b"+") or len(tok) > _PDFIUM_NUMBER_RAW_MAX:
+            return (j, False)  # '+' spelling or 257+ byte token: refused
+        return (j, True)
+    if tok in (b"true", b"false", b"null"):
+        return (j, True)
+    # Unrecognised scalar token (decimal point, standalone R, etc.): refuse.
+    return (j, False)
 
 
 def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes, bool]] | None:
-    """Top-level `(raw key bytes without '/', decoded key, direct_no_refs)` of the
+    """Top-level `(raw key bytes without '/', decoded key, safe_direct)` of the
     dictionary entries in `[s, e)` (inside `<<` and `>>`), None on malformed input.
-    Keys must have only regular bytes and valid #xx escapes."""
+    Keys must have at most 255 regular raw bytes and valid #xx escapes."""
     pos = _skip_raw_ws(data, s, e)
     pairs: list[tuple[bytes, bytes, bool]] = []
     while pos < e:
@@ -2552,24 +2607,16 @@ def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes, bool]] 
         while ke < e and data[ke] not in _RAW_NAME_STOP:
             ke += 1
         raw_key = data[ks:ke]
-        decoded = bytearray()
-        k = 0
-        while k < len(raw_key):
-            c = raw_key[k]
-            if c == 0x23:  # #
-                h = raw_key[k + 1 : k + 3]
-                if len(h) != 2 or any(ch not in _RAW_HEX for ch in h):
-                    return None
-                decoded.append(int(h, 16))
-                k += 3
-            else:
-                decoded.append(c)
-                k += 1
+        if len(raw_key) > _PDFIUM_NAME_RAW_MAX:
+            return None
+        decoded = _decode_raw_name(raw_key)
+        if decoded is None:
+            return None
         res = _value_at(data, ke, e, 0)
         if res is None:
             return None
         v_end, simple = res
-        pairs.append((raw_key, bytes(decoded), simple))
+        pairs.append((raw_key, decoded, simple))
         pos = _skip_raw_ws(data, v_end, e)
     return pairs
 
@@ -2869,6 +2916,8 @@ class _DupKeyRules:
         if len(matching) < 2:
             return False
         first_raw = matching[0][0]
+        if len(first_raw) > _PDFIUM_NAME_RAW_MAX:
+            return False
         for raw_k, simple in matching:
             if raw_k != first_raw or not simple:
                 return False
@@ -4838,6 +4887,7 @@ _VT_WS = frozenset(b"\x00\t\n\x0b\x0c\r \x80\xff")
 _VT_DELIMS = frozenset(b"()<>[]{}/%")
 _VT_BI_BEFORE = _VT_WS | frozenset(b"()<>[]{}%")
 _VT_BI_AFTER = _VT_WS | _VT_DELIMS
+_CR_OR_LF = re.compile(rb"[\r\n]")
 
 
 def _vtab_outside_string(owner: pikepdf.Stream) -> bool:
@@ -4878,10 +4928,8 @@ def _vtab_outside_string(owner: pikepdf.Stream) -> bool:
             i = e + 1
             continue
         if b == 0x25:  # % comment: a 0x0B in a comment is outside strings
-            r = data.find(b"\r", i + 1)
-            lf = data.find(b"\n", i + 1)
-            ends = [x for x in (r, lf) if x != -1]
-            e = min(ends) if ends else n
+            m = _CR_OR_LF.search(data, i + 1)
+            e = m.start() if m is not None else n
             if data.find(b"\x0b", i, e) != -1:
                 return True
             i = e

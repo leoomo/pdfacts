@@ -2507,19 +2507,23 @@ def _r3_check_font_pdf(k: bytes, use: bytes, n: bytes) -> bytes:
 
 
 @pytest.mark.parametrize(
-    ("k", "use", "n", "expected_v1"),
+    ("k", "use", "n", "provably_same", "expected_v1"),
     [
-        # Reviewer's four checks verbatim; expected answers from main bfcf512/e488974
-        # (measured on origin/main e488974 and consistent with the construction).
-        (b"/" + b"#46" * 85 + b"F", b"/" + b"F" * 86, b"65", "A"),
-        (b"/" + b"#46" * 85, b"/" + b"F" * 85, b"65", "C"),
-        (b"/F", b"/F", b"0" * 255 + b"65", "A"),
-        (b"/F", b"/F", b"0" * 254 + b"65", "C"),
+        # Reviewer's four checks verbatim. Cases over PDFium's buffer (256 raw bytes
+        # after `/` for a name; 257 bytes for a number) keep main's answers
+        # (measured on origin/main e488974: V1 'A'/'A', V2/V3 unreadable, LimitUncheckedError).
+        # Boundary cases within PDFium's buffer (255 raw bytes after `/`; 256 bytes
+        # for a number) are provably read the same by both engines (both take last
+        # /Font with key of 85 F's and Differences 65 -> /C -> glyph text 'C').
+        (b"/" + b"#46" * 85 + b"F", b"/" + b"F" * 86, b"65", False, "A"),
+        (b"/" + b"#46" * 85, b"/" + b"F" * 85, b"65", True, "C"),
+        (b"/F", b"/F", b"0" * 255 + b"65", False, "A"),
+        (b"/F", b"/F", b"0" * 254 + b"65", True, "C"),
     ],
     ids=["name-256-raw", "name-255-raw", "num-257", "num-256"],
 )
 def test_r3_2_3_reviewer_overlong_name_and_number_checks(
-    k: bytes, use: bytes, n: bytes, expected_v1: str
+    k: bytes, use: bytes, n: bytes, provably_same: bool, expected_v1: str
 ):
     data = _r3_check_font_pdf(k, use, n)
     with pdfacts.open(data) as doc:
@@ -2527,12 +2531,26 @@ def test_r3_2_3_reviewer_overlong_name_and_number_checks(
         v2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
         v3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
         assert not isinstance(v1, Unknown) and v1[0].text == expected_v1, v1
-        assert v2 == _LOST_V2, v2
-        assert v3 == _LOST_V2, v3
-    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
-        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-            pdfacts.paths(doc, 0)
-        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        if provably_same:
+            assert not isinstance(v2, Unknown) and v2[0].text == "C", v2
+            assert not isinstance(v3, Unknown) and v3[0].text == "C", v3
+        else:
+            assert v2 == _LOST_V2, v2
+            assert v3 == _LOST_V2, v3
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        ps = q.parsed_streams(0)
+        if provably_same:
+            assert q.misread() is False and isinstance(ps, int), (q.warnings(), ps)
+        else:
+            assert ps is None and q.misread() is True
+    finally:
+        q.close()
+    if not provably_same:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+                pdfacts.paths(doc, 0)
+            assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(

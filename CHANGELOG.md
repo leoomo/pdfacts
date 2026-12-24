@@ -46,9 +46,11 @@ may break callers.
     value is a direct object with NO indirect reference at any depth (preferring
     refusal over verifying, as for #169: references inside values are never
     resolved or verified to relax them). Names spelled differently in bytes
-    (`/X#80` against `/X` + literal `0x80`, `/X#41` against `/XA`), values that
-    are or contain any indirect reference (even one to an existing object), and
-    duplicates in unparseable dictionaries keep counting as before. Whole-sentence
+    (`/X#80` against `/X` + literal `0x80`, `/X#41` against `/XA`), names of over 255 raw bytes after `/` (keys or nested names, PDFium `chromium/8216`
+    `cpdf_syntax_parser` `word_buffer_` limit), unsigned numbers of 257+ bytes, scalar
+    tokens other than `true`/`false`/`null`/short unsigned integers (such as signed
+    `+6`, `+0`, `-0` and standalone `R`), values that are or contain any indirect
+    reference, and duplicates in unparseable dictionaries keep counting as before. Whole-sentence
     matching is end-to-end with DOTALL, so a key containing decoded LF (`#0A`)
     or CR (`#0D`) or the suffix text itself still matches; content-form
     warnings must start with QPDF's exact prefix `content stream objects
