@@ -711,7 +711,8 @@ class QpdfDocument:
         Built once in a view of its own and kept. Any warning QPDF gives while
         that view opens or while the tree is built sets `unreadable` on the
         tree, apart from its kept stray-# name warning, which keeps its own
-        convention, and, while the view opens, a warning of a count it repairs;
+        convention, a duplicated key #195 relaxes, and, while the view opens, a
+        warning of a count it repairs;
         every warning of that view is drained into the document's warnings
         before the view closes, on every exit path.
         """
@@ -729,7 +730,8 @@ class QpdfDocument:
                     attempt_recovery=False,
                     inherit_page_attributes=False,
                 )
-                # Opening resolves the catalog and the object stream it is in;
+                # Opening resolves the catalog, the page tree's root and the
+                # object stream each is in;
                 # QPDF warns of an object once, so damage met here would be a
                 # silent null when the tree reads it (#251 review 206). The
                 # message does not say which value was lost: any mis-read
@@ -745,12 +747,9 @@ class QpdfDocument:
                     self._heard(said, view)
                     # A stray-# name is kept by QPDF and answered per value by its
                     # own convention ("Text strings and names"), as loses_a_value
-                    # excludes _KEPT_NAME; a duplicated key relaxed by #195 is no
-                    # mis-read either. All messages are recorded above.
-                    if any(
-                        _KEPT_NAME.search(message) is None and not rules.relaxed(message)
-                        for message in said
-                    ):
+                    # excludes _KEPT_NAME. _heard() leaves out a duplicated key
+                    # #195 relaxes. All messages are recorded above.
+                    if any(_KEPT_NAME.search(message) is None for message in said):
                         warned = True
 
                 try:

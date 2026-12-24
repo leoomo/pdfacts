@@ -1067,7 +1067,7 @@ unknown when the tree is invalid or cut, or the terminal field has no object
 number. A `Field` returned by `fields()` that has an object number equals the
 `field` of every widget of it whose check passed.
 
-Where QPDF gives **any** warning while building the field tree in a view opened
+Where QPDF gives a warning while building the field tree in a view opened
 for that build — resolving `/AcroForm` or `/Fields`, walking any node or
 `/Kids` or `/Parent`, reading `/V`, `/DV`, `/Ff` or any other entry, or
 converting a value to its plain form — `fields()` gives one `Unknown` with
@@ -1082,9 +1082,12 @@ QPDF view of its own and kept, so the answer does not depend on whether
 Every warning that view gives is drained and recorded before the view closes,
 on every exit path including exceptions. A warning that QPDF mis-read an
 object while that view opens counts as a warning of the tree too: opening
-resolves the catalog and the object stream it is in, QPDF warns of an object
-only once, and its message does not say which value was lost, so a warning
-that has nothing to do with the form also makes the call `Unknown`. QPDF's warning that
+resolves the catalog, the root of the page tree and the object stream each is
+in, QPDF warns of an object only once, and its message does not say which
+value was lost, so a warning that has nothing to do with the form also makes
+the call `Unknown`. A duplicated key that "Limits" relaxes (#195) is no such
+warning, in the tree or while the view opens: the field reads the last value,
+as both engines do. QPDF's warning that
 a name has a stray `#` (`name with stray # will not work with PDF >= 1.2`) is
 drained and recorded too, and does not by itself make the whole call
 `Unknown`: QPDF keeps the name as written, and a name that has no bytes keeps

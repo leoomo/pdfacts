@@ -150,10 +150,12 @@ may break callers.
   `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
   unchanged. The answer does not depend on call order or on reuse of the
   cached field tree, and all warnings of that view are drained and recorded
-  before it closes. Opening resolves the catalog and the object stream it is
-  in, so a mis-read there that has nothing to do with the form also makes the
-  call `Unknown`. QPDF's stray-`#` name warning is recorded without making the
-  call `Unknown`; such a name keeps its `invalid-in-file` answer.
+  before it closes. Opening resolves the catalog, the root of the page tree
+  and the object stream each is in, so a mis-read there that has nothing to do
+  with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
+  and a duplicated key relaxed by #195 are recorded without making the call
+  `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
+  last value.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

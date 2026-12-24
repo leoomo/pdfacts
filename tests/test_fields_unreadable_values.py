@@ -603,3 +603,33 @@ def test_review206_damage_heard_while_the_view_opens_gives_whole_unknown(data):
     with pdfacts.open(data) as doc:
         pdfacts.fields(doc)
         assert any("unexpected array close" in text for text in doc.warnings)
+
+
+# --- Review 215: a duplicated key #195 relaxes, inside a field of the tree ------
+
+
+def _field_with(entries: bytes) -> bytes:
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            2: PAGES,
+            3: _PAGE,
+            5: b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /Btn " + entries + b" >>",
+            6: b"]",
+        },
+        1,
+    )
+
+
+def test_review215_a_relaxed_duplicate_in_a_field_keeps_the_last_value():
+    data = _field_with(b"/Ff 1 /Ff 65536")
+    for prior, r1, r2 in _call_orders(data):
+        assert isinstance(r1, tuple) and r1 == r2, (prior, r1)
+        assert [field.field_flags for field in r1] == [65536], (prior, r1)
+    with pdfacts.open(data) as doc:
+        pdfacts.fields(doc)
+        assert any("duplicated key /Ff" in text for text in doc.warnings)
+
+
+def test_review215_a_relaxed_duplicate_beside_a_damaged_value_is_unknown():
+    _assert_whole_unknown_in_all_orders(_field_with(b"/Ff 1 /Ff 65536 /V 6 0 R"))

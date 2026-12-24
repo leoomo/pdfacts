@@ -710,7 +710,8 @@ def fields(document: Document) -> tuple[Field, ...] | Unknown:
     clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
     a name has a stray `#` does not by itself give this whole-call unknown:
     such a name keeps its own `invalid-in-file` rule ("Text strings and
-    names").
+    names"); nor does a duplicated key that "Limits" relaxes (#195), whose
+    last value is read.
 
     Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
     and EngineError (docs/conventions.md, "Errors").
