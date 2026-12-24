@@ -630,16 +630,34 @@ def test_a_font_whose_read_makes_qpdf_warn_is_read_again_by_each_page(font_reads
 
 def test_a_warning_given_once_while_a_font_was_read_leaves_the_next_page_unreadable(font_reads):
     # "unreadable", docs/conventions.md: a wrong /Length is a warning that names an object, QPDF
-    # mis-read it; it warns once, as it reads the stream, so the first page hears it while it
-    # reads the content and the next begins with it collected.
+    # mis-read it. It warns once, as it reads the stream while the first page is read; that page
+    # and the next say the same (#242).
     objects = {5: WITH_TO_UNICODE, 7: b"<< /Length 5 >>\nstream\n" + CMAP + b"\nendstream"}
     show = b"BT /F1 10 Tf 0 0 Td (A) Tj ET"
     found = read_pages(pages([show, show], objects=objects), 2)
     assert found == [
-        Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
+        Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
     ]
     assert len(font_reads) == 2
+
+
+@pytest.mark.parametrize(
+    "first", [pdfacts.glyphs, pdfacts.words, pdfacts.lines], ids=["glyphs", "words", "lines"]
+)
+def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_first(first):
+    # The wrong /Length is in the content of the page itself: QPDF warns of it once, when the
+    # first of the three reads the page (#242).
+    content = b"BT /F1 10 Tf 0 0 Td (A) Tj ET"
+    data = page(content, objects={4: b"<< /Length 5 >>\nstream\n" + content + b"\nendstream"})
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(data) as document:
+        answers = [first(document, 0, rules=TextRules.V2)]
+        answers += [
+            read(document, 0, rules=TextRules.V2)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+        ]
+    assert answers == [lost] * 4
 
 
 def test_a_font_whose_read_warns_is_read_once_for_each_page_however_often_tf_names_it(font_reads):

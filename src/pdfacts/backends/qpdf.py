@@ -1032,15 +1032,19 @@ class QpdfDocument:
                             False,
                             ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
                         )
-                if self._heard() or fonts.heard or joined._scratch.get_warnings():
-                    return ContentText(
-                        (), False, ("unreadable", "QPDF warns while it reads the content")
-                    )
-                if misread:
+                heard = self._heard() or fonts.heard or bool(joined._scratch.get_warnings())
+                # QPDF warns once of an object it mis-read, as it first reads it:
+                # one taken while this page was read counts as one taken before,
+                # or the answer would depend on what was read first (#242).
+                if misread or self._misread():
                     return ContentText(
                         (),
                         False,
                         ("unreadable", "QPDF warns that it mis-read an object of the file"),
+                    )
+                if heard:
+                    return ContentText(
+                        (), False, ("unreadable", "QPDF warns while it reads the content")
                     )
                 return ContentText(
                     tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()

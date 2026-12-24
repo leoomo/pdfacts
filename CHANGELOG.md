@@ -21,6 +21,13 @@ may break callers.
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
 
+### Fixed
+
+- `TextRules.V2` and `V3`: where QPDF warns of an object it mis-read while a page
+  is read, the page's text says so in its detail, as every later read of it
+  does; the first read said that QPDF warns while it reads the content, so the
+  answer depended on which reader came first (#242).
+
 ## 0.3.0 (2026-12-24)
 
 This release adds two opt-in text rule sets, annotation reading, the scripts of
