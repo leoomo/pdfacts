@@ -1536,8 +1536,18 @@ parts of `/Contents` are read as one stream. The name an operator uses is
 taken next to it, as PDFium takes it, and the bytes 0x80 and 0xFF, which PDFium
 reads as white space and QPDF as part of a token, are read as white space: a
 name ends at one, and an operator is told after one (read in PDFium's source
-and measured, 2026-12-24). Where PDFium parses less, the count is an
-upper bound. PDFium parses only the appearance it selects.
+and measured, 2026-12-24). Outside the tokens of content, the page is refused
+with `LimitUncheckedError` instead. Where a key of a dictionary the count
+reads, or its `/Subtype` or `/Type`, holds 0x80 or 0xFF, written as the byte
+or as `#80` or `#FF`, which QPDF gives alike: PDFium ends the name there. And
+where an inline image may end elsewhere for PDFium than where QPDF ends it,
+while the resources the stream uses or falls back on hold a form, a Type 3
+font, a soft mask group or a tiling pattern: an unfiltered image whose size
+PDFium takes from its header must end there, followed only by white space,
+and the data of any other image must not hold `EI`, nor the rest of the
+stream an `EI` that ends no image for QPDF (read in PDFium's source and
+measured, 2026-12-24). Where PDFium parses less, the count is an upper bound.
+PDFium parses only the appearance it selects.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
 streams failed, the engines read the encryption differently, the engines count
