@@ -21,13 +21,15 @@ class Limits:
     - `max_objects`: The object count: the trailer's /Size, or the number of
       objects QPDF's cross-reference holds where that is larger, since QPDF
       reads any of them whatever /Size says; checked as soon as QPDF has
-      opened the file. When the count is unknown, open() raises
+      opened the file, which is after it has decoded the object streams the
+      cross-reference names. When the count is unknown, open() raises
       LimitUncheckedError.
     - `deadline_seconds`: Seconds from the start of open() or recover().
-      open() checks it before each page is read; recover() once the file is
-      rebuilt and once the result is checked. Later it is checked before a
-      page is loaded and when a reader begins, also for a page already given.
-      A step that runs is not ended.
+      open() loads no page's content, though it reads each page's
+      dictionary, and does not check it after it has begun; recover()
+      checks it once the file is rebuilt and once the result is checked. Later
+      it is checked before a page is loaded and when a reader begins, also for
+      a page already given. A step that runs is not ended.
     - `max_render_pixels`: Pixels of one rendering, counted from the region
       and the scale; checked before the engine is called. Memory grows with
       the square of the scale, and a running engine call cannot be stopped.
@@ -41,11 +43,16 @@ class Limits:
       together. No more items are taken from an engine than the limit and
       one, though it may have read all of them. `fields()` does not count.
     - `max_forms_per_page`: Content streams PDFium parses for one page: each
-      form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
-      the normal appearances of each annotation, whose /Annots is read whole
-      for it. Counted by QPDF before PDFium loads the page, since the parsing
-      is one engine call that cannot be stopped. When QPDF cannot count them,
-      the page is refused with LimitUncheckedError.
+      form each time it is drawn, patterns, soft masks, the glyph procedures
+      of Type 3 fonts, the normal appearances of each annotation, whose
+      /Annots is read whole for it. Counted by QPDF before PDFium loads the
+      page, since the parsing is one engine call that cannot be stopped. The
+      count is an estimate from QPDF's reading: where the engines read a file
+      differently it can differ from what PDFium parses, and the glyph
+      procedures of a Type 3 font can be counted again where they are drawn
+      with other inherited resources or by a form drawn more than once, so
+      the count can depend on the order of the drawing (#266). When QPDF
+      cannot count them, the page is refused with LimitUncheckedError.
     """
 
     max_bytes: int | None = None

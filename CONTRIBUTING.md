@@ -53,10 +53,13 @@ docstrings. A test fails when it is not what `uv run python tools/reference.py`
 writes.
 
 State what was run and what the result was. If a test fails, show the
-output; if a step was skipped, say that it was skipped. The corpus the
-gates read (`bench/corpus/`) is not part of the repository; its files are
-never committed, only listed in `bench/corpus/manifest.csv`, and the gates
-place them from a read-only source of the project.
+output; if a step was skipped, say that it was skipped. The corpora the
+gates read (`bench/corpus/`) are not part of the repository; their files
+are never committed. The forms are listed in `bench/corpus/manifest.csv`,
+and the gates place them from a read-only source of the project; the
+general corpus is listed in `bench/corpus/general.csv`, and
+`bench/corpus/fetch.py`
+fetches it from the public addresses it names.
 
 ## Making a release
 
