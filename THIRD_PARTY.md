@@ -36,9 +36,15 @@ full notices of both Adobe sources, including all copyright lines, the
 unmodified ReadMe paragraph, the statement of what was extracted (the
 modifications) and the BSD-3-Clause conditions and disclaimer, are in the
 docstring of `src/pdfacts/backends/adobe_fonts.py` inside the package itself.
-Redistributors must keep that module and its docstring intact (note that
-Python's `-OO` flag strips docstrings at compile time; ship the source or
-unstripped bytecode) so the Adobe notices travel with the data.
+Redistributors must retain all copyright notices, keep the MustRead
+paragraph unmodified and keep the statement noting the modifications (all
+in that docstring; Python's `-OO` flag strips docstrings at compile time, so
+ship the source or unstripped bytecode so the notices reach recipients).
+The module itself may be modified provided those conditions are met; the
+ReadMe also asks that if anyone distributes the AFM files themselves, those
+are not distributed without MustRead.html ("that the AFM files are not
+distributed without this file"). pdfacts's archives distribute extracted
+data only, not AFM files.
 
 ## Runtime dependencies
 
@@ -114,7 +120,7 @@ in the macOS wheel here):
 
 | Component | License | Where |
 | --- | --- | --- |
-| QPDF (`libqpdf`, version 12.4.4 in `pikepdf.__libqpdf_version__`) | Apache-2.0 | all platforms, a shared library (`pikepdf/.dylibs/libqpdf.30.4.4.dylib` on macOS, linked by `_core`); text `third-party-licenses/qpdf.txt` |
+| QPDF (`libqpdf`, version 12.4.4 in `pikepdf.__libqpdf_version__`) | Apache-2.0, plus the separate sphlib MIT notice in QPDF's upstream `NOTICE.md` (below) | all platforms, a shared library (`pikepdf/.dylibs/libqpdf.30.4.4.dylib` on macOS, linked by `_core`, with sphlib sha2 code compiled in); license text `third-party-licenses/qpdf.txt` (Apache-2.0 only). QPDF's upstream `NOTICE.md` is not shipped in the wheel (below) |
 | libjpeg-turbo | IJG, BSD-3-Clause and Zlib | all platforms (on macOS `pikepdf/.dylibs/libjpeg.8.3.2.dylib`, linked by `libqpdf.30.4.4.dylib`; statically inside `qpdf30.dll` on Windows); texts `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt` |
 | GCC runtime libraries | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | musllinux wheels only (per the README); texts `GPL-3.0.txt` and `GCC-exception-3.1.txt` |
 | OpenSSL, zlib, Microsoft Visual C++ runtime | Apache-2.0, Zlib, Microsoft terms | Windows wheels only (per the README); texts `openssl.txt`, `zlib.txt`, `microsoft-visual-cpp-runtime.txt` |
@@ -131,7 +137,16 @@ wheels also carry a software bill of materials at
 `pikepdf-<version>.dist-info/sboms/auditwheel.cdx.json` (per the README; the
 macOS wheel here has no `sboms` directory). No file named `*NOTICE*` exists
 in any of the five locked macOS wheels inspected here (`rglob` over
-`site-packages` found none); re-check the wheels you ship for `NOTICE`.
+`site-packages` found none). In particular, QPDF's upstream `NOTICE.md` is
+**not** in pikepdf's wheel: `third-party-licenses/qpdf.txt` holds only the
+Apache-2.0 license text (no QPDF copyright line and no sphlib text;
+`rg -i 'sphlib|SAPHIR'` over the wheel's license directory finds nothing),
+while `libqpdf` itself contains sphlib's sha2 functions (`nm -a` on
+`pikepdf/.dylibs/libqpdf.30.4.4.dylib` lists `_sph_sha224`,
+`_sph_sha224_init` and other `_sph_sha*` symbols). Redistributors must
+therefore obtain QPDF's upstream `NOTICE.md` for the QPDF version they ship
+and preserve its applicable notices as well — see "QPDF's upstream NOTICE.md
+and the sphlib notice" below.
 
 ## Components inside the Pillow wheel
 
@@ -213,10 +228,13 @@ Keep these from the versions you actually ship, unaltered and unabridged:
   `CC-BY-4.0-veraPDF.txt`, `README.md`, `sRGB-icc-profile.txt`,
   `pdfminer.six.txt`, and the OpenSSL/zlib/MSVC or GPL/GCC-exception texts
   for the platforms whose wheels you redistribute. Under Apache-2.0 §4(a)
-  and §4(d): give recipients a copy of the Apache-2.0 license and, if a
-  build includes a `NOTICE` text file, include a readable copy of the
-  attribution notices in it (none is present in the locked macOS wheels
-  checked here; check the wheels you ship).
+  give recipients a copy of the Apache-2.0 license; under §4(c)–(d) retain
+  copyright/patent/trademark/attribution notices from distributed derivative
+  source and include readable attribution notices from a `NOTICE` file where
+  the work includes one (no file named `NOTICE` is in the locked macOS wheels
+  checked here; check the wheels you ship). **Also** obtain and preserve
+  QPDF's upstream `NOTICE.md` for the version shipped (sphlib MIT notice and
+  QPDF copyright below), which is not in the wheel.
 - **Pillow**: the entire `pillow-<version>.dist-info/licenses/LICENSE`
   file (MIT-CMU and every bundled component's terms — MIT-CMU requires the
   copyright notice in all copies and both copyright and permission notices
@@ -233,6 +251,12 @@ Keep these from the versions you actually ship, unaltered and unabridged:
   (`https://www.gnu.org/licenses/old-licenses/lgpl-2.1.en.html`): supply
   those license texts with your distribution rather than relying on a URL
   alone (LGPL 2.1 §6 expressly requires supplying a copy of the license).
+  Keep `lxml/_elementpath.py` with its Fredrik Lundh header, and include its
+  ElementTree copyright and permission notices in your supporting
+  documentation (section below): `LICENSES.txt` points to
+  `doc/licenses/elementtree.txt` for that license, and `elementtree.txt` is
+  **not** shipped in the wheel (no `elementtree.txt` anywhere in `lxml/` in
+  the installed wheel; `_elementpath.py` carries the permission header).
 - **packaging**: `packaging-<version>.dist-info/licenses/LICENSE` together
   with `LICENSE.APACHE` or `LICENSE.BSD` (or keep all three).
 
@@ -325,11 +349,82 @@ text says `LGPL 2.1` and links the URL above):
   - §6(e): verify the user has already received a copy of those materials or
     that you have already sent this user a copy.
 
-lxml's own code is BSD-3-Clause (`LICENSE.txt`); ElementTree/`_elementpath.py`
-and `difflib`-derived code and `lxml.cssselect`/`lxml.html` notices in
-`LICENSES.txt` fall under PSF v2 or BSD as stated there. LGPL 2.1's source
-and relinking duties above are for iconv (and the combined work's relinking
-under §6(a)), not for lxml's BSD code or your unrelated code.
+lxml's own code is BSD-3-Clause (`LICENSE.txt`). `difflib`-derived code and
+newer CPython `xml.etree`-derived code are referenced to PSF v2 in
+`LICENSES.txt` (supply PSF v2 text), and `lxml.cssselect`/`lxml.html` are BSD
+as stated there. `_elementpath.py` carries its **own** ElementTree/Fredrik
+Lundh header permission notice in the subsection below, separate from the
+PSF v2 summary and from LGPL 2.1's source and relinking duties for iconv above
+(those iconv duties apply to iconv and the combined work's relinking under
+§6(a), not lxml's BSD code or your unrelated code).
+
+### ElementTree permission notice in `lxml/_elementpath.py` (carried in the wheel)
+
+Where the wheel carries it: inside the package source file `lxml/_elementpath.py`
+in the wheel itself, header lines 19–50 (present in the locked lxml 6.1.3
+wheel here; `lxml/_elementpath.cpython-313-darwin.so` is compiled from the
+same module). Its copyright lines are line 19 `Copyright (c) 2003-2009 by
+Fredrik Lundh.  All rights reserved.` (for `_elementpath.py`) and lines
+25–27 `The ElementTree toolkit is` / `Copyright (c) 1999-2009 by Fredrik Lundh`.
+Lines 19–49 of that header, with only the leading `# ` comment markers
+removed, read verbatim:
+
+```
+Copyright (c) 2003-2009 by Fredrik Lundh.  All rights reserved.
+
+fredrik@pythonware.com
+http://www.pythonware.com
+
+--------------------------------------------------------------------
+The ElementTree toolkit is
+
+Copyright (c) 1999-2009 by Fredrik Lundh
+
+By obtaining, using, and/or copying this software and/or its
+associated documentation, you agree that you have read, understood,
+and will comply with the following terms and conditions:
+
+Permission to use, copy, modify, and distribute this software and
+its associated documentation for any purpose and without fee is
+hereby granted, provided that the above copyright notice appears in
+all copies, and that both that copyright notice and this permission
+notice appear in supporting documentation, and that the name of
+Secret Labs AB or the author not be used in advertising or publicity
+pertaining to distribution of the software without specific, written
+prior permission.
+
+SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD
+TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANT-
+ABILITY AND FITNESS.  IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR
+BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+OF THIS SOFTWARE.
+```
+
+Duties that places on a redistributor (from that header's own words):
+- Keep the copyrights (`Copyright (c) 2003-2009 by Fredrik Lundh` and
+  `Copyright (c) 1999-2009 by Fredrik Lundh`): the header's permission
+  paragraph requires `"the above copyright notice appears in all copies,
+  and that both that copyright notice and this permission notice appear in
+  supporting documentation"`. Keep the copyright notice in all copies and
+  include both the copyright notice and the ElementTree permission notice in
+  your product's supporting documentation — do not rely on lxml's
+  `LICENSE.txt` (BSD-3-Clause) or `LICENSES.txt` (which points to an
+  unshipped `elementtree.txt` and gives a PSF v2 URL) to carry them for you.
+- Non-promotion condition from the same permission text (verbatim words):
+  `"the name of Secret Labs AB or the author not be used in advertising or
+  publicity pertaining to distribution of the software without specific,
+  written prior permission"` — do not use the name of Secret Labs AB or the
+  author in advertising or publicity pertaining to your distribution of the
+  software without specific, written prior permission.
+- Keep the warranty disclaimer from that header with the notice text (the
+  `SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES...` paragraph in
+  the block above).
+
+Upstream reference for the same header lines:
+`https://github.com/lxml/lxml/blob/lxml-6.1.3/src/lxml/_elementpath.py#L19-L48`.
 
 ### pypdfium2 / PDFium (BSD-3-Clause, Apache-2.0 and PDFium component notices)
 
@@ -355,29 +450,205 @@ under §6(a)), not for lxml's BSD code or your unrelated code.
 - Also keep the `BUILD_LICENSES/` notices of the other libraries compiled
   into the PDFium binary you ship (abseil, agg23, ICU, Little CMS, zlib, etc.).
 
-### FreeType and libjpeg-turbo / IJG acknowledgments (where binaries carry them)
+### QPDF's upstream `NOTICE.md` and the sphlib notice (notice in upstream `NOTICE.md`; code in the wheel's `libqpdf`)
 
-These two are documentation statements, not just license files to drop in
-`licenses/`: put them in your product's documentation or third-party
-notices wherever you redistribute binaries containing FreeType or
-libjpeg-turbo (verified applicable on macOS to `libpdfium.dylib` in pypdfium2,
-`PIL/.dylibs/libfreetype.6.dylib` and `libjpeg.62.4.0.dylib` in Pillow, and
-`pikepdf/.dylibs/libjpeg.8.3.2.dylib` in pikepdf):
+Where it is and is not carried, verified on 2026-12-24:
+- In the pikepdf 10.19.0 wheel: `libqpdf` (`pikepdf/.dylibs/libqpdf.30.4.4.dylib`
+  on macOS; `pikepdf.__libqpdf_version__` is `12.4.4`) contains sphlib 3.0's
+  compiled sha2 code — `nm -a` lists defined `_sph_sha*` functions
+  (`_sph_sha224`, `_sph_sha224_init`, `_sph_sha224_comp`, etc., 16 matching
+  `_sph_sha` symbol lines). The wheel's licence folder carries QPDF's Apache
+  text at `third-party-licenses/qpdf.txt`, which is only the Apache-2.0 text
+  (no QPDF copyright line and no sphlib text; `rg -i 'sphlib|SAPHIR'` over the
+  wheel's `.dist-info/licenses` finds nothing, and no file named `*NOTICE*`
+  exists in the wheel).
+- The sphlib copyright and permission notice is in QPDF's upstream `NOTICE.md`
+  at tag `v12.4.4` (`https://github.com/qpdf/qpdf/blob/v12.4.4/NOTICE.md`; raw
+  file `https://raw.githubusercontent.com/qpdf/qpdf/v12.4.4/NOTICE.md`) — not
+  in the wheel. Fetched via both `gh api repos/qpdf/qpdf/contents/NOTICE.md?ref=v12.4.4`
+  and the raw URL on 2026-12-24, byte-identical: 2,729 bytes, SHA-256
+  `b207f65a9e5491195ded63b2941199b19a4d30148871f2742c88eae7bfc513a6`. It says
+  `"The embedded sha2 code comes from sphlib 3.0"` (`http://www.saphir2.com/sphlib/`)
+  and gives sphlib's license. Its first line is QPDF's copyright notice,
+  verbatim:
+  `qpdf is copyright (c) 2005-2021 Jay Berkenbilt, 2022-2026 Jay Berkenbilt and Manfred Holger`
+  (`NOTICE.md` also notes Artistic-2.0 terms available for qpdf versions
+  before 7 at your option, public-domain Rijndael files, and Artistic-2.0
+  `qtest` in the qpdf source distribution — read the whole `NOTICE.md` of the
+  QPDF version you ship for all applicable entries.)
 
-- **IJG** (text in `libjpeg_turbo.ijg` / `libjpeg-turbo-README.ijg.txt` and
-  Pillow's `LICENSE`): condition (2) requires that when only executable code
-  is distributed, the accompanying documentation state verbatim:
-  `"this software is based in part on the work of the Independent JPEG Group"`.
-  Keep the IJG copyright (`Copyright (C) 1991-2020, Thomas G. Lane, Guido
-  Vollbeding`) and no-warranty notice (`libjpeg_turbo.md` item 3 also states
-  the IJG README text accompanies distribution unaltered; shipping
-  `libjpeg_turbo.ijg` / `libjpeg-turbo-README.ijg.txt` or Pillow's full
-  `LICENSE` keeps it).
-- **libjpeg-turbo beyond IJG** (`libjpeg_turbo.md`): if the binary includes
-  or uses the TurboJPEG API, product documentation must also include the
-  Modified (3-clause) BSD License text (in `libjpeg_turbo.md`); zlib terms
-  apply to SIMD source under the IJG licence's umbrella as that file
-  describes. `libjpeg-turbo.txt` in pikepdf carries the BSD/Zlib texts.
+The sphlib license block from that `NOTICE.md`, verbatim (two spaces after
+`2007-2011` are in the original):
+
+```
+Copyright (c) 2007-2011  Projet RNRT SAPHIR
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+Duties on someone who redistributes a product containing `libqpdf`:
+- Obtain and preserve the applicable upstream notices from QPDF's `NOTICE.md`
+  for the QPDF version shipped (for pdfacts's pinned pikepdf 10.19.0 that is
+  QPDF `12.4.4`, tag `v12.4.4` above) and give them to recipients with your
+  binaries — including QPDF's copyright notice above and the sphlib
+  copyright and permission notice above, in your product's third-party
+  notices/documentation and other accompanying materials.
+- sphlib's own MIT permission condition, verbatim:
+  `"The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."`
+  So include its copyright notice on one line, with the two spaces after
+  `2007-2011`:
+  `Copyright (c) 2007-2011  Projet RNRT SAPHIR`
+  — and the full permission notice above in all copies or substantial
+  portions; for binary redistribution include both the copyright notice and
+  the permission notice in the documentation and/or other materials supplied
+  with the binaries, together with the `"AS IS"` warranty disclaimer above.
+  Also keep QPDF's own copyright and Apache notices with the Apache-2.0
+  conditions stated above.
+- The separate sphlib MIT duty stands **on its own**, independent of
+  Apache-2.0 §4(c)–(d): §4(c) is about copyright, patent, trademark and
+  attribution notices in the Source form of Derivative Works you distribute,
+  and §4(d) is about attribution notices in a `NOTICE` text file included by
+  the Work. sphlib's MIT obligation comes from the bundled sphlib code itself,
+  so it applies even though pikepdf's wheel carries no `NOTICE` file and omits
+  sphlib's text.
+- Scope: this is QPDF's dependency notice; it does **not** add sphlib or QPDF
+  to pdfacts's own `License-Expression` (they are not in pdfacts's archives).
+
+### FreeType and libjpeg-turbo / IJG conditions and acknowledgments
+
+Where the wheels carry the texts:
+- pypdfium2: `pypdfium2-<version>.dist-info/licenses/BUILD_LICENSES/libjpeg_turbo.ijg`
+  (IJG `README.ijg` license) and `libjpeg_turbo.md` (libjpeg-turbo license
+  roll-up and Modified (3-clause) BSD text), for PDFium's build in
+  `pypdfium2_raw/libpdfium.dylib`.
+- pikepdf: `pikepdf-<version>.dist-info/licenses/third-party-licenses/libjpeg-turbo.txt`
+  (libjpeg-turbo license file with its own roll-up and Modified BSD text) and
+  `libjpeg-turbo-README.ijg.txt` (IJG README), with the `libjpeg` shared library
+  (`pikepdf/.dylibs/libjpeg.8.3.2.dylib` on macOS, linked by `libqpdf`).
+- Pillow: IJG and FreeType notices inside the full
+  `pillow-<version>.dist-info/licenses/LICENSE`.
+
+Both `libjpeg_turbo.md` (pypdfium2) and `libjpeg-turbo.txt` (pikepdf) contain a
+`Complying with the libjpeg-turbo Licenses` roll-up whose numbered sections
+are **1** (modified source), **2** (binaries), **3** (advertising/publicity)
+and **4** (no warranty/liability). Its preamble states verbatim in both files:
+
+> This section provides a roll-up of the libjpeg-turbo licensing terms, to the
+> best of our understanding.  This is not a license in and of itself.  It is
+> intended solely for clarification.
+
+Because of that, the roll-up text below is quoted verbatim from the wheel
+files as their clarification of the underlying IJG, Modified BSD and zlib
+licences, and the underlying IJG licence clauses are quoted from the `.ijg` /
+`README.ijg` file itself.
+
+**Binary redistribution conditions (roll-up section 2 and IJG licence clause (2))**
+
+Roll-up section 2 preamble (verbatim from both wheels' roll-ups):
+
+> 2.  If you are distributing only libjpeg-turbo binaries without the source, or
+>     if you are distributing an application that statically links with
+>     libjpeg-turbo, then:
+
+It applies when you distribute only libjpeg-turbo binaries without source
+**or** an application that statically links libjpeg-turbo. Its two duties:
+- §2.1: your product documentation must include a message stating (roll-up
+  text verbatim, line break joined):
+
+  > This software is based in part on the work of the Independent JPEG Group.
+
+  In the underlying IJG licence (`libjpeg_turbo.ijg` and
+  `libjpeg-turbo-README.ijg.txt`), clause (2) is verbatim:
+
+  > (2) If only executable code is distributed, then the accompanying
+> documentation must state that "this software is based in part on the work of
+> the Independent JPEG Group".
+
+  Include that statement (those words `"this software is based in part on
+  the work of the Independent JPEG Group"`) in your product documentation.
+- §2.2: include the Modified BSD License text in your product documentation
+  when the binary uses TurboJPEG — quote the two files' own wordings:
+  - pypdfium2 `libjpeg_turbo.md` §2.2: `"If your binary distribution includes
+    or uses the TurboJPEG API, then your product documentation must include
+    the text of the Modified BSD License (see below.)"` (verbatim words, line
+    break joined);
+  - pikepdf `libjpeg-turbo.txt` §2.2: `"If your binary distribution includes
+    or uses the TurboJPEG API or associated programs, cjpeg, or djpeg, then
+    your product documentation must include the text of the Modified BSD
+    License (see below.)"` (verbatim words, line break joined).
+  If you distribute libjpeg-turbo binaries, put the Modified (3-clause) BSD
+  License text (copyright lines, conditions and disclaimer from that wheel's
+  `libjpeg_turbo.md` or `libjpeg-turbo.txt` or Pillow's `LICENSE`) in your
+  product documentation as that section requires — safest is to include it
+  for any libjpeg-turbo binary you ship.
+
+**Advertising / publicity restriction (roll-up section 3, from IJG License
+and Modified BSD clause 3)** — verbatim from both roll-ups:
+
+> You cannot use the name of the IJG or The libjpeg-turbo Project or the
+>     contributors thereof in advertising, publicity, etc.
+
+Do not use the names of IJG, The libjpeg-turbo Project or their contributors
+in your advertising, publicity, etc. The IJG README licence itself states
+in `libjpeg_turbo.ijg` (verbatim, line break joined):
+
+> Permission is NOT granted for the use of any IJG author's name or company name in advertising or publicity relating to this software or products derived from it.
+
+**Conditions that apply to MODIFIED SOURCE (roll-up section 1 — NOT a general
+binary-only README duty)** — these apply only under section 1's condition
+`"If you are distributing a modified version of the libjpeg-turbo source"`:
+- §1.1 (verbatim): `"You cannot alter or remove any existing copyright or
+  license notices from the source."`
+- §1.2 (verbatim first sentence): `"You must add your own copyright notice to
+  the header of each source file you modified, so others can tell that you
+  modified that file."` (the next sentence allows, where no copyright header
+  exists, simply adding a notice stating you modified the file).
+- §1.3 (verbatim): `"You must include the IJG README file, and you must not
+  alter any of the copyright or license text in that file."` — this README
+  inclusion condition is item **1.3 under modified source**, not item 3
+  (section 3 is the advertising restriction above). The underlying IJG
+  licence's source condition (1) in `libjpeg_turbo.ijg` and
+  `libjpeg-turbo-README.ijg.txt` is also verbatim:
+
+  > (1) If any part of the source code for this software is distributed, then this
+> README file must be included, with this copyright and no-warranty notice
+> unaltered; and any additions, deletions, or changes to the original files
+> must be clearly indicated in accompanying documentation.
+
+**Recommended retention vs required conditions** — distinguished:
+- Required on binary-only distributions: the section 2 documentation message
+  (and §2.2 Modified BSD text in product documentation where applicable),
+  the section 3 no-advertising/no-publicity use of names, the MIT/Apache/etc.
+  licence texts of the other components in Pillow's `LICENSE` or the BSD-3
+  text, and keeping copyright/permission notices where the underlying
+  licenses require them (IJG no-warranty/copyright notice in `.ijg`).
+- Recommended (strongly, and easiest way to satisfy all terms): keep all of
+  the wheel's libjpeg-turbo licence files unabridged with your distribution —
+  `libjpeg_turbo.md` and `libjpeg_turbo.ijg` (pypdfium2 `BUILD_LICENSES/`),
+  `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt` (pikepdf
+  `third-party-licenses/`), and Pillow's full `LICENSE` — so recipients also
+  receive the IJG copyright and no-warranty notice (`libjpeg_turbo.ijg` prints
+  `This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.`
+  in the `.ijg` file here), the Modified BSD copyright/terms, zlib/PNG terms,
+  and roll-up §4's no-warranty statement.
+
 - **FreeType** (`BUILD_LICENSES/freetype.txt`, and FreeType section in
   Pillow's `LICENSE`): section 2's binary condition requires that binary
   redistribution provide in the distribution documentation a disclaimer
@@ -385,9 +656,14 @@ libjpeg-turbo (verified applicable on macOS to `libpdfium.dylib` in pypdfium2,
   Team. The licence's credits section also states that use of FreeType code
   must be acknowledged in documentation and gives a preferred credit line
   (`Portions of this software are copyright © <year> The FreeType Project
-  (www.freetype.org). All rights reserved.`, with `<year>` replaced by the
-  FreeType version used). Keep `freetype.txt` (or Pillow's `LICENSE`) with
-  your other license files as well.
+  (www.freetype.org). All rights reserved.`). For `<year>` use the copyright
+  year from the FreeType version used: `freetype.txt` itself says `"Please
+  replace <year> with the value from the FreeType version you actually use."`
+  (so fill in the copyright year of that FreeType release, not a pdfacts or
+  pypdfium2 version number). Keep `freetype.txt` (or Pillow's `LICENSE`) with
+  your other license files as well. Verified applicable on macOS to
+  `libpdfium.dylib` in pypdfium2 (`_FT_Init_FreeType` present) and Pillow's
+  `PIL/.dylibs/libfreetype.6.dylib` (linked by `PIL/_imagingft*.so`).
 
 ### veraPDF rules (CC BY 4.0) and other pikepdf data
 
