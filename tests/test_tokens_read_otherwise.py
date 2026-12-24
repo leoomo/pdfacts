@@ -8,6 +8,7 @@ read back from pdfacts.
 from __future__ import annotations
 
 import gc
+import linecache
 import re
 import struct
 import weakref
@@ -1084,3 +1085,136 @@ def test_220r4_offset_0_entry_with_header_elsewhere_keeps_refusal():
         v2 = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
         assert v2 == expected
         assert d.warnings[0] == detail
+
+
+# --- Review round 5: five blocking points from review task 191 ----------------
+
+
+def test_220r5_header_origin_1024_refused_as_uncertain():
+    import re as _re
+
+    x = _case_contents_gen()[0]
+    u = _re.sub(rb"(?m)^([0-9]{10}) 00000 n ", lambda m: b"%010d 00000 n " % (int(m[1]) + 1024), x)
+    u = _re.sub(rb"startxref\n([0-9]+)", lambda m: b"startxref\n%d" % (int(m[1]) + 1024), u)
+    data = (
+        b" " * 1024
+        + u.split(b"startxref")[0].ljust(1024)
+        + u.replace(b"/Contents 3 1 R", b"/Contents 3 0 R")
+    )
+    detail = uncertain_detail(
+        1, 0, "PDF header origin is past byte 1023 or QPDF cannot find the PDF header"
+    )
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        v1 = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V1)
+        assert "".join(g.text for g in v1) == "Hi"
+        assert pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2) == expected
+        assert pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V3) == expected
+        assert detail in d.warnings
+
+
+def test_220r5_lazy_publication_survives_settrace_interrupt_on_every_line():
+    import sys as _sys
+    from types import CodeType
+
+    code: CodeType = pdfacts.core.document.Document._qpdf_unknown_lazy.__code__
+    line_numbers = sorted({e[2] for e in code.co_lines() if e[2] is not None})
+    # Must include the checked=True publication line the reviewer targeted.
+    source_lines = {n: linecache.getline(code.co_filename, n) for n in line_numbers}
+    checked_lines = [n for n, txt in source_lines.items() if "_rule_a_checked = True" in txt]
+    assert checked_lines, source_lines
+
+    data = _case_contents_gen()[0]
+    detail = ref_detail(4, 0, 3, 1, 0)
+    expected = Unknown(DISAGREE, detail)
+
+    # First pin the reviewer's exact publication line verbatim behaviour.
+    targets = sorted(set(checked_lines) | set(line_numbers))
+    fired_count = 0
+    for target in targets:
+        d = pdfacts.open(data)
+
+        def trace(f, event, arg, _t=target, _c=code):
+            if event == "line" and f.f_code is _c and f.f_lineno == _t:
+                raise KeyboardInterrupt
+            return trace
+
+        fired = False
+        try:
+            _sys.settrace(trace)
+            try:
+                _ = d.warnings
+            except KeyboardInterrupt:
+                fired = True
+            finally:
+                _sys.settrace(None)
+            if fired:
+                fired_count += 1
+            assert d.trailer_size == expected, (target, d.trailer_size)
+            assert d.warnings == (detail,), (target, fired, d.warnings)
+            assert d.warnings == (detail,), (target, d.warnings)
+        finally:
+            d.close()
+    assert fired_count > 0
+
+
+def test_220r5_objstm_invalid_offsets_refused():
+    from pdfacts.core.document import OBJECT_STREAMS
+
+    o = _standard_objects()
+    cases = [
+        (
+            build_with_object_stream(o, [(20, b"12")], {20: 0}, 1),
+            b"20 0 12 ",
+            b"20 9 12 ",
+        ),
+        (
+            build_with_object_stream(o, [(20, b"12"), (21, b"34")], {20: 0, 21: 1}, 1),
+            b"20 0 21 3 ",
+            b"20 0 21 0 ",
+        ),
+        (
+            build_with_object_stream(o, [(20, b"12"), (21, b"34")], {20: 0, 21: 1}, 1),
+            b"20 0 21 3 ",
+            b"20 3 21 0 ",
+        ),
+    ]
+    expected = Unknown(UnknownReason.INVALID, OBJECT_STREAMS)
+    for raw, old_h, new_h in cases:
+        assert len(old_h) == len(new_h)
+        assert raw.count(old_h) == 1
+        data = raw.replace(old_h, new_h)
+        with pdfacts.open(data) as d:
+            assert d.trailer_size == expected, d.trailer_size
+            assert OBJECT_STREAMS in d.warnings
+            assert pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2) == expected
+
+
+@pytest.mark.parametrize("body", [b"[ >>", b"<< /K [ >> ]"])
+def test_220r5_mismatched_delimiter_kinds_are_uncertain(body):
+    o = _standard_objects()
+    data = build({**o, 20: body}, 1)
+    detail = uncertain_detail(20, 0, "unbalanced array or dictionary delimiters")
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.warnings[0] == detail
+
+
+@pytest.mark.parametrize("case", ["leading-zeros-11", "leading-zeros-unit-long"])
+def test_220r5_offset_0_exemption_matches_leading_zero_headers(case):
+    o = _standard_objects()
+    if case == "leading-zeros-11":
+        raw = _classic_xref_pdf({**o, 20: b" " * 9 + b"5 1 R"}, {20: b"0000000000 00000 n \n"})
+        data = raw.replace(b"20 0 obj\n" + b" " * 9, b"00000000020 0 obj\n")
+        assert len(data) == len(raw)
+        detail = uncertain_detail(20, 0, "no matching n g obj header at its cross-reference offset")
+        expected = Unknown(DISAGREE, detail)
+        with pdfacts.open(data) as d:
+            assert d.trailer_size == expected
+            assert d.warnings[0] == detail
+    else:
+        many_zeros = b"0" * 100 + b"20 0 obj\n"
+        assert qpdf_backend._object_numbers_with_headers(many_zeros, {20}) == {20}
+        assert qpdf_backend._object_numbers_with_headers(b"20 0 obj\n", {20}) == {20}
