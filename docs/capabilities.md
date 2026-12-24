@@ -466,6 +466,35 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 0.3.0: the gates again
+
+Run on 2026-12-24 with `bench/gates/run.py` on commit
+`d92004147fa053f60022073d8810076f9dd5f17d`, over the 104 files of
+`bench/corpus/manifest.csv`, with the engines of the release: pypdfium2 5.16.0,
+PDFium 161.0.8216.0, pikepdf 10.19.0, QPDF 12.4.4. The platforms are those of the
+gates above.
+
+| Gate | Pages | Counted, the same on every platform | Identical on all three | Errors |
+| --- | --- | --- | --- | --- |
+| m1 | 467 | 1104117 characters of PDFium | geometry, glyphs: 104 of 104 | 0 |
+| m4a | 467 | 1103908 glyphs, 154208 words, 32496 lines of `TextRules.V1` | glyphs, words, lines, tallies: 104 of 104 | 0 |
+| m4b | 467 | 1139030 glyphs, 155329 words, 31950 lines of `TextRules.V2` | glyphs, words, lines, agreement, rendering: 104 of 104 | 0 |
+| m5a | 467 | 2585 findings of active content, 352 faults introduced | inspection, decryption, recovery, faults: 104 of 104 | 0 |
+| m5b | 467 | 118 annotations, 155720 words, 32099 lines of `TextRules.V3` | annotations, words, lines, session: 104 of 104 | 0 |
+
+The counts of m4b and m5b match those of October, with the engines of that time. No
+page was unknown as a whole. Against the same sources with QPDF 12.4.1, every fact
+the gates compare is the same; what `recover()` and `decrypt()` write differs in 25 files, those with a
+stream whose `/Filter` is an array of one `/FlateDecode`, which QPDF 12.4.4 leaves as
+it is.
+
+The time gate, `bench/gates/m4b_time.py`, on the same commit, on the host alone with
+5 rounds: a median of 0.0598 s per file for the reference engine (PyMuPDF 1.28.2),
+0.0685 for `TextRules.V2` and 0.1053 for `TextRules.V1`. The ratio of the medians for
+V2 is 1.146, at most the 1.5 the gate allows, the median of the ratios per file 1.430.
+The first run, on f8a6b19, gave 1.580 and failed; #234 took out work that was done for
+each glyph and is the same for all glyphs of a string.
+
 ## What the engines provide
 
 Measured before the first implementation, on 109 files (104 official German
