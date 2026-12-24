@@ -34,7 +34,8 @@ The checks of every change run on all three with `tools/checks.py`.
 | macOS arm64 | natively on the development machine |
 | Linux with musl, Windows | not supported (stated 2026-10-11, #156): wheels of both engines exist, nothing was run |
 
-Python 3.13 or newer. The wheels of the pinned dependencies set the oldest
+Python 3.13 or newer may install it; the checks of every change run on
+Python 3.13.5. The wheels of the pinned dependencies set the oldest
 systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
 2.27 (Pillow 13.0.0, and pikepdf on x86_64). Nothing was run on these.
 
@@ -312,9 +313,10 @@ provenance, the contribution policy, the documents of versioning and
 contact, the platforms statement, and the license once the maintainer
 confirms the choice — are prepared in the sub-issues of #148. The
 comparison with other libraries and the corpus beyond official German
-forms wait for M7 itself; the switch and version 1.0 still come first. The
+forms were left for M7 itself. The corpus was merged on 2026-12-24 (#194,
+#249); the comparison is open (#200). The
 repository became public on 2026-10-11, under MIT (#162), with those two
-items still open.
+items then still open.
 
 - a license has been chosen and its text is in the repository (MIT, chosen
   2026-10-11, #162 — the maintainer's decision, superseding the earlier
@@ -325,7 +327,8 @@ items still open.
 - documentation, examples, versioning and deprecation policy, security contact (2026-10-11, #158: the policy and examples of the README, the contact GitHub's private vulnerability reporting in SECURITY.md)
 - contribution policy (written 2026-10-11, #154)
 - a comparison with other libraries on the same files
-- a corpus that goes beyond official German forms
+- a corpus that goes beyond official German forms (67 public files in nine
+  categories, merged 2026-12-24, #194, #249)
 - Windows and musl are either verified or stated as unsupported (stated unsupported 2026-10-11, #156)
 
 ## After 1.0
