@@ -422,6 +422,13 @@ may correct a fact or change it with a newer engine, and may need a newer
 Python or system; the changelog says where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
 has the whole list.
 
+What `import pdfacts` exports is the interface; nothing else is. Not covered
+are, among others, the modules under `pdfacts`, `pdfacts.backends` among them,
+which holds the engines and is internal; names that begin with an underscore,
+except `__version__`; the texts of
+messages, warnings and an `Unknown`'s detail; `repr()`; and the cause, context and
+traceback of an error.
+
 ## Documentation
 
 - [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive

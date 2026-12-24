@@ -43,6 +43,12 @@ may break callers.
 
 ### Changed
 
+- The versioning rule says what 1.0 promises in more places: which error a
+  function raises for which condition, type annotations, the exclusion of
+  the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
+  "Deprecated" and "Removed" headings of this changelog. README lists what is
+  not covered, `pdfacts.backends` among it, and SECURITY.md which
+  versions receive fixes: the newest release only (#273).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
