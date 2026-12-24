@@ -122,25 +122,31 @@ def _read(
         drawings = access.appearance_drawings(page_index, left)
         if any(d is not None and d.drawing.stopped for d in drawings):
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
-        appearances = access.appearances(page_index)
-        pattern = access.page_uses_pattern(page_index)
-        painted = (
-            access.page_painted(page_index, _paths_in(content.objects))
-            if pattern and not content.too_deep
-            else None
-        )
-        # The colours QPDF reads for the appearances that set a pattern colour.
-        painted_appearances = {
-            entry.annotation.index: access.appearance_painted(
-                page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
+        # Read QPDF's facts in fresh prepared views made for this call (#243):
+        # the pattern check and the appearance selection share one fresh view in
+        # that fixed order (content first), while each content's and each
+        # appearance's colours are read in a view of their own. Nothing is read
+        # from QPDF's unwalked view, so no earlier call can have spent a warning.
+        with access.colour_pairing():
+            pattern = access.page_uses_pattern(page_index)
+            appearances = access.appearances(page_index)
+            painted = (
+                access.page_painted(page_index, _paths_in(content.objects))
+                if pattern and not content.too_deep
+                else None
             )
-            for entry in appearances
-            if entry.appearance is not None
-            and entry.appearance.uses_pattern
-            and entry.annotation.index < len(drawings)
-            and (drawing := drawings[entry.annotation.index]) is not None
-            and not drawing.drawing.too_deep
-        }
+            # The colours QPDF reads for the appearances that set a pattern colour.
+            painted_appearances = {
+                entry.annotation.index: access.appearance_painted(
+                    page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
+                )
+                for entry in appearances
+                if entry.appearance is not None
+                and entry.appearance.uses_pattern
+                and entry.annotation.index < len(drawings)
+                and (drawing := drawings[entry.annotation.index]) is not None
+                and not drawing.drawing.too_deep
+            }
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
