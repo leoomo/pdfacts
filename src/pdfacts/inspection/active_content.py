@@ -49,7 +49,7 @@ class Action:
     - `kind`: /S; None where absent; unknown, invalid, where it is no name.
     - `ref`: The object the dictionary is written in: its own, or the one that
       holds it.
-    - `next`: The actions its /Next names, as an index into
+    - `next_index`: The actions its /Next names, as an index into
       ActiveContent.sequences; None where /Next names none.
     - `fields`: The /Fields of an action of kind ResetForm or SubmitForm, as
       written: a string for each string, the ObjectRef for each reference.
@@ -59,7 +59,7 @@ class Action:
 
     kind: Name | None | Unknown
     ref: ObjectRef
-    next: int | None
+    next_index: int | None
     fields: tuple[str | ObjectRef, ...] | None | Unknown = None
     flags: int | None | Unknown = None
 
@@ -67,7 +67,7 @@ class Action:
         if not (self.kind is None or isinstance(self.kind, (Name, Unknown))):
             raise TypeError(f"kind must be a Name, None or Unknown, not {type(self.kind).__name__}")
         _check_ref("ref", self.ref)
-        _check_index("next", self.next, optional=True)
+        _check_index("next_index", self.next_index, optional=True)
         if not (self.fields is None or isinstance(self.fields, Unknown)) and not (
             isinstance(self.fields, tuple)
             and all(isinstance(entry, (str, ObjectRef)) for entry in self.fields)
@@ -94,7 +94,7 @@ class ActionTrigger:
       page alone for PAGE; None otherwise.
     - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
       None for an entry of the name tree, whose key is a string.
-    - `action`: The action the entry names, as an index into
+    - `action_index`: The action the entry names, as an index into
       ActiveContent.actions.
     """
 
@@ -103,7 +103,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "place", ActionPlace(self.place))
@@ -123,7 +123,7 @@ class ActionTrigger:
             raise ValueError("an entry of the name tree has no event")
         elif self.event not in _EVENTS[self.place]:
             raise ValueError(f"{self.event} is no event of the place {self.place.value}")
-        _check_index("action", self.action, optional=False)
+        _check_index("action_index", self.action_index, optional=False)
 
 
 # Which of page_index and annotation_index each place gives: a page's entry
@@ -155,25 +155,25 @@ class EmbeddedFile:
     """A file specification whose /EF names its embedded file streams.
 
     - `specification`: The object the file specification is written in.
-    - `streams`: The streams its /EF names, as an index into
+    - `streams_index`: The streams its /EF names, as an index into
       ActiveContent.embedded_streams.
     """
 
     specification: ObjectRef
-    streams: int
+    streams_index: int
 
     def __post_init__(self) -> None:
         _check_ref("specification", self.specification)
-        _check_index("streams", self.streams, optional=False)
+        _check_index("streams_index", self.streams_index, optional=False)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ActiveContent:
     """A file's actions, the entries that name them, its XFA and its embedded files.
 
-    Every index points into its list: Action.next and ActionTrigger.action
+    Every index points into its list: Action.next_index and ActionTrigger.action_index
     into `sequences` and `actions`, the entries of `sequences` into
-    `actions`, EmbeddedFile.streams into `embedded_streams`.
+    `actions`, EmbeddedFile.streams_index into `embedded_streams`.
 
     - `actions`: Every action, each once, in the order docs/conventions.md
       states.
@@ -206,13 +206,13 @@ class ActiveContent:
             _check_tuple("sequences", self.sequences, tuple)
             _check_tuple("triggers", self.triggers, ActionTrigger)
             for action in self.actions:
-                _within("an action's next", action.next, self.sequences)
+                _within("an action's next", action.next_index, self.sequences)
             for sequence in self.sequences:
                 for index in sequence:
                     _check_index("an index of a sequence", index, optional=False)
                     _within("an index of a sequence", index, self.actions)
             for trigger in self.triggers:
-                _within("a trigger's action", trigger.action, self.actions)
+                _within("a trigger's action", trigger.action_index, self.actions)
         if self.xfa is not None and not isinstance(self.xfa, Unknown):
             _check_tuple("xfa", self.xfa, ObjectRef)
         _check_tuple("embedded_files", self.embedded_files, EmbeddedFile)
@@ -220,7 +220,7 @@ class ActiveContent:
         for streams in self.embedded_streams:
             _check_tuple("a tuple of embedded_streams", streams, ObjectRef)
         for embedded in self.embedded_files:
-            _within("an embedded file's streams", embedded.streams, self.embedded_streams)
+            _within("an embedded file's streams", embedded.streams_index, self.embedded_streams)
 
 
 def active_content(found: protocols.ActiveContent) -> ActiveContent:
@@ -269,7 +269,7 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 Action,
                 kind=kind_of(one.kind),
                 ref=ref_of(one.written_in),
-                next=one.next,
+                next_index=one.next,
                 fields=fields_of(one.fields),
                 flags=_flags(one.flags),
             )
@@ -283,7 +283,7 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
                 page_index=one.page,
                 annotation_index=one.annotation,
                 event=None if one.event is None else one.event.decode("ascii"),
-                action=one.action,
+                action_index=one.action,
             )
             for one in found.triggers
         )
@@ -293,7 +293,7 @@ def active_content(found: protocols.ActiveContent) -> ActiveContent:
         triggers=triggers,
         xfa=_xfa(found.xfa, ref_of),
         embedded_files=tuple(
-            EmbeddedFile(specification=ref_of(one.specification), streams=one.streams)
+            EmbeddedFile(specification=ref_of(one.specification), streams_index=one.streams)
             for one in found.embedded_files
         ),
         embedded_streams=tuple(

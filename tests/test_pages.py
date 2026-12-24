@@ -236,6 +236,28 @@ def test_a_user_unit_the_walk_heard_damaged_is_unreadable(data):
         assert any("unexpected array close" in text for text in document_.warnings)
 
 
+# A key written twice in the page's dictionary warns in the walk. Where both
+# engines keep the last of two integers, the warning is relaxed (#195) and the
+# unit stays known; any other duplicate is a mis-read and leaves it unknown.
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (b"/Resources << >> /Rotate 0 /Rotate 0 /UserUnit 2", 2.0),
+        (b"/Resources << >> /UserUnit 2 /UserUnit 3", 3.0),
+        (b"/Resources << >> /Foo (a) /Foo (b) /UserUnit 2", None),
+    ],
+    ids=["relaxed beside", "relaxed unit", "not relaxed"],
+)
+def test_a_duplicated_key_in_the_walk_follows_the_relaxed_rule(written, expected):
+    with pdfacts.open(one_page(written)) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert any("duplicate" in text for text in document_.warnings)
+        if expected is None:
+            assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        else:
+            assert unit == expected
+
+
 def test_a_damaged_user_unit_refuses_every_page_alike_whatever_is_read_first():
     # Three pages, only the middle one names the damaged object 6. The
     # warning is heard in open(), so the form limit, which refuses a page
@@ -484,6 +506,32 @@ def test_an_index_outside_the_pages_is_refused_before_anything_is_read(clock):
     for index in (-1, 3):
         with pytest.raises(IndexError, match="outside the 3 pages"):
             document_.pages[index]
+
+
+@pytest.mark.parametrize("index", [10**5000, -(10**5000)], ids=["above", "below"])
+def test_an_index_too_long_to_write_out_is_still_an_index_error(index):
+    # Python refuses to write out an int of more than 4300 digits by default
+    # (sys.set_int_max_str_digits); the refusal is still the IndexError the
+    # conventions promise, not the ValueError writing it out would raise.
+    document_ = pdfacts.open(cases.three_pages().data)
+    readers = [
+        lambda: document_.pages[index],
+        *(
+            (lambda read=read: read(document_, index))
+            for read in (
+                pdfacts.annotations,
+                pdfacts.glyphs,
+                pdfacts.images,
+                pdfacts.lines,
+                pdfacts.paths,
+                pdfacts.widgets,
+                pdfacts.words,
+            )
+        ),
+    ]
+    for read in readers:
+        with pytest.raises(IndexError, match="of 16610 bits is outside the 3 pages"):
+            read()
 
 
 # --- the page sequence and closing ----------------------------------------------

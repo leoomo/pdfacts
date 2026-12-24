@@ -20,6 +20,10 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `appearances(document, page_index, max_bytes)`, `AppearanceStream` and
+  `AppearanceKind`: the streams `/AP` of each annotation names, with its
+  `/BBox` and `/Matrix` and its data, all together no longer than
+  `max_bytes` ("Annotations", #192).
 - `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
   accepted a member's value; `reason` is still read as an `UnknownReason`
   (#272).
@@ -40,6 +44,47 @@ may break callers.
   and like any mis-read it makes `annotations()` and `widgets()` unknown and
   `max_forms_per_page` refuse on every page, not only once the damaged page
   was read (#288).
+- The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
+  longer covers the constructors of the error classes: a parameter without a
+  default may be added to one, and `PdfactsError` and `LimitError` may stop
+  accepting attributes that the table "Errors" does not list. The classes,
+  what they derive from, their documented attributes and which error is
+  raised for which condition stay covered. A caller that builds an error
+  itself, as a test might, or derives a class that passes other attributes,
+  may have to change; one that catches errors does not (#292).
+- `Inspection.size` is now `Inspection.trailer_size`, the name
+  `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now
+  `ActionTrigger.action_index`, the name `Script.action_index` gives the same
+  index. Every other field that holds an index into another list now ends in
+  `_index` as well: `Action.next` is `Action.next_index`,
+  `EmbeddedFile.streams` is `EmbeddedFile.streams_index`, and
+  `PageContents.contents` is `PageContents.contents_index` (#287).
+- A page index too long to write out (over 4300 digits) raises `IndexError`
+  like any other index outside the pages, no longer `ValueError`. `AnnotationRef`
+  accepts a subclass of `str` as `kind`, and `FieldRef` a subclass of `tuple` or
+  `int` in `path`; each keeps the plain value (#287).
+- `appearances()` (still unreleased above, #192): absent, failed and value are
+  distinct in every step of its reading. Clean `null` or missing or dangling
+  entries are absent; a failed reading gives `unreadable` and never a known
+  `ref` (`ref`, `bbox` and `matrix` are None on failed rows). Where QPDF gives
+  any warning while planning the page's appearances, the shared intermediate
+  plans are used only for counting (`max_items_per_page` is checked first)
+  and every planned item of the page is returned as that failed row with
+  `data` unknown `unreadable`; clean siblings and earlier keys do not keep
+  their streams or results. Only after a warning-free planning pass do
+  stream-data steps read streams, and a warning in a stream-data step then
+  affects only the rows naming that stream (a stream whose step stayed silent
+  keeps `ref`, `bbox` and `matrix` when only `data` decoding fails or
+  `max_bytes` refuses its data). When the call's quiet views run out, an entry
+  of `/Annots` cannot be listed, or a failed entry cannot give an
+  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
+  `Unknown` (`unreadable`) instead of `()`, partial or invented items. Raw
+  spans of uncompressed objects come from header-adjusted offsets with exact
+  object headers; spans of compressed objects come from decoded object-stream
+  bytes. The header origin is cached with its value stored before its ready
+  flag. Planning and stream steps and the `max_bytes` budget order do not
+  depend on `/Annots` order (`deadline_seconds` check and `max_bytes`
+  docstrings stated explicitly in docs) ("Annotations").
 - When pdfacts translates an engine failure, it no longer chains that failure
   or its underlying engine exception to the public error. The detail of
   `RecoveryFailedError` still includes QPDF's message (#272).
@@ -61,15 +106,55 @@ may break callers.
   `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
-- Four names say what they hold (#281). Callers rename them; there are no aliases:
-  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
-    apart from `Limits.max_bytes`, which bounds the input file.
-  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
-    as QPDF reads it, not a count of objects. In a well-formed file it is one more
-    than the highest object number.
-  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
-  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
-    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
+- Two conventions relaxed only where the engines were measured to read alike,
+  with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
+  comment; #195, "Limits", "Paths and images"):
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to
+    the uncompressed shape the corpus duplicates need): QPDF's whole-sentence
+    object-form `dictionary has duplicated key /K; last occurrence overrides
+    earlier ones` warning in the `(object N G, offset O)` form (with the exact
+    `stream <input> ` prefix, never missing or `object stream S `) no longer
+    counts as an object mis-read (`misread`,
+    `lost_a_value`, `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
+    `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
+    `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
+    **only where all of this holds**: the file's PDF header starts at byte 0
+    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    latest xref table (uncompressed, never an object-stream entry) and its exact
+    `N G obj` header stands at its xref offset (PDF white space or `%` comments
+    between `N`, `G` and `obj`, no search); the warned dictionary's span lies
+    inside the value span `_value_at` verifies from that header; the object's
+    value span has bracket/dictionary nesting depth at most 32; the duplicated
+    key has one identical non-empty raw spelling of 1 to 84 raw bytes after `/`
+    (bytes `0x21..0x7E` only, no `#`) and the dictionary is scannable into
+    well-formed name/value pairs; and **both duplicated values are plain
+    decimal integers of at most 7 digits with an optional `-`** (no `+`, no
+    real, no `N G R` reference at any depth). Object streams (type-2 entries,
+    and any Flate/predictor handling) and content streams (inline `BDC`
+    dictionaries and `(content, offset O)` warnings) are never relaxed.
+    Whole-sentence matching is end-to-end with DOTALL. On `/Encrypt`'s own
+    uncompressed object at header byte 0 the key set is exactly `/R`, `/P`,
+    `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
+    while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
+    `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
+    lacks /Length key`, trailer warnings and any extra text keep main's answer,
+    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
+    raises it. `recover()` still fails on any warning on its rebuilt file.
+  - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
+    span (literal with nested parentheses/escapes or hex outside inline
+    images, scanned token by token on each decoded stream with constant
+    memory) no longer makes `_paint` refuse path colours, per stream in page
+    joined content and in forms as drawn. `0x0B` outside a string token keeps
+    the rule, also next to delimiters where engines agree and inside `%`
+    comments; inline image header strings never relax a `0x0B`; an unfinished
+    `BI` without `ID`/`EI` with a `0x0B` and inline image data keep colours
+    unknown, and inline images themselves still make colours unknown. Text
+    readers do not change.
+  - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
+    given in the document's main QPDF views is kept in `Document.warnings` (each
+    distinct message once) while not counting as a mis-read. `Document.warnings`
+    otherwise stays as on main (no new collection of joined content warnings),
+    as do quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
