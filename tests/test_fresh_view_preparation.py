@@ -220,3 +220,127 @@ def test_r2_clean_kids_control_gives_constructed_colours(node_type):
             255,
             0,
         )
+
+
+def _r3_walk_and_unwalked_warn_pdf(cut: int) -> bytes:
+    """One page without MediaBox (the walk warns twice on `walked`) and one
+    non-page object 30 in a Flate object stream 7 whose data is cut by `cut`
+    bytes (`unwalked` warns on object stream 7 while `_prepared` reads its
+    header; `walked` never resolves object 30)."""
+    import struct
+    import zlib
+
+    head = b"30 0 "
+    comp = zlib.compress(head + b"<< /A 1 >>")
+    if cut:
+        comp = comp[:-cut]
+    body7 = (
+        b"<< /Type /ObjStm /N 1 /First %d /Length %d /Filter /FlateDecode >>\nstream\n"
+        % (len(head), len(comp))
+        + comp
+        + b"\nendstream"
+    )
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        5: stream(b"q Q"),
+        7: body7,
+    }
+    raw = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for n in sorted(objs):
+        offsets[n] = len(raw)
+        raw += b"%d 0 obj\n%s\nendobj\n" % (n, objs[n])
+    xref_pos = len(raw)
+    by_num = {
+        0: (0, 0, 65535),
+        1: (1, offsets[1], 0),
+        2: (1, offsets[2], 0),
+        3: (1, offsets[3], 0),
+        5: (1, offsets[5], 0),
+        7: (1, offsets[7], 0),
+        8: (1, xref_pos, 0),
+        30: (2, 7, 0),
+    }
+    rows = bytearray()
+    for n in range(31):
+        t, a, b = by_num.get(n, (0, 0, 0))
+        rows += struct.pack(">BIH", t, a, b)
+    raw += (
+        b"8 0 obj\n<< /Type /XRef /Size 31 /Root 1 0 R /W [1 4 2] /Length %d >>\nstream\n"
+        % len(rows)
+        + bytes(rows)
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_pos
+    )
+    return bytes(raw)
+
+
+def test_r3_warning_order_after_open_walk_first_then_unwalked():
+    data = _r3_walk_and_unwalked_warn_pdf(cut=1)
+    expected = (
+        "stream <input>, object 3 0 at offset 125: kid 0 (from 0) MediaBox is undefined; "
+        "setting to letter / ANSI A",
+        "stream <input>, object 3 0 at offset 125: kid 0 (from 0) Resources is missing "
+        "or invalid; repairing",
+        "stream <input> (offset 311): input stream is complete but output may still be valid",
+    )
+    with pdfacts.open(data) as doc:
+        # Plan gate stays off because the unprepared view warned.
+        assert doc._qpdf._prep_plan is None
+        assert doc.warnings == expected
+        assert doc.warnings == expected
+
+    # Clean control: uncut stream warns only of the walk, gives a plan, and the
+    # walk's warnings are handed to the document unchanged.
+    clean = _r3_walk_and_unwalked_warn_pdf(cut=0)
+    with pdfacts.open(clean) as doc:
+        assert doc._qpdf._prep_plan is not None
+        assert doc.warnings == expected[:2]
+
+
+def test_r3_plan_gate_not_relaxed_for_195_relaxed_duplicate():
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> "
+        b"/Contents 5 0 R /K 1 /K 2 >>",
+        5: stream(b"q Q"),
+    }
+    with pdfacts.open(build(objs, 1)) as doc:
+        ws = list(doc.warnings)
+        assert len(ws) == 1 and "duplicated key /K;" in ws[0], ws
+        # It is one #195 relaxes for object values, but the plan gate asks for
+        # no warning at all: full preparation on every fresh view.
+        assert doc._qpdf._dup_rules_for(None).relaxed(ws[0]) is True
+        assert doc._qpdf._prep_plan is None
+
+
+def test_r3_plan_records_tree_order_in_one_preparation(monkeypatch):
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids 20 0 R /Count 2 /MediaBox [0 0 200 200] /Resources << >> >>",
+        20: b"[4 0 R 5 0 R]",
+        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 8 0 R >>",
+        5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 100] /Contents 8 0 R >>",
+        8: stream(b"q Q"),
+    }
+    real_tree = qpdf_backend._page_objects_as_written
+    calls = 0
+
+    def spy_tree(view, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_tree(view, *args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_page_objects_as_written", spy_tree)
+    with pdfacts.open(build(objs, 1)) as doc:
+        # One page-tree pass at open() (the walk itself uses walked.pages; Python
+        # _page_objects_as_written runs once and records the order).
+        assert calls == 1, calls
+        plan = doc._qpdf._prep_plan
+        assert plan is not None
+        # From construction: catalog 1, page tree root 2, indirect Kids array 20,
+        # page objects 4 and 5 in Kids order.
+        assert plan[0] == ((1, 0), (2, 0), (20, 0), (4, 0), (5, 0))
+        assert calls == 1
