@@ -71,7 +71,7 @@ src/pdfacts/
                 closing      closes what the documents of the engines hold
   text/         glyphs, layout, angles, reader
   graphics/     paths, images, reader
-  annotation/   model, reader
+  annotation/   model, reader, appearances
   forms/        model, reader
   inspection/   report, active_content, scripts
   edit/         session
@@ -206,7 +206,7 @@ A milestone builds only the parts of the skeleton that its own features call.
 | widget references | M2 | form reader |
 | references for other annotations | M5b | annotation reader |
 | content-stream interpretation for text, on QPDF's tokens: the walk of the content in `backends/qpdf.py`, the text state in `backends/content_text.py`, the fonts in `backends/fonts.py` with Adobe's data in `backends/adobe_fonts.py` | M4b | `glyphs()` with `TextRules.V2` (F2); `words()` and `lines()` with it (F3) |
-| writer protocol, edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on |
+| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet (rule 6) |
 
 Form filling is the feature the skeleton is measured against. It needs
 appearance generation, font embedding and, for signed files, incremental
@@ -216,9 +216,11 @@ note that shows how it can be added by adding modules only is written in M5b:
 
 ## Saving
 
-A write backend declares whether it supports incremental saving. QPDF rewrites
-the whole file. PDFium can save incrementally. A signed file keeps its
-signature only with an incremental save, so callers must be able to ask.
+Not built yet; this is the rule a write feature that needs it will follow. A
+write backend will declare whether it supports incremental saving. QPDF
+rewrites the whole file. PDFium can save incrementally. A signed file keeps its
+signature only with an incremental save, so callers will have to be able to
+ask.
 
 ## Planned features and the rules they rely on
 

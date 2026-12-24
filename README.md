@@ -99,7 +99,7 @@ So pdfacts cannot be installed beside a package that needs other versions of
 pypdfium2 or pikepdf; the installer then reports a conflict or takes an older
 release of that package. Give the two an environment each.
 
-The package is not on a public index yet. Each version is a
+The package is not on a public index yet. From 0.3.0 on, each version is a
 [release](https://github.com/leoomo/pdfacts/releases) with its SHA-256; this adds the
 wheel to a project:
 
@@ -108,7 +108,10 @@ uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.3.0/pdf
 ```
 
 `pip install` takes the same address in quotes. A checkout of the repository is
-installed with `uv sync`.
+installed with `uv sync`. This README describes the repository as it is; some
+of what it shows, `appearances()` and `max_script_bytes` among them, came
+after 0.3.0 and is listed under "Unreleased" in the
+[CHANGELOG](CHANGELOG.md).
 
 Run Python in that environment, with `uv run python`:
 
@@ -209,8 +212,7 @@ with pdfacts.open(data) as document:
 ```
 
 A field's value is what the file holds, or an `Unknown` with a reason where
-it cannot be read — never an invented default. One gap is open: a value
-QPDF fails to read can be reported as absent (#251).
+it cannot be read — never an invented default.
 
 ### Paths and images
 

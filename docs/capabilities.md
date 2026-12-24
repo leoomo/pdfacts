@@ -28,6 +28,9 @@ on. Three states are used throughout:
 | Inspecting a file's structure, encryption and active content (`INSPECTION`) | proven | `tests/test_inspection.py`, `tests/test_inspection_checks.py`, `tests/test_backend_qpdf_structure.py`, `tests/test_backend_qpdf_active_content.py`; on the corpus, the `/Contents` of each of 467 pages as pikepdf reads it apart from pdfacts, its streams and its array, 7 of them indirect arrays, and each of 1287 actions, 1258 entries that name them, 38 XFA streams and 2 embedded files in the object the report names; every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5a gate |
 | Decrypting a file (`DECRYPTION`) | proven | `tests/test_decryption.py`, `tests/test_passwords.py`; the 14 encrypted corpus files decrypted to the same bytes on three platforms, and read by pypdf and by PyMuPDF with the field names and rectangles of the original, 1038 widgets, on each page as many as pikepdf finds, and by pypdf with the 1020 names of the field trees, also after each wrote the file anew; in the 13 with a text field, a value set and read back by each; 82 faults introduced into the results, each refused, and the right result returned, also when written anew by pikepdf; the M5a gate |
 | Annotations other than widgets (`ANNOTATIONS`) | proven | `tests/test_annotations.py`; on the corpus, the 118 annotations other than widgets on 81 pages of 55 files — 112 `/Link`, 3 `/Highlight`, 3 `/Popup` — each with its `/Rect`, `/F`, `/Contents`, `/C` colour and the appearance its `/AP` selects, 4 colours, 65 contents and 3 appearances among them, the page's annotation count compared between the engines and held to `max_items_per_page` (#139's run); every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5b gate |
+| Appearance streams of annotations under a byte bound (`appearances()`) | proven | `tests/test_appearance_streams.py`, `tests/test_backend_qpdf_appearances.py`; constructed files, no corpus run recorded (#192) |
+| Scripts under a byte bound (`scripts()`) | proven | `tests/test_inspection_actions.py`; constructed files, no corpus run recorded (#191) |
+| The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Milestone M0: install gate
@@ -604,8 +607,8 @@ represent identically:
 A relaxed object-form warning given in the document's main QPDF views is kept in
 `Document.warnings` (each distinct message once) — warnings of quiet per-value
 views and `inspect()`'s warnings in `Inspection.warnings` are separate lists
-and stay there. Otherwise `Document.warnings` is collected as on main (joined
-scratch content warnings are not newly moved into it). `recover()` rejects any
+and stay there. Otherwise `Document.warnings` is collected as it was before
+#195 (joined scratch content warnings are not newly moved into it). `recover()` rejects any
 rebuilt file with warnings, relaxed ones included. The places PDFium was
 blind to (`/Pages` inheritance of a page written inline in `/Kids`, indirect
 annotation `/Subtype`, inline field dictionaries, trailer `/Size`) differ with
