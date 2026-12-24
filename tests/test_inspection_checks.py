@@ -231,7 +231,9 @@ CHECKS = {
         ValueError,
     ),
     "a page's ref no ObjectRef": (
-        lambda: PageContents(page_index=0, ref=3, form=ContentsForm.ABSENT, array=None, contents_index=0),
+        lambda: PageContents(
+            page_index=0, ref=3, form=ContentsForm.ABSENT, array=None, contents_index=0
+        ),
         TypeError,
     ),
     "a count below 0": (lambda: counts(0, -1, 0), ValueError),
