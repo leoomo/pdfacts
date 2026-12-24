@@ -53,3 +53,14 @@ vulnerabilities published from 2026-09-09 (CVE-2026-87585) to 2026-12-16
 (CVE-2026-153142) that name PDFium are listed in
 [#199](https://github.com/leoomo/pdfacts/issues/199). None is known here that
 was published since and names PDFium (as of 2026-12-23).
+
+### Pillow
+
+pdfacts installs Pillow 13.0.0 or later because pikepdf depends on it. pdfacts
+itself does not import Pillow: reading a file through the public interface,
+`render()`, `images()` and `inspect()` among it, loads no module of Pillow
+(measured on 2026-12-24 with a constructed page that draws an image).
+[GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+(CVE-2026-137940, medium) concerns `ImageMath` in Pillow up to 13.0.0, and no
+fixed release exists as of 2026-12-24. Neither pdfacts nor pikepdf calls
+`ImageMath`. A caller that uses Pillow itself is concerned by its own use.
