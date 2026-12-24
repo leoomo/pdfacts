@@ -2241,3 +2241,121 @@ def test_objstm_second_entry_dict_Length_dup_relaxes():
         g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
         assert not isinstance(g, Unknown), (g, doc.warnings)
         assert [x.text for x in g] == ["H", "i"]
+
+
+# --- Second review of #195 (task 146 at 411ac05): stricter direct-value rule ----
+
+_MISREAD_DETAIL = "QPDF warns that it mis-read an object of the file"
+
+
+@pytest.mark.parametrize("gen", [b"1", b"0"], ids=["wrong-gen-7-1", "existing-gen-7-0"])
+def test_r2_1_outer_XObject_values_with_inner_refs_keep_main_answers(gen: bytes):
+    # Reviewer's exact shape: outer /XObject duplicated on the page, values are
+    # direct dictionaries that hold indirect refs (/X 6 0 R and /X 7 G R).
+    # Whether or not 7 G exists, values holding a reference are not direct
+    # reference-free values: main's answers stay (measured main bfcf512:
+    # len(paths)=2, V2 Unknown UNREADABLE, parsed_streams None).
+    form = (
+        b"/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 8 0 R >> >>"
+    )
+    data = _page_pdf(
+        b"/X Do /X Do",
+        resources=b"<< /XObject << /X 6 0 R >> /XObject << /X 7 " + gen + b" R >> >>",
+        objects={
+            6: stream(b"", form),
+            7: stream(b"0 0 2 2 re f BT /F1 12 Tf (B) Tj ET", form),
+            8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+    )
+    expected_v2 = Unknown(UnknownReason.UNREADABLE, _MISREAD_DETAIL)
+    with pdfacts.open(data) as doc:
+        paths = pdfacts.paths(doc, 0)
+        assert isinstance(paths, tuple) and len(paths) == 2
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert g2 == expected_v2, g2
+        g3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+        assert g3 == expected_v2, g3
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.parsed_streams(0) is None
+        assert q.misread() is True
+    finally:
+        q.close()
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        b" /K 6 0 R /K 6 0 R",  # top-level values themselves indirect refs to existing object 6
+        b" /K [1 6 0 R] /K [2 7 0 R]",  # refs inside direct arrays
+        b" /K << /A 6 0 R >> /K << /B 1 >>",  # ref nested one dict deep in first value
+        b" /K (ok) /K [<< /R 7 0 R >>]",  # ref nested inside array -> dict in second value
+    ],
+    ids=["direct-ref-value", "array-of-refs", "ref-in-dict", "ref-in-array-of-dict"],
+)
+def test_r2_1_values_containing_any_ref_any_depth_not_relaxed(entries: bytes):
+    # Note in last case first value is a direct string "(ok)" with no ref while second
+    # has a ref: "both values direct and ref-free" fails on either one.
+    # In all cases font object 6 is referenced or exists; refs never relaxed now.
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=entries,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert g2 == Unknown(UnknownReason.UNREADABLE, _MISREAD_DETAIL), (g2, doc.warnings)
+        assert any("duplicated key /K" in w for w in doc.warnings)
+
+
+def test_r2_1_direct_values_without_any_ref_at_depth_still_relax():
+    # Paired positive control: direct dict values with only direct values inside
+    # (numbers, arrays of numbers, strings, nested dicts without refs) still relax.
+    entries = b" /K << /A 1 /B [2 3] /C << /D (x) >> >> /K << /A 9 /B [8] /C << /D (y) >> >>"
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=entries,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    for rules in (TextRules.V2, TextRules.V3):
+        with pdfacts.open(data) as doc:
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert not isinstance(g, Unknown), (rules, g, doc.warnings)
+            assert [x.text for x in g] == ["H", "i"]
+            assert any("duplicated key /K" in w for w in doc.warnings)
+
+
+def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
+    from pathlib import Path
+
+    # Behaviour: with 0x0B in header string -> Unknown colours; without 0x0B -> main's red.
+    with_vt = _pattern_page_with_content(_PC + b"BI /W 1 /H 1 /Foo (x\x0b) /CS /G")
+    with pdfacts.open(with_vt) as doc:
+        r = pdfacts.paths(doc, 0)
+        assert isinstance(r, tuple) and len(r) == 2
+        assert r[1].fill_colour == UNPAIRED_FILL_UNKNOWN
+
+    no_vt = _pattern_page_with_content(_PC + b"BI /W 1 /H 1 /CS /G")
+    with pdfacts.open(no_vt) as doc:
+        r = pdfacts.paths(doc, 0)
+        assert isinstance(r, tuple) and len(r) == 2
+        assert r[1].fill_colour == RED
+
+    # Conventions sentence on unfinished inline image must carry the 0x0B condition
+    # (an addition/narrowing of #195's own text, never unconditional unknown).
+    conv = (Path(__file__).resolve().parents[1] / "docs" / "conventions.md").read_text(
+        encoding="utf-8"
+    )
+    start = conv.index("a raw `0x0B` byte inside the byte span of a string token does not by")
+    end = conv.index("The text readers do not change:", start)
+    para = conv[start:end]
+    assert "unfinished inline image" in para
+    for sentence in para.split("."):
+        if "unfinished inline image" in sentence:
+            assert "0x0B" in sentence, sentence
