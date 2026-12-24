@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import pikepdf
 
@@ -348,7 +348,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
-        tokens_read_otherwise: str | None = None,
+        tokens_read_otherwise: object = None,
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -359,7 +359,10 @@ class QpdfDocument:
         self._pages = pages
         self._pages_as_written = pages_as_written
         self._objects_as_written = objects_as_written
-        self._tokens_read_otherwise = tokens_read_otherwise
+        # Lazy rule A verdict (#220 round 4): _RULE_A_UNCHECKED until first asked.
+        self._tokens_read_otherwise: object = (
+            tokens_read_otherwise if tokens_read_otherwise is not None else _RULE_A_UNCHECKED
+        )
         self._cross_reference = cross_reference
         # Plain data kept so that shared objects convert once (issue #36).
         self._kept = _Kept()
@@ -413,9 +416,6 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
-                tokens_detail = (
-                    _tokens_read_otherwise(data, unwalked, table) if objects_as_written else None
-                )
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -435,7 +435,6 @@ class QpdfDocument:
             len(table),
             data,
             password,
-            tokens_detail,
         )
 
     def page_count(self) -> int:
@@ -461,10 +460,23 @@ class QpdfDocument:
         return self._objects_as_written
 
     def tokens_read_otherwise(self) -> str | None:
-        """Rule A (#220): the first number of more than 256 bytes or reference
-        to another generation in an object's syntax, or None."""
+        """Rule A (#220): the detail of the first number of more than 256 bytes,
+        reference to another generation or uncertain object span in an object's
+        syntax, or None. Computed lazily on first call and cached, so `open()`
+        and later calls give one cached verdict whatever was read first. Reads
+        the raw file bytes for uncompressed spans and the unwalked view for
+        object streams, opening no extra view and adding no warnings."""
         self._check_open()
-        return self._tokens_read_otherwise
+        if self._tokens_read_otherwise is _RULE_A_UNCHECKED:
+            if not self._objects_as_written:
+                self._tokens_read_otherwise = None
+            else:
+                with _translated():
+                    detail = _tokens_read_otherwise(
+                        self._data, self._unwalked, self._unwalked.get_xref_table()
+                    )
+                self._tokens_read_otherwise = detail
+        return cast(str | None, self._tokens_read_otherwise)
 
     def security_handler_revision(self) -> int | None:
         """/R of the security handler; None where QPDF reads the file as not
@@ -1903,6 +1915,33 @@ _SY_OBJ_HEADER_RE = re.compile(
     + _SY_WS_OR_COMMENT_1
     + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
 )
+_RULE_A_UNCHECKED = object()
+# An `N G obj` header on byte token boundaries anywhere in a file (used to
+# exempt an in-use cross-reference entry at offset 0 only when no header for
+# its object number exists anywhere).
+_SY_ANY_OBJ_HEADER_RE = re.compile(
+    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
+    + rb"([0-9]{1,10})"
+    + _SY_WS_OR_COMMENT_1
+    + rb"([0-9]{1,10})"
+    + _SY_WS_OR_COMMENT_1
+    + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
+)
+
+
+def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
+    """Of `numbers`, those for which an `N G obj` header appears somewhere in
+    `data` (any generation G, N and G ASCII digits) on a token boundary."""
+    found: set[int] = set()
+    if not numbers:
+        return found
+    for m in _SY_ANY_OBJ_HEADER_RE.finditer(data):
+        num = int(m.group(1))
+        if num in numbers:
+            found.add(num)
+            if len(found) == len(numbers):
+                break
+    return found
 
 
 def _syntax_tokens(data: bytes, start: int, end: int):
@@ -2172,7 +2211,7 @@ def _tokens_read_otherwise(
     pdf: pikepdf.Pdf,
     table: Mapping[tuple[int, int], pikepdf.XrefEntry],
 ) -> str | None:
-    """Rule A on open (#220): the earliest object (by `(number, generation)`)
+    """Rule A (#220, lazy): the earliest object (by `(number, generation)`)
     the latest cross-reference names as in use whose syntax writes a number of
     more than 256 bytes or a reference `n g R` (integer tokens, any sign or
     leading zeros) whose number the cross-reference holds at other generations
@@ -2199,10 +2238,21 @@ def _tokens_read_otherwise(
     type1_starts: list[int] = []
     uncompressed: list[tuple[int, int, int]] = []
     by_stm: dict[int, list[tuple[int, int, int]]] = {}
+    zero_nums = {
+        number
+        for (number, _), entry in table.items()
+        if entry.type == 1 and number != 0 and entry.offset == 0
+    }
+    zero_with_header = _object_numbers_with_headers(data, zero_nums)
     for (number, gen), entry in table.items():
         if entry.type in (1, 2) and number != 0:
             gens_by_num.setdefault(number, set()).add(gen)
         if entry.type == 1:
+            # Round 4: an in-use entry at offset 0 with no header for its object
+            # number anywhere in the file can only be missing or null to both
+            # engines; exempt it rather than refuse as an uncertain span.
+            if entry.offset == 0 and number not in zero_with_header:
+                continue
             start = header + entry.offset
             type1_starts.append(start)
             if number != 0:

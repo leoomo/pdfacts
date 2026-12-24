@@ -924,9 +924,15 @@ def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
         for i in range(n_streams):
             objs[30 + i] = b"<< /Length 3 >>\nstream\nxyzendstream"
         with pdfacts.open(build(objs, 1)) as document:
-            _ = document.page_count
+            after_open = sum(windows)
+            assert after_open == 0, f"rule A scanned {after_open} bytes during open()"
+            _ = document.warnings  # first need of rule A's verdict
+            after_first = sum(windows)
+            _ = document.warnings  # cached: must examine nothing more
+            assert sum(windows) == after_first
         monkeypatch.undo()
-        return sum(windows)
+        assert after_first > 0
+        return after_first
 
     w10 = examined(10)
     w20 = examined(20)
@@ -936,3 +942,145 @@ def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
     # (and slightly less when fixed file parts are added). Quadratic gives ~16.
     assert w40 <= 4.5 * w10, (w10, w20, w40)
     assert w20 <= 2.3 * w10, (w10, w20, w40)
+
+
+# --- Review round 4: lazy cached rule A and offset-0 in-use entries ----------
+
+
+def test_220r4_rule_a_is_lazy_and_cached_whatever_order_facts_are_read(monkeypatch):
+    hi = b"BT /F1 20 Tf (Hi) Tj ET"
+    data = content_pdf(hi, b"3 1 R")
+    detail = ref_detail(4, 0, 3, 1, 0)
+    expected = Unknown(DISAGREE, detail)
+
+    real_scan = qpdf_backend._tokens_read_otherwise
+    scans: list[int] = []
+    monkeypatch.setattr(
+        qpdf_backend, "_tokens_read_otherwise", lambda *a: (scans.append(1), real_scan(*a))[1]
+    )
+
+    orders = [
+        ("v1", "v2", "warnings", "page", "v2"),
+        ("v2", "v1", "warnings", "page", "v2"),
+        ("warnings", "page", "v1", "v2"),
+        ("page", "v2", "warnings", "v1"),
+    ]
+
+    def run_step(d, step):
+        if step == "v1":
+            return pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V1)
+        if step == "v2":
+            return pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+        if step == "warnings":
+            return d.warnings
+        if step == "page":
+            return d.pages[0].ref.object_number
+        raise AssertionError(step)
+
+    baselines = None
+    for order in orders:
+        scans.clear()
+        with pdfacts.open(data) as d:
+            assert scans == [], "rule A ran during open()"
+            got = {}
+            for step in order:
+                got.setdefault(step, run_step(d, step))
+            assert scans == [1], f"span scan ran {len(scans)} times for order {order}"
+        assert (
+            got["v1"][0].text + got["v1"][1].text == "Hi"
+            or "".join(g.text for g in got["v1"]) == "Hi"
+        )
+        assert got["v2"] == expected
+        assert got["page"] == expected
+        assert got["warnings"] == (detail,)
+        summary = (got["v1"], got["v2"], got["warnings"], got["page"])
+        if baselines is None:
+            baselines = summary
+        else:
+            assert summary == baselines
+
+    # Clean file: lazy check runs at most once and never changes known values.
+    scans.clear()
+    with pdfacts.open(content_pdf(hi, b"3 0 R")) as d:
+        assert scans == []
+        v2a = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+        assert isinstance(v2a, tuple)
+        w = d.warnings
+        v2b = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+    assert w == () and v2a == v2b
+    assert len(scans) == 1, f"clean file scanned {len(scans)} times, expected 1"
+
+
+def _classic_xref_pdf(uncompressed: dict[int, bytes], xref_override: dict[int, bytes]) -> bytes:
+    """A classic-xref PDF (byte-level, from construction) where `xref_override`
+    replaces the `nnnnnnnnnn 00000 n \\n` row of listed object numbers."""
+    size = max([*uncompressed, *xref_override, 0]) + 1
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(uncompressed):
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, uncompressed[num])
+    table = len(out)
+    out += b"xref\n0 %d\n" % size
+    out += b"0000000000 65535 f \n"
+    for num in range(1, size):
+        if num in xref_override:
+            row = xref_override[num]
+            assert len(row) == 20 and row.endswith(b"\n")
+            out += row
+        elif num in offsets:
+            out += b"%010d 00000 n \n" % offsets[num]
+        else:
+            out += b"0000000000 00000 f \n"
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (size, table)
+    return bytes(out)
+
+
+def test_220r4_offset_0_entry_with_no_header_anywhere_is_exempt():
+    # Object 20 is named in use by the latest xref at offset 0; the file writes
+    # `120 0 obj` (number 120, not 20: `2` has no token boundary before it) and
+    # no `20 0 obj` header anywhere. Page content is a plain `re`.
+    content = b"0 0 5 5 re f"
+    base = _standard_objects()
+    base[5] = stream(content)
+    base[120] = b"<< /A 1 >>"
+    without_20 = dict(base)
+    # Also put "20 0 obj" inside a literal string? Token boundary before 2 is '('
+    # (a delimiter), which would match bytes on a token boundary — so use `120 0 obj`
+    # and `x20 0 obj` (non-token-boundary bytes) as the decoys instead.
+    without_20[121] = b"<< /Note (x20 0 obj) >>"
+    data = _classic_xref_pdf(without_20, {20: b"0000000000 00000 n \n"})
+    import re as _re
+
+    # Confirm no token-boundary `20 0 obj` header is in the file bytes by construction:
+    # we only wrote `120 0 obj` and `(x20 0 obj)`, both glued to a preceding letter/digit.
+    for m in _re.finditer(rb"20 0 obj", data):
+        prev = data[m.start() - 1]
+        assert prev in b"1x", prev
+    with pdfacts.open(data) as d:
+        assert d.warnings == ()
+        assert type(d.pages[0].ref.object_number) is int
+        found = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+        assert isinstance(found, tuple)
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and len(p) == 1
+
+
+def test_220r4_offset_0_entry_with_header_elsewhere_keeps_refusal():
+    # Same offset-0 entry for object 20, but object 120's stream data contains
+    # a token-bounded `20 0 obj` header line elsewhere in the file.
+    content = b"BT /F1 20 Tf (Hi) Tj ET"
+    objs = _standard_objects()
+    objs[5] = stream(content)
+    objs[120] = stream(b"% comment\n20 0 obj\n")
+    data = _classic_xref_pdf(objs, {20: b"0000000000 00000 n \n"})
+    detail = (
+        "object 20 0 cannot be checked for numbers and generations: "
+        "no matching n g obj header at its cross-reference offset"
+    )
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        # Lazy: open() alone has not run rule A yet.
+        v2 = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
+        assert v2 == expected
+        assert d.warnings[0] == detail
