@@ -11,6 +11,14 @@ Say what you found with:
 - the file that shows the problem, or one built to show it;
 - what happens, and what you expected instead.
 
+## Supported versions
+
+Fixes go into the newest release only. A fix is not backported to an older
+minor or major version: a caller who pins an older version upgrades to the
+newest release to get it. Before 1.0, each 0.x release replaces the one before
+it. From 1.0 on, the newest minor version of the newest major version is
+supported; the changelog says what an upgrade changes.
+
 ## Reading files from untrusted sources
 
 Both engines pdfacts builds on, PDFium and QPDF, are native code. A crafted
