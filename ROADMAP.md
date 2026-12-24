@@ -34,7 +34,8 @@ The checks of every change run on all three with `tools/checks.py`.
 | macOS arm64 | natively on the development machine |
 | Linux with musl, Windows | not supported (stated 2026-10-11, #156): wheels of both engines exist, nothing was run |
 
-Python 3.13 or newer. The wheels of the pinned dependencies set the oldest
+Python 3.13 or newer may install it; the checks of every change run on
+Python 3.13.5. The wheels of the pinned dependencies set the oldest
 systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
 2.27 (Pillow 13.0.0, and pikepdf on x86_64). Nothing was run on these.
 
@@ -325,7 +326,8 @@ items still open.
 - documentation, examples, versioning and deprecation policy, security contact (2026-10-11, #158: the policy and examples of the README, the contact GitHub's private vulnerability reporting in SECURITY.md)
 - contribution policy (written 2026-10-11, #154)
 - a comparison with other libraries on the same files
-- a corpus that goes beyond official German forms
+- a corpus that goes beyond official German forms (67 public files in nine
+  categories, merged 2026-12-24, #194, #249)
 - Windows and musl are either verified or stated as unsupported (stated unsupported 2026-10-11, #156)
 
 ## After 1.0

@@ -16,8 +16,10 @@ selects, encryption and active content as a report — are either read from
 the file or refused with a reason. What cannot be determined is `Unknown`
 with a reason, never a default that looks like a real value.
 
-It does not parse PDF syntax, render pages or rasterize fonts itself. Those
-jobs belong to the engines it stands on.
+It does not render pages or rasterize fonts itself, and leaves parsing the
+file to the engines it stands on. It reads two things itself, from what
+the engines give it: the tokens of content streams, for `TextRules.V2` and
+`V3` and for the drawing state, and the trailer where a check needs it.
 
 > **Status: public, pre-1.0.** The reading side is complete through
 > milestone M5b and proven on a corpus of 104 real documents on three
@@ -55,8 +57,10 @@ caller. pdfacts adds what they leave out:
 
 - **Facts with explicit geometry.** Glyphs, words, lines, paths, images,
   annotations and form widgets in a stated coordinate space, with the
-  transform to the displayed page. A box is never "roughly right"; it is
-  in user space, and you are told which space it is in.
+  transform to the displayed page. You are told which space a box is in,
+  and how it was measured; how well the boxes of words match the rendered
+  page is measured on the corpus, failures included
+  ([capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md#the-words-whose-boxes-fail-the-rendering)).
 - **Form data you can trust.** Fields, widgets, values, options and states
   taken from the file itself, not normalised into a generic model that
   quietly loses what the file wrote.
@@ -68,8 +72,12 @@ caller. pdfacts adds what they leave out:
   as a report; rewriting and decryption as explicit, verified operations —
   and an edit session that applies several in one checked write.
 - **The three answers.** Every value is either read from the file,
-  `Unknown` with a reason, or an error. Nothing is guessed, defaulted or
-  silently dropped.
+  `Unknown` with a reason, or an error. Where the PDF specification gives
+  a default for a value the file leaves out, as 0 for a field's `/Ff`, that
+  default is the value; where a rule set leaves something out, as
+  `TextRules.V1` does with text drawn twice, the
+  [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
+  say so. Nothing else is guessed or defaulted.
 
 ## Installation
 
@@ -188,8 +196,9 @@ with pdfacts.open(data) as document:
         print(widget.field.type, widget.state, widget.states)
 ```
 
-A field's value is what the file holds, an `Unknown` with a reason where
-it cannot be read — never an invented default.
+A field's value is what the file holds, or an `Unknown` with a reason where
+it cannot be read — never an invented default. One gap is open: a value
+QPDF fails to read can be reported as absent (#251).
 
 ### Paths and images
 
@@ -282,11 +291,14 @@ do alone.
 | PDFium | pypdfium2 | what needs interpretation: text positions of `TextRules.V1` (M4b), paths, rendering |
 | QPDF | pikepdf | file structure: objects, dictionaries, streams, rewrite, decryption; the tokens of content streams, which pdfacts interprets for the colour state that confirms a pattern colour and for the text of `TextRules.V2` (M4b) |
 
-Where both engines can answer, they are compared: the number of
-annotations on a page, the widgets, the geometry. Where they disagree, the
-fact is `Unknown` with the reason `engines-disagree` — the disagreement
-itself is information, and it is never resolved by trusting one side
-quietly.
+Where both engines can answer, the checks listed under "Object identity"
+in [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
+compare them at run time: for example the number of annotations on a
+page, the widgets, the geometry of a page. Where a check fails, the facts
+that depend on it are `Unknown` with the reason `engines-disagree` — the
+disagreement itself is information, and it is never resolved by trusting
+one side quietly. Values that no check covers are read from one engine,
+which the conventions name for each.
 
 ## Nothing is made up
 
@@ -301,9 +313,9 @@ Every value pdfacts returns is one of three answers:
    used, a limit that was set and reached.
 
 Never a default that looks like a real value, never an empty result in
-place of a failure, never mock or placeholder data. The text of an
-`Unknown`'s reason is written for people, not to be parsed; the reason
-itself is a stable enum value.
+place of a failure, never mock or placeholder data. The `detail` of an
+`Unknown` is written for people, not to be parsed; its `reason` is a
+stable enum value.
 
 ## Limits
 
@@ -358,7 +370,8 @@ rendered at a low resolution can differ in a few pixels.
 
 ## Supported platforms
 
-Python 3.13 or newer. The wheels of the pinned dependencies need macOS 15 or
+pdfacts installs on Python 3.13 or newer; the checks of every change run
+on Python 3.13.5. The wheels of the pinned dependencies need macOS 15 or
 newer, or glibc 2.27 or newer; the checks run on newer systems, not
 on the oldest of these. pdfacts supports the platforms the checks of every
 change cover:
@@ -397,7 +410,7 @@ has the whole list.
 
 - [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
 - [Reference](https://github.com/leoomo/pdfacts/blob/main/docs/reference.md): every exported name, its fields and its errors
-- [Questions](https://github.com/leoomo/pdfacts/blob/main/docs/questions.md): what callers meet, each answer with code that runs
+- [Questions](https://github.com/leoomo/pdfacts/blob/main/docs/questions.md): what callers meet, most answers with code that runs
 - [Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
 - [Capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
 - [Provenance](https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied
@@ -427,10 +440,13 @@ python3 tools/checks.py --all
 ```
 
 A fresh clone passes the tests: the test suite builds its own PDFs and its
-own corpora and needs nothing outside the repository. The corpus the gates
-read (`bench/corpus/`) is not part of the repository; its files are never
-committed, only listed in `bench/corpus/manifest.csv`, and the gates place
-them from a read-only source of the project.
+own corpora and needs nothing outside the repository. The corpora the gates
+read (`bench/corpus/`) are not part of the repository; their files are never
+committed. The 104 forms are listed in `bench/corpus/manifest.csv`, and the
+gates place them from a read-only source of the project. The 67 files of
+the general corpus are listed in `bench/corpus/general.csv` and fetched
+from the public addresses it names
+([capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md#the-general-corpus-what-pdfacts-gives-beyond-official-german-forms)).
 
 ## Contributing
 
