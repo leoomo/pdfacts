@@ -525,8 +525,11 @@ another walk. A call's clean view serves its walks only while every walk on
 it has returned paths with no warning: a walk that warns, refuses or fails
 retires that view before the next walk, which opens a new one, and the view
 of a call is closed when the next call opens its own view or when the
-document is closed (an unclosed retired view is kept and offered to
-`close_each` again at the next retirement and at `close()`). Colours and the
+document is closed. Only `pikepdf.PdfError` and `EngineFailure` from closing
+retired views are contained (`MemoryError` and programming errors propagate);
+while such a failed close leaves a retired view unclosed, walks give
+`written_as` unknown without opening new views until a retry at the next
+call or at `close()` closes it. Colours and the
 pattern check are asked as stated below, in the order they are asked without
 `written_as`. The walk is made for page content
 and for each appearance alike, forms where they are drawn, where PDFium gives
@@ -563,24 +566,22 @@ reference to a missing generation into a placeholder), QPDF must have found
 the name in the resource dictionary the file names rather than a fallback,
 and an entry naming a non-dictionary is never a drawn stream. A form drawn
 with such a resource mismatch refuses its walk whatever shape PDFium draws.
-Two more decode and dictionary differences refuse the walk too. A name
-written in raw PDF dictionary bytes with a literal byte outside printable
-ASCII (`0x21` to `0x7E` after `/` and delimiters, so `0x80`, `0xff`, `0x7F` or
-`0x0B` written literally rather than as `#XX`), or a duplicate key in such a
-raw dictionary, refuses it: PDFium reads literal `0x80` and `0xff` as white
-space where QPDF keeps them in a name, so both can see different keys without
-a warning (page dictionaries including nested inline `/Resources` and
-`/XObject` dicts, `/Resources` and `/XObject` dicts and stream dictionaries
-are checked). `#XX` escapes are inside one token for both engines and are
-decoded after that check. And every `/Filter` and `/DecodeParms` entry of a
-decoded stream (a lone `/Contents` stream, each `/Contents` array part, each
-form stream drawn and each appearance stream walked) must match the written
-stream dictionary's references, names, arrays and inline dictionaries: every
-indirect reference in them must resolve in QPDF to an indirect object of that
-exact number and generation (including references inside `/Filter` arrays or
-`/DecodeParms` dictionaries and arrays). Where a wrong-generation `/Filter`
-reference leaves QPDF reading raw bytes while PDFium decodes, this refuses
-the walk even when neither engine warns. Neither a Pattern colour space with
+Two more decode and dictionary differences refuse the walk without trying
+to verify every encoding (refuse first): a `Do` operand name or a name in raw
+PDF dictionary bytes (or a duplicate key in such a raw dictionary) holding
+any byte outside printable ASCII `0x21` to `0x7E`, whether that byte was
+written literally or as a `#XX` escape (page dictionaries including nested
+inline `/Resources` and `/XObject` dicts, `/Resources` and `/XObject` dicts,
+stream dictionaries and colour-space names in the content are checked). And
+every `/Filter` and `/DecodeParms` entry of a decoded stream (a lone
+`/Contents` stream, each `/Contents` array part, each form stream drawn and
+each appearance stream walked) is verified only when every value in it is
+direct: a name, a number, or a direct array or dictionary of those (checked
+against the file's raw bytes and QPDF's reading of those direct values). Any
+indirect reference anywhere inside them, at any depth — and any other value
+such as `null`, a string or a boolean — refuses the walk without following
+references and without generation checks; an inline `/DecodeParms`
+dictionary such as `<< /Predictor 1 >>` is direct and stays known. Neither a Pattern colour space with
 a base nor a pattern whose colour QPDF does not read as PDFium reports refuses
 the walk. A move alone still refuses it. A path whose construction would hold
 more than 20,000 subpaths in the walk's temporary list of one path's subpaths

@@ -172,6 +172,198 @@ the gate ran on: 2053 tests on macOS arm64, and 2052 on Linux arm64 and on
 Linux x86_64, where one test that needs macOS is skipped. The commit that
 records the run changes documents only.
 
+### Cost of `written_as` on `paths()` in round 5, measured (2026-12-24, commit `4dc04c8`)
+
+Round 5 replaces deeper reference/generation verification with bounded refusals
+(Lead's refuse-over-verify decision). **Budget note:** the earlier 1.48× budget
+for `paths()` over `main` is NOT met by round 5 either — measured ratios below
+are 1.61–1.63 by the paired doc command and 1.67 from the simultaneous three-way
+means on a shared loaded host (round 4 measured 1.63–1.65 on the same command).
+Baselines pinned by literal commit: current `origin/main`
+`bfcf512afede54828c1063269b55a662ead7da92` (which commit
+`4dc04c890caa4d48640fedab9bfe811e1894bf1b` contains via merge `cec6409`) and
+round 3 `9c6e7fcdd4f0fcf6bfbe91659a6099a7a068ab1b` (`9c6e7fc`), plus round 4
+`0af342a` in the `written_as` loss count. Engine pins identical on all
+worktrees: pikepdf 10.19.0 (QPDF 12.4.4), pypdfium2 5.16.0 (PDFium
+`161.0.8216.0`). Host: Mac16,12, Apple M4, 10 logical cores, macOS 27.2.1,
+Python 3.13.5, macOS arm64, **shared and loaded** (see `uptime`/`load1`).
+Files: the same 171 files (all 171 SHA-256 verified against manifests, 168 open,
+1,566 pages). Timer: identical per-page `process_time()` around `paths(d, i)`
+after geometry as below.
+
+Price of the round-5 refusals on the corpus (measured per subpath on all 171
+files): **0 known `written_as` values become `Unknown` because of rule (1) and
+0 because of rule (2)** — 0 on the forms corpus and 0 on the general corpus
+(both verified directly between `0af342a` and `4dc04c8` and by counterfactual
+runs with only one of (1)/(2) active). All `written_as` counts are unchanged
+from `9c6e7fc` and `0af342a` on both corpora (forms: `rectangle-operator`
+38,017, `segments` 32,499, `unreadable` 488; general: `rectangle-operator`
+10,928, `segments` 24,873, `unreadable` 8,604, `engines-disagree` 22). Pre-existing
+facts and warnings differ from `main` `bfcf512` on **0** files/pages. On 22,000
+seeded fuzz page contents (4,400 constructed files, fresh child processes), 0
+pre-existing fields differ from `main` and `written_as` is identical to `0af342a`
+(0 known→Unknown, 0 Unknown→known, 0 known→different-known).
+
+The exact command for the first two runs (`BASE_SRC` set to the pinned
+`main` worktree's `src`; `NEW_SRC` set to this branch's `src`; the same command
+with `BASE_SRC` set to `9c6e7fc`'s `src` gave `round5 / round3`):
+
+```bash
+BASE_SRC=<main-worktree>/src \
+NEW_SRC=<branch-worktree>/src \
+FORMS_DIR=<forms-directory> \
+GENERAL_DIR=<general-corpus-directory> \
+uv run python - <<'EOF'
+import csv
+import importlib.metadata
+import json
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import time
+
+BASE_SRC = os.environ["BASE_SRC"]
+NEW_SRC = os.environ["NEW_SRC"]
+forms = pathlib.Path(os.environ["FORMS_DIR"])
+gdir = pathlib.Path(os.environ["GENERAL_DIR"])
+files = [{"path": str(p.resolve()), "password": ""} for p in sorted(forms.glob("*.pdf"))]
+for row in csv.DictReader((gdir / "general.csv").open()):
+    files.append({"path": str((gdir / "general" / row["file"]).resolve()), "password": row.get("password") or ""})
+
+CHILD = r"""
+import json, sys, time
+import pdfacts
+src = sys.argv[1]
+assert pdfacts.__file__.startswith(src), (pdfacts.__file__, src)
+files = json.load(sys.stdin)
+cpu = 0.0
+for item in files:
+    data = open(item["path"], "rb").read()
+    try:
+        d = pdfacts.open(data, password=item["password"] or None)
+    except pdfacts.PdfactsError:
+        continue
+    with d:
+        for i in range(len(d.pages)):
+            try:
+                _ = d.pages[i].geometry
+            except pdfacts.PdfactsError:
+                pass
+            t0 = time.process_time()
+            try:
+                pdfacts.paths(d, i)
+            except pdfacts.PdfactsError:
+                pass
+            cpu += time.process_time() - t0
+print(f"{cpu:.6f}")
+"""
+
+N = 12
+slices = [files[i::N] for i in range(N)]
+
+
+def run(label_src, sl):
+    env = dict(os.environ, PYTHONPATH=label_src, PYTHONHASHSEED="0")
+    r = subprocess.run(
+        [sys.executable, "-c", CHILD, label_src],
+        input=json.dumps(sl), text=True, capture_output=True, check=True, env=env, timeout=180,
+    )
+    return float(r.stdout.strip())
+
+
+for src in (BASE_SRC, NEW_SRC):
+    run(src, slices[0])  # warm OS file cache once, untimed
+
+print("files listed:", len(files), "platform:", platform.platform(), "python:", platform.python_version(),
+      "pikepdf:", importlib.metadata.version("pikepdf"), "pypdfium2:", importlib.metadata.version("pypdfium2"))
+print("uptime before:", subprocess.run(["uptime"], capture_output=True, text=True).stdout.strip())
+totals = []
+for rnd in range(4):
+    t = {"base": 0.0, "new": 0.0}
+    for s in range(N):
+        order = ("base", "new") if (s + rnd) % 2 == 0 else ("new", "base")
+        for label in order:
+            t[label] += run(BASE_SRC if label == "base" else NEW_SRC, slices[s])
+    totals.append((t["base"], t["new"]))
+    print(f"pass {rnd}: base={t['base']:.3f}s new={t['new']:.3f}s ratio={t['new']/t['base']:.4f} load1={os.getloadavg()[0]:.2f}", flush=True)
+print("uptime after:", subprocess.run(["uptime"], capture_output=True, text=True).stdout.strip())
+ratios = [b / a for a, b in totals]
+print("mean base s:", round(sum(a for a, _ in totals) / 4, 3), "mean new s:", round(sum(b for _, b in totals) / 4, 3),
+      "mean ratio:", round(sum(ratios) / 4, 4))
+EOF
+```
+
+Verbatim output of `r5/main` run 1 (mean ratio **1.6135**):
+
+```
+files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
+uptime before: 7:38  up 12:24, 1 user, load averages: 9.61 8.53 6.51
+pass 0: base=16.906s new=25.577s ratio=1.5129 load1=6.18
+pass 1: base=16.028s new=25.990s ratio=1.6215 load1=4.83
+pass 2: base=15.695s new=26.109s ratio=1.6635 load1=5.28
+pass 3: base=13.604s new=22.531s ratio=1.6562 load1=4.23
+uptime after: 7:41  up 12:28, 1 user, load averages: 4.23 6.42 6.04
+mean base s: 15.558 mean new s: 25.052 mean ratio: 1.6135
+```
+
+Verbatim output of `r5/main` run 2 (mean ratio **1.6324**):
+
+```
+files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
+uptime before: 7:41  up 12:28, 1 user, load averages: 4.13 6.36 6.02
+pass 0: base=13.707s new=22.106s ratio=1.6128 load1=3.95
+pass 1: base=13.573s new=22.041s ratio=1.6238 load1=3.48
+pass 2: base=13.595s new=21.941s ratio=1.6138 load1=3.50
+pass 3: base=13.017s new=21.857s ratio=1.6791 load1=3.13
+uptime after: 7:44  up 12:31, 1 user, load averages: 3.13 4.90 5.47
+mean base s: 13.473 mean new s: 21.986 mean ratio: 1.6324
+```
+
+Verbatim output of `r5/r3` with the same command (`base` in this run is `9c6e7fc`,
+`new` is `4dc04c8`; mean ratio **1.0845**):
+
+```
+files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
+uptime before: 7:44  up 12:31, 1 user, load averages: 3.12 4.87 5.46
+pass 0: base=21.096s new=23.308s ratio=1.1049 load1=3.29
+pass 1: base=23.050s new=25.011s ratio=1.0851 load1=4.03
+pass 2: base=23.300s new=23.928s ratio=1.0269 load1=4.12
+pass 3: base=21.766s new=24.405s ratio=1.1213 load1=3.99
+uptime after: 7:48  up 12:35, 1 user, load averages: 3.99 4.46 5.13
+mean base s: 22.303 mean new s: 24.163 mean ratio: 1.0845
+```
+
+Simultaneous three-way interleaved run (same files and timer, 12 strided
+slices in child processes, 3 passes with Latin-square order rotation of
+`main` (`bfcf512`), `r3` (`9c6e7fc`) and `r5` (`4dc04c8`)) — verbatim output:
+
+```
+3-way files: 171 engine pins: 10.19.0 5.16.0
+uptime before: 7:49  up 12:36, 1 user, load averages: 4.01 4.42 5.09
+pass 0: main=14.126s r3=21.575s r5=23.338s r5/main=1.6522 r5/r3=1.0817 r3/main=1.5273 load1=3.85
+pass 1: main=14.055s r3=21.928s r5=23.419s r5/main=1.6662 r5/r3=1.0680 r3/main=1.5602 load1=3.93
+pass 2: main=15.067s r3=22.649s r5=25.396s r5/main=1.6856 r5/r3=1.1213 r3/main=1.5032 load1=4.00
+uptime after: 7:53  up 12:39, 1 user, load averages: 4.00 4.19 4.82
+mean main s: 14.416 mean r3 s: 22.051 mean r5 s: 24.051
+from means: r3/main=1.5296 r5/main=1.6684 r5/r3=1.0907
+```
+
+Summary of these runs: `round5 / main` is 1.61–1.63 by the paired doc command
+(1.668 from the simultaneous three-way means), `round5 / round3` is 1.084 by
+the paired doc command (1.091 from the simultaneous three-way means), and
+`round3 / main` is 1.530 from the three-way means. Round 5 is about level with
+round 4 and ~8–9% above round 3 on this shared, loaded host. The refusals in
+(1)/(2) avoid following references in `/Filter`/`/DecodeParms`, but on the
+corpus neither rule fires (0 `written_as` changes), so there is little corpus
+work for them to remove over round 4's checks, while the walks' structural and
+raw-reference checks from rounds 3–4 remain. Reviewer task 139 had measured
+round 4 at 1.68–1.74× its `8c53953` main and 1.09× round 3. The reviewer's
+optional cross-view xref-index sharing optimization was left out (round-4
+per-view xref caching already gives one xref lookup per clean walk view;
+reviewer measured ~3.5% upside on real corpus walks for extra shared-index state).
+
 ### Cost of `written_as` on `paths()`, measured (2026-12-24)
 
 `Subpath.written_as` (#169) adds QPDF subpath walks after colours and the

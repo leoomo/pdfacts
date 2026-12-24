@@ -88,10 +88,16 @@ may break callers.
   the walk also refuses where QPDF's resource or filter/decode-parameter
   lookup does not follow the file's written reference generations, a content
   part that decodes to nothing while its raw bytes hold words, an unfinished
-  inline image at the end of a stream, a literal name byte outside printable
-  ASCII in a raw resource or page dictionary, or an `re` origin whose PDFium
-  subpath lacks four closed line edges. `shape`, `rect` and `quad` are
-  unchanged ("Paths and images", #169).
+  inline image at the end of a stream, an `re` origin whose PDFium subpath
+  lacks four closed line edges, a `Do` or resource name with any byte outside
+  `0x21`..`0x7E` literal or `#XX` escaped, or any indirect reference at any
+  depth (or non-direct value) in `/Filter` or `/DecodeParms` — while a direct
+  inline `/DecodeParms` dictionary such as `<< /Predictor 1 >>` stays known.
+  While a retired walk view failed to close with `pikepdf.PdfError` or an
+  engine failure, `written_as` stays unknown without opening new walk views
+  until it closes at a later call or `close()`; `MemoryError` and programming
+  errors from closing propagate. `shape`, `rect` and `quad` are unchanged
+  ("Paths and images", #169).
 
 ## 0.3.0 (2026-12-24)
 
