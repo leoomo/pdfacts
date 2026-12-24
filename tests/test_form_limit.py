@@ -1088,6 +1088,78 @@ def test_a_mask_key_pdfium_does_not_take_as_smask_is_counted():
         assert document._qpdf.parsed_streams(0) == 0
 
 
+def two_pages(state: bytes, objects: dict[int, bytes]) -> bytes:
+    """The review's file: a first page that sets the state /G1 by its name,
+    a second whose content is q Q and which has no resources."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources "
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page + b"<< /ExtGState << /G1 " + state + b" >> >> /Contents 5 0 R >>",
+            4: page + b"<< >> /Contents 6 0 R >>",
+            5: stream(b"/G1 gs"),
+            6: stream(b"q Q"),
+            **objects,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_key_that_is_no_mask_is_not_read(order):
+    """The review of #271: /Foo names an object QPDF warns about. The keys of
+    /G1 are not listed, which would resolve it; only keys beginning with
+    SMas are looked up, so the warning is not given, as on main."""
+    data = two_pages(b"<< /Foo 22 0 R >>", {22: b"]"})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        for index in order:
+            assert document.pages[index].index == index
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_mask_key_beside_a_key_that_is_no_mask_reads_the_mask_only(order):
+    """/SMasX names a group, /Foo the object QPDF warns about: the first page
+    is refused for the group, and the warning is still not given."""
+    data = two_pages(
+        b"<< /Foo 22 0 R /SMasX << /S /Luminosity /G 64 0 R >> >>",
+        {22: b"]", 64: stream(b"/Fx Do", GROUP)},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        for index in order:
+            if index == 0:
+                with pytest.raises(LimitUncheckedError):
+                    document.pages[0]
+            else:
+                assert document.pages[1].index == 1
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize("key", [b"SMasX", b"S#4Dasfoo"])
+def test_a_mask_key_written_in_a_compressed_object_stream_is_found(key):
+    """The state is in an object stream compressed with /FlateDecode, so its
+    key is not in the file's bytes; the keys are looked for in the object
+    streams too."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+            b" /Resources << /ExtGState << /G1 9 0 R >> >> /Contents 5 0 R >>",
+            5: stream(b"/G1 gs " + FILL),
+            64: stream(b"/Fx Do", GROUP + b" /Resources " + FX),
+            10: LINE,
+        },
+        [(9, b"<< /" + key + b" << /S /Luminosity /G 64 0 R >> >>")],
+        {9: 0},
+        1,
+        deflate=True,
+    )
+    assert b"SMas" not in data and key not in data
+    unchecked(data)
+
+
 def test_a_font_key_that_is_no_utf8_leaves_the_count_as_it_is():
     """The review's case: /#FF, which pikepdf gives with surrogate escapes; a
     TrueType font under it, and no operand that is no name."""

@@ -6,6 +6,7 @@ The only module allowed to import pikepdf.
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import math
 import re
@@ -13,7 +14,7 @@ import sys
 import warnings
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -366,6 +367,7 @@ class QpdfDocument:
         self._known_warnings: set[str] = set()
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
+        self._smas_found: frozenset[str] | None = None
         # The fonts the text of the last page read used, whose dictionaries
         # are indirect objects, by those objects: the next page takes them
         # instead of reading them again. Replaced at the end of each page
@@ -1204,7 +1206,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed()).page(page)
+            found = _ParsedStreams(self._compressed()).page(page, self._smas_keys)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -1236,6 +1238,25 @@ class QpdfDocument:
                 number for (number, _generation), entry in table.items() if entry.type == 2
             )
         return self._compressed_objects
+
+    def _smas_keys(self) -> frozenset[str]:
+        """The keys beginning with SMas that the file writes (_smas_keys), in
+        its bytes or in an object stream, which every key of the counted view
+        is written in.
+
+        The object streams are those the cross-reference names; open() has
+        read each of them on this view already (_objects_as_written), and
+        a document whose object streams it could not read is not counted.
+        """
+        if self._smas_found is None:
+            with _translated():
+                table = self._unwalked.get_xref_table()
+                numbers = sorted(
+                    {entry.obj_stream_number for entry in table.values() if entry.type == 2}
+                )
+                streams = (self._unwalked.get_object(n, 0).read_bytes() for n in numbers)
+                self._smas_found = _smas_keys(itertools.chain([self._data], streams))
+        return self._smas_found
 
     def warnings(self) -> tuple[str, ...]:
         """The warnings QPDF gave so far, for example about a media box it added.
@@ -2390,6 +2411,15 @@ _NAME_ESCAPED = 85
 # that begins with SMas sets the soft mask (ProcessExtGS,
 # core/fpdfapi/page/cpdf_allstates.cpp, line 110).
 _SMAS = "an /ExtGState key PDFium takes as /SMask, other than /SMask, holds a group"
+# A name that QPDF reads as one beginning with SMas: each of the four bytes
+# written as itself or escaped, up to a byte that ends a name for QPDF
+# (measured, QPDF 12.4.4: white space with \x00 and \x0b, and the delimiters).
+_SMAS_NAME = re.compile(
+    rb"/((?:S|#53)(?:M|#4[Dd])(?:a|#61)(?:s|#73)[^\x00\t\n\x0b\x0c\r %()/<>\[\]{}]*)"
+)
+# QPDF reads # and two hex digits as their byte, and a # without them as a
+# zero byte (measured, QPDF 12.4.4, with the warning "name with stray #").
+_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})?")
 
 
 def _members(group) -> list:
@@ -2399,13 +2429,37 @@ def _members(group) -> list:
     return list(group.values()) if group is not None else []
 
 
-def _masks(state) -> list[tuple[str, object]]:
-    """The entries of `state` PDFium takes as /SMask whose value has a group."""
+def _smas_keys(chunks: Iterable[bytes]) -> frozenset[str]:
+    """The keys, as pikepdf gives them, of the names in `chunks` that QPDF
+    reads as names beginning with SMas (_SMAS_NAME)."""
+    keys = set()
+    for chunk in chunks:
+        for written in _SMAS_NAME.findall(chunk):
+            name = _NAME_ESCAPE.sub(
+                lambda m: bytes([int(m.group(1), 16)]) if m.group(1) else b"\x00", written
+            )
+            if name[:4] == b"SMas":
+                keys.add("/" + name.decode("utf-8", "surrogateescape"))
+    return frozenset(keys)
+
+
+def _masks(state, keys: frozenset[str]) -> list[tuple[str, object]]:
+    """The entries of `state` PDFium takes as /SMask whose value has a group.
+
+    `keys` are the names beginning with SMas that the file writes
+    (QpdfDocument._smas_keys); only those are looked up in `state`. Listing
+    the keys of a dictionary makes QPDF resolve every value, to leave out
+    the null ones, and so read an object the page does not otherwise read,
+    whose warning would refuse every page (#62); so does unparse(). `in`
+    and [] resolve the value of the one key (measured, QPDF 12.4.4).
+    """
     found = []
-    for key, value in state.items() if state is not None else ():
-        mask = _dict_of(value)
-        if key[1:5] == "SMas" and mask is not None and mask.get("/G") is not None:
-            found.append((key, value))
+    for key in sorted(keys) if state is not None else ():
+        if key in state:
+            value = state[key]
+            mask = _dict_of(value)
+            if mask is not None and mask.get("/G") is not None:
+                found.append((key, value))
     return found
 
 
@@ -2669,13 +2723,16 @@ class _ParsedStreams:
         # Patterns, soft mask groups and Type 3 fonts already counted, and
         # where each font was counted.
         self._once: set = set()
+        # The names beginning with SMas that the file writes, set by page().
+        self._mask_keys: Callable[[], frozenset[str]] = frozenset
 
-    def page(self, page: pikepdf.Dictionary) -> int | None:
+    def page(self, page: pikepdf.Dictionary, mask_keys: Callable[[], frozenset[str]]) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
         as it decodes: PDFium draws the same part (measured, issue G1).
         """
+        self._mask_keys = mask_keys
         resources = _dict_of(_inherited(page, "/Resources"))
         top = _Context(resources, ("page",), resources, ("page",))
         try:
@@ -2730,7 +2787,7 @@ class _ParsedStreams:
             elif operator == "gs":
                 state, _ = context.lookup("/ExtGState", name)
                 state = _dict_of(state)
-                if any(key != "/SMask" for key, _ in _masks(state)):
+                if any(key != "/SMask" for key, _ in _masks(state, self._mask_keys())):
                     raise _CannotCount(_SMAS)
                 mask = state.get("/SMask") if state is not None else None
                 mask = _dict_of(mask)
@@ -2812,8 +2869,7 @@ class _ParsedStreams:
             self._instructions[key] = found
         return found
 
-    @staticmethod
-    def _refuse_unnamed(operators: frozenset[str], context: _Context) -> None:
+    def _refuse_unnamed(self, operators: frozenset[str], context: _Context) -> None:
         """Refuse to count where an operator in `operators`, whose name is not
         a name or may be cut short (_NAME_KEPT), may make PDFium parse a form
         or a soft mask group in `context` (#271).
@@ -2838,7 +2894,8 @@ class _ParsedStreams:
         ):
             raise _CannotCount(_UNNAMED)
         if "gs" in operators and any(
-            _masks(_dict_of(state)) for state in _members(context.group("/ExtGState"))
+            _masks(_dict_of(state), self._mask_keys())
+            for state in _members(context.group("/ExtGState"))
         ):
             raise _CannotCount(_UNNAMED)
 
