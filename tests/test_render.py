@@ -23,11 +23,11 @@ from engine_lock import after_waiting
 from pdfacts import (
     Bitmap,
     ClosedError,
-    Colour,
     EngineError,
     LimitExceededError,
     Limits,
     Matrix,
+    PixelFormat,
     Rect,
 )
 from pdfacts.backends import pdfium as pdfium_backend
@@ -98,7 +98,7 @@ def recording_renders(monkeypatch) -> list[int]:
 def test_the_whole_page_in_grey_at_scale_1():
     bitmap = first_page(cases.one_rectangle().data).render()
     assert (bitmap.width, bitmap.height, bitmap.channels) == (400, 300, 1)
-    assert bitmap.colour is Colour.GREY
+    assert bitmap.pixel_format is PixelFormat.GREY
     assert dark_area(bitmap) == expected_dark_area(cases.RECTANGLE, (0, 0, 400, 300), 1)
     assert dark_area(bitmap) == (50, 109, 240, 259)
 
@@ -112,16 +112,16 @@ def test_the_whole_page_at_scale_3():
 
 
 def test_rgb_has_three_channels_and_dark_is_dark_in_each():
-    bitmap = first_page(cases.one_rectangle().data).render(colour=Colour.RGB)
+    bitmap = first_page(cases.one_rectangle().data).render(pixel_format=PixelFormat.RGB)
     assert (bitmap.width, bitmap.height, bitmap.channels) == (400, 300, 3)
-    assert bitmap.colour is Colour.RGB
+    assert bitmap.pixel_format is PixelFormat.RGB
     assert dark_area(bitmap) == expected_dark_area(cases.RECTANGLE, (0, 0, 400, 300), 1)
 
 
 def test_rgb_is_red_green_blue_in_that_order():
     case = cases.red_rectangle()
     assert case.colour == cases.RED
-    bitmap = first_page(case.data).render(colour=Colour.RGB)
+    bitmap = first_page(case.data).render(pixel_format=PixelFormat.RGB)
     # The middle of the rectangle: x 80, y 50 in user and display space.
     column, row = 80, 300 - 50
     offset = row * bitmap.row_length + column * 3
@@ -202,18 +202,18 @@ def test_a_region_without_area_on_the_page_is_refused_before_the_engine(monkeypa
 
 
 @pytest.mark.parametrize(
-    ("make", "region", "scale", "colour"),
+    ("make", "region", "scale", "pixel_format"),
     [
-        (cases.one_rectangle, None, 1, Colour.GREY),
-        (cases.one_rectangle, None, 3, Colour.GREY),
-        (cases.one_rectangle, None, 1, Colour.RGB),
-        (cases.one_rectangle, Rect(40, 30, 120, 70), 1, Colour.GREY),
-        (cases.one_rectangle, Rect(40, 30, 120, 70), 3, Colour.GREY),
-        (lambda: cases.rotated(90), Rect(40, 30, 120, 70), 1, Colour.GREY),
-        (lambda: cases.rotated(270), None, 2, Colour.GREY),
-        (cases.crop_box_inside, None, 1, Colour.GREY),
-        (cases.one_rectangle, Rect(40, 30, 500, 400), 2, Colour.GREY),
-        (cases.one_rectangle, Rect(-50, -50, 120, 70), 1, Colour.GREY),
+        (cases.one_rectangle, None, 1, PixelFormat.GREY),
+        (cases.one_rectangle, None, 3, PixelFormat.GREY),
+        (cases.one_rectangle, None, 1, PixelFormat.RGB),
+        (cases.one_rectangle, Rect(40, 30, 120, 70), 1, PixelFormat.GREY),
+        (cases.one_rectangle, Rect(40, 30, 120, 70), 3, PixelFormat.GREY),
+        (lambda: cases.rotated(90), Rect(40, 30, 120, 70), 1, PixelFormat.GREY),
+        (lambda: cases.rotated(270), None, 2, PixelFormat.GREY),
+        (cases.crop_box_inside, None, 1, PixelFormat.GREY),
+        (cases.one_rectangle, Rect(40, 30, 500, 400), 2, PixelFormat.GREY),
+        (cases.one_rectangle, Rect(-50, -50, 120, 70), 1, PixelFormat.GREY),
     ],
     ids=[
         "whole page",
@@ -228,9 +228,9 @@ def test_a_region_without_area_on_the_page_is_refused_before_the_engine(monkeypa
         "region partly outside at the bottom left",
     ],
 )
-def test_display_to_pixel_maps_the_rectangle_onto_the_dark_area(make, region, scale, colour):
+def test_display_to_pixel_maps_the_rectangle_onto_the_dark_area(make, region, scale, pixel_format):
     page = first_page(make().data)
-    bitmap = page.render(scale, region=region, colour=colour)
+    bitmap = page.render(scale, region=region, pixel_format=pixel_format)
     corners = bitmap.display_to_pixel.apply_rect(
         page.geometry.to_display.apply_rect(Rect(*cases.RECTANGLE))
     )
@@ -250,11 +250,11 @@ def test_display_to_pixel_is_the_matrix_of_decision_5():
     assert bitmap.display_to_pixel == Matrix(2, 0, 0, -2, -80, 140)
 
 
-@pytest.mark.parametrize("colour", [Colour.GREY, Colour.RGB])
-def test_the_data_is_row_length_times_height(colour):
+@pytest.mark.parametrize("pixel_format", [PixelFormat.GREY, PixelFormat.RGB])
+def test_the_data_is_row_length_times_height(pixel_format):
     # 81 units wide: a row of 243 bytes in RGB is not a multiple of four.
     bitmap = first_page(cases.one_rectangle().data).render(
-        region=Rect(40, 30, 121, 70), colour=colour
+        region=Rect(40, 30, 121, 70), pixel_format=pixel_format
     )
     assert bitmap.width == 81
     assert bitmap.row_length >= bitmap.width * bitmap.channels
@@ -347,13 +347,16 @@ def test_the_whole_page_is_the_visible_box():
     assert bitmap.display_region == Rect(0, 0, x1 - x0, y1 - y0)
 
 
-def test_the_colour_may_be_given_by_its_name():
-    assert first_page(cases.one_rectangle().data).render(colour="rgb").colour is Colour.RGB
+def test_the_pixel_format_may_be_given_by_its_name():
+    assert (
+        first_page(cases.one_rectangle().data).render(pixel_format="rgb").pixel_format
+        is PixelFormat.RGB
+    )
 
 
-def test_a_colour_that_is_not_one_is_refused():
+def test_a_pixel_format_that_is_not_one_is_refused():
     with pytest.raises(ValueError):
-        first_page(cases.one_rectangle().data).render(colour="cmyk")
+        first_page(cases.one_rectangle().data).render(pixel_format="cmyk")
 
 
 @pytest.mark.parametrize("scale", [True, "2", None])
@@ -404,11 +407,11 @@ def test_rendering_holds_the_engine_lock(monkeypatch):
     assert held == [True]
 
 
-def test_rendering_is_a_capability_and_bitmap_and_colour_are_exported():
+def test_rendering_is_a_capability_and_bitmap_and_pixel_format_are_exported():
     assert pdfacts.capabilities()[pdfacts.Capability.RENDERING] is True
     pdfacts.require("rendering")
-    assert {"Bitmap", "Colour"} <= set(pdfacts.__all__)
-    assert [colour.value for colour in Colour] == ["grey", "rgb"]
+    assert {"Bitmap", "PixelFormat"} <= set(pdfacts.__all__)
+    assert [fmt.value for fmt in PixelFormat] == ["grey", "rgb"]
 
 
 def test_a_render_asked_for_while_the_document_closes_is_refused_as_closed(monkeypatch):
@@ -423,7 +426,7 @@ def test_a_closed_page_is_refused_before_its_arguments_are_looked_at():
     page = document.pages[0]
     document.close()
     with pytest.raises(ClosedError):
-        page.render(0, region=(1, 2, 3, 4), colour="cmyk")  # type: ignore[arg-type]
+        page.render(0, region=(1, 2, 3, 4), pixel_format="cmyk")  # type: ignore[arg-type]
 
 
 def test_a_failure_of_the_engine_is_an_engine_error(monkeypatch):

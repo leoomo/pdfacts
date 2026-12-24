@@ -51,7 +51,7 @@ def test_max_objects_counts_the_cross_reference(size, limit, found):
     limits = pdfacts.Limits(max_objects=limit)
     if found is None:
         with pdfacts.open(many_objects(size), limits=limits) as document:
-            assert document.object_count == int(size)
+            assert document.trailer_size == int(size)
         return
     with pytest.raises(pdfacts.LimitExceededError) as raised:
         pdfacts.open(many_objects(size), limits=limits)
