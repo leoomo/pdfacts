@@ -20,6 +20,7 @@ from types import TracebackType
 
 from pdfacts.backends.pdfium import PdfiumDocument
 from pdfacts.backends.protocols import (
+    ActionScript,
     ActiveContent,
     AnnotationAppearance,
     AnnotationView,
@@ -38,6 +39,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    QuietAnnotation,
     RawBitmap,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
@@ -282,6 +284,17 @@ class FeatureAccess:
         """QPDF's /Annots entries other than widgets, with their own values."""
         return _qpdf_call(lambda: self._qpdf_ready().annotations_other(index))
 
+    def annotation_quiet(
+        self, index: int, position: int, objgen: tuple[int, int] | None, *, page_only: bool
+    ) -> QuietAnnotation | str:
+        """The values of QuietAnnotation for one entry of /Annots, or why they
+        are unreadable."""
+        return _qpdf_call(
+            lambda: self._qpdf_ready().annotation_quiet(
+                index, position, objgen, page_only=page_only
+            )
+        )
+
     def field_tree(self) -> FieldTree | None:
         """QPDF's field tree from /AcroForm /Fields; None without /AcroForm."""
         return _qpdf_call(self._qpdf_ready().field_tree)
@@ -347,6 +360,10 @@ class FeatureAccess:
     def active_content(self) -> ActiveContent:
         """QPDF's actions and the entries that name them, XFA, embedded files."""
         return _qpdf_call(self._qpdf_ready().active_content)
+
+    def action_scripts(self, max_bytes: int) -> tuple[ActionScript, ...]:
+        """QPDF's JavaScript scripts read under max_bytes, as plain rows."""
+        return _qpdf_call(lambda: self._qpdf_ready().action_scripts(max_bytes))
 
     def _close(self) -> None:
         self._closed = True

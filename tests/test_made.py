@@ -12,6 +12,7 @@ import dataclasses
 import math
 import random
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,9 @@ import pytest
 import pdfacts
 from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, Rect
-from pdfacts.core.made import finite_point, made, point, quad, rect
+from pdfacts.core.made import finite_point, made, maker, point, quad, rect
 from pdfacts.core.refs import GlyphRef
+from pdfacts.core.text_rules import TextRules
 from pdfacts.text.glyphs import Glyph, content_glyphs_of, glyphs_of
 from pdfacts.text.layout import Line, Word, words_and_lines
 
@@ -103,9 +105,19 @@ def test_rect_refuses_what_is_not_finite_as_the_constructor(where):
 def test_quad_and_made_hold_every_field():
     corners = [Point(float(i), float(-i)) for i in range(4)]
     assert quad(*corners) == Quad(*corners)
-    ref = made(GlyphRef, page_index=2, glyph_index=5)
-    assert ref == GlyphRef(page_index=2, glyph_index=5)
-    assert repr(ref) == repr(GlyphRef(page_index=2, glyph_index=5))
+    ref = made(GlyphRef, page_index=2, glyph_index=5, rules=TextRules.V1)
+    assert ref == GlyphRef(page_index=2, glyph_index=5, rules=TextRules.V1)
+    assert repr(ref) == repr(GlyphRef(page_index=2, glyph_index=5, rules=TextRules.V1))
+
+
+def test_a_maker_takes_every_field_in_order():
+    make = maker(GlyphRef)
+    ref = GlyphRef(page_index=2, glyph_index=5, rules=TextRules.V2)
+    assert make(2, 5, TextRules.V2) == ref
+    assert repr(make(2, 5, TextRules.V2)) == repr(ref)
+    for values in ((), (2, 5), (2, 5, TextRules.V2, None)):
+        with pytest.raises(ValueError, match="zip"):
+            make(*values)
 
 
 def test_a_fact_made_without_checks_is_frozen():
@@ -168,6 +180,8 @@ def content_glyph(matrix) -> ContentGlyph:
         descent=-0.2,
         heights_invalid=None,
         render_mode=0,
+        fill_alpha=1.0,
+        stroke_alpha=1.0,
     )
 
 
@@ -252,3 +266,42 @@ def test_what_the_reader_gives_is_as_constructed(content, rotate):
         assert_as_constructed(found)
         assert_as_constructed(pdfacts.words(document, 0))
         assert_as_constructed(pdfacts.lines(document, 0))
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_glyph_is_the_same_whatever_was_shown_before_it(seed):
+    """What the glyphs of a string share is not taken for the next string's."""
+    rng = random.Random(seed)
+    one = Decimal(1)
+    alphas = [one, Decimal("0.5"), Decimal(0), Decimal("1e-400"), ("not-read", "a soft mask")]
+    codes = [
+        ContentGlyph(
+            text=rng.choice(["A", " ", None]),
+            text_invalid=False,
+            matrix=(*rng.choice(LINEAR), rng.choice([1.0, inf]), 7.0),
+            width=rng.choice([0.5, -0.25]),
+            ascent=rng.choice([0.9, 0.7, None]),
+            descent=rng.choice([-0.2, 0.7]),
+            heights_invalid=rng.choice([None, None, "the heights"]),
+            render_mode=rng.choice([0, 1, 2, 3, 9]),
+            fill_alpha=rng.choice(alphas),
+            stroke_alpha=rng.choice(alphas),
+        )
+        for _ in range(300)
+    ]
+    glyphs = content_glyphs_of(0, 90, codes)
+    assert [glyph.ref.glyph_index for glyph in glyphs] == list(range(300))
+    for glyph, code in zip(glyphs, codes, strict=True):
+        (alone,) = content_glyphs_of(0, 90, [code])
+        assert dataclasses.replace(alone, ref=glyph.ref) == glyph
+
+
+inf = math.inf
+LINEAR = [
+    (10.0, 0.0, 0.0, 10.0),
+    (10.0, 0.0, 0.0, 12.0),
+    (10.0, 0.0, 3.0, 10.0),
+    (0.0, 10.0, -10.0, 0.0),
+    (0.0, 0.0, 0.0, 10.0),
+    (inf, 0.0, 0.0, 10.0),
+]

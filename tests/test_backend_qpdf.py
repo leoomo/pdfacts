@@ -543,12 +543,8 @@ def test_an_unusable_file_is_a_format_failure(name):
     assert failure(cases.UNUSABLE[name]().data).kind is FailureKind.FORMAT
 
 
-def test_a_file_that_is_only_a_header_is_an_other_failure_today():
-    # QPDF raises ValueError("negative seek value -1") here, not one of its own
-    # errors, so the backend cannot call it a format failure.
-    raised = failure(cases.header_only().data)
-    assert raised.kind is FailureKind.OTHER
-    assert "negative seek value" in raised.detail
+def test_a_file_that_is_only_a_header_is_a_format_failure():
+    assert failure(cases.header_only().data).kind is FailureKind.FORMAT
 
 
 @pytest.mark.parametrize("name", list(cases.TRUNCATED))
@@ -754,6 +750,7 @@ def test_it_implements_the_object_reader():
         "annotation_count",
         "annotations",
         "annotations_other",
+        "annotation_quiet",
         "field_tree",
         "page_count",
         "object_count",
