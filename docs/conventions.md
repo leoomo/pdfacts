@@ -908,9 +908,14 @@ before returning items even when the page was already loaded (`LimitExceededErro
   decoded, never the first of several `/Annots` keys matched by length alone)
   and, where `/Annots` is an indirect array, the raw `/Annots` value in the
   page is a reference to that array's object and generation. Raw array bytes
-  are read locally (from the uncompressed object or from a Flate object stream
-  without a predictor whose header entry for that object index holds that
-  object number), without resolving `/Annots` entries. Where raw byte spans
+  are read locally without resolving `/Annots` entries: for an uncompressed
+  object at its header-adjusted offset (QPDF's xref offset, which QPDF counts
+  from `%PDF-`, plus the `%PDF-` header's byte position) with exact
+  `<num> <gen> obj` at that spot and PDF white space and `%` comments as
+  separators and never searching ahead, or from a Flate or unfiltered object
+  stream without a predictor whose header entry for that object index holds
+  that object number. The `%PDF-` header is found by QPDF's header search
+  window; where no header is found there, raw spans are unbound. Where raw byte spans
   cannot be read or bound unambiguously and a direct entry needs one,
   planning never falls back to array positions: `appearances()` gives one
   whole-call `Unknown` with reason `unreadable` whose detail says the written

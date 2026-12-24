@@ -4976,7 +4976,6 @@ def _ap_parent_path(view: pikepdf.Pdf, holder: _Holder) -> tuple[object, object]
 
 _R_WS = frozenset(b"\x00\t\n\x0c\r ")
 _R_NAME_STOP = frozenset(b"\x00\t\n\x0c\r ()<>[]{}/%")
-_R_OBJ_HDR = re.compile(rb"\s*(\d+)\s+(\d+)\s+obj\b")
 
 
 def _r_ws(data: bytes, i: int, end: int) -> int:
@@ -5074,12 +5073,48 @@ def _r_value_end(data: bytes, i: int, end: int, depth: int = 0) -> int | None:
 
 
 def _raw_obj_body_start(data: bytes, offset: int, objgen: tuple[int, int]) -> int | None:
-    m = _R_OBJ_HDR.match(data, offset)
-    if m is None or (int(m.group(1)), int(m.group(2))) != objgen:
-        m = _R_OBJ_HDR.search(data, offset, min(len(data), offset + 64))
-        if m is None or (int(m.group(1)), int(m.group(2))) != objgen:
-            return None
-    return _r_ws(data, m.end(), len(data))
+    """Start of object `objgen`'s body only where `n g obj` stands at exact byte
+    `offset` (the header-adjusted xref offset), with PDF white space and `%`
+    comments as separators, else None. Never searches ahead of `offset`."""
+    end = len(data)
+    if offset < 0 or offset >= end:
+        return None
+    p = offset
+    while p < end and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p == offset or int(data[offset:p]) != objgen[0]:
+        return None
+    q = _r_ws(data, p, end)
+    if q == p or q >= end:
+        return None
+    g0 = q
+    while q < end and 0x30 <= data[q] <= 0x39:
+        q += 1
+    if q == g0 or int(data[g0:q]) != objgen[1]:
+        return None
+    q2 = _r_ws(data, q, end)
+    if q2 == q or data[q2 : q2 + 3] != b"obj":
+        return None
+    after = q2 + 3
+    if after < end and data[after] not in _R_NAME_STOP:
+        return None
+    return _r_ws(data, after, end)
+
+
+def _pdf_header_offset(data: bytes) -> int | None:
+    """Byte position of the `%PDF-x.y` header QPDF counts offsets from (the same
+    window as _revisions/classified at :1361/:1537), or None where none is there
+    (a prefix we cannot account for -> refuse raw binding, never guess)."""
+    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
+    return None if heading is None else heading.start()
+
+
+def _take_view_warnings(view: pikepdf.Pdf, out: list[str]) -> list[str]:
+    """Drain `view`'s warning queue into `out` (in place) and return what was drained."""
+    got = [str(m) for m in view.get_warnings()]
+    if got:
+        out.extend(got)
+    return got
 
 
 _HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
@@ -5148,17 +5183,26 @@ def _objstm_header_ints(buf: bytes, first: int) -> list[int] | None:
         nums.append(int(buf[st:p]))
 
 
-def _objstm_table(view: pikepdf.Pdf, xref: dict, objstm_num: int, cache: dict) -> tuple | None:
+def _objstm_table(
+    view: pikepdf.Pdf,
+    xref: dict,
+    objstm_num: int,
+    cache: dict,
+    warnings_out: list[str],
+) -> tuple | None:
     """(buf, first, nums, offsets) of object stream `objstm_num`, decoded from its
     decrypted raw stream bytes locally (Flate only, Predictor 1 or none), or None
-    where anything warned or needs another filter/predictor. Cached for this scan."""
+    where anything warned or needs another filter/predictor. Cached for this scan.
+
+    Every warning drained from `view` is appended to `warnings_out`, never
+    discarded, so a caller holding `view` can tell QPDF warned while it ran."""
     if objstm_num in cache:
         return cache[objstm_num]
     result = None
     og = (objstm_num, 0)
     ent = xref.get(og)
     try:
-        view.get_warnings()
+        _take_view_warnings(view, warnings_out)
         if ent is not None and ent.type == 1:
             objstm = view.get_object(og)
             if isinstance(objstm, pikepdf.Stream):
@@ -5185,9 +5229,13 @@ def _objstm_table(view: pikepdf.Pdf, xref: dict, objstm_num: int, cache: dict) -
                 n = _integer(objstm.get("/N"))
                 first = _integer(objstm.get("/First"))
                 raw = None
+                _take_view_warnings(view, warnings_out)
+                before_raw = len(warnings_out)
                 if ok_flt and ok_dp and n is not None and first is not None and 0 <= n <= first:
                     raw = objstm.read_raw_bytes()
-                if raw is not None and not view.get_warnings():
+                during_raw = len(warnings_out) != before_raw
+                clean = not during_raw and not _take_view_warnings(view, warnings_out)
+                if raw is not None and clean:
                     ok_stream = True
                     if flate:
                         dec = zlib.decompressobj()
@@ -5211,7 +5259,8 @@ def _objstm_table(view: pikepdf.Pdf, xref: dict, objstm_num: int, cache: dict) -
                                 result = (buf, first, nums, offsets)
     except (pikepdf.PdfError, zlib.error):
         result = None
-    view.get_warnings()
+    finally:
+        _take_view_warnings(view, warnings_out)
     cache[objstm_num] = result
     return result
 
@@ -5221,18 +5270,22 @@ def _raw_value_span(
     data: bytes,
     xref: dict,
     og: tuple[int, int],
+    header: int | None,
     cache: dict,
+    warnings_out: list[str],
 ) -> tuple[bytes, int, int] | None:
     """(buffer, start, end) of object `og`'s raw written value bytes, whether the
     object is uncompressed in `data` or a contained object of an object stream,
-    or None where its raw bytes cannot be read cleanly without QPDF's object parser."""
+    or None where its raw bytes cannot be read cleanly. Uncompressed objects are
+    located only at `header + ent.offset` (QPDF's xref offset relative to
+    `%PDF-` plus the header's byte position) with an exact `n g obj` header."""
     ent = xref.get(og)
     if ent is None:
         return None
     if ent.type == 1:
-        if ent.offset is None:
+        if ent.offset is None or header is None:
             return None
-        body = _raw_obj_body_start(data, int(ent.offset), og)
+        body = _raw_obj_body_start(data, header + int(ent.offset), og)
         if body is None:
             return None
         end = _r_value_end(data, body, len(data))
@@ -5240,7 +5293,7 @@ def _raw_value_span(
             return None
         return data, body, end
     if ent.type == 2:
-        t = _objstm_table(view, xref, int(ent.obj_stream_number), cache)
+        t = _objstm_table(view, xref, int(ent.obj_stream_number), cache, warnings_out)
         if t is None:
             return None
         buf, first, nums, offsets = t
@@ -5264,77 +5317,83 @@ def _raw_annots_element_spans(
     data: bytes,
     annots: pikepdf.Array,
     page_objgen: tuple[int, int],
+    warnings_out: list[str] | None = None,
 ) -> tuple[bytes, list[tuple[int, int]]] | None:
     """(buffer, element spans) of each top-level `/Annots` element in raw written
     bytes, or None when raw `/Annots` cannot be bound to `annots` unambiguously.
 
     Pure local bytes work on objects xref says belong to `page_objgen` (and to
     `annots.objgen` when `/Annots` is indirect and its raw reference in the page
-    is that same objgen); never resolves `/Annots` entries. A direct `/Annots`
-    array is taken from its page's unique `/Annots` key. The page must have
-    exactly one raw `/Annots` key (so first-occurrence-by-length binding is never
-    done); a `#xx` spelling of the key such as `/Ann#6fts` is decoded. Object
-    streams are decoded from their raw Flate bytes with local zlib only.
+    is that same objgen); never resolves `/Annots` entries. Uncompressed objects
+    are read at the header-adjusted offset `header + ent.offset` with exact
+    `<num> <gen> obj` at that spot (comments/white space separators). The page
+    must have exactly one raw `/Annots` key; a `#xx` spelling is decoded. Any
+    warnings drained from `pdf` are appended to `warnings_out` if given.
     """
+    out_warnings = warnings_out if warnings_out is not None else []
     try:
-        xref = pdf.get_xref_table()
-    except pikepdf.PdfError:
-        return None
-    cache: dict = {}
-    page_raw = _raw_value_span(pdf, data, xref, page_objgen, cache)
-    if page_raw is None:
-        return None
-    src_page, ps, pe = page_raw
-    if pe - ps < 4 or src_page[ps : ps + 2] != b"<<" or src_page[pe - 2 : pe] != b">>":
-        return None
-    pend = pe - 2
-    pos = ps + 2
-    hits: list[tuple[int, int]] = []
-    while True:
-        pos = _r_ws(src_page, pos, pend)
-        if pos >= pend:
-            break
-        if src_page[pos] != 0x2F:
+        try:
+            xref = pdf.get_xref_table()
+        except pikepdf.PdfError:
             return None
-        ks = pos
-        ke = pos + 1
-        while ke < pend and src_page[ke] not in _R_NAME_STOP:
-            ke += 1
-        name = _raw_key_name(src_page, ks, ke)
-        if name is None:
+        header = _pdf_header_offset(data)
+        cache: dict = {}
+        page_raw = _raw_value_span(pdf, data, xref, page_objgen, header, cache, out_warnings)
+        if page_raw is None:
             return None
-        vs = _r_ws(src_page, ke, pend)
-        ve = _r_value_end(src_page, vs, pend)
-        if ve is None or ve <= vs:
+        src_page, ps, pe = page_raw
+        if pe - ps < 4 or src_page[ps : ps + 2] != b"<<" or src_page[pe - 2 : pe] != b">>":
             return None
-        if name == b"/Annots":
-            hits.append((vs, ve))
-        pos = ve
-    if len(hits) != 1:
-        return None
-    vs, ve = hits[0]
-    if annots.is_indirect:
-        aog = (int(annots.objgen[0]), int(annots.objgen[1]))
-        if _raw_ref_token(src_page, vs, ve) != aog:
+        pend = pe - 2
+        pos = ps + 2
+        hits: list[tuple[int, int]] = []
+        while True:
+            pos = _r_ws(src_page, pos, pend)
+            if pos >= pend:
+                break
+            if src_page[pos] != 0x2F:
+                return None
+            ks = pos
+            ke = pos + 1
+            while ke < pend and src_page[ke] not in _R_NAME_STOP:
+                ke += 1
+            name = _raw_key_name(src_page, ks, ke)
+            if name is None:
+                return None
+            vs = _r_ws(src_page, ke, pend)
+            ve = _r_value_end(src_page, vs, pend)
+            if ve is None or ve <= vs:
+                return None
+            if name == b"/Annots":
+                hits.append((vs, ve))
+            pos = ve
+        if len(hits) != 1:
             return None
-        arr_raw = _raw_value_span(pdf, data, xref, aog, cache)
-        if arr_raw is None:
+        vs, ve = hits[0]
+        if annots.is_indirect:
+            aog = (int(annots.objgen[0]), int(annots.objgen[1]))
+            if _raw_ref_token(src_page, vs, ve) != aog:
+                return None
+            arr_raw = _raw_value_span(pdf, data, xref, aog, header, cache, out_warnings)
+            if arr_raw is None:
+                return None
+            buf, s, e = arr_raw
+        else:
+            buf, s, e = src_page, vs, ve
+        if e - s < 2 or buf[s] != 0x5B or buf[e - 1] != 0x5D:
             return None
-        buf, s, e = arr_raw
-    else:
-        buf, s, e = src_page, vs, ve
-    if e - s < 2 or buf[s] != 0x5B or buf[e - 1] != 0x5D:
-        return None
-    elements: list[tuple[int, int]] = []
-    pos = _r_ws(buf, s + 1, e - 1)
-    inner_end = e - 1
-    while pos < inner_end:
-        ve = _r_value_end(buf, pos, inner_end)
-        if ve is None or ve <= pos:
-            return None
-        elements.append((pos, ve))
-        pos = _r_ws(buf, ve, inner_end)
-    return (buf, elements) if len(elements) == len(annots) else None
+        elements: list[tuple[int, int]] = []
+        pos = _r_ws(buf, s + 1, e - 1)
+        inner_end = e - 1
+        while pos < inner_end:
+            ve = _r_value_end(buf, pos, inner_end)
+            if ve is None or ve <= pos:
+                return None
+            elements.append((pos, ve))
+            pos = _r_ws(buf, ve, inner_end)
+        return (buf, elements) if len(elements) == len(annots) else None
+    finally:
+        _take_view_warnings(pdf, out_warnings)
 
 
 def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes) -> tuple:
@@ -5362,15 +5421,24 @@ def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes
             else None
         )
         raw_entries.append((pos, og))
+    # Capture the places step's warning flag before any raw helper runs, because
+    # raw helpers may read object streams in this view and drain its queue. Any
+    # warning of the step (entry resolution or raw helper) makes `heard` True so
+    # _QuietView.read(warned_apart=True) closes and discards this view before any
+    # entry is read (#243/task-170: entries are never read from a view whose
+    # warnings were drained).
+    heard_before_raw = bool(view.get_warnings())
+    raw_warnings: list[str] = []
     spans_info = (
         None
         if all(og is not None for _p, og in raw_entries)
-        else _raw_annots_element_spans(view, data, annots, page_objgen)
+        else _raw_annots_element_spans(view, data, annots, page_objgen, raw_warnings)
     )
+    _take_view_warnings(view, raw_warnings)
+    heard = heard_before_raw or bool(raw_warnings)
     if any(og is None for _p, og in raw_entries) and spans_info is None:
         # Never fall back to planning a direct entry in array position order: refuse
         # the whole call with the documented Unknown instead.
-        heard = bool(view.get_warnings())
         return ("unbound", _AP_SPANS_UNBOUND), heard
     src_buf, spans = spans_info if spans_info is not None else (b"", [])
     places = []
@@ -5382,7 +5450,6 @@ def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes
             entry_base = (arr_base, arr_keys + (pos,))
             canon = ("raw", src_buf[spans[pos][0] : spans[pos][1]])
         places.append((pos, entry_base, canon))
-    heard = bool(view.get_warnings())
     return ("places", tuple(places)), heard
 
 
