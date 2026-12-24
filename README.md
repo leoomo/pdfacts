@@ -444,6 +444,7 @@ traceback of an error.
 - [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
 - [Reference](https://github.com/leoomo/pdfacts/blob/main/docs/reference.md): every exported name, its fields and its errors
 - [Questions](https://github.com/leoomo/pdfacts/blob/main/docs/questions.md): what callers meet, most answers with code that runs
+- [Comparison with other libraries](https://github.com/leoomo/pdfacts/blob/main/docs/comparison.md): measured facts on constructed cases and time and memory on the corpus files
 - [Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
 - [Capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
 - [Provenance](https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied

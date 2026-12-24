@@ -40,6 +40,10 @@ may break callers.
   Planning and stream steps and the `max_bytes` budget order do not depend on
   `/Annots` order (`deadline_seconds` check and `max_bytes` docstrings stated
   explicitly in docs) ("Annotations").
+- `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
+  memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
+  and PyMuPDF on the forms and general corpora beside part 1's constructed-
+  fact table, with pinned versions and adapters (#200).
 
 ### Changed
 
