@@ -2114,7 +2114,7 @@ class EngineInfo:
     pdfium_flags: tuple[str, ...]
     pikepdf: str
     qpdf: str
-    font_policy: runtime.FontPolicy | None
+    font_policy: FontPolicy | None
 ```
 
 The versions a fact depends on, and the font policy.
