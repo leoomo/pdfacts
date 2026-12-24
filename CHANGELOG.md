@@ -23,6 +23,12 @@ may break callers.
 
 ### Fixed
 
+- `annotations()` is typed as a function for a type checker in strict mode;
+  mypy took it for the `__future__` feature of the same name. The error
+  constructors take `**fields: object` instead of `Any`, and
+  `EngineInfo.font_policy` is annotated with the public `FontPolicy`. The
+  checks type-check a caller of every public reader against the installed
+  wheel (#252).
 - `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
   QPDF does once, as it first resolves the object, is unknown every time it is
   read, whichever pages and readers came before. Before, only the first read

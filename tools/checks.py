@@ -9,7 +9,9 @@ These are the checks that decide whether a change may be merged:
   tests                             uv run pytest
   build                             uv build
   wheel                             install the built wheel into a fresh environment
-                                    outside the checkout and call pdfacts.engine_info()
+                                    outside the checkout, call pdfacts.engine_info(), and
+                                    type-check a caller of every reader against it with
+                                    mypy --strict
   sdist                             unpack the built sdist, install from it into a fresh
                                     environment and collect its tests
 
@@ -83,6 +85,8 @@ LEAKING_VARIABLES = (
     "UV_SYSTEM_PYTHON",
     "UV_FROZEN",
     "UV_NO_SYNC",
+    # Where mypy looks for modules before the wheel's environment (#252).
+    "MYPYPATH",
 )
 
 
@@ -165,7 +169,25 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
     if imported_from(location, checkout):
         print(f"pdfacts was imported from the checkout ({location}), not from the wheel")
         return False
-    return True
+    # The types the wheel ships, as a caller sees them: a caller of every
+    # public reader, checked in strict mode against the installed wheel (#252).
+    mypy = [
+        "uv",
+        "run",
+        "--locked",
+        "--project",
+        str(checkout),
+        "mypy",
+        "--strict",
+        # No configuration of the user's or of the checkout changes the verdict.
+        "--config-file=",
+        "--python-executable",
+        str(python),
+        "--cache-dir",
+        str(scratch / "mypy-cache"),
+        str(checkout / "tests" / "typing" / "caller.py"),
+    ]
+    return _run(mypy, cwd=scratch)
 
 
 def check_sdist(checkout: Path, scratch: Path) -> bool:
