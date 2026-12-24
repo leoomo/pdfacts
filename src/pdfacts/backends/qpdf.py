@@ -431,11 +431,12 @@ class QpdfDocument:
                 # Walked now, so that what QPDF changed is among the warnings
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
-                as_written, table, objects_as_written = _prepared(unwalked)
+                page_order: list[tuple[int, int]] = []
+                as_written, table, objects_as_written = _prepared(unwalked, page_order)
                 candidate_plan = None
                 if objects_as_written and pages == as_written and as_written is not None:
                     candidate_plan = (
-                        _page_tree_objgen_order(unwalked),
+                        tuple(page_order),
                         tuple(
                             dict.fromkeys(
                                 entry.obj_stream_number
@@ -447,12 +448,16 @@ class QpdfDocument:
                 # Round 2 (#277, review task 212): a damaged object the plan does
                 # not list (e.g. /Kids QPDF reads as null) can make open()'s
                 # unprepared view warn. Only use a replay plan when that view
-                # gave NO warning up to and including _prepared (and plan
-                # collection itself); drain the warnings here because reading
-                # them empties the queue and hand them to the document so they
-                # are still reported by warnings(). Any warning -> full _prepared.
+                # gave NO warning at all up to and including _prepared (and
+                # plan collection itself) — relaxed duplicate keys (#195) also
+                # turn it off. Warnings are handed to the document in main's
+                # order after open(): walked view's warnings first, then the
+                # unwalked view's (round 3). If main's #288 walk_said/units_said
+                # land later, those enter the document before initial_warnings.
+                walked_warnings = [str(m) for m in walked.get_warnings()]
                 unwalked_warnings = [str(m) for m in unwalked.get_warnings()]
                 prep_plan = None if unwalked_warnings else candidate_plan
+                initial_warnings = [*walked_warnings, *unwalked_warnings]
                 encrypt_dict = unwalked.trailer.get("/Encrypt")
                 encrypt_objgen = (
                     (int(encrypt_dict.objgen[0]), int(encrypt_dict.objgen[1]))
@@ -479,7 +484,7 @@ class QpdfDocument:
             data,
             password,
             prep_plan=prep_plan,
-            initial_warnings=unwalked_warnings,
+            initial_warnings=initial_warnings,
             encrypt_objgen=encrypt_objgen,
         )
 
@@ -2091,6 +2096,7 @@ def _encryption_dictionary(obj: object) -> bool:
 
 def _prepared(
     view: pikepdf.Pdf,
+    order_out: list[tuple[int, int]] | None = None,
 ) -> tuple[
     tuple[tuple[int, int] | None, ...] | None, Mapping[tuple[int, int], pikepdf.XrefEntry], bool
 ]:
@@ -2100,13 +2106,19 @@ def _prepared(
     in an order of its own, and what QPDF makes of an object can depend on what
     it resolved before: a stream whose /N is in another object stream reads
     only once that one is read (measured, QPDF 12.4.4). So a view the text is
-    read from is prepared the same way (QpdfDocument._text_view)."""
-    as_written = _page_objects_as_written(view)
+    read from is prepared the same way (QpdfDocument._text_view). `order_out`,
+    when given, collects the indirect page-tree objects in resolution order."""
+    if order_out is None:
+        as_written = _page_objects_as_written(view)
+    else:
+        as_written = _page_objects_as_written(view, order_out=order_out)
     table = view.get_xref_table()
     return as_written, table, _objects_as_written(view, table)
 
 
-def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, ...] | None:
+def _page_objects_as_written(
+    pdf: pikepdf.Pdf, *, order_out: list[tuple[int, int]] | None = None
+) -> tuple[tuple[int, int] | None, ...] | None:
     """The page objects in the order the file's page tree lists them.
 
     Read without QPDF's walk. A node with a /Kids array is a node of the tree,
@@ -2115,67 +2127,52 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
     lists, since it makes such a page an object of its own. None for the whole
     tree when an object is reached twice, by a loop or by a page listed twice:
     QPDF refuses a loop in the tree it walks, but it may walk another tree
-    than the one the catalog names.
+    than the one the catalog names. When `order_out` is given, the indirect
+    objects this walk resolves — the catalog's root Pages owner (`/Root`),
+    the `/Pages` nodes, indirect `/Kids` arrays and indirect kids — are
+    appended to it in first-resolution order (#277), so open() records the
+    fresh-view preparation order during its one page-tree pass rather than
+    walking the tree a second time.
     """
     pages: list[tuple[int, int] | None] = []
     seen: set[tuple[int, int]] = set()
-    stack: list[object] = [pdf.Root.get("/Pages")]
+    root = pdf.Root
+    stack: list[object] = [root.get("/Pages")]
+    recorded: set[tuple[int, int]] = set()
+
+    def note(obj: object) -> None:
+        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
+            og = obj.objgen
+            if og not in recorded and og[0] != 0 and order_out is not None:
+                recorded.add(og)
+                order_out.append(og)
+
+    if order_out is not None:
+        note(root)
     while stack:
         node = stack.pop()
         if not isinstance(node, pikepdf.Dictionary):
+            if order_out is not None:
+                note(node)
             pages.append(None)
             continue
         if node.is_indirect:
             if node.objgen in seen:
                 return None
             seen.add(node.objgen)
+        if order_out is not None:
+            note(node)
         kids = node.get("/Kids")
         if isinstance(kids, pikepdf.Array):
-            stack.extend(reversed(list(kids)))
+            items = list(kids)
+            if order_out is not None:
+                note(kids)
+                for item in items:
+                    note(item)
+            stack.extend(reversed(items))
         else:
             pages.append(node.objgen)
     return tuple(pages)
-
-
-def _page_tree_objgen_order(pdf: pikepdf.Pdf) -> tuple[tuple[int, int], ...]:
-    """Indirect object numbers in the order `_page_objects_as_written` first
-    resolves them on `pdf`: root, `/Pages` and each dict node, `/Kids` arrays
-    and their elements in ascending array order (#277). Called at open on
-    `unwalked` right after `_prepared(unwalked)`, so those objects are already
-    cached there and collecting this order parses nothing new or warns anew."""
-    order: list[tuple[int, int]] = []
-    recorded: set[tuple[int, int]] = set()
-
-    def note(obj: object) -> None:
-        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
-            og = obj.objgen
-            if og not in recorded and og[0] != 0:
-                recorded.add(og)
-                order.append(og)
-
-    root = pdf.Root
-    note(root)
-    stack: list[object] = [root.get("/Pages")]
-    seen: set[tuple[int, int]] = set()
-    while stack:
-        node = stack.pop()
-        if not isinstance(node, pikepdf.Dictionary):
-            note(node)
-            continue
-        if node.is_indirect:
-            og = node.objgen
-            if og in seen:
-                break
-            seen.add(og)
-        note(node)
-        kids = node.get("/Kids")
-        if isinstance(kids, pikepdf.Array):
-            note(kids)
-            items = list(kids)
-            for item in items:
-                note(item)
-            stack.extend(reversed(items))
-    return tuple(order)
 
 
 def _objects_as_written(

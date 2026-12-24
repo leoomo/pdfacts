@@ -41,8 +41,12 @@ may break callers.
   is used only on files that pass `open()`'s page-tree and object-stream
   checks and whose unprepared view warns nothing at open through view
   preparation (those warnings are handed to the document); every other file
-  runs full preparation on each fresh view. Answers, warning hearing and
-  once-per-view warning behaviour are unchanged (#277).
+  runs full preparation on each fresh view (relaxed duplicate-key warnings
+  turn it off too). Open-time warnings heard during preparation are handed
+  to the document in `main`'s order (walked view first, then unwalked), and
+  the page-tree order is recorded during open's single preparation pass.
+  Answers, warning hearing and once-per-view warning behaviour are unchanged
+  (#277).
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
   default may be added to one, and `PdfactsError` and `LimitError` may stop
