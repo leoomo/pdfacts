@@ -365,6 +365,32 @@ def test_an_index_outside_the_pages_is_refused_before_anything_is_read(clock):
             document_.pages[index]
 
 
+@pytest.mark.parametrize("index", [10**5000, -(10**5000)], ids=["above", "below"])
+def test_an_index_too_long_to_write_out_is_still_an_index_error(index):
+    # Python refuses to write out an int of more than 4300 digits by default
+    # (sys.set_int_max_str_digits); the refusal is still the IndexError the
+    # conventions promise, not the ValueError writing it out would raise.
+    document_ = pdfacts.open(cases.three_pages().data)
+    readers = [
+        lambda: document_.pages[index],
+        *(
+            (lambda read=read: read(document_, index))
+            for read in (
+                pdfacts.annotations,
+                pdfacts.glyphs,
+                pdfacts.images,
+                pdfacts.lines,
+                pdfacts.paths,
+                pdfacts.widgets,
+                pdfacts.words,
+            )
+        ),
+    ]
+    for read in readers:
+        with pytest.raises(IndexError, match="of 16610 bits is outside the 3 pages"):
+            read()
+
+
 # --- the page sequence and closing ----------------------------------------------
 
 

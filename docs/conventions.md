@@ -780,6 +780,166 @@ Not read: the geometry annotations carry beyond `/Rect` (`/QuadPoints`,
 active content lists it); the `/Parent` of a Popup beyond its object
 reference; writing any annotation.
 
+`pdfacts.appearances(document, page_index, max_bytes)` gives every
+appearance stream that the `/AP` of an annotation of the page names,
+including those of widgets, as a tuple of `AppearanceStream` items. Items
+follow the order of `/Annots`. Within one annotation they follow the normal
+entry `/N`, then the rollover entry `/R`, then the down entry `/D`. Within a
+states dictionary they follow the state names in byte order of their names.
+
+Where the page's list of annotations is unknown, `appearances()` gives the
+same unknown as `annotations()`. An unknown of QPDF's file values or of the
+page's object number is forwarded unchanged (its reason and detail are kept,
+so `invalid-in-file` and `engines-disagree` both occur there). Otherwise
+`invalid-in-file` holds where `/Annots` is not an array (and QPDF has lost no
+value), `engines-disagree` where the two engines count different numbers of
+entries, and `unreadable` where QPDF has already warned that it misread an
+object of the file. It also
+gives the errors of `pages[i]` and raises `LimitExceededError` for
+`max_items_per_page` when the page's list of annotations is over that limit.
+`appearances()` does not run the appearance selection of `annotations()`.
+An unknown or an error that only reading an annotation's own entries or
+selecting its appearance would meet in `annotations()` is not shared.
+`/AP` and its streams are read in quiet views of this call, and their warnings
+do not enter the document's warnings. The entries come from the `/Annots` list
+already checked above; a failed `/Annots` listing never gives `()`. Where a
+failed entry (one QPDF warns of while reading it) cannot give an `AnnotationRef`
+with its subtype name — the entry itself resolved to null or a non-dictionary
+with a warning, or its `/Subtype` failed with a warning — `appearances()` gives
+one whole-call `Unknown` with reason `unreadable`, never `()` and never only
+the other entries' items. Where QPDF gives **any warning while planning the
+page's appearances** (during planning steps that resolve the page, its
+ancestors, `/Annots`, annotation entries, `/AP` or object streams — including
+an entry's or `/AP`'s warning emitted while a shared object stream or ancestor
+is resolved, where per-object attribution is not exact), every planned
+appearance item of that page is given the documented failed row: `kind` None,
+`state` None, `ref`, `bbox` and `matrix` None, and `data` unknown `unreadable`
+(detail saying QPDF warns while an appearance stream is read). Its `annotation`
+and item count follow the planned holders and `/Annots` places. The deadline `deadline_seconds` is checked
+before returning items even when the page was already loaded (`LimitExceededError`).
+
+- `annotation` is the `AnnotationRef` of the annotation, with the object
+  number and generation QPDF reads. For a non-widget it equals the reference
+  `annotations()` gives. For a widget it equals the one `widgets()` gives it
+  where `widgets()` keeps the object number. Where a check fails and
+  `widgets()` withholds the object number and generation, `annotation` keeps
+  the numbers QPDF read. A widget with `/F` 4294967297 is such a case.
+- `kind` says whether the stream is the normal, rollover or down appearance
+  (`AppearanceKind`). It is None where the `/AP` itself is no dictionary or
+  warned while it was read, and where the annotation entry itself warned
+  while it was read.
+- `state` is the state's `Name` for an entry of a states dictionary. It is
+  also that name where the entry names no stream, so `/Yes` with value `5`
+  keeps `Yes`. It is None where the stream stands directly under `/N`, `/R`
+  or `/D`, where the item is about `/AP` itself or about a `/N`, `/R` or `/D`
+  entry that is not a states dictionary, where the whole states dictionary
+  could not be read, and where the state key has no bytes (holds a null byte,
+  as `/A#00B`). An empty state key `/` gives a `Name` with `raw=b""`, not None.
+- `ref` is the `ObjectRef` of the stream. It is None where no stream is named
+  by the item, where the object named is not a stream, or where the item's
+  reading failed: a failed reading never gives a known reference.
+- `bbox` and `matrix` are the stream's `/BBox` and `/Matrix` by the rules of
+  `AnnotationAppearance`, and are None where no stream is named or where the
+  item's reading failed. On those rows `ref`, `bbox` and `matrix` are all None.
+  An absent `/BBox` or `/Matrix` on a stream whose reading step stayed silent
+  is None with a known `ref`.
+- `data` is the stream's bytes read under the bound, or an `Unknown`.
+- `max_bytes` bounds all stream data read in one call together, and it is
+  read by the same stream and filter rules as `scripts()`. A stream that
+  several items name is read, held and counted once. One that does not fit
+  what is left, or has another filter, a predictor or `/F`, is unknown,
+  `not-read`, and later streams are still read where they fit. The bound is
+  on the decoded bytes read — each distinct stream counted once, not on the
+  sum of bytes in every item's `data` field — so `/N` and `/R` naming one
+  3-byte stream with `max_bytes` 3 give both items those three bytes (Flate is
+  decoded to at most one byte beyond what is left per stream), not on
+  compressed input size, and is spent in canonical stream object-number order so it too does
+  not depend on `/Annots` order. Damaged or truncated Flate data is unknown,
+  `unreadable` in `data` while `ref`, `bbox` and `matrix` stay (the stream's
+  own QPDF step stayed silent). Filter caches live only inside the view
+  that made them and are discarded with that view.
+- Absent, failed and value are three separate outcomes of every reading in
+  this path, never two. Absent means the entry is not written, is `null`, or
+  is a dangling reference that QPDF reads as null without warning; an absent
+  entry or `/AP` gives no items in the intermediate plan. Failed means QPDF
+  warned while reading it; a failed reading is never absent. Value means the
+  reading finished without a warning. Only where planning the page's shared
+  plans finished with no warning does an item keep its own value or
+  `invalid-in-file` result: an `/AP` that is no dictionary, an entry under
+  `/N`, `/R` or `/D` that is neither a stream nor a states dictionary, or a
+  state value that is read cleanly without warning and is no stream gives
+  one item with `data` unknown, `invalid-in-file`. Each `/AP` is read in its
+  own quiet step during planning, and no step reuses a view
+  in which an earlier step warned. Once **any warning QPDF gives during
+  planning** occurs on the page (resolving the page, its ancestors,
+  `/Annots`, entries, `/AP` or object streams), the intermediate shared plans
+  are used **for counting only** — `max_items_per_page` is checked against
+  their arithmetic `total_items` before any row is built — and the returned
+  rows for **every planned item of the page are failed rows** (`kind`, `state`,
+  `ref`, `bbox` and `matrix` None, `data` unknown `unreadable`, detail
+  saying QPDF warns while an appearance stream is read). Neither clean
+  siblings nor earlier keys keep their streams or earlier results after a
+  planning warning: clean or `null` or dangling siblings stay absent in the
+  intermediate plan (so they contribute no rows themselves), and a `/AP` or
+  states dictionary that warned contributes its planned item count, whose
+  returned rows are the same failed rows. Only after planning has finished
+  without any warning are rows read for stream data; stream-data steps then
+  run in their own quiet views and a warning there affects only the rows
+  naming that stream (`unreadable` with `ref`, `bbox` and `matrix` None).
+  These warnings stay in the quiet views and cost no other fact of the page.
+- Nothing is inferred from a step that was not run. Wherever the eight quiet
+  views of the call run out, whether while planning entries or while reading
+  stream data, `appearances()` as a whole gives one `Unknown` with reason
+  `unreadable` whose detail says that the quiet views for this call are spent
+  (no item is made up with a kind not read, and no already-read item is kept
+  beside unrun ones). Planning and stream-reading steps run in one canonical
+  sequence independent of `/Annots` order (content/object canonical keys of
+  plans, and distinct candidate streams once each in object-number order), and
+  rows are placed back in `/Annots` order afterwards with each entry's own
+  place as `annotation.annotation_index`. Permuting `/Annots` therefore never
+  changes what any step reads or whether views run out: it permutes the items
+  accordingly, gives the same whole-call unknown where views run out, and
+  repeated calls on a document give the same answer.
+- `max_items_per_page` bounds the number of items, and is checked before any
+  item is built, any per-place product is retained or any stream data is read
+  (unless the views-spent `Unknown` of the call was already reached while
+  planning the shared plans). The count is computed by arithmetic: for each
+  canonical holder group, the item count of its segments (a states plan's
+  non-absent entries, or 1 for a failed states dictionary, stream or failed
+  segment) times the number of `/Annots` places in that group, summed over the
+  groups; no product is kept for that count. Plans are made once per canonical
+  plan key and shared by every place with that key: for an indirect annotation
+  the key is its object and generation; for a direct annotation in `/Annots`
+  the key is its written byte span in the file, never an array index, so
+  identical direct entries share one plan and distinct direct entries are
+  planned in canonical key order rather than `/Annots` order. For a direct
+  entry the raw byte span is bound to the resolved `/Annots` only when the
+  page's raw dictionary has exactly one `/Annots` key (its `#xx` spelling
+  decoded, never the first of several `/Annots` keys matched by length alone)
+  and, where `/Annots` is an indirect array, the raw `/Annots` value in the
+  page is a reference to that array's object and generation. Raw array bytes
+  are read locally without resolving `/Annots` entries: for an uncompressed
+  object at its header-adjusted offset (QPDF's xref offset, which QPDF counts
+  from `%PDF-`, plus the `%PDF-` header's byte position) with exact
+  `<num> <gen> obj` at that spot and PDF white space and `%` comments as
+  separators and never searching ahead, or from a Flate or unfiltered object
+  stream without a predictor whose header entry for that object index holds
+  that object number. The header origin is accepted only when the `%PDF-` header starts at byte 1023 or earlier (bounded by start offset, independent of version spelling, so e.g. `%PDF-001.7` at 1023 is accepted) and QPDF did not warn `can't find PDF header` on open; otherwise raw spans are unbound for uncompressed objects. Raw spans of compressed objects in an object stream are read from the decoded object-stream bytes and use no file offsets, so they are bound without the header origin (a rejected origin leaves them known). Where raw byte spans
+  cannot be read or bound unambiguously and a direct entry needs one,
+  planning never falls back to array positions: `appearances()` gives one
+  whole-call `Unknown` with reason `unreadable` whose detail says the written
+  bytes of `/Annots` could not be bound unambiguously. An indirect `/AP`'s
+  kind and states plans are keyed by the `/AP` object and the `/N`, `/R` or
+  `/D` letter (a states dictionary that is itself an indirect object is keyed
+  by its own object), not by each annotation's key, so all annotations naming
+  one `/AP` object share one kind plan, one states plan and one segment tuple:
+  a broken child of that states dictionary is not planned afresh per
+  annotation and never spends a fresh set of quiet views per annotation.
+  State and `/AP` steps use canonical cache keys separate from the path walked
+  in a view, so a representative holder's array index never changes plan
+  order. Without the item limit a small file can ask for very many: one that
+  names the same `/AP` of 100 states in 100 annotations asks for 10,000.
+
 ## Forms
 
 ### Text strings and names
@@ -1156,6 +1316,7 @@ What each entry raises (measured, 2026-10-06):
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_script_bytes` no `int`; `ValueError` for a negative `max_script_bytes`; the errors of `inspect()` |
+| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; `EngineError` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a pixel format that is no `PixelFormat`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `trailer_size`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
