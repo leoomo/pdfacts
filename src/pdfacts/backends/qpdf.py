@@ -850,8 +850,12 @@ class QpdfDocument:
                         return None
         return True if True in found else None if None in found else False
 
-    def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
+    def appearances(
+        self, index: int, walk_pattern: frozenset[int] = frozenset()
+    ) -> tuple[AnnotationAppearance, ...]:
         """Each entry of the page's /Annots with the normal appearance PDFium would draw.
+        For positions in `walk_pattern` a selected appearance's uses_pattern is
+        left None: its caller reads it from its walk of that appearance.
 
         () when /Annots is absent or not an array; annotation_count() tells
         the two apart. The appearance is selected as PDFium selects it
@@ -897,7 +901,9 @@ class QpdfDocument:
                     selected = "QPDF warns that it misread an object of the file"
                 appearance = None
                 if isinstance(selected, pikepdf.Stream):
-                    appearance = _appearance(selected, top, kept, self._compressed())
+                    appearance = _appearance(
+                        selected, top, kept, self._compressed(), position not in walk_pattern
+                    )
                     # Reading it can warn of an object of its own (C1).
                     misread = self._misread()
                 if misread and appearance is not None:
@@ -947,26 +953,37 @@ class QpdfDocument:
         """For each path PDFium makes of the page's content, in its order,
         forms where they are drawn: the colour QPDF reads for its fill and its
         stroke. None where page_uses_pattern is None for the same reasons,
-        where `0x0B` lies anywhere in the content, and where QPDF reads more
-        than `cap` paths. One walk with page_path_walk()."""
-        return self._combined_page_walk(index, cap)[0]
+        where QPDF cannot read its colours path by path, and where QPDF reads
+        more than `cap` paths. One walk with page_walk_pattern() and
+        page_path_walk()."""
+        return self._combined_page_walk(index, cap)[1]
 
     def appearance_painted(self, index: int, position: int, cap: int) -> tuple[Painted, ...] | None:
         """As page_painted(), for the normal appearance PDFium would draw for
         the entry at `position` of the page's /Annots, which starts from the
         default state (measured, C1); None where QPDF selects none."""
+        return self._combined_appearance_walk(index, position, cap)[1]
+
+    def page_walk_pattern(self, index: int, cap: int) -> bool | None:
+        """Whether the page's content sets a pattern colour, from the one walk
+        that also gives page_painted() and page_path_walk(); None where QPDF
+        cannot tell."""
+        return self._combined_page_walk(index, cap)[0]
+
+    def appearance_walk_pattern(self, index: int, position: int, cap: int) -> bool | None:
+        """As page_walk_pattern(), for the appearance at `position`."""
         return self._combined_appearance_walk(index, position, cap)[0]
 
     def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
         """QPDF's paths and subpath origins for `written_as` from the one walk
-        `_paint` makes with page_painted(); None where the walk refuses."""
-        return self._combined_page_walk(index, cap)[1]
+        `_paint` makes for the page; None where the walk refuses."""
+        return self._combined_page_walk(index, cap)[2]
 
     def appearance_path_walk(
         self, index: int, position: int, cap: int
     ) -> tuple[WalkedPath, ...] | None:
         """As page_path_walk(), for the normal appearance at `position`."""
-        return self._combined_appearance_walk(index, position, cap)[1]
+        return self._combined_appearance_walk(index, position, cap)[2]
 
     def _memo(self) -> dict[tuple, tuple]:
         memo = getattr(self, "_walk_memo", None)
@@ -975,12 +992,14 @@ class QpdfDocument:
         return memo
 
     def _combined_page_walk(self, index: int, cap: int) -> tuple:
-        """(colours or None, subpath walk or None) from one walk of the page."""
+        """(pattern or None, colours or None, subpath walk or None) of one walk."""
+        self._check_open()
         key = ("p", index, cap)
         memo = self._memo()
         if key in memo:
+            if self._misread():
+                return (None, None, None)
             return memo[key]
-        self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
             page = self._unwalked.get_object(objgen)
@@ -988,45 +1007,55 @@ class QpdfDocument:
             top = _Context(resources, ("page",), resources, ("page",))
             counter = _ParsedStreams(self._compressed())
             self.warnings()
+            pattern, painted, walked = _walk_both(
+                lambda: counter._page_content(page), top, cap, self._compressed()
+            )
+            heard = self._heard()
+            scratch_warned = bool(counter._scratch.get_warnings())
             misread = self._misread()
-            both = _walk_both(lambda: counter._page_content(page), top, cap)
-            if self._heard() or counter._scratch.get_warnings() or misread or both is None:
-                out = (None, None)
-            else:
-                painted, walked, clean = both
-                out = (painted if clean else None, walked)
+            if misread:
+                pattern = None
+            if heard or scratch_warned or misread:
+                painted, walked = None, None
+            out = (pattern, painted, walked)
         if len(memo) >= 64:
             memo.clear()
         memo[key] = out
         return out
 
     def _combined_appearance_walk(self, index: int, position: int, cap: int) -> tuple:
-        """(colours or None, subpath walk or None) from one walk of appearance."""
+        """As _combined_page_walk(), for the appearance at `position`."""
+        self._check_open()
         key = ("a", index, position, cap)
         memo = self._memo()
         if key in memo:
+            if self._misread():
+                return (None, None, None)
             return memo[key]
-        self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
             page = self._unwalked.get_object(objgen)
             annots = page.get("/Annots")
             if not isinstance(annots, pikepdf.Array) or not 0 <= position < len(annots):
-                return (None, None)
+                return (None, None, None)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
             self.warnings()
             item = annots[position]
             selected = _selected_appearance(item) if isinstance(item, pikepdf.Dictionary) else None
             if not isinstance(selected, pikepdf.Stream):
-                return (None, None)
+                return (None, None, None)
             misread = self._misread()
-            both = _walk_both(lambda: selected, top.drawing(selected), cap)
-            if self._heard() or misread or both is None:
-                out = (None, None)
-            else:
-                painted, walked, clean = both
-                out = (painted if clean else None, walked)
+            pattern, painted, walked = _walk_both(
+                lambda: selected, top.drawing(selected), cap, self._compressed()
+            )
+            heard = self._heard()
+            after_misread = self._misread()
+            if misread or after_misread:
+                pattern = None
+            if heard or misread or after_misread:
+                painted, walked = None, None
+            out = (pattern, painted, walked)
         if len(memo) >= 64:
             memo.clear()
         memo[key] = out
@@ -3708,7 +3737,11 @@ def _state_text(value: object, where: str) -> bytes | str:
 
 
 def _appearance(
-    stream: pikepdf.Stream, page: _Context, kept: _Kept, compressed: frozenset[int]
+    stream: pikepdf.Stream,
+    page: _Context,
+    kept: _Kept,
+    compressed: frozenset[int],
+    check_pattern: bool = True,
 ) -> SelectedAppearance:
     try:
         data: bytes | None = stream.read_bytes()
@@ -3717,13 +3750,16 @@ def _appearance(
     objgen = stream.objgen if stream.is_indirect else None
     bbox = stream.get("/BBox")
     matrix = stream.get("/Matrix")
+    context = page.drawing(stream)
     return SelectedAppearance(
         object_number=None if objgen is None else int(objgen[0]),
         generation=None if objgen is None else int(objgen[1]),
         data=data,
         bbox=None if bbox is None else _written(bbox, 0, kept),
         matrix=None if matrix is None else _written(matrix, 0, kept),
-        uses_pattern=_uses_pattern(lambda: stream, page.drawing(stream), compressed),
+        uses_pattern=(
+            _uses_pattern(lambda: stream, context, compressed) if check_pattern else None
+        ),
     )
 
 
@@ -4104,23 +4140,71 @@ def _outside_strings(data: bytes, byte: int) -> bool:
     return False
 
 
+class _WalkState:
+    """Shared across one walk of a page's or appearance's content and its forms."""
+
+    __slots__ = (
+        "bad_colour",
+        "image_refused",
+        "cap",
+        "compressed",
+        "forms",
+        "hard_failed",
+        "paint_failed",
+        "pat_failed",
+    )
+
+    def __init__(self, cap: int, compressed: frozenset[int]) -> None:
+        self.cap = cap
+        self.compressed = compressed
+        # Per (objgen, depth, context key, fallback key): [painted, walked, pattern].
+        self.forms: dict[tuple, list] = {}
+        self.paint_failed = False
+        self.bad_colour = False
+        self.pat_failed = False
+        self.hard_failed = False
+        self.image_refused = False
+
+
 def _walk_both(
-    owner: Callable[[], pikepdf.Stream], context: _Context, cap: int
-) -> tuple[tuple[Painted, ...], tuple[WalkedPath, ...], bool] | None:
-    """What one walk of `owner()` gives for colours and `written_as`: the
-    colours per path, the paths with subpath origins, and whether colours are
-    clean of 0x0B (a 0x0B only inside strings leaves colours refused, not
-    `written_as`). None where the walk refuses the content."""
+    owner: Callable[[], pikepdf.Stream],
+    context: _Context,
+    cap: int,
+    compressed: frozenset[int],
+) -> tuple[bool | None, tuple[Painted, ...] | None, tuple[WalkedPath, ...] | None]:
+    """What one tokenization of `owner()` gives: whether a pattern colour is
+    used (for `_colours`), the colours QPDF reads per path where colours are
+    clean, and the paths with their subpath origins where the walk agrees.
+
+    Pattern use follows `_pattern_in` on the walk's own tokens (asked of
+    `_uses_pattern` instead only where an inline image that does not end alike
+    hides header tokens from the walk, which refuses `written_as` anyway).
+    Colours keep their refusals of `_paint` — any 0x0B, an inline image, a
+    Pattern colour space with a base, an unknown pattern — while `written_as`'s
+    walk goes on past `0x0B` in strings, inline images that end alike
+    (`_ends_alike`), a Pattern colour space with a base, and a pattern whose
+    colour `_known_pattern` does not read."""
+    shared = _WalkState(cap, compressed)
     try:
-        painted: list[Painted] = []
-        walked: list[WalkedPath] = []
-        bad_colour = [False]
-        _paint(owner(), context, 0, (_BLACK, _BLACK), painted, {}, cap, walked, {}, bad_colour)
+        out, walked, found = _paint(owner(), context, 0, (_BLACK, _BLACK), shared, True, True)
     except MemoryError:
         raise
     except Exception:
-        return None
-    return tuple(painted), tuple(walked), not bad_colour[0]
+        return None, None, None
+    if shared.hard_failed or shared.pat_failed:
+        pattern: bool | None = None
+    elif shared.image_refused:
+        # An inline image that does not end alike hides its header tokens from
+        # the walk's parser, not from _pattern_in: colours ask it themselves.
+        # The walk is refused here either way.
+        pattern = _uses_pattern(owner, context, compressed)
+    else:
+        pattern = found
+    painted = (
+        None if (shared.hard_failed or shared.paint_failed or shared.bad_colour) else tuple(out)
+    )
+    paths = None if (shared.hard_failed or shared.paint_failed) else tuple(walked)
+    return pattern, painted, paths
 
 
 # The black where the content sets no colour: a grey of 0.
@@ -4237,29 +4321,101 @@ def _known_pattern(name: pikepdf.Name, operands, context: _Context) -> None:
     raise _CannotCount("a pattern whose colour PDFium reports otherwise")
 
 
+_PAT_OPS = frozenset(_PATTERN_OPS_MAP.values())
+
+
+def _pattern_step(
+    op: str,
+    operands: list,
+    context: _Context,
+    depth: int,
+    shared: _WalkState,
+    run_paint: bool,
+) -> bool:
+    """One step of `_pattern_in`'s pattern check on the walk's tokens: True
+    where `_pattern_in` stops with True. `run_paint` lets the form read serve
+    the paint side of this walk at the same time."""
+    if not _operands_groupable(operands):
+        raise _CannotCount("an operator inside an array or dictionary operand")
+    name = operands[-1] if operands else None
+    if not isinstance(name, pikepdf.Name):
+        return False
+    name = _content_name(name)
+    if op in ("scn", "SCN"):
+        return True
+    if op in ("cs", "CS") and _pattern_space(name, context):
+        return True
+    drawn, _ = context.lookup("/XObject", name)
+    if isinstance(drawn, pikepdf.Dictionary) and _subtype_is(drawn.get("/Subtype"), b"Form"):
+        _read_otherwise(drawn, shared.compressed)
+    if (
+        isinstance(drawn, pikepdf.Stream)
+        and _subtype_is(drawn.get("/Subtype"), b"Form")
+        and depth < _FORM_DEPTH
+    ):
+        inner = context.drawing(drawn)
+        key = (drawn.objgen, depth + 1, inner.key, inner.fallback_key)
+        cached = _form_walk(drawn, inner, key, True, depth, run_paint, shared)
+        return bool(cached[2])
+    return False
+
+
+def _form_walk(
+    drawn: pikepdf.Stream,
+    inner: _Context,
+    key: tuple,
+    want_pat: bool,
+    depth: int,
+    run_paint: bool,
+    shared: _WalkState,
+) -> list:
+    """The cached [painted, walked, pattern] of form `drawn` at `inner`, reading
+    it at most once for each side not yet read."""
+    cached = shared.forms.get(key)
+    if cached is None:
+        cached = shared.forms[key] = [None, None, None]
+    need_pat = want_pat and cached[2] is None and not shared.pat_failed
+    need_paint = (
+        run_paint
+        and not shared.paint_failed
+        and not shared.hard_failed
+        and cached[0] is None
+        and _drawn_form(drawn)
+        and depth < _FORM_DEPTH
+    )
+    if need_paint or need_pat:
+        part, part_w, p_pat = _paint(
+            drawn,
+            inner,
+            depth + 1,
+            (_ENTERED, _ENTERED),
+            shared,
+            need_paint,
+            need_pat,
+        )
+        if need_paint and not shared.hard_failed and part is not None and part_w is not None:
+            cached[0], cached[1] = part, part_w
+        if need_pat and not shared.pat_failed:
+            cached[2] = p_pat
+    return cached
+
+
 def _paint(
     owner: pikepdf.Stream,
     context: _Context,
     depth: int,
     state: tuple[Components | None, Components | None],
-    out: list[Painted],
-    seen: dict[tuple, tuple[Painted, ...]],
-    cap: int,
-    walked: list[WalkedPath],
-    walked_seen: dict[tuple, tuple[WalkedPath, ...]],
-    bad_colour: list[bool],
-) -> None:
-    """Add to `out` and `walked` the paths of `owner` and their subpath
-    origins, drawn from `state`, and those of the forms it draws down to 40
-    levels, each form read once for each level and context it is drawn in,
-    from _ENTERED. A 0x0B anywhere sets bad_colour[0] so colours are refused;
-    outside a string it also raises _CannotCount, as do the other refusals of
-    _paint and once `out` holds more than `cap` paths."""
-    raw = owner.read_bytes()
-    if b"\x0b" in raw:
-        bad_colour[0] = True
-        if _outside_strings(raw, 0x0B):
-            raise _CannotCount("a byte 0x0B outside a string, which QPDF reads otherwise")
+    shared: _WalkState,
+    run_paint: bool = True,
+    run_pat: bool = True,
+) -> tuple[tuple[Painted, ...] | None, tuple[WalkedPath, ...] | None, bool]:
+    """Walk `owner` once: for `run_pat`, its pattern colour use (as `_pattern_in`
+    has it, down to 40 levels); for `run_paint`, the paths' colours from `state`
+    and their subpath origins (`WalkedPath`). Returns (painted, walked, found
+    pattern); painted/walked are None when `run_paint` is false.
+
+    Refusals are kept on `shared`: paint_failed refuses colours and the subpath
+    walk; bad_colour refuses only the colours; pat_failed only the pattern flag."""
     fill, stroke = state
     saved: list[tuple[Components | None, Components | None]] = []
     # The current point's move, and the path's first point once it has a
@@ -4273,128 +4429,190 @@ def _paint(
     open_start: tuple[float, float] | None = None
     open_seg = False
     close_start: tuple[float, float] | None = None
+    out: list[Painted] = []
+    walked: list[WalkedPath] = []
+    images: list[tuple[int, int]] = []
+    last_image_end = 0
+    pat_found = False
+    pat_stopped = False
+    raw = b""
+
+    if run_paint:
+        try:
+            raw = owner.read_bytes()
+        except MemoryError:
+            raise
+        except Exception:
+            shared.hard_failed = True
+            return None, None, False
 
     def read(op: str | None, operands: list, count: int) -> None:
-        nonlocal fill, stroke, point, first
+        nonlocal fill, stroke, point, first, last_image_end, pat_found, pat_stopped
         nonlocal subs, open_start, open_seg, close_start
-        if op is None:
-            raise _CannotCount("an inline image, which the engines may end at different places")
-        if op not in _OPERATORS:
-            raise _CannotCount(f"{op}, which QPDF takes for an operator and PDFium may not")
-        if op in ("BI", "ID", "EI"):
-            raise _CannotCount("an inline image, which the engines may end at different places")
-        if not _well_formed(op, operands, count):
-            raise _CannotCount(f"{op} with operands PDFium may read otherwise")
-        if op == "m":
-            point = (float(operands[0]), float(operands[1]))
-            if open_start is not None and not open_seg and subs:
-                subs[-1] = (point[0], point[1], "m")
-            else:
-                subs.append((point[0], point[1], "m"))
-            open_start, open_seg = point, False
-        elif op == "re":
-            point = (float(operands[0]), float(operands[1]))
-            first = first or point
-            if open_start is not None and not open_seg and subs:
-                subs.pop()
-            subs.append((point[0], point[1], "re"))
-            open_start = None
-            close_start = point
-        elif op in _SEGMENTS:
-            first = first or point
-            if open_start is not None:
-                open_seg = True
-            elif close_start is not None:
-                # Begun where the closed subpath began (no m in content).
-                subs.append((close_start[0], close_start[1], "h"))
-                open_start, open_seg = close_start, True
-        elif op == "h":
-            if open_start is not None:
-                if not open_seg and subs:
+        if run_pat and not pat_stopped and not shared.pat_failed and op in _PAT_OPS:
+            try:
+                if _pattern_step(op, operands, context, depth, shared, run_paint):
+                    pat_found, pat_stopped = True, True
+            except MemoryError:
+                raise
+            except Exception:
+                shared.pat_failed = True
+                pat_stopped = True
+        if not run_paint or shared.paint_failed or shared.hard_failed:
+            return
+        try:
+            if op is None:
+                shared.bad_colour = True
+                start, length = operands[0], operands[1]
+                begin = raw.rfind(b"BI", last_image_end, start)
+                images.append((start, length))
+                last_image_end = start + length
+                if begin < 0 or not _ends_alike(raw, begin, start, start + length):
+                    shared.image_refused = True
+                    raise _CannotCount(
+                        "an inline image, which the engines may end at different places"
+                    )
+                return
+            if op not in _OPERATORS:
+                raise _CannotCount(f"{op}, which QPDF takes for an operator and PDFium may not")
+            if op in ("BI", "ID", "EI"):
+                raise _CannotCount("an inline image, which the engines may end at different places")
+            if not _well_formed(op, operands, count):
+                raise _CannotCount(f"{op} with operands PDFium may read otherwise")
+            if op == "m":
+                point = (float(operands[0]), float(operands[1]))
+                if open_start is not None and not open_seg and subs:
+                    subs[-1] = (point[0], point[1], "m")
+                else:
+                    subs.append((point[0], point[1], "m"))
+                open_start, open_seg = point, False
+            elif op == "re":
+                point = (float(operands[0]), float(operands[1]))
+                first = first or point
+                if open_start is not None and not open_seg and subs:
                     subs.pop()
-                close_start, open_start = open_start, None
-        elif op in _PAINTING:
-            if first is not None:
-                fill_mode, strokes = _PAINTING[op]
-                out.append(
-                    Painted(
-                        fill if fill_mode else None,
-                        stroke if strokes else None,
-                        fill_mode,
-                        strokes,
-                        first,
+                subs.append((point[0], point[1], "re"))
+                open_start = None
+                close_start = point
+            elif op in _SEGMENTS:
+                first = first or point
+                if open_start is not None:
+                    open_seg = True
+                elif close_start is not None:
+                    # Begun where the closed subpath began (no m in content).
+                    subs.append((close_start[0], close_start[1], "h"))
+                    open_start, open_seg = close_start, True
+            elif op == "h":
+                if open_start is not None:
+                    if not open_seg and subs:
+                        subs.pop()
+                    close_start, open_start = open_start, None
+            elif op in _PAINTING:
+                if first is not None:
+                    fill_mode, strokes = _PAINTING[op]
+                    out.append(
+                        Painted(
+                            fill if fill_mode else None,
+                            stroke if strokes else None,
+                            fill_mode,
+                            strokes,
+                            first,
+                        )
                     )
+                    if len(out) > shared.cap:
+                        raise _CannotCount("QPDF reads more paths than PDFium makes")
+                    keep = subs[:-1] if open_start is not None and not open_seg else subs
+                    walked.append(WalkedPath(fill_mode, strokes, first, tuple(keep)))
+                elif point is not None:
+                    raise _CannotCount("a move alone, of which PDFium may make a path")
+                point = first = None
+                subs, open_start, open_seg, close_start = [], None, False, None
+            elif op == "n":
+                point = first = None
+                subs, open_start, open_seg, close_start = [], None, False, None
+            elif op == "q":
+                saved.append((fill, stroke))
+            elif op == "Q":
+                if saved:
+                    fill, stroke = saved.pop()
+            elif op in _GREY_RGB:
+                _, sets_fill = _GREY_RGB[op]
+                colour = (
+                    (float(operands[0]),)
+                    if len(operands) == 1
+                    else (float(operands[0]), float(operands[1]), float(operands[2]))
                 )
-                if len(out) > cap:
-                    raise _CannotCount("QPDF reads more paths than PDFium makes")
-                keep = subs[:-1] if open_start is not None and not open_seg else subs
-                walked.append(WalkedPath(fill_mode, strokes, first, tuple(keep)))
-            elif point is not None:
-                raise _CannotCount("a move alone, of which PDFium may make a path")
-            point = first = None
-            subs, open_start, open_seg, close_start = [], None, False, None
-        elif op == "n":
-            point = first = None
-            subs, open_start, open_seg, close_start = [], None, False, None
-        elif op == "q":
-            saved.append((fill, stroke))
-        elif op == "Q":
-            if saved:
-                fill, stroke = saved.pop()
-        elif op in _GREY_RGB:
-            _, sets_fill = _GREY_RGB[op]
-            colour = (
-                (float(operands[0]),)
-                if len(operands) == 1
-                else (float(operands[0]), float(operands[1]), float(operands[2]))
-            )
-            if sets_fill:
-                fill = colour
-            else:
-                stroke = colour
-        elif op in ("k", "cs", "sc", "scn", "K", "CS", "SC", "SCN"):
-            name = operands[-1] if isinstance(operands[-1], pikepdf.Name) else None
-            if name is not None:
-                name = _whole_name(name)
-            if op in ("cs", "CS") and _pattern_space(name, context):
-                if _pattern_base(name, context):
-                    raise _CannotCount("a Pattern colour space with a base")
-            if op in ("scn", "SCN") and name is not None:
-                _known_pattern(name, operands, context)
-            if op.islower():
-                fill = None
-            else:
-                stroke = None
-        elif op == "Do":
-            drawn, _ = context.lookup("/XObject", _whole_name(operands[0]))
-            if isinstance(drawn, pikepdf.Stream) and _drawn_form(drawn) and depth < _FORM_DEPTH:
-                inner = context.drawing(drawn)
-                key = (drawn.objgen, depth + 1, inner.key, inner.fallback_key)
-                if key not in seen:
-                    part: list[Painted] = []
-                    entry = (_ENTERED, _ENTERED)
-                    part_w: list[WalkedPath] = []
-                    _paint(
-                        drawn,
-                        inner,
-                        depth + 1,
-                        entry,
-                        part,
-                        seen,
-                        cap,
-                        part_w,
-                        walked_seen,
-                        bad_colour,
-                    )
-                    seen[key] = tuple(part)
-                    walked_seen[key] = tuple(part_w)
-                out.extend(_drawn_from(path, fill, stroke) for path in seen[key])
-                if len(out) > cap:
-                    raise _CannotCount("QPDF reads more paths than PDFium makes")
-                walked.extend(walked_seen[key])
+                if sets_fill:
+                    fill = colour
+                else:
+                    stroke = colour
+            elif op in ("k", "cs", "sc", "scn", "K", "CS", "SC", "SCN"):
+                name = operands[-1] if isinstance(operands[-1], pikepdf.Name) else None
+                if name is not None:
+                    name = _whole_name(name)
+                if (
+                    op in ("cs", "CS")
+                    and name is not None
+                    and _pattern_space(name, context)
+                    and _pattern_base(name, context)
+                ):
+                    # PDFium reports such a pattern's colour through the base:
+                    # the colour is refused, the subpaths still read.
+                    shared.bad_colour = True
+                if op in ("scn", "SCN") and name is not None:
+                    try:
+                        _known_pattern(name, operands, context)
+                    except _CannotCount:
+                        # A pattern whose colour PDFium reports otherwise only
+                        # makes the colour unread: the subpaths still read.
+                        shared.bad_colour = True
+                if op.islower():
+                    fill = None
+                else:
+                    stroke = None
+            elif op == "Do":
+                drawn, _ = context.lookup("/XObject", _whole_name(operands[0]))
+                if isinstance(drawn, pikepdf.Stream) and _drawn_form(drawn) and depth < _FORM_DEPTH:
+                    inner = context.drawing(drawn)
+                    key = (drawn.objgen, depth + 1, inner.key, inner.fallback_key)
+                    cached = _form_walk(drawn, inner, key, False, depth, True, shared)
+                    part, part_w = cached[0], cached[1]
+                    if part is not None and part_w is not None:
+                        out.extend(_drawn_from(path, fill, stroke) for path in part)
+                        if len(out) > shared.cap:
+                            raise _CannotCount("QPDF reads more paths than PDFium makes")
+                        walked.extend(part_w)
+        except MemoryError:
+            raise
+        except Exception:
+            shared.paint_failed = True
 
-    if fault := _parse_content(owner, read):
-        raise _CannotCount(fault)
+    try:
+        fault = _parse_content(owner, read)
+    except MemoryError:
+        raise
+    except Exception:
+        shared.hard_failed = True
+        return None, None, False
+    if fault and run_paint:
+        shared.paint_failed = True
+        shared.image_refused = True
+    if run_paint and b"\x0b" in raw:
+        shared.bad_colour = True
+        # Strings do not span an inline image, so each part outside an image's
+        # data is scanned on its own.
+        at = 0
+        outside = False
+        for start, length in images:
+            if _outside_strings(raw[at:start], 0x0B):
+                outside = True
+                break
+            at = start + length
+        if not outside and _outside_strings(raw[at:], 0x0B):
+            outside = True
+        if outside:
+            shared.paint_failed = True
+    return tuple(out), tuple(walked), pat_found
 
 
 def _drawn_from(path: Painted, fill: Components | None, stroke: Components | None) -> Painted:

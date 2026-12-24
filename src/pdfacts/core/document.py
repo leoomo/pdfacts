@@ -350,9 +350,12 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.page_text_paints(index))
 
-    def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
-        """QPDF's /Annots entries with the normal appearance each would draw."""
-        return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
+    def appearances(
+        self, index: int, walk_pattern: frozenset[int] = frozenset()
+    ) -> tuple[AnnotationAppearance, ...]:
+        """QPDF's /Annots entries with the normal appearance each would draw.
+        For positions in `walk_pattern` uses_pattern is left None for the walk."""
+        return _qpdf_call(lambda: self._qpdf_ready().appearances(index, walk_pattern))
 
     def page_uses_pattern(self, index: int) -> bool | None:
         """Whether QPDF finds a pattern colour set in the page's content."""
@@ -375,6 +378,14 @@ class FeatureAccess:
     ) -> tuple[WalkedPath, ...] | None:
         """As page_path_walk(), for the normal appearance at `position`."""
         return _qpdf_call(lambda: self._qpdf_ready().appearance_path_walk(index, position, cap))
+
+    def page_walk_pattern(self, index: int, cap: int) -> bool | None:
+        """Whether a pattern colour is set in the page's content, from its walk."""
+        return _qpdf_call(lambda: self._qpdf_ready().page_walk_pattern(index, cap))
+
+    def appearance_walk_pattern(self, index: int, position: int, cap: int) -> bool | None:
+        """As page_walk_pattern(), for the appearance at `position`."""
+        return _qpdf_call(lambda: self._qpdf_ready().appearance_walk_pattern(index, position, cap))
 
     def structure(self) -> FileStructure:
         """QPDF's objects by kind, encryption and each page's /Contents."""

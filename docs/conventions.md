@@ -510,15 +510,25 @@ without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
 that subpath began, as its move is placed above. A subpath a caller builds
 without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
 it. QPDF reads it on `_paint`'s walk of the colours, extended by the operator
-and first point of each subpath, one walk giving both colours and subpaths,
-for page content and for each appearance alike, forms where they are drawn. PDFium's paths and QPDF's are taken one for one in drawing order:
+and first point of each subpath, one walk giving colours, subpaths and the
+pattern check of a content, for page content and for each appearance alike,
+forms where they are drawn; where a page or an appearance gives a path, its
+content is tokenized once and the pattern check reads the walk (only an inline
+image that does not end alike, whose `written_as` is refused anyway, has its
+pattern flag read separately for the colours). PDFium's paths and QPDF's are
+taken one for one in drawing order:
 painting, number of paths and the first point of each, and number of subpaths
 of a path and the first point of each, must agree within the tolerance the
 colours use. Where they do not, or the walk refuses the content or QPDF warns,
 `written_as` is unknown with the reason in the table and no other fact changes.
-For colours, any byte `0x0B` in a content still refuses them as stated below;
-for `written_as` a byte `0x0B` refuses only outside a string (literal with
-nested parentheses and escapes, or hex), and an inline image refuses the walk.
+For colours the rules stated below are unchanged (any `0x0B`, an inline image,
+a Pattern colour space with a base or such a pattern still refuse them); for
+`written_as` a byte `0x0B` refuses only outside a string (literal with nested
+parentheses and escapes, or hex), an inline image refuses only where both
+engines do not end it at the same byte (the inline image rule of "Glyphs, words
+and lines"), and neither a Pattern colour space with a base nor a pattern whose
+colour QPDF does not read as PDFium reports refuses it. A move alone still
+refuses the walk.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.

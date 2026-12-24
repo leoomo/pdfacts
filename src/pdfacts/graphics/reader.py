@@ -124,40 +124,39 @@ def _read(
         drawings = access.appearance_drawings(page_index, left)
         if any(d is not None and d.drawing.stopped for d in drawings):
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
-        appearances = access.appearances(page_index)
-        pattern = access.page_uses_pattern(page_index)
-        painted = (
-            access.page_painted(page_index, _paths_in(content.objects))
-            if pattern and not content.too_deep
-            else None
+        walk_positions = frozenset(
+            d.index
+            for d in drawings
+            if d is not None and not d.drawing.too_deep and _paths_in(d.drawing.objects) > 0
         )
+        appearances = access.appearances(page_index, walk_positions)
         n_paths = _paths_in(content.objects)
-        walk = (
-            access.page_path_walk(page_index, n_paths) if n_paths and not content.too_deep else None
-        )
-        walk_appearances = {
-            entry.annotation.index: access.appearance_path_walk(
-                page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
-            )
-            for entry in appearances
-            if entry.appearance is not None
-            and entry.annotation.index < len(drawings)
-            and (drawing := drawings[entry.annotation.index]) is not None
-            and not drawing.drawing.too_deep
-            and _paths_in(drawing.drawing.objects) > 0
-        }
-        # The colours QPDF reads for the appearances that set a pattern colour.
-        painted_appearances = {
-            entry.annotation.index: access.appearance_painted(
-                page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
-            )
-            for entry in appearances
-            if entry.appearance is not None
-            and entry.appearance.uses_pattern
-            and entry.annotation.index < len(drawings)
-            and (drawing := drawings[entry.annotation.index]) is not None
-            and not drawing.drawing.too_deep
-        }
+        if n_paths and not content.too_deep:
+            pattern = access.page_walk_pattern(page_index, n_paths)
+            walk = access.page_path_walk(page_index, n_paths)
+            painted = access.page_painted(page_index, n_paths) if pattern else None
+        else:
+            pattern = access.page_uses_pattern(page_index)
+            walk = None
+            painted = None
+        app_pattern: dict[int, bool | None] = {}
+        walk_appearances: dict[int, tuple[WalkedPath, ...] | None] = {}
+        painted_appearances: dict[int, tuple[Painted, ...] | None] = {}
+        for entry in appearances:
+            pos = entry.annotation.index
+            if entry.appearance is None or entry.undecided is not None:
+                continue
+            drawing = drawings[pos] if pos < len(drawings) else None
+            if drawing is None or drawing.drawing.too_deep:
+                continue
+            app_cap = _paths_in(drawing.drawing.objects)
+            if pos in walk_positions and app_cap > 0:
+                app_pattern[pos] = access.appearance_walk_pattern(page_index, pos, app_cap)
+                walk_appearances[pos] = access.appearance_path_walk(page_index, pos, app_cap)
+                if app_pattern[pos]:
+                    painted_appearances[pos] = access.appearance_painted(page_index, pos, app_cap)
+            elif entry.appearance.uses_pattern:
+                painted_appearances[pos] = access.appearance_painted(page_index, pos, app_cap)
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
@@ -167,15 +166,16 @@ def _read(
     ):
         out.add(obj, obj.matrix, None, None, colour, item)
     for entry in appearances:
-        drawing = (
-            drawings[entry.annotation.index] if entry.annotation.index < len(drawings) else None
-        )
+        pos = entry.annotation.index
+        drawing = drawings[pos] if pos < len(drawings) else None
+        selected_app = entry.appearance
         page_unknown = _annotation(
             entry,
             drawing,
             out,
             painted_appearances.get(entry.annotation.index),
             walk_appearances.get(entry.annotation.index),
+            app_pattern.get(pos, selected_app.uses_pattern) if selected_app is not None else None,
         )
         if page_unknown is not None:
             return page_unknown
@@ -249,6 +249,7 @@ def _annotation(
     out: _Out,
     painted: tuple[Painted, ...] | None,
     walk: tuple[WalkedPath, ...] | None = None,
+    uses_pattern: bool | None = None,
 ) -> Unknown | None:
     """The graphics of one annotation's appearance, checked and placed on the page.
 
@@ -302,7 +303,7 @@ def _annotation(
         out.unknown(annotation, placement if isinstance(placement, Unknown) else _GONE)
         return None
     objects = drawing.drawing.objects
-    colours = _colours(selected.uses_pattern, painted, objects)
+    colours = _colours(uses_pattern, painted, objects)
     walk_items = _pair_walk(walk, objects)
     for obj, colour, item in zip(objects, colours, walk_items, strict=True):
         matrix = None if obj.matrix is None else _then(obj.matrix, placement)

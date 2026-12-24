@@ -10,6 +10,7 @@ import dataclasses
 import pickle
 from enum import StrEnum
 
+import pikepdf
 import pytest
 
 import pdfacts
@@ -491,3 +492,184 @@ def test_one_paint_walk_on_a_pattern_page_for_colours_and_subpaths(monkeypatch):
     assert isinstance(p, tuple) and len(p) == 2
     assert written_as_of(p) == [(R,), (S,)]
     assert calls == [1]
+
+
+# One QPDF parse per content, inline images that end alike, Pattern space with a base
+
+
+def _parsed_streams(monkeypatch) -> list[bytes]:
+    """The bytes of each stream QPDF's _parse_stream tokenizes, in order."""
+    real = pikepdf.Object._parse_stream
+    seen: list[bytes] = []
+
+    def spy(owner, parser, *args, **kwargs):
+        if hasattr(owner, "read_bytes"):
+            seen.append(bytes(owner.read_bytes()))
+        return real(owner, parser, *args, **kwargs)
+
+    monkeypatch.setattr(pikepdf.Object, "_parse_stream", spy)
+    return seen
+
+
+def test_page_and_form_each_parsed_once_in_paths(monkeypatch):
+    page_content = b"10 10 20 5 re f /F Do /F Do"
+    form_content = b"5 5 10 5 re f"
+    form = stream(form_content, b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+    data = page_file(page_content, b"/XObject << /F 7 0 R >>", {7: form})
+    seen = _parsed_streams(monkeypatch)
+    with pdfacts.open(data) as d:
+        found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 3
+    assert written_as_of(found) == [(R,), (R,), (R,)]
+    assert seen == [page_content, form_content]
+
+
+def test_pattern_page_and_appearance_parsed_once_each(monkeypatch):
+    page_content = b"/Pattern cs /P scn 10 10 20 5 re f"
+    app_content = b"0.2 0.4 0.6 rg 30 30 10 10 re f"
+    shading = (
+        b"<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray "
+        b"/Coords [0 0 1 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >>"
+    )
+    appearance = stream(app_content, b"/Type /XObject /Subtype /Form /BBox [0 0 40 40]")
+    extra = {
+        6: shading,
+        8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 140] /AP << /N 9 0 R >> >>",
+        9: appearance,
+    }
+    data = page_file(
+        page_content,
+        b"/Pattern << /P 6 0 R >>",
+        extra,
+        annots=b"[8 0 R]",
+    )
+    seen = _parsed_streams(monkeypatch)
+    with pdfacts.open(data) as d:
+        found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert sorted(seen) == sorted([page_content, app_content])
+
+
+PIXEL = b"BI /IM true /W 1 /H 1 ID \x00\nEI "
+EI_IN_DATA = b"BI /IM true /W 32 /H 1 ID \x00EI!\nEI "
+ID_AFTER_DELIM_LF = b"BI/IM true/W 1/H 1/D[1 0]\nID \xff\nEI\n"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [PIXEL, EI_IN_DATA, ID_AFTER_DELIM_LF],
+    ids=["pixel", "ei-in-data", "id-after-delimiter"],
+)
+def test_inline_image_that_ends_alike_lets_written_as_go_on(image):
+    if image is EI_IN_DATA:
+        start = image.index(b"ID ") + 3
+        assert b"EI" in image[start : image.index(b"\nEI", start)]
+    data = page_file(b"10 10 20 5 re f " + image + b" 40 40 20 5 re f")
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert [(s.rect.x0, s.rect.y0, s.rect.x1, s.rect.y1) for p in found for s in p.subpaths] == [
+        (10.0, 10.0, 30.0, 15.0),
+        (40.0, 40.0, 60.0, 45.0),
+    ]
+    assert written_as_of(found) == [(R,), (R,)]
+
+
+def test_alike_inline_image_on_a_pattern_page_keeps_colours_refused():
+    data = _pattern_data(b"/Pattern cs /P scn 10 10 20 5 re f " + PIXEL + b" 40 40 20 5 re f")
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert written_as_of(found) == [(R,), (R,)]
+    for p in found:
+        assert isinstance(p.fill_colour, Unknown)
+        assert p.fill_colour.reason is UnknownReason.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        b"BI /#57 112 /H 1 /IM true ID Z EI ",  # review of #166: width spelled /#57
+        b"BI /W 1 /H 1 /D [1 0]ID \x00\nEI ",  # review of #166: ID after delimiter ]
+    ],
+    ids=["hash57-width", "id-after-delimiter"],
+)
+def test_inline_image_that_does_not_end_alike_refuses_written_as(image, monkeypatch):
+    data = page_file(b"10 10 20 5 re f " + image + b" 40 40 20 5 re f")
+    baseline = _paths(data)
+    assert len(baseline) == 2
+    for p in baseline:
+        for s in p.subpaths:
+            assert isinstance(s.written_as, Unknown)
+            assert s.written_as.reason is UnknownReason.UNREADABLE
+    assert [(s.rect.x0, s.rect.y0) for p in baseline for s in p.subpaths] == [
+        (10.0, 10.0),
+        (40.0, 40.0),
+    ]
+    before_strip = _strip(baseline)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "page_path_walk", lambda self, i, c: None)
+    assert _strip(_paths(data)) == before_strip
+
+
+def test_pattern_space_with_a_base_makes_only_colour_unknown():
+    resources = b"/ColorSpace << /PC [/Pattern /DeviceRGB] >>"
+    data = page_file(b"/PC cs 10 10 20 5 re f 30 30 m 40 40 l S", resources)
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert written_as_of(found) == [(R,), (S,)]
+    assert isinstance(found[0].fill_colour, Unknown)
+    assert found[0].fill_colour.reason is UnknownReason.UNREADABLE
+    assert isinstance(found[1].stroke_colour, Unknown)
+    assert found[1].stroke_colour.reason is UnknownReason.UNREADABLE
+
+
+def test_a_move_alone_stays_refused_for_written_as():
+    data = page_file(b"10 10 20 5 re f 50 50 m f")
+    found = _paths(data)
+    assert isinstance(found, tuple) and found
+    for p in found:
+        for s in p.subpaths:
+            assert isinstance(s.written_as, Unknown)
+            assert s.written_as.reason is UnknownReason.UNREADABLE
+
+
+def test_paths_does_not_run_pattern_in_when_every_content_has_a_path(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("_pattern_in ran beside the walk")
+
+    appearance = stream(b"30 30 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 40 40]")
+    extra = {
+        8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 140] /AP << /N 9 0 R >> >>",
+        9: appearance,
+    }
+    data = page_file(b"10 10 20 5 re f", extra=extra, annots=b"[8 0 R]")
+    monkeypatch.setattr(qpdf_backend, "_pattern_in", forbidden)
+    with pdfacts.open(data) as d:
+        found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert written_as_of(found) == [(R,), (R,)]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"/Pattern cs 0.5 /P scn 10 10 20 5 re f",  # pattern with components
+        b"/Pattern cs /Unknown scn 10 10 20 5 re f",  # name that names no pattern
+    ],
+    ids=["components", "no-such-pattern"],
+)
+def test_a_pattern_read_otherwise_for_colour_still_reads_written_as(content):
+    found = _paths(_pattern_data(content))
+    assert written_as_of(found) == [(R,)]
+    assert isinstance(found[0].fill_colour, Unknown)
+    assert found[0].fill_colour.reason is UnknownReason.UNREADABLE
+
+
+def test_inline_image_page_also_parses_its_content_once(monkeypatch):
+    image = PIXEL
+    content = b"10 10 20 5 re f " + image + b" 40 40 20 5 re f"
+    data = page_file(content)
+    seen = _parsed_streams(monkeypatch)
+    with pdfacts.open(data) as d:
+        found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 2
+    assert written_as_of(found) == [(R,), (R,)]
+    assert len(seen) == 1
