@@ -863,18 +863,20 @@ class QpdfDocument:
 
         () when /Annots is absent or not an array; annotation_count() tells
         the two apart. The appearance is selected as PDFium selects it
-        (_selected_appearance). Where QPDF's parser has warned that it
-        mis-read an object of the file in this colour pairing's own fresh
-        view (`said`, which includes the page's content read before it), the
-        selection is undecided and uses_pattern unknown: QPDF's view of the
-        annotation is not the file's (measured, the review of the G2 draft,
-        2026-10-01).
+        (_selected_appearance). Where QPDF's parser warned that it mis-read an
+        object of the file during the selection pass in this fresh view (`said`,
+        which also holds the page's pattern-check warnings before it), every
+        appearance of the page is undecided and uses_pattern unknown: QPDF's
+        view of the annotations is not the file's. Warnings heard in a later
+        colour walk of one content or appearance are judged in that content's
+        or appearance's own view (page_painted, appearance_painted).
 
-        Read in a fresh prepared view (or this batch's fresh view, never
-        `_unwalked`), so what earlier readers or earlier calls decoded cannot
-        change the answer or spend a warning first (#243). `/Annots` items are
-        resolved once up front in array order so a broken item later in the
-        list warns before the first entry's `misread` is judged too.
+        Read in a fresh prepared view (or this batch's fresh selection view,
+        never `_unwalked`), so what earlier readers or earlier calls decoded
+        cannot change the answer or spend a warning first (#243). All items of
+        `/Annots` and their selections are read before `misread` is judged once
+        for the pass, so `/Annots` order never decides which appearances are
+        undecided (task-173 review).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -888,10 +890,26 @@ class QpdfDocument:
             self._heard(said, view)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
-            out = []
+            rows = []
             for position, item in enumerate(items):
                 entry = _annotation_entry(position, item)
-                misread = any(not _countable(m) for m in said)
+                if not entry.dictionary:
+                    rows.append((entry, None, None, None, None, None))
+                    continue
+                kept = _Kept()
+                rect = item.get("/Rect")
+                flags = item.get("/F")
+                selected = _selected_appearance(item)
+                self._heard(said, view)
+                appearance = None
+                if isinstance(selected, pikepdf.Stream):
+                    appearance = _appearance(selected, top, kept, self._compressed())
+                    # Reading it can warn of an object of its own (C1).
+                    self._heard(said, view)
+                rows.append((entry, rect, flags, selected, appearance, kept))
+            misread = any(not _countable(m) for m in said)
+            out = []
+            for entry, rect, flags, selected, appearance, kept in rows:
                 if not entry.dictionary:
                     # QPDF can drop a whole annotation it cannot read; PDFium
                     # still draws it (measured, 2026-10-01), so say why.
@@ -905,20 +923,6 @@ class QpdfDocument:
                         )
                     )
                     continue
-                kept = _Kept()
-                rect = item.get("/Rect")
-                flags = item.get("/F")
-                selected = _selected_appearance(item)
-                self._heard(said, view)
-                misread = any(not _countable(m) for m in said)
-                if misread and not isinstance(selected, str):
-                    selected = "QPDF warns that it misread an object of the file"
-                appearance = None
-                if isinstance(selected, pikepdf.Stream):
-                    appearance = _appearance(selected, top, kept, self._compressed())
-                    # Reading it can warn of an object of its own (C1).
-                    self._heard(said, view)
-                    misread = any(not _countable(m) for m in said)
                 if misread and appearance is not None:
                     appearance = SelectedAppearance(
                         object_number=appearance.object_number,

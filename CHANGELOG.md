@@ -47,16 +47,17 @@ may break callers.
 - `paths()` and `images()`: QPDF colours of a page's content and of an
   appearance were read from a view shared with earlier readers and earlier
   calls, where QPDF gives some warnings (such as a truncated Flate object
-  stream holding a pattern) only once per view: a warning already spent by an
-  earlier `annotations()` or `images()` call could give known colours (black)
-  where a fresh read gives unknown ones, and comparing with `Document.warnings`
-  missed warnings already listed there. The pattern and appearance checks now
-  run in a fresh prepared view of the call, and each content's and each
-  appearance's colours are read in fresh prepared views of their own, so the
-  answer does not depend on what was read before. Only the colours of the
-  content or appearance the warning belongs to are left unknown; an
-  independent clean appearance colour is kept (closes #243; refers to #254
-  item 3).
+  stream holding a pattern) only once per view, and appearances were selected
+  one by one as earlier warnings were heard. The page's pattern check and
+  appearance selection now share one fresh prepared view per call in that
+  fixed order: warnings heard in that shared selection view during the
+  pattern check or while selecting appearances leave every appearance of the
+  page undecided (its facts unknown), in any `/Annots` order. Each content's
+  and each appearance's colours are read in fresh prepared views of their
+  own, so warnings given once per view are heard on every call whatever was
+  read first, and a warning heard in a content's or an appearance's own
+  colour walk leaves only that content's or appearance's colours unread
+  (closes #243; refers to #254 item 3).
 - `paths()` and `images()` decide a page's appearances after the page's
   content and appearances have been read and their warnings heard: where
   QPDF mis-read an entry such as a later broken entry of `/Annots`

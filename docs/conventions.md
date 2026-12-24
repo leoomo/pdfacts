@@ -495,13 +495,16 @@ paths and images are unknown.
 A mis-read warning alone does not make the page's paths and images unknown as
 a whole. Where it leaves an appearance undecided, the annotation's facts are
 unknown as above. An empty answer means PDFium draws nothing of the requested
-kind. It does not certify that QPDF read all of /Annots. The pattern and
-appearance checks of this colour pairing share one fresh prepared QPDF view
-for the call (the page's pattern check before the appearance selection), and
-each content's and each appearance's colours are read in fresh prepared views
-of their own, so a warning QPDF gives once per view is heard the same way on
-every call whatever was read before; a warning leaves only the colours of the
-content or appearance it belongs to unread (#243).
+kind. It does not certify that QPDF read all of /Annots. The page's pattern check
+and appearance selection share one fresh prepared QPDF view for the call
+(the pattern check first); warnings heard in that shared selection view
+during the pattern check or while selecting appearances leave every
+appearance of that page undecided, so each undecided appearance's facts are
+unknown as above whichever order `/Annots` has. Each content's and each
+appearance's colours are read in fresh prepared views of their own, so a
+warning QPDF gives once per view is heard the same way on every call whatever
+was read before, and a warning heard in a content's or an appearance's own
+colour walk leaves only that content's or appearance's colours unread (#243).
 
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the
