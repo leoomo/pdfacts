@@ -526,11 +526,10 @@ def test_b12_nothing_identifies_the_widget(entries):
     assert "nothing identifies" in widget_.field.detail
 
 
-def test_b13_the_deadline():
+def test_b13_the_deadline(clock):
     now = [0.0]
-    with pdfacts.open(
-        a1_file(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(a1_file(), limits=Limits(deadline_seconds=5)) as document:
         document.pages[0]
         now[0] = 6.0
         for call in (lambda: pdfacts.widgets(document, 0), lambda: pdfacts.fields(document)):

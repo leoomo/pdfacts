@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -34,6 +33,7 @@ from pdfacts.core.document import (
     FeatureAccess,
     _deadline,
     _open,
+    _start,
     _translated,
     classified,
 )
@@ -92,7 +92,6 @@ def decrypt(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Decryption:
     """The encrypted file `data`, written anew by QPDF without encryption and
     checked against the input.
@@ -134,9 +133,9 @@ def decrypt(
     /ID keeps the first part of the input's and gets a second made from its
     content. A signature of the input no longer matches the bytes.
     """
-    started = _clock()
+    started, clock = _start()
     limits = classified(data, password, limits)
-    deadline = _deadline(limits.deadline_seconds, started, _clock)
+    deadline = _deadline(limits.deadline_seconds, started, clock)
     with _open(data, password, limits, deadline) as source:
         return _decrypted(source, data, password, limits, deadline)
 

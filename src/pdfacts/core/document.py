@@ -688,7 +688,6 @@ def open(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Document:
     """Open a PDF file from its bytes.
 
@@ -702,9 +701,9 @@ def open(
     max_forms_per_page is set and QPDF cannot count, and EngineError
     when an engine fails otherwise. MemoryError passes unchanged.
     """
-    started = _clock()
+    started, clock = _start()
     limits = classified(data, password, limits)
-    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, _clock))
+    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, clock))
 
 
 def _open(
@@ -872,6 +871,19 @@ def _object_count(qpdf: QpdfDocument | None, unknown: Unknown | None) -> int | U
             UnknownReason.INVALID, "the trailer has no /Size that is a whole number above 0"
         )
     return count
+
+
+def _now() -> float:
+    """The time the deadlines count in, time.monotonic(). A test sets the time
+    by replacing this function (#272)."""
+    return time.monotonic()
+
+
+def _start() -> tuple[float, Callable[[], float]]:
+    """The time a call starts at, and the clock its deadline reads: `_now` as
+    it is when the call starts, also for the reading after it returns."""
+    clock = _now
+    return clock(), clock
 
 
 def _deadline(

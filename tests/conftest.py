@@ -16,6 +16,17 @@ def nothing_left_to_close():
 
 
 @pytest.fixture
+def clock(monkeypatch):
+    """clock(read) makes `read` the clock that the deadline of each later
+    call reads, in place of time.monotonic (#272)."""
+
+    def replace(read):
+        monkeypatch.setattr("pdfacts.core.document._now", read)
+
+    return replace
+
+
+@pytest.fixture
 def started():
     """The runtime started, as open() starts it before any page is read: the
     tests that call a backend directly read pages with the font policy that the

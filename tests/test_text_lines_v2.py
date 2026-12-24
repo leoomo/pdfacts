@@ -248,10 +248,11 @@ def test_a_closed_document_gives_nothing_it_kept():
         pdfacts.words(document, 0, rules=TextRules.V2)
 
 
-def test_the_deadline_is_checked_whatever_was_kept():
+def test_the_deadline_is_checked_whatever_was_kept(clock):
     now = [0.0]
     data = page(b"BT /F1 10 Tf (A) Tj ET")
-    with pdfacts.open(data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(data, limits=Limits(deadline_seconds=5)) as document:
         pdfacts.glyphs(document, 0, rules=TextRules.V2)
         now[0] = 10.0
         with pytest.raises(LimitExceededError):

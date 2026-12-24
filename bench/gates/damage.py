@@ -45,6 +45,7 @@ import sys
 import threading
 import time
 import traceback
+import unittest.mock
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -358,15 +359,20 @@ def read_document(reading: Reading, label: str, data: bytes, limits: pdfacts.Lim
     call("close", document.close)
 
 
+def opened_at(data: bytes, limits: pdfacts.Limits, now: list[float]) -> pdfacts.Document:
+    """open(), its deadline reading the clock now[0]. The document keeps the
+    clock it was opened with; pdfacts has no argument for it (#272)."""
+    with unittest.mock.patch("pdfacts.core.document._now", lambda: now[0]):
+        return pdfacts.open(data, limits=limits)
+
+
 def read_late(reading: Reading, data: bytes) -> None:
     """The readers after the deadline, which passes when the file is open: once
     before its first page is loaded, and once after."""
     limits = pdfacts.Limits(deadline_seconds=1)
     for loaded in (False, True):
         now = [0.0]
-        document = reading.call(
-            "deadline, open", lambda n=now: pdfacts.open(data, limits=limits, _clock=lambda: n[0])
-        )
+        document = reading.call("deadline, open", lambda n=now: opened_at(data, limits, n))
         if (document is not None) != bool(reading.opened):
             reading.failed.append("deadline, open: not as without a deadline")
         if document is None:

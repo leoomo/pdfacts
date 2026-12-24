@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
 import re
 import threading
 import time
@@ -265,14 +266,15 @@ def test_more_objects_than_allowed_are_refused():
 
 
 @pytest.mark.parametrize("checked", [1, 2], ids=["once rebuilt", "once checked"])
-def test_the_deadline_counts_from_the_start_of_recover(checked):
-    # The clock reads 0 at the start, then 10 at the check that counts.
-    readings = iter([0] * checked + [10])
+def test_the_deadline_counts_from_the_start_of_recover(checked, clock):
+    # The clock reads 0 at the start, then 10 from the check that counts on;
+    # the open() that checks the result reads it once at its start.
+    readings = itertools.chain([0] * checked, itertools.repeat(10))
+    clock(lambda: next(readings))
     with pytest.raises(LimitExceededError) as raised:
         pdfacts.recover(
             cases.cut_before_xref_table().data,
             limits=Limits(deadline_seconds=5),
-            _clock=lambda: next(readings),
         )
     assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
         "deadline_seconds",
