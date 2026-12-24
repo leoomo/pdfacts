@@ -957,7 +957,9 @@ def test_220r4_rule_a_is_lazy_and_cached_whatever_order_facts_are_read(monkeypat
     real_scan = qpdf_backend._tokens_read_otherwise
     scans: list[int] = []
     monkeypatch.setattr(
-        qpdf_backend, "_tokens_read_otherwise", lambda *a: (scans.append(1), real_scan(*a))[1]
+        qpdf_backend,
+        "_tokens_read_otherwise",
+        lambda *a, **kw: (scans.append(1), real_scan(*a, **kw))[1],
     )
 
     orders = [

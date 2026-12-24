@@ -778,7 +778,7 @@ def test_a_filter_naming_another_generation_is_rule_a_unknown():
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:
         assert document.warnings[0] == detail
-        found = pdfacts.scripts(document, max_bytes=10)
+        found = pdfacts.scripts(document, max_script_bytes=10)
     assert found == expected
 
 

@@ -461,13 +461,15 @@ class Document(_InThisProcess):
                 if not self._rule_a_checked:
                     assert self._qpdf is not None
                     detail = _qpdf_call(self._qpdf.tokens_read_otherwise)
-                    self._rule_a_unknown = (
+                    unknown = (
                         None if detail is None else Unknown(UnknownReason.ENGINES_DISAGREE, detail)
                     )
+                    # Publish the cached verdict first and `checked` last; the
+                    # warning note is derived from the cached verdict in
+                    # warnings() every time, so an interrupt at any line cannot
+                    # lose or duplicate it on retry.
+                    self._rule_a_unknown = unknown
                     self._rule_a_checked = True
-                    if self._rule_a_unknown is not None:
-                        self._notes.insert(0, self._rule_a_unknown.detail)
-                        self._noted.add(self._rule_a_unknown.detail)
         return self._rule_a_unknown
 
     @property
@@ -484,9 +486,13 @@ class Document(_InThisProcess):
         reported: tuple[str, ...] = ()
         with runtime.engine():
             self._check_open()
-            self._qpdf_unknown_lazy()
+            unknown = self._qpdf_unknown_lazy()
             if self._qpdf is not None:
                 reported = _qpdf_call(self._qpdf.warnings)
+        if unknown is not None and self._open_qpdf_unknown is None:
+            return (
+                (unknown.detail,) + tuple(n for n in self._notes if n != unknown.detail) + reported
+            )
         return tuple(self._notes) + reported
 
     @property

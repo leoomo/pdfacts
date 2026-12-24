@@ -465,15 +465,26 @@ class QpdfDocument:
         syntax, or None. Computed lazily on first call and cached, so `open()`
         and later calls give one cached verdict whatever was read first. Reads
         the raw file bytes for uncompressed spans and the unwalked view for
-        object streams, opening no extra view and adding no warnings."""
+        object streams, opening no extra view. QPDF's own header warning is
+        read from the walked view's queue into the collected warnings (never
+        draining the unwalked queue other readers judge)."""
         self._check_open()
         if self._tokens_read_otherwise is _RULE_A_UNCHECKED:
             if not self._objects_as_written:
                 self._tokens_read_otherwise = None
             else:
                 with _translated():
+                    walked_warn = [str(m) for m in self._walked.get_warnings()]
+                    for message in walked_warn:
+                        if message not in self._known_warnings:
+                            self._warnings.append(message)
+                            self._known_warnings.add(message)
+                    bad_header = any("can't find PDF header" in m for m in self._warnings)
                     detail = _tokens_read_otherwise(
-                        self._data, self._unwalked, self._unwalked.get_xref_table()
+                        self._data,
+                        self._unwalked,
+                        self._unwalked.get_xref_table(),
+                        bad_pdf_header=bad_header,
                     )
                 self._tokens_read_otherwise = detail
         return cast(str | None, self._tokens_read_otherwise)
@@ -1846,9 +1857,11 @@ def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
     not an integer from 0, /First lies past the end of the body, reading its
     data raises, or the bytes before /First are not exactly 2 * N tokens of
     ASCII digits separated by PDF white space, or an offset cannot be read
-    as an int. Spans run from /First plus each slot's offset to the next
-    higher header offset, or to the end of the body, never past it and never
-    into a neighbouring object.
+    as an int, or any header offset lies at or past the end of the body or is
+    not strictly increasing in header order (so no offset is repeated or
+    decreasing). Spans run from /First plus each slot's offset to the next
+    header offset, or to the end of the body, never past it and never into a
+    neighbouring object; bounds are never clamped.
     """
     try:
         stream = pdf.get_object(number, 0)
@@ -1882,14 +1895,15 @@ def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
         return None
     numbers = values[::2]
     offsets = values[1::2]
-    ordered = sorted((off, i) for i, off in enumerate(offsets))
-    bounds: list[tuple[int, int]] = [(0, 0)] * count
-    size = len(body)
-    for pos_idx, (off, slot) in enumerate(ordered):
-        next_off = ordered[pos_idx + 1][0] if pos_idx + 1 < len(ordered) else size - first
-        start = max(first, min(first + off, size))
-        finish = max(start, min(first + next_off, size))
-        bounds[slot] = (start, finish)
+    body_size = len(body) - first
+    if any(off < 0 or off >= body_size for off in offsets):
+        return None
+    if any(prev >= cur for prev, cur in zip(offsets, offsets[1:], strict=False)):
+        return None
+    bounds: list[tuple[int, int]] = []
+    for i, off in enumerate(offsets):
+        next_off = offsets[i + 1] if i + 1 < len(offsets) else body_size
+        bounds.append((first + off, first + next_off))
     return body, numbers, bounds
 
 
@@ -1921,9 +1935,9 @@ _RULE_A_UNCHECKED = object()
 # its object number exists anywhere).
 _SY_ANY_OBJ_HEADER_RE = re.compile(
     rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
-    + rb"([0-9]{1,10})"
+    + rb"([0-9]+)"
     + _SY_WS_OR_COMMENT_1
-    + rb"([0-9]{1,10})"
+    + rb"([0-9]+)"
     + _SY_WS_OR_COMMENT_1
     + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
 )
@@ -1931,13 +1945,17 @@ _SY_ANY_OBJ_HEADER_RE = re.compile(
 
 def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
     """Of `numbers`, those for which an `N G obj` header appears somewhere in
-    `data` (any generation G, N and G ASCII digits) on a token boundary."""
+    `data` (any generation G, N with any count of leading zeros, any digit
+    length) on a token boundary. Compared as digit strings without int()
+    so arbitrarily long digit runs never fail conversion."""
     found: set[int] = set()
     if not numbers:
         return found
+    by_digits = {str(n).encode(): n for n in numbers}
     for m in _SY_ANY_OBJ_HEADER_RE.finditer(data):
-        num = int(m.group(1))
-        if num in numbers:
+        key = m.group(1).lstrip(b"0") or b"0"
+        num = by_digits.get(key)
+        if num is not None:
             found.add(num)
             if len(found) == len(numbers):
                 break
@@ -2168,21 +2186,27 @@ def _check_syntax_span(
     of `[start, end)` and treats unbalanced delimiters at `end` as uncertain.
     """
     prev2 = prev1 = None
-    depth = 0
+    stack: list[bytes] = []  # open container delimiters: b"<<" or b"["
     closed = not stop_at_keyword
     for kind, s, e in _span_tokens(buf, start, end):
         if kind == -1:
             return _uncertain_detail(onum, ogen, "unclosed string")
         if kind == 0:
             token = buf[s:e]
-            if token == b"<<" or token == b"[":  # '[' or '<<'
-                depth += 1
-            elif token == b">>" or token == b"]":  # ']' or '>>'
-                depth -= 1
-                if depth < 0:
+            if token in (b"<<", b"["):
+                stack.append(token)
+            elif token == b">>":
+                if not stack or stack[-1] != b"<<":
                     return _uncertain_detail(
                         onum, ogen, "unbalanced array or dictionary delimiters"
                     )
+                stack.pop()
+            elif token == b"]":
+                if not stack or stack[-1] != b"[":
+                    return _uncertain_detail(
+                        onum, ogen, "unbalanced array or dictionary delimiters"
+                    )
+                stack.pop()
         elif kind == 1:
             if e - s > 256:
                 return _long_finding(onum, ogen, e - s)
@@ -2192,7 +2216,7 @@ def _check_syntax_span(
                 if detail is not None:
                     return detail
             elif stop_at_keyword and e - s == 6 and buf[s:e] in (b"stream", b"endobj"):
-                if depth != 0:
+                if stack:
                     return _uncertain_detail(
                         onum, ogen, "unbalanced array or dictionary delimiters"
                     )
@@ -2201,7 +2225,7 @@ def _check_syntax_span(
         prev2, prev1 = prev1, (kind, s, e)
     if stop_at_keyword and not closed:
         return _uncertain_detail(onum, ogen, "span ends before stream or endobj")
-    if depth != 0:
+    if stack:
         return _uncertain_detail(onum, ogen, "unbalanced array or dictionary delimiters")
     return None
 
@@ -2210,6 +2234,8 @@ def _tokens_read_otherwise(
     data: bytes,
     pdf: pikepdf.Pdf,
     table: Mapping[tuple[int, int], pikepdf.XrefEntry],
+    *,
+    bad_pdf_header: bool = False,
 ) -> str | None:
     """Rule A (#220, lazy): the earliest object (by `(number, generation)`)
     the latest cross-reference names as in use whose syntax writes a number of
@@ -2231,8 +2257,21 @@ def _tokens_read_otherwise(
     next is decoded. Strings, hex strings, names and comments are skipped by
     the tokenizer. Free cross-reference entries (type 0) are not held objects
     (both engines read a reference to them as null)."""
-    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
-    header = heading.start() if heading else 0
+    # Origin start bounded at <= 1023 independently of the version's spelling
+    # length, and rejected when QPDF warns it cannot find the PDF header.
+    heading = next(
+        (m for m in _HEADER.finditer(data, 0, 1024 + len(b"%PDF-9.9")) if m.start() <= 1023),
+        None,
+    )
+    if heading is None or bad_pdf_header:
+        held = sorted(k for k, e in table.items() if e.type in (1, 2) and k[0] != 0)
+        onum, ogen = held[0] if held else (0, 0)
+        return _uncertain_detail(
+            onum,
+            ogen,
+            "PDF header origin is past byte 1023 or QPDF cannot find the PDF header",
+        )
+    header = heading.start()
     n_file = len(data)
     gens_by_num: dict[int, set[int]] = {}
     type1_starts: list[int] = []
