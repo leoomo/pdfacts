@@ -207,7 +207,10 @@ legal advice).
 
 ### Files and notices to keep
 
-Keep these from the versions you actually ship, unaltered and unabridged:
+Keep these from the versions you actually ship, unaltered and unabridged.
+This list is conservative retention guidance: it keeps whole files where a
+licence requires only some of their text. What each licence expressly requires
+is stated in its section below.
 
 - **pypdfium2 (including PDFium)**: the whole
   `pypdfium2-<version>.dist-info/licenses/` tree — at minimum all of
@@ -510,6 +513,9 @@ Duty on someone redistributing lxml's binary wheel:
   shipped with every copy of your product (and in source form of any source
   you ship). Neither header is in lxml's wheel licence files, so add them
   yourself to your redistributed third-party notices.
+  The permission condition expressly requires the copyright notice and the
+  permission notice; keeping the disclaimers with them is recommended, not
+  required by that condition.
 - Carry the headers matching the libxml2 version **actually linked** in the
   lxml wheel you ship (check `lxml.etree.LIBXML_COMPILED_VERSION`; here
   `(2, 14, 6)` = upstream `v2.14.6`, whose headers are quoted above; if a
@@ -719,6 +725,9 @@ in your advertising, publicity, etc. The IJG README licence itself states
 in `libjpeg_turbo.ijg` (verbatim, line break joined):
 
 > Permission is NOT granted for the use of any IJG author's name or company name in advertising or publicity relating to this software or products derived from it.
+
+IJG condition (1), quoted at the end of this list, applies to any distribution
+of source code, modified or not. The roll-up's section 1 adds the following.
 
 **Conditions that apply to MODIFIED SOURCE (roll-up section 1 — NOT a general
 binary-only README duty)** — these apply only under section 1's condition
