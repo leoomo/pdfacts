@@ -2611,3 +2611,268 @@ def test_r3_vtab_lf_only_comments_linear_time():
         q.close()
     assert res is False  # the only 0x0B is inside the string `(x\x0b)`
     assert dt < 0.12, f"80k LF-only comments took {dt:.4f}s CPU (quadratic comment scan)"
+
+
+# --- Fourth review of #195 (task 165 at 759e4b2): narrow allowlist -------------
+
+
+def _assert_v2_and_limit_refused(data: bytes):
+    # Main's refusal from construction: an unrelaxed dictionary duplicate warning
+    # makes QPDF's object misread so V2/V3 give the documented misread Unknown and
+    # form counting raises LimitUncheckedError on any form limit.
+    with pdfacts.open(data) as doc:
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        g3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+        assert g2 == _LOST_V2, g2
+        assert g3 == _LOST_V2, g3
+        assert doc._qpdf.misread() is True
+        assert doc._qpdf.parsed_streams(0) is None
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+def test_r4_1_literal_cr_and_lf_string_contents_keep_main_refusal():
+    # Reviewer repro 1: PDFium keeps raw CR in `(a\rb)` while QPDF turns it into LF;
+    # strings of any kind are outside the narrowed allowlist.
+    data = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={
+            6: (
+                b"<< /Type /Annot /Subtype /Square /Rect [1 1 4 4]"
+                b" /Contents (X) /Contents (a\rb) >>"
+            )
+        },
+    )
+    with pdfacts.open(data) as doc:
+        a = pdfacts.annotations(doc, 0)
+        assert a == _LOST_V2, a
+        assert doc._qpdf.misread() is True
+        assert doc._qpdf.parsed_streams(0) is None
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b" /K (a\nb) /K (a\nb)",
+        b" /K (plain) /K (other)",
+        b" /K <4142> /K <4143>",
+        b" /K <4142GG> /K <4143>",
+        b" /K [1 (x)] /K [2 (y)]",
+        b" /K << /A (x) >> /K << /A (y) >>",
+        b" /K << /A [<4142>] >> /K << /A [5] >>",
+    ],
+    ids=[
+        "lf-literal",
+        "plain-literal",
+        "hex-clean",
+        "hex-nonhex-body",
+        "string-in-array",
+        "string-in-dict",
+        "hex-in-dict-array",
+    ],
+)
+def test_r4_1_strings_literal_or_hex_never_relaxed(extra: bytes):
+    # Expected from construction: values hold strings -> outside allowlist -> main's refusal
+    # (verified on origin/main e488974 for /K (a)/K (b) and /K <4142>/K <4143>).
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    _assert_v2_and_limit_refused(data)
+
+
+def test_r4_2_rotate_4294967400_keep_main_refusal():
+    # Reviewer repro 2: 4294967400 is a multiple of 360 yet engines rotate by different
+    # amounts (and 10 digits exceeds the 7-digit integer bound). Content `q Q` draws
+    # nothing, so V1 from construction is `()`.
+    data = _page_pdf(b"q Q", page_extra=b" /Rotate 0 /Rotate 4294967400")
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+        assert v1 == (), v1
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V3) == _LOST_V2
+        assert doc._qpdf.misread() is True
+        assert doc._qpdf.parsed_streams(0) is None
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+def test_r4_2_rect_edge_16777217_keeps_main_refusal():
+    # Reviewer repro 2 Rect edge: duplicated /Rect ending [1 1 16777217 4] (8 digits,
+    # and PDFium represents 16777217 as 16777216) -> main's refusal (verified on e488974).
+    data = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={6: b"<< /Type /Annot /Subtype /Square /Rect [1 1 2 4] /Rect [1 1 16777217 4] >>"},
+    )
+    with pdfacts.open(data) as doc:
+        assert pdfacts.annotations(doc, 0) == _LOST_V2
+        assert doc._qpdf.misread() is True
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+@pytest.mark.parametrize(
+    ("n", "expected_v1", "expected_v23", "expected_misread"),
+    [
+        # Boundary control: 84-byte plain key relaxes and all three rules give 'C'
+        # from construction (last font names glyph /C for code 65).
+        (84, "C", "C", False),
+        # Reviewer repro 3 cases where the duplicate can select a different font:
+        # expected = main e488974's answers measured on these exact inputs.
+        (85, "A", _LOST_V2, True),
+        (254, "C", _LOST_V2, True),
+        (255, "D", _LOST_V2, True),
+    ],
+    ids=["n84-control", "n85-escaped-use", "n254-plain", "n255-plain"],
+)
+def test_r4_3_reviewer_font_key_lengths(n, expected_v1, expected_v23, expected_misread):
+    k = b"/" + b"F" * n
+    f = (
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding << /Differences [65 /B] >> >>"
+    )
+    g = f.replace(b"65 /B", b"65 /C")
+    h = f.replace(b"65 /B", b"65 /D")
+    resources = (
+        b"<< /Font << " + k[:-1] + b" " + h + b" " + k + b" " + f + b" " + k + b" " + g + b" >> >>"
+    )
+    use = b"/" + b"#46" * n if n <= 85 else k
+    data = _page_pdf(b"BT " + use + b" 14 Tf (A) Tj ET", resources=resources)
+    with pdfacts.open(data) as doc:
+        for r in ("v1", "v2", "v3"):
+            a = pdfacts.glyphs(doc, 0, rules=r)
+            want = expected_v1 if r == "v1" else expected_v23
+            if isinstance(want, Unknown):
+                assert a == want, (n, r, a)
+            else:
+                assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
+        assert doc._qpdf.misread() is expected_misread
+    if expected_misread:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+            with pytest.raises(pdfacts.LimitUncheckedError):
+                pdfacts.paths(doc, 0)
+
+
+@pytest.mark.parametrize(
+    ("n", "expected_texts"),
+    [
+        (84, ("C", "C", "C")),
+        (85, ("A", "C", "C")),
+        (254, ("C", "C", "C")),
+        (255, ("D", "C", "C")),
+    ],
+)
+def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
+    # Construction control (no duplicate, main e488974 measured): relaxing must never
+    # touch non-duplicate dictionaries.
+    k = b"/" + b"F" * n
+    f = (
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding << /Differences [65 /B] >> >>"
+    )
+    g = f.replace(b"65 /B", b"65 /C")
+    h = f.replace(b"65 /B", b"65 /D")
+    resources = b"<< /Font << " + k[:-1] + b" " + h + b" " + k + b" " + g + b" >> >>"
+    use = b"/" + b"#46" * n if n <= 85 else k
+    with pdfacts.open(_page_pdf(b"BT " + use + b" 14 Tf (A) Tj ET", resources=resources)) as doc:
+        for r, want in zip(("v1", "v2", "v3"), expected_texts, strict=True):
+            a = pdfacts.glyphs(doc, 0, rules=r)
+            assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
+        assert doc._qpdf.misread() is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b" /K /" + b"Q" * 128 + b" /K /" + b"Q" * 128,  # value name 128 raw bytes (>127)
+        b" /K /A#42 /K /AB",  # value name contains # escape
+        b" /K << /" + b"N" * 128 + b" 1 >> /K << /A 2 >>",  # inner key 128 raw bytes
+        b" /K << /A#20 1 >> /K << /B 2 >>",  # inner key contains #
+        b" /K#41 1 /K#41 2",  # duplicated key itself contains # escape
+        b" /" + b"K" * 128 + b" 1 /" + b"K" * 128 + b" 2",  # duplicated key 128 bytes (>127)
+    ],
+    ids=[
+        "value-name-128",
+        "value-name-escaped",
+        "inner-key-128",
+        "inner-key-escaped",
+        "dup-key-escaped",
+        "dup-key-128",
+    ],
+)
+def test_r4_3_name_rule_applies_to_values_inner_keys_and_dup_key(extra: bytes):
+    # Expected from construction: each breaks the name rule -> main's refusal
+    # (verified on main e488974 for /K /F#41 and #0A keys).
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    _assert_v2_and_limit_refused(data)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b" /K [1234567 -1234567 -4 0] /K [7654321 true false null /PlainName]",
+        b" /" + b"K" * 127 + b" 1 /" + b"K" * 127 + b" 2",
+        b" /K << /A [1 -2] /B /Name /C true >> /K << /A [3] /B /Other >>",
+    ],
+    ids=["ints-7-digit-and-keywords", "key-name-127-raw", "nested-allowlist-dict"],
+)
+def test_r4_allowlist_positive_controls_still_relax(extra: bytes):
+    # Construction: values and keys all inside the narrowed allowlist and unrelated
+    # to fonts -> both engines read page text the same, V2 gives ["H", "i"].
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown) and [x.text for x in g] == ["H", "i"], g
+        assert doc._qpdf.misread() is False
+
+
+@pytest.mark.parametrize(
+    "extra", [b" /K 12345678 /K 1", b" /K 16777216 /K 1", b" /K -12345678 /K 2"]
+)
+def test_r4_integers_over_7_digits_refused(extra: bytes):
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    _assert_v2_and_limit_refused(data)
+
+
+@pytest.mark.parametrize("key", [b"/O", b"/U"])
+def test_r4_encrypt_O_and_U_hex_strings_not_relaxed(key: bytes):
+    # Construction: /O and /U in /Encrypt are 32-byte hex strings -> outside allowlist.
+    # Verified on main e488974: right last keeps misread and lost_a_value True.
+    right_last = _pack_encrypt(_encrypt_body_for(key, "wrong_then_right"), "indirect")
+    q = qpdf_backend.QpdfDocument.open(right_last, _ENC_USER_PW)
+    try:
+        _ = q.structure()
+        assert q.misread() is True, q.warnings()
+        assert q.lost_a_value() is True, q.warnings()
+        assert _has_dup_warning(q.warnings(), key, OBJ_DUP_SENTENCE)
+    finally:
+        q.close()
