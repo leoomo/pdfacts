@@ -349,6 +349,7 @@ class QpdfDocument:
         data: bytes,
         password: str | None,
         tokens_read_otherwise: object = None,
+        initial_warnings: Sequence[str] = (),
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -369,6 +370,12 @@ class QpdfDocument:
         self._warnings: list[str] = []
         # The same warnings as a set: a damaged file can give tens of thousands.
         self._known_warnings: set[str] = set()
+        # Walked view's open-time warnings collected before publishing (#220
+        # round 6), so lazy rule A never drains or can lose a warning batch.
+        for message in initial_warnings:
+            if message not in self._known_warnings:
+                self._warnings.append(message)
+                self._known_warnings.add(message)
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -416,6 +423,7 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
+                initial_walked = [str(message) for message in walked.get_warnings()]
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -435,6 +443,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            initial_warnings=initial_walked,
         )
 
     def page_count(self) -> int:
@@ -465,20 +474,16 @@ class QpdfDocument:
         syntax, or None. Computed lazily on first call and cached, so `open()`
         and later calls give one cached verdict whatever was read first. Reads
         the raw file bytes for uncompressed spans and the unwalked view for
-        object streams, opening no extra view. QPDF's own header warning is
-        read from the walked view's queue into the collected warnings (never
-        draining the unwalked queue other readers judge)."""
+        object streams, opening no extra view and draining no warning queue.
+        Walked open-time warnings (including any "can't find PDF header"
+        warning) were collected at open() before this document was published,
+        so an interrupt anywhere here cannot lose a warning on retry."""
         self._check_open()
         if self._tokens_read_otherwise is _RULE_A_UNCHECKED:
             if not self._objects_as_written:
                 self._tokens_read_otherwise = None
             else:
                 with _translated():
-                    walked_warn = [str(m) for m in self._walked.get_warnings()]
-                    for message in walked_warn:
-                        if message not in self._known_warnings:
-                            self._warnings.append(message)
-                            self._known_warnings.add(message)
                     bad_header = any("can't find PDF header" in m for m in self._warnings)
                     detail = _tokens_read_otherwise(
                         self._data,
@@ -2257,13 +2262,10 @@ def _tokens_read_otherwise(
     next is decoded. Strings, hex strings, names and comments are skipped by
     the tokenizer. Free cross-reference entries (type 0) are not held objects
     (both engines read a reference to them as null)."""
-    # Origin start bounded at <= 1023 independently of the version's spelling
-    # length, and rejected when QPDF warns it cannot find the PDF header.
-    heading = next(
-        (m for m in _HEADER.finditer(data, 0, 1024 + len(b"%PDF-9.9")) if m.start() <= 1023),
-        None,
-    )
-    if heading is None or bad_pdf_header:
+    # Origin start checked at <= 1023 separately from the version spelling
+    # (full _HEADER match over data, no endpos cut); rejected when QPDF warns.
+    heading = _HEADER.search(data)
+    if heading is None or heading.start() > 1023 or bad_pdf_header:
         held = sorted(k for k, e in table.items() if e.type in (1, 2) and k[0] != 0)
         onum, ogen = held[0] if held else (0, 0)
         return _uncertain_detail(
