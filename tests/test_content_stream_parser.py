@@ -501,7 +501,6 @@ def test_forms_after_a_bi_are_counted(content):
     [
         b"BI\x0b /Pattern cs 0 0 6 6 re f EI",
         GREEN + b"BI /Pattern cs ID x EI",
-        b"[1 0 R] 1 2 3 4 5 6 7 /X Do",
     ],
 )
 def test_a_colour_the_engines_may_read_otherwise_stays_unknown(content):
@@ -509,6 +508,17 @@ def test_a_colour_the_engines_may_read_otherwise_stays_unknown(content):
         found = pdfacts.paths(document, 0)
     assert found
     assert all(isinstance(path.fill_colour, Unknown) for path in found)
+
+
+def test_a_do_with_extra_operands_gives_unknown_paths():
+    # Nine operands on the stack before Do (an array holding an operator,
+    # seven numbers and one name): #276 refuses Do unless its operands are
+    # exactly one name.
+    with pdfacts.open(drawing(b"[1 0 R] 1 2 3 4 5 6 7 /X Do")) as document:
+        found = pdfacts.paths(document, 0)
+        pictures = pdfacts.images(document, 0)
+    assert found == Unknown(UnknownReason.INVALID, "Do with operands ISO 32000-1 does not allow")
+    assert pictures == ()
 
 
 def test_a_colour_stays_known_beside_an_operator_with_many_operands():

@@ -4,11 +4,11 @@ Decisions of the Lead on issue #276:
 - Rotation (R-0): documented page check rule of conventions (:664) applies;
   a /Rotate that is not an integer multiple of 90 (such as (90) or 45) counts
   as 0, with known page ref on cross-check pass. No PageGeometry code change.
-- Paths (P-whole on pages where no pattern colour is set; pattern pages keep
-  the documented pattern colour rule): paths() gives whole-page Unknown
-  invalid-in-file when QPDF's reading finds an operator with operands of wrong
-  type or count, over page content, Do forms (depth <= 40) and selected normal
-  appearance streams. images() is unaffected. Type/count only, no ranges.
+- Paths (round 2: every page and every selected appearance, pattern or not):
+  paths() gives whole-page Unknown invalid-in-file when QPDF's reading finds a
+  listed non-colour operator with operands of wrong type or count; on a scope
+  that sets a pattern colour a colour-operator fault keeps the documented
+  colour answer. images() is unaffected. Type/count only, no ranges.
 - V1 omissions: PDFium-only V1 behaviours documented as pure additions.
 
 Files are built with the byte-level builder (synthetic.builder). Expected
@@ -649,3 +649,11 @@ def test_scan_exception_unknown_filter_gives_paths_unreadable():
     with pdfacts.open(data) as doc:
         got = pdfacts.paths(doc, 0)
     assert got == want, got
+
+
+@pytest.mark.parametrize("prefix", [b"(a) ", b"(a\x0b) "], ids=["string", "string-vtab"])
+def test_string_operand_left_before_m_gives_unknown_paths(prefix: bytes):
+    # m receives three operands (the string and two numbers), not two numbers.
+    with pdfacts.open(_page_pdf(prefix + b"0 0 m 1 0 l S ")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.INVALID, "m with operands ISO 32000-1 does not allow"), got

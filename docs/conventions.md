@@ -542,7 +542,12 @@ an optional trailing name, at most one name); `m` and `l` (two numbers); `c`
 numbers); `Do` (exactly one name — a `Do` whose operands are not exactly one
 name is itself a fault here); and `h`, `q`, `Q`, `S`, `s`, `f`, `F`, `f*`,
 `B`, `B*`, `b`, `b*` and `n` (no operands). Operators outside this list,
-text operators and inline images are not checked by this rule. `0x80` and
+text operators and inline images are not checked by this rule. The operands
+of an operator here are those QPDF collects since the previous operator (the
+count is the total number of them; at most seven are passed to the callback),
+so tokens written before an operator count toward its operands: a bare
+string before `m` gives `m` three operands, and `[1 0 R] 1 2 3 4 5 6 7 /X Do`
+gives `Do` nine operands, not one name. `0x80` and
 `0xFF` are read as white space in this scan, as PDFium reads them, by parsing
 a copy of the stream's decoded bytes with each of those two bytes replaced
 by a space where any is present (the space replacement does not change the

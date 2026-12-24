@@ -2302,7 +2302,10 @@ def test_vtab_string_scan_memory_stays_small_for_many_strings():
     import tracemalloc
 
     # 100k strings each holding a raw 0x0B inside the string token (~0.6 MB of stream).
-    chunk = b"(a\x0b) 0 0 m 1 0 l S "
+    # The string sits in a text-showing operator so it is consumed by Tj: written
+    # bare before `0 0 m`, it would be a third operand of `m` and #276 gives the
+    # page Unknown before the stream is read.
+    chunk = b"BT (a\x0b) Tj ET "
     content = _PC + chunk * 100_000
     data = _pattern_page_with_content(content)
     with pdfacts.open(data) as doc:
