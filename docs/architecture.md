@@ -128,7 +128,13 @@ version:
   defaults, and their order where they can be given by position;
 - the values of the enumerations, and the strings a function accepts in their
   place;
-- the classes of the errors, what they derive from, and their attributes;
+- the classes of the errors, what they derive from, and their attributes, and
+  which error a function raises for which condition, as the table "Errors" in
+  [conventions.md](conventions.md) says. Another class for the same condition
+  breaks callers unless it derives from the class raised before;
+- the type annotations as promises in both directions: a parameter may come to
+  accept more, and a result may come to give less, but a parameter that accepts
+  less or a result that can give more breaks callers;
 - facts and references are equal where their fields are, and hash by the same
   fields: one that can be a key of a dictionary stays one. The number a hash
   gives is no promise. An `Unknown`'s detail is one of the fields, and its text
@@ -139,12 +145,15 @@ version:
 A minor version may:
 
 - add a name, a parameter with a default, a field with a default, a member of an
-  enumeration, a reason of `Unknown`, a limit that is off by default. A caller
+  enumeration, a reason of `Unknown`, a limit that is off by default, and an
+  error class, either for a condition that raised nothing before or derived
+  from the class it raised before. A caller
   that tells members or reasons apart needs a case for those it does not know. A
   field added to a reference takes no part in its equality or its hash, so that
   a stored reference equals the one read again where the older fields do;
 - give a value where an `Unknown` stood;
-- correct a value that was wrong, or give `Unknown` in its place;
+- correct a value that was wrong, or give `Unknown` in its place, where the
+  annotation of that value already allows an `Unknown`;
 - raise an engine's version, which can change facts. The changelog says which
   engine, and what changed on the corpora of the project;
 - raise the oldest Python or the oldest system, where the wheels of an engine
@@ -161,6 +170,8 @@ Not covered:
 - modules, names that are not in `pdfacts.__all__`, and whatever begins with an
   underscore;
 - the texts of messages, warnings and details, and `repr()`;
+- the cause and context of an error, and what the frames of its traceback
+  hold;
 - pickles carried from one version to another;
 - the constructors of what only pdfacts makes, to which a field without a
   default may be added: all facts and results, and the handles `Document`,
@@ -170,8 +181,10 @@ Not covered:
   `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one).
 
 A name that is to go is deprecated first: for at least one minor version it
-keeps working and warns with `DeprecationWarning`, and the changelog says so;
-it goes in the next major version.
+keeps working and warns with `DeprecationWarning`, and the changelog says so
+under "Deprecated"; it goes in the next major version, under "Removed". The
+same holds for a string a function accepts and for a member of an
+enumeration.
 
 This rule takes effect with version 1.0. Before that, the interface may change
 in ways that break callers, and every such change is recorded in
