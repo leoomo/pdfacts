@@ -24,7 +24,9 @@ words-v3.
 One child per file: Popen, then os.wait4 (WNOHANG) in a short loop to the
 deadline, then kill and os.wait4 to reap. Peak resident size comes from
 wait4's ru_maxrss for every child, however fast (bytes on macOS, KiB on
-Linux; kept in KiB). Linux children set RLIMIT_AS; on macOS nothing stops a
+Linux; kept in KiB). On Linux a child's peak can include the memory of
+this process's address space before exec; this process holds no file's
+facts (#255). Linux children set RLIMIT_AS; on macOS nothing stops a
 child before its end or its deadline, so a peak above the memory limit is a
 finding even after a normal end — and so is ending after the deadline.
 Before each step the child writes `STEP <name>` to stderr, so the last one

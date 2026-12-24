@@ -168,11 +168,14 @@ Page.render(
 The page, or a region of it, as raw bytes.
 
 `scale` is pixels per user space unit, finite and greater than 0.
-`region` is in user space, like every fact; None is the whole visible
-page. The region is cut to the page; one without area on the page
-raises ValueError, and nothing is rendered for it. So does one of which
-less than a pixel is left at this scale, and a scale at which the page
-is more pixels than the engine addresses.
+`region` is in user space, like glyph boxes, path coordinates and
+widget rectangles;
+None is the whole visible page. The region is cut to the page; one
+without area on the page raises ValueError, and nothing is rendered for
+it. So does one of which no pixel is left once the engine has rounded
+the page and the cut to whole pixels, so that a region narrower than a
+pixel may give one or raise; and a scale at which the page is more
+pixels than the engine addresses.
 
 LimitExceededError when the pixels, counted from the region and the
 scale, exceed max_render_pixels; the engine is not called then. A page
@@ -970,8 +973,9 @@ class FillRule(StrEnum):
 
 Which points are inside a path (ISO 32000-1, 8.5.3.3).
 
-- `NONZERO`: By the nonzero winding number rule, the operators f and B.
-- `EVEN_ODD`: By the even-odd rule, the operators f* and B*.
+- `NONZERO`: By the nonzero winding number rule, the operators f, F, B
+  and b.
+- `EVEN_ODD`: By the even-odd rule, the operators f*, B* and b*.
 
 ### LineCap
 
@@ -1122,7 +1126,7 @@ content, read through QPDF, every object read (docs/conventions.md,
 ### scripts
 
 ```python
-scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown
+scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown
 ```
 
 The script of each action of kind `JavaScript`, in the order of
@@ -1591,11 +1595,13 @@ warnings may name what was lost, though QPDF sends some messages to
 pikepdf's logger instead, for example about a kid it drops. QPDF may
 repair the page tree while it walks it, for example give a page without
 a media box US letter; the repair is written into the result and named
-among the warnings. The object numbers of the result differ from those
-of the input.
+among the warnings. The object numbers of the result can differ from
+those of the input, or stay the same; recovering a result again can give
+the same bytes.
 
-The metadata keeps its content, as every stream does, though QPDF may
-encode a stream otherwise. An encrypted file stays encrypted, and its
+The metadata keeps its content, as every stream the result keeps does,
+though QPDF may encode a stream otherwise. An object nothing refers to
+is dropped. An encrypted file stays encrypted, and its
 result differs from run to run; an unencrypted result is the same
 for the same input. When QPDF finds no trailer, it does not know that
 the file is encrypted: if the encryption dictionary is left,
@@ -1777,13 +1783,15 @@ None means no limit. Each is checked as early as it can be.
 - `max_objects`: The object count: the trailer's /Size, or the number of
   objects QPDF's cross-reference holds where that is larger, since QPDF
   reads any of them whatever /Size says; checked as soon as QPDF has
-  opened the file. When the count is unknown, open() raises
+  opened the file, which is after it has decoded the object streams the
+  cross-reference names. When the count is unknown, open() raises
   LimitUncheckedError.
 - `deadline_seconds`: Seconds from the start of open() or recover().
-  open() checks it before each page is read; recover() once the file is
-  rebuilt and once the result is checked. Later it is checked before a
-  page is loaded and when a reader begins, also for a page already given.
-  A step that runs is not ended.
+  open() loads no page's content, though it reads each page's
+  dictionary, and does not check it after it has begun; recover()
+  checks it once the file is rebuilt and once the result is checked. Later
+  it is checked before a page is loaded and when a reader begins, also for
+  a page already given. A step that runs is not ended.
 - `max_render_pixels`: Pixels of one rendering, counted from the region
   and the scale; checked before the engine is called. Memory grows with
   the square of the scale, and a running engine call cannot be stopped.
@@ -1797,11 +1805,16 @@ None means no limit. Each is checked as early as it can be.
   together. No more items are taken from an engine than the limit and
   one, though it may have read all of them. `fields()` does not count.
 - `max_forms_per_page`: Content streams PDFium parses for one page: each
-  form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
-  the normal appearances of each annotation, whose /Annots is read whole
-  for it. Counted by QPDF before PDFium loads the page, since the parsing
-  is one engine call that cannot be stopped. When QPDF cannot count them,
-  the page is refused with LimitUncheckedError.
+  form each time it is drawn, patterns, soft masks, the glyph procedures
+  of Type 3 fonts, the normal appearances of each annotation, whose
+  /Annots is read whole for it. Counted by QPDF before PDFium loads the
+  page, since the parsing is one engine call that cannot be stopped. The
+  count is an estimate from QPDF's reading: where the engines read a file
+  differently it can differ from what PDFium parses, and the glyph
+  procedures of a Type 3 font can be counted again where they are drawn
+  with other inherited resources or by a form drawn more than once, so
+  the count can depend on the order of the drawing (#266). When QPDF
+  cannot count them, the page is refused with LimitUncheckedError.
 
 ## Errors
 

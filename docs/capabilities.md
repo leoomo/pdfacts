@@ -19,7 +19,7 @@ on. Three states are used throughout:
 | Fonts installed on the host are ignored (`FONT_POLICY_EMBEDDED_ONLY`) | proven | `tests/test_runtime.py`; the M1 gate: the glyph data of all 104 corpus files identical on macOS arm64, Linux arm64 and Linux x86_64 |
 | Opening a document, classification of the input, limits (`open`, `Document`, `Limits`) | proven | `tests/test_open.py`, `tests/test_limits.py`; all 104 corpus files open |
 | Page geometry (`PAGE_GEOMETRY`) | proven | `tests/test_pages.py`, including where PDFium draws a rectangle of known position |
-| Object numbers of pages (`OBJECT_NUMBERS`), `UserUnit` (`USER_UNIT`) | proven | `tests/test_pages.py`; on the corpus both engines agree on all 467 pages |
+| Object numbers of pages (`OBJECT_NUMBERS`), `UserUnit` (`USER_UNIT`) | proven | `tests/test_pages.py`; on the corpus, the pages of both engines correspond on all 467 pages (visible box and rotation). Both values are QPDF's: PDFium exposes neither |
 | Rendering a page or a region (`RENDERING`) | proven | `tests/test_render.py`; the first pages of five corpus files gave the same bytes on macOS arm64, Linux arm64 and Linux x86_64 |
 | Form fields and widgets (`FORMS`) | proven | `tests/test_forms.py`; on the corpus, 7934 widgets in 75 files with the run-time check passing on all of them, and 6960 terminal fields in 75 files; the M2 gate |
 | Paths and images (`GRAPHICS`) | proven | `tests/test_graphics_reader.py`, `tests/test_graphics_shapes.py`, `tests/test_graphics_cases.py`; on the corpus, 63472 paths and 1884 images on 467 pages, their numbers equal to PDFium's own for every page's content and every annotation's appearance; the M3 gate |
@@ -434,9 +434,9 @@ Every platform reported pypdfium2 5.13.0, PDFium 153.0.7999.0, pikepdf
 10.14.0, QPDF 12.4.1 and the font policy embedded-only. The gate reads the
 annotations other than widgets and the words and lines of `TextRules.V3` of
 every page, digests each fact kind over the file — the digests hold no value
-and no text of a document — and applies per file an `EditSession` with
-`Decrypt` alone and one with `Rewrite` alone, comparing each with the
-function it replaces. This closes the gap the M5b record left when B1 to B4
+and no text of a document — and applies to each file one `EditSession`:
+`Decrypt` alone to the 14 encrypted files, `Rewrite` alone to the other 90,
+comparing each with the function it replaces. This closes the gap the M5b record left when B1 to B4
 were merged on one platform's runs (#146): the three-platform identity of
 the new facts, proven the way M4b proved V2's.
 
