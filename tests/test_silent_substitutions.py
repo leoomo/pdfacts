@@ -825,3 +825,75 @@ def test_form_with_pdfium_white_drawn_300_times_keeps_one_scratch_copy():
     info = json.loads(done.stdout.decode().strip().splitlines()[-1])
     assert info["ok"] and info["n"] == 300, info
     assert info["peak"] < 120 * 2**20, info
+
+
+# --- Review 230 final checks -----------------------------------------------------
+
+
+def test_annotation_drawing_foo_filter_form_still_gives_page_unreadable():
+    # Review 230: an appearance draws `/F Do` from a form under `/Filter /Foo`
+    # whose plain bytes are `0 0 1 rg (3) w 10 10 30 30 re B`. PDFium reads those
+    # undecoded bytes as content and draws blue with width 0; QPDF raises on
+    # `/Foo`, so the scan cannot check that form and gives whole-page unreadable
+    # (annotation's facts on PDFium are not all unknown, so decision-2 exemption
+    # does not apply). Must fail if `unreadable` is skipped for every annotation.
+    inner = stream(
+        b"0 0 1 rg (3) w 10 10 30 30 re B",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter /Foo",
+    )
+    outer = stream(
+        b"/F Do",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+        b" /Resources << /XObject << /F 10 0 R >> >>",
+    )
+    data = _page_pdf(
+        b"0 0 2 2 re f",
+        page_extra=b" /Annots [5 0 R]",
+        objects={
+            5: b"<< /Type /Annot /Subtype /Square /Rect [50 50 150 150] /AP << /N 6 0 R >> >>",
+            6: outer,
+            10: inner,
+        },
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.UNREADABLE, _SCAN_UNREAD_DETAIL), got
+
+
+@pytest.mark.parametrize(
+    ("content", "op"),
+    [
+        pytest.param(b"1.5 J 10 50 m 90 50 l 10 w S", "J", id="J-1.5"),
+        pytest.param(b"1.5 j 20 30 m 80 30 l 80 90 l 20 w S", "j", id="j-1.5"),
+    ],
+)
+def test_J_and_j_refuse_non_whole_reals(content: bytes, op: str):
+    # Only whole-valued reals are accepted: accepting any real fails this test.
+    with pdfacts.open(_page_pdf(content)) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(
+        UnknownReason.INVALID, f"{op} with operands ISO 32000-1 does not allow"
+    ), got
+
+
+def test_raw_0x0b_between_3_and_w_is_not_read_as_3w_by_scan():
+    # QPDF takes 0x0B for white space and reads `3 w`; PDFium does not and draws
+    # with width 0. In the scan's copy 0x0B becomes non-white-space 0x01, so `w`
+    # reaches the scan without its one number: Unknown invalid-in-file.
+    data = _page_pdf(b"5 w 3\x0b w 10 10 30 30 re B")
+    want = Unknown(UnknownReason.INVALID, "w with operands ISO 32000-1 does not allow")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+        pictures = pdfacts.images(doc, 0)
+    assert got == want, got
+    assert isinstance(pictures, tuple), pictures
+
+
+def test_raw_0x0b_after_w_keeps_page_answer():
+    # 0x0B right after `w` also joins the token in the copy (`w\x01`), which the
+    # listed-operator scan skips, as PDFium reads no `w` there: known width stays
+    # the default 1.0 (measured on PDFium 161.0.8216.0 on main before the change).
+    with pdfacts.open(_page_pdf(b"3 w\x0b 10 10 30 30 re S")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple) and len(got) == 1, got
+    assert got[0].line_width == 1.0, got
