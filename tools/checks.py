@@ -13,7 +13,8 @@ These are the checks that decide whether a change may be merged:
                                     type-check a caller of every reader against it with
                                     mypy --strict
   sdist                             unpack the built sdist, install from it into a fresh
-                                    environment and collect its tests
+                                    environment, collect its tests and run those
+                                    that read the documents and the examples
 
 A failing check does not stop the checks after it, so one run shows every
 problem.
@@ -195,7 +196,8 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
 
 def check_sdist(checkout: Path, scratch: Path) -> bool:
     """Unpack the sdist built into scratch/dist into a fresh directory,
-    install from it into a fresh environment and collect its tests.
+    install from it into a fresh environment, collect its tests and run
+    those that read the documents and the examples.
 
     The tests are collected, not run: they are the ones the step "tests" ran,
     and what can go wrong here is a file that the sdist lacks. A file that a
@@ -213,8 +215,23 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     with tarfile.open(sdists[0]) as archive:
         archive.extractall(source, filter="data")
     unpacked = next(p for p in source.iterdir() if p.is_dir())
-    # The directories of the copy that are not hidden are those git tracks.
-    root = {p.name for p in checkout.iterdir() if p.is_file() or not p.name.startswith(".")}
+    if (checkout / ".git").exists():
+        # --in-place in a developer's checkout: what git would commit, so that
+        # ignored build products such as dist/ are not looked for.
+        listed = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=checkout,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        names = {line.split("/", 1)[0] for line in listed}
+        root = {n for n in names if (checkout / n).exists()}
+        root = {n for n in root if (checkout / n).is_file() or not n.startswith(".")}
+    else:
+        # The copy holds what git would commit, so its directories that are
+        # not hidden are those git tracks.
+        root = {p.name for p in checkout.iterdir() if p.is_file() or not p.name.startswith(".")}
     missing = root - NOT_IN_SDIST
     missing -= {p.name for p in unpacked.iterdir()}
     if missing:
