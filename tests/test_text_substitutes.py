@@ -6,6 +6,7 @@ every process has to give, but for the width of two characters, which
 test_the_two_characters_of_another_width has.
 """
 
+import gc
 import json
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pypdfium2.raw as pdfium_c
 import pytest
 
 import pdfacts
+from pdfacts.core import runtime
 from synthetic import cases
 from synthetic.builder import PageSpec, document
 
@@ -123,8 +125,32 @@ def test_a_page_is_drawn_the_same_again():
             assert opened.pages[0].render().data == first
 
 
-def test_fonts_that_cannot_be_reset_are_a_failure(monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_resets_the_fonts_is_closed(monkeypatch, fails):
+    """Also when PDFium cannot, which is a failure of the call."""
+    held = {"pages": 0, "documents": 0}
+
+    def counted(name, kind, step):
+        call = getattr(pdfium_c, name)
+
+        def counting(*given):
+            held[kind] += step
+            return call(*given)
+
+        monkeypatch.setattr(pdfium_c, name, counting)
+
     with pdfacts.open(text(SANS, 600)) as opened:
-        monkeypatch.setattr(pdfium_c, "FPDFFont_GetGlyphPath", lambda *given: None)
-        with pytest.raises(pdfacts.PdfactsError, match="substitute fonts"):
-            pdfacts.glyphs(opened, 0)
+        gc.collect()
+        with runtime.engine():
+            pass
+        counted("FPDF_LoadPage", "pages", 1)
+        counted("FPDF_ClosePage", "pages", -1)
+        counted("FPDF_LoadMemDocument64", "documents", 1)
+        counted("FPDF_CloseDocument", "documents", -1)
+        if fails:
+            monkeypatch.setattr(pdfium_c, "FPDFFont_GetGlyphPath", lambda *given: None)
+            with pytest.raises(pdfacts.PdfactsError, match="substitute fonts"):
+                pdfacts.glyphs(opened, 0)
+        else:
+            assert pdfacts.glyphs(opened, 0)
+        assert held == {"pages": 0, "documents": 0}
