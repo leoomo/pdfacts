@@ -25,8 +25,42 @@ may break callers.
   and PyMuPDF on the forms and general corpora beside part 1's constructed-
   fact table, with pinned versions and adapters (#200).
 
+### Changed
+
+- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
+  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+  page reader's call, but it reads the whole file, here with an allowance of
+  zero bytes (#254).
+
 ### Fixed
 
+- The sdist includes `examples/`, which `docs/questions.md` links to and its
+  tests read; 17 of them failed in the unpacked sdist. The checks now run
+  those tests from the unpacked sdist (#258).
+- A build from the repository between releases has a version of its own,
+  `0.4.0.dev0`, in `__version__` and `engine_info().pdfacts`. It reported
+  `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
+  `pickle`. After each release the version becomes the next minor's `.dev0`
+  (#253).
+- `annotations()` is typed as a function for a type checker in strict mode;
+  mypy took it for the `__future__` feature of the same name. The error
+  constructors take `**fields: object` instead of `Any`, and
+  `EngineInfo.font_policy` is annotated with the public `FontPolicy`. The
+  checks type-check a caller of every public reader against the installed
+  wheel (#252).
+- `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
+  QPDF does once, as it first resolves the object, is unknown every time it is
+  read, whichever pages and readers came before. Before, only the first read
+  heard the warning: the page was unknown then and known after, and a page read
+  after another page, or after `paths()`, that resolved the object was known
+  (#244). The text of pages is now read from a view of its own, and where a page
+  heard a warning QPDF does not repeat, the next page is read from a new one.
+  That new view opens and prepares the whole file again, so on a damaged file
+  where every page resolves an object QPDF warns of once, reading all pages
+  takes time that grows with the number of pages times the size of the file:
+  0.44 s, 1.56 s and 5.59 s for 100, 200 and 400 such pages of a synthetic
+  file on one macOS arm64 machine. `deadline_seconds` is checked before each
+  page, not while the view is prepared.
 - `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the
   standard 14, and so words and lines, no longer depend on what the process read
   or rendered before, as far as a measurement of PDFium's two substitute fonts
@@ -38,16 +72,15 @@ may break callers.
   a font can still differ from one rendering to the next ("Fonts", #241).
 - `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
   warns while it reads the content" and "QPDF warns that it mis-read an object
-  of the file", the one a page that makes QPDF warn of its content, or mis-read
-  an object, gives no longer depends on what was read before. A page QPDF warns
-  of while it is read is read again: where QPDF warns again, as it does of the
-  content and of the streams it decodes, the page says that QPDF warns while it
-  reads the content, every time; where it does not, as of an object it reads
-  once, the page says that QPDF mis-read an object wherever QPDF has warned of
-  one. Before, the first read of such a page said the first, every later one the
-  second (#242). A page whose only warning is given once, of an object QPDF does
-  not mis-read, still depends on whether another page mis-read one (#244). The
-  reason, and which pages are unknown, are unchanged.
+  of the file", the one a page gives no longer depends on what was read before.
+  A page QPDF warns of while it is read is read again: where QPDF warns again,
+  as it does of the content and of the streams it decodes, the page says that
+  QPDF warns while it reads the content, every time; where it does not, the
+  page says that QPDF mis-read an object where its own warnings say so. Before,
+  the first read of such a page said the first, every later one the second
+  (#242, #244). A page QPDF does not warn of is unknown where QPDF has warned
+  that it mis-read an object of the file, as before: that depends on whether a
+  page or reader that resolved the object came first. The reason is unchanged.
 
 ## 0.3.0 (2026-12-24)
 

@@ -643,7 +643,20 @@ def test_a_warning_given_once_while_a_font_was_read_leaves_the_next_page_unreada
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
     ]
-    assert len(font_reads) == 2
+    # Each page reads the font twice, in a view of its own: the first page's view, and the font
+    # read from it, are gone once QPDF warned of the stream there (#244).
+    assert len(font_reads) == 4
+
+
+def test_a_font_whose_object_warned_once_is_not_kept_from_the_second_read():
+    # Review of #244: the second read of the first page read the font clean, for its /ToUnicode
+    # was resolved by the first; kept, it let the next page and later reads skip the warning.
+    show = b"BT /F1 10 Tf (A) Tj ET"
+    data = at_offset_0(pages([show, show], objects={5: WITH_TO_UNICODE, 7: stream(CMAP)}), 7)
+    reads = [(0, TextRules.V2), (1, TextRules.V2), (0, TextRules.V3), (0, TextRules.V2)]
+    with pdfacts.open(data) as document:
+        answers = [pdfacts.glyphs(document, index, rules=rules) for index, rules in reads]
+    assert answers == [CONTENT_WARNS] * 4
 
 
 @pytest.mark.parametrize(
@@ -728,6 +741,210 @@ def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content(
             for rules in (TextRules.V2, TextRules.V3)
         ]
     assert answers == [lost] * 6
+
+
+def object_at_offset_0_drawn_by(count: int) -> bytes:
+    """`count` pages, each drawing /X, object 6, which the file lists at offset 0:
+    QPDF warns of it once, as it first resolves it, and it is no mis-read object."""
+    return at_offset_0(
+        pages(
+            [b"/X Do"] * count,
+            resources=[b"<< /XObject << /X 6 0 R >> >>"] * count,
+            objects={6: b"null"},
+        ),
+        6,
+    )
+
+
+CONTENT_WARNS = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
+
+
+def test_a_page_whose_read_warns_once_of_an_object_is_unknown_every_time():
+    # #244: the first read heard the warning, and a later one did not.
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        answers = [
+            read(document, 0, rules=rules)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V2, TextRules.V3)
+        ]
+        assert any("offset 0" in warning for warning in document.warnings)
+    assert answers == [CONTENT_WARNS] * 6
+
+
+@pytest.mark.parametrize("order", [(0, 1, 0, 1), (1, 0, 1, 0)], ids=["first", "second"])
+def test_pages_that_resolve_an_object_warned_of_once_are_unknown_in_any_order(order):
+    with pdfacts.open(object_at_offset_0_drawn_by(2)) as document:
+        assert [pdfacts.glyphs(document, i, rules=TextRules.V2) for i in order] == [
+            CONTENT_WARNS
+        ] * 4
+
+
+@pytest.mark.parametrize("order", [(0, 1, 0), (1, 0, 0)], ids=["own-first", "other-first"])
+def test_a_page_that_warns_once_of_an_object_says_so_after_another_page_mis_read_one(order):
+    # Review of #242: page 0 draws object 6, at offset 0, which is no mis-read object;
+    # page 1 has a duplicated /Length, which is one. Each page's detail is its own.
+    data = at_offset_0(
+        pages(
+            [b"/X Do", stream(b"q Q", b"/Length 3")],
+            resources=[b"<< /XObject << /X 6 0 R >> >>", b"<< >>"],
+            objects={6: b"null"},
+        ),
+        6,
+    )
+    expected = {
+        0: CONTENT_WARNS,
+        1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
+    }
+    with pdfacts.open(data) as document:
+        answers = [pdfacts.glyphs(document, index, rules=TextRules.V2) for index in order]
+    assert answers == [expected[index] for index in order]
+
+
+def test_a_view_of_the_text_that_heard_a_warning_once_is_closed(monkeypatch):
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    inputs = []
+    real = qpdf_backend._opened
+
+    def opened(data, password, into, **options):
+        view = real(data, password, into, **options)
+        inputs.append(into[-1])
+        return view
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    with pdfacts.open(object_at_offset_0_drawn_by(2)) as document:
+        for index in (0, 1):
+            pdfacts.glyphs(document, index, rules=TextRules.V2)
+        # The two views of open(), and a view of the text for each page, closed
+        # once the page had read it, for it heard the warning.
+        assert len(inputs) == 4
+        assert [one.closed for one in inputs] == [False, False, True, True]
+    assert all(one.closed for one in inputs)
+
+
+def interrupt_at(monkeypatch, name: str, call: int) -> None:
+    """A KeyboardInterrupt from the `call`-th call of `name` in the QPDF backend."""
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    real = getattr(qpdf_backend, name)
+    calls = 0
+
+    def interrupting(*given, **options):
+        nonlocal calls
+        calls += 1
+        if calls == call:
+            raise KeyboardInterrupt
+        return real(*given, **options)
+
+    monkeypatch.setattr(qpdf_backend, name, interrupting)
+
+
+def test_a_read_broken_off_leaves_no_view_whose_warnings_were_heard(monkeypatch):
+    # Review of #244: broken off as the second read begins, after the first heard the warning,
+    # the view was read again by the next call, which heard nothing.
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        with monkeypatch.context() as patched:
+            interrupt_at(patched, "_read_text", 2)
+            with pytest.raises(KeyboardInterrupt):
+                pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == CONTENT_WARNS
+
+
+@pytest.mark.parametrize("times", [1, 3])
+def test_a_close_of_the_view_broken_off_is_finished_by_the_next(monkeypatch, times):
+    # Review of #244: the inputs of a view whose close was broken off stay listed, and repeated
+    # interrupts do not pile up views.
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    inputs = []
+    real = qpdf_backend._opened
+
+    def opened(data, password, into, **options):
+        view = real(data, password, into, **options)
+        inputs.append(into[-1])
+        return view
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        for _ in range(times):
+            with monkeypatch.context() as patched:
+                interrupt_at(patched, "close_each", 1)
+                with pytest.raises(KeyboardInterrupt):
+                    pdfacts.glyphs(document, 0, rules=TextRules.V2)
+            # The view and its input, not yet closed, still listed.
+            assert len(document._qpdf._text_unclosed) == 2
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == CONTENT_WARNS
+        assert document._qpdf._text_unclosed == []
+    assert all(one.closed for one in inputs)
+
+
+def cut_object_stream_drawn_as_a_form(content: bytes) -> bytes:
+    """Two pages that draw object 9, null in an object stream; page 0 also draws
+    object 7, that object stream, as a form whose data is cut. Resolving 9 makes
+    QPDF warn once of the cut stream; drawing 7 makes it say the same words on
+    every read of it."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R"
+            b" /Resources << /XObject << /X 9 0 R /Z 7 0 R >> >> >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 6 0 R"
+            b" /Resources << /XObject << /X 9 0 R >> >> >>",
+            5: stream(content),
+            6: stream(b"/X Do"),
+        },
+        [(9, b"null")],
+        {9: 0},
+        1,
+    )
+    start, end = data.index(b"7 0 obj"), data.index(b"8 0 obj")
+    cut = zlib.compress(b"9 0 null ")[:-2]
+    head = (
+        data[:start]
+        + b"7 0 obj\n"
+        + stream(
+            cut,
+            b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Subtype /Form /BBox [0 0 10 10]",
+        )
+        + b"\nendobj\n"
+    )
+    tail = data[end:].replace(struct.pack(">BIH", 1, end, 0), struct.pack(">BIH", 1, len(head), 0))
+    return head + tail.replace(b"startxref\n%d" % end, b"startxref\n%d" % len(head))
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["drawing-first", "other-first"])
+def test_a_warning_said_once_and_again_in_the_same_words_still_closes_the_view(order):
+    # Review of #244: the first read heard the words twice, the second once; compared as
+    # sets, they matched, and the view that had resolved object 9 was read from again.
+    with pdfacts.open(cut_object_stream_drawn_as_a_form(b"/X Do /Z Do")) as document:
+        answers = {index: pdfacts.glyphs(document, index, rules=TextRules.V2) for index in order}
+    assert answers == {0: CONTENT_WARNS, 1: CONTENT_WARNS}
+
+
+def test_a_close_of_the_document_broken_off_closes_the_view_of_the_text_on_the_next(monkeypatch):
+    # Review of #244: broken off before the views were closed, the close kept the view's
+    # input and lost the view, which no further close closed.
+    document = pdfacts.open(page(b"q Q"))
+    pdfacts.words(document, 0, rules=TextRules.V2)
+    view = document._qpdf._text_reader
+    closed = []
+    real = view.close
+    monkeypatch.setattr(view, "close", lambda: (closed.append(view), real())[1])
+    with monkeypatch.context() as patched:
+        interrupt_at(patched, "close_each", 1)
+        with pytest.raises(KeyboardInterrupt):
+            document.close()
+    assert closed == []
+    document.close()
+    assert closed == [view]
+
+
+def test_another_reader_that_resolved_the_object_first_changes_no_answer():
+    # paths() reads the page's content on QPDF's view of the values (page_painted).
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        pdfacts.paths(document, 0)
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == CONTENT_WARNS
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])

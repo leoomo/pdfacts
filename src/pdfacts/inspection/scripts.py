@@ -45,7 +45,7 @@ class Script:
             raise TypeError(f"script must be a str or Unknown, not {type(self.script).__name__}")
 
 
-def scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown:
+def scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown:
     """The script of each action of kind `JavaScript`, in the order of
     `inspect(document).active_content.actions`; unknown where that is.
 
