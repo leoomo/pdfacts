@@ -13,7 +13,7 @@ import pytest
 
 import pdfacts
 from pdfacts.backends import qpdf as qpdf_backend
-from synthetic.builder import build_with_object_stream, stream
+from synthetic.builder import build, build_with_object_stream, stream
 
 _PATTERN_CELL = stream(
     b"1 0 0 rg 0 0 5 5 re f",
@@ -113,14 +113,110 @@ def test_shared_preparation_keeps_same_answers_and_warnings_across_orders(order)
                 out.append(found)
             by_page[page_idx].append(out)
             warnings.append(d.warnings)
+    # Baseline order P-then-I on a fresh open per page, computed separately
+    # from `order` so the comparison below is never vacuous.
+    baseline = {}
     for page_idx in (0, 1):
-        runs = (
-            by_page[page_idx]
-            + [
-                by_page[1 - page_idx][0]  # different-order baseline checked below separately
-            ][:0]
-        )
-        first = runs[0]
-        for r in runs[1:]:
-            assert r == first
+        with pdfacts.open(data) as d:
+            p_first = pdfacts.paths(d, page_idx)
+            i_first = pdfacts.images(d, page_idx)
+            assert isinstance(p_first, tuple) and len(p_first) == 1
+            assert i_first == ()
+            baseline[page_idx] = (p_first, i_first)
+    # Every run in `order` has length 3; its `paths` items and `images` items
+    # are collected in call order and compared with the baseline.
+    for page_idx in (0, 1):
+        runs = by_page[page_idx]
+        assert len(runs) == 1 and len(runs[0]) == len(order)
+        assert baseline[page_idx][0] != baseline[1 - page_idx][0]  # pages differ in ref
+        for found, step in zip(runs[0], order, strict=True):
+            if step == "paths":
+                assert found == baseline[page_idx][0]
+            else:
+                assert found == baseline[page_idx][1]
     assert warnings[0] == warnings[1]
+
+
+# --- Round 2 (review task 212: damaged /Kids object QPDF reads as null) -------
+
+
+def _r2_damaged_kids_pdf(kids_body: bytes, node_type: bytes = b"/Pages") -> bytes:
+    # Construction from reviewer task 212: `/Pages` (object 2) lists node 3;
+    # node 3 has /MediaBox, pattern resources /P (red cell pattern 7), stamp
+    # annotation 8 and `/Kids 6 0 R`; object 6 holds kids_body; page 5 draws
+    # `/Pattern cs /P scn 1 1 9 9 re f 0 0 1 rg 10 10 30 30 re f` (pattern path
+    # and blue path at 10,10 to 30,30); stamp appearance 9 is green (`0 1 0 rg`).
+    # Node 3 and page 5 share content stream 4, resources and annotation 8 so
+    # path geometry and annotation counts match between the two readings.
+    pres = b"<< /Pattern << /P 7 0 R >> >>"
+    common = b" /MediaBox [0 0 600 600] /Resources " + pres + b" /Annots [8 0 R] /Contents 4 0 R"
+    n3 = b"<< /Type " + node_type + b" /Parent 2 0 R" + common + b" /Kids 6 0 R >>"
+    pg5 = b"<< /Type /Page /Parent 2 0 R" + common + b" >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: n3,
+            4: stream(b"/Pattern cs /P scn 1 1 9 9 re f 0 0 1 rg 10 10 30 30 re f"),
+            5: pg5,
+            6: kids_body,
+            7: stream(
+                b"1 0 0 rg 0 0 5 5 re f",
+                b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1"
+                b" /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+            ),
+            8: b"<< /Type /Annot /Subtype /Stamp /Rect [20 20 40 40] /AP << /N 9 0 R >> >>",
+            9: stream(
+                b"0 1 0 rg 0 0 10 10 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"
+            ),
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("node_type", [b"/Page", b"/Pages"], ids=["type-Page", "type-Pages"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[5 0 R " + b")" * 20 + b"]",
+        b"[5 0 R " + b">" * 40 + b"]",
+        b"[5 0 R " + b"[" * 600 + b"]" * 600 + b"]",
+        b"[5 0 R ",
+    ],
+    ids=["20-parens", "40-gt", "600-nested-arrays", "unclosed-array"],
+)
+def test_r2_damaged_kids_objects_never_give_known_colours(node_type, body):
+    data = _r2_damaged_kids_pdf(body, node_type)
+    with pdfacts.open(data) as d:
+        assert d.page_count == 1
+        first = pdfacts.paths(d, 0)
+        assert isinstance(first, tuple) and len(first) == 3  # pattern rect, blue rect, stamp
+        # Expected from construction damage: QPDF mis-reads `/Kids` object 6,
+        # so QPDF-dependent fills are unreadable on every path — never a
+        # known grey 191, blue or green from an unrepaired object view.
+        for path in first:
+            fc = path.fill_colour
+            assert isinstance(fc, pdfacts.Unknown), (node_type, fc)
+            assert fc.reason is pdfacts.UnknownReason.UNREADABLE
+        second = pdfacts.paths(d, 0)
+        assert second == first
+
+
+@pytest.mark.parametrize("node_type", [b"/Page", b"/Pages"], ids=["type-Page", "type-Pages"])
+def test_r2_clean_kids_control_gives_constructed_colours(node_type):
+    data = _r2_damaged_kids_pdf(b"[5 0 R]", node_type)
+    with pdfacts.open(data) as d:
+        found = pdfacts.paths(d, 0)
+        assert isinstance(found, tuple) and len(found) == 3
+        # Construction: blue rect `0 0 1 rg` and green stamp `0 1 0 rg` are known.
+        blue, green = found[1].fill_colour, found[2].fill_colour
+        assert not isinstance(blue, pdfacts.Unknown) and (blue.red, blue.green, blue.blue) == (
+            0,
+            0,
+            255,
+        )
+        assert not isinstance(green, pdfacts.Unknown) and (green.red, green.green, green.blue) == (
+            0,
+            255,
+            0,
+        )
