@@ -1220,3 +1220,61 @@ def test_220r5_offset_0_exemption_matches_leading_zero_headers(case):
         many_zeros = b"0" * 100 + b"20 0 obj\n"
         assert qpdf_backend._object_numbers_with_headers(many_zeros, {20}) == {20}
         assert qpdf_backend._object_numbers_with_headers(b"20 0 obj\n", {20}) == {20}
+
+
+# --- Review round 6: version length at origin 1023 and interrupt-safe drain ---
+
+
+@pytest.mark.parametrize(
+    "h",
+    [b"%PDF-1.7\n", b"%PDF-01.7\n", b"%PDF-001.7\n", b"%PDF-0001.7\n"],
+    ids=["v-1.7", "v-01.7", "v-001.7", "v-0001.7"],
+)
+def test_220r6_long_version_spellings_at_origin_1023_stay_known(h):
+    o = _standard_objects()
+    expected_size = max(o, default=0) + 1  # /Size written by builder is 14
+    x = build(o, 1)
+    data = b" " * 1023 + h + x[len(h) :]
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
+        assert d.warnings == ()
+        assert type(d.pages[0].ref.object_number) is int
+
+
+def test_220r6_interrupted_tokens_scan_never_loses_walked_warnings():
+    import sys as _sys
+
+    o = _standard_objects()
+    o[4] = o[4].replace(b"/MediaBox [0 0 600 600]", b"")
+    data = build(o, 1)
+    expected_size = max(o, default=0) + 1
+    with pdfacts.open(data) as d:
+        normal_w = d.warnings
+        assert d.trailer_size == expected_size
+    assert normal_w and any("MediaBox is undefined" in w for w in normal_w), normal_w
+
+    fn = pdfacts.backends.qpdf.QpdfDocument.tokens_read_otherwise
+    code = fn.__code__
+    lines = sorted({e[2] for e in code.co_lines() if e[2] is not None})
+    fired = 0
+    for target in lines:
+        with pdfacts.open(data) as d:
+
+            def trace(f, event, arg, _t=target, _c=code):
+                if event == "line" and f.f_code is _c and f.f_lineno == _t:
+                    raise KeyboardInterrupt
+                return trace
+
+            did_fire = False
+            try:
+                _sys.settrace(trace)
+                _ = d.trailer_size
+            except KeyboardInterrupt:
+                did_fire = True
+            finally:
+                _sys.settrace(None)
+            if did_fire:
+                fired += 1
+            assert d.trailer_size == expected_size, (target, did_fire)
+            assert d.warnings == normal_w, (target, did_fire, d.warnings, normal_w)
+    assert fired > 0, "settrace sweep never interrupted tokens_read_otherwise"
