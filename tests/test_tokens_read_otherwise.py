@@ -1718,3 +1718,79 @@ def test_220r9_one_percent_240kb_file_takes_well_under_0_1s():
         dt = _time.perf_counter() - t0
     assert type(ts) is int, ts
     assert dt < 0.1, f"lazy rule A took {dt:.3f}s on 240 KB `1 %` file (limit 0.1s)"
+
+
+# --- Review round 10: excuse single-line hex strings (signature /Contents) ---
+
+
+def _r10_sig_pdf(contents_hex_inner: bytes) -> bytes:
+    objs = _standard_objects()
+    # Signature-like dictionary: /Contents hex string followed by /ByteRange.
+    objs[30] = (
+        b"<< /Type /Sig /ByteRange [0 10 20 30] /Contents <"
+        + contents_hex_inner
+        + b"> /ByteRange [0 10 20 30] >>"
+    )
+    return build(objs, 1)
+
+
+def test_220r10_signature_hex_contents_1500_zeros_excused_known():
+    inner = b"0123456789abcdef" * 4 + b"0" * 1500
+    assert b"0" * 1500 in inner
+    data = _r10_sig_pdf(inner)
+    with pdfacts.open(data) as d:
+        assert type(d.trailer_size) is int
+        assert d.trailer_size == 14  # construction: max object number 13 + 1
+        assert d.warnings == ()
+        assert type(d.pages[0].ref.object_number) is int
+
+
+def test_220r10_one_mb_hex_string_many_long_runs_excused_and_fast():
+    import time as _time
+
+    # 3,500 separated 300-byte digit runs inside one >1 MB single-line hex string.
+    inner = (b"0" * 300 + b"abcdef") * 3_500
+    hex_span = b"<" + inner + b">"
+    assert len(hex_span) >= 1_000_000
+    data = _r10_sig_pdf(inner)
+    with pdfacts.open(data) as d:
+        t0 = _time.perf_counter()
+        ts = d.trailer_size
+        dt = _time.perf_counter() - t0
+    assert type(ts) is int, ts
+    assert dt < 0.2, f"lazy rule A on 1 MB hex with 3500 runs took {dt:.3f}s"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"(" + b"0" * 300 + b")",
+        b"<< /A 1 % " + b"0" * 300 + b"\n >>",
+        stream(b"abc " + b"0" * 300 + b" def"),
+        b"<0123\n" + b"0" * 300 + b">",
+        b"<<" + b"0" * 300 + b">",  # `<<` dict open then run then `>`
+        b"<" + b"0" * 300 + b"g>",
+        b"<" + b"g" + b"0" * 300 + b">",
+        b"% <\n" + b"0" * 300 + b"\n",
+    ],
+    ids=[
+        "literal-string",
+        "comment",
+        "stream-data",
+        "hex-broken-by-newline",
+        "dict-open-double-lt",
+        "hex-trailing-non-hex-letter",
+        "hex-leading-non-hex-letter",
+        "percent-lt-on-line-above",
+    ],
+)
+def test_220r10_non_excused_shapes_stay_refused(body):
+    objs = _standard_objects()
+    objs[30] = body
+    data = build(objs, 1)
+    # Every body above holds one 300-byte digit run and no other run >256.
+    detail = raw_long_detail(300)
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected, (body[:20], d.trailer_size)
+        assert detail in d.warnings
