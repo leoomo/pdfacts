@@ -142,7 +142,9 @@ def bombs() -> dict[str, tuple[bytes, int]]:
                     63: TYPE3 % TYPE3_RESOURCES,
                 },
             ),
-            (1 + 2**18 - 1) + 1,
+            # Code 97 shown, 65 and 103 loaded when the font is selected: each
+            # counts as the largest glyph.
+            3 * (1 + 2**18 - 1),
         ),
     }
 
@@ -232,7 +234,7 @@ def exact() -> dict[str, tuple[bytes, int]]:
             ),
             1 + 1,
         ),
-        "a Type 3 font selected twice: its two glyphs once": (
+        "a Type 3 font selected twice: each code once, 97 and 98 shown, 65 and 103": (
             page_file(
                 b"BT /T3 12 Tf (a) Tj /T3 10 Tf (ab) Tj ET",
                 b"<< /Font << /T3 63 0 R >> >>",
@@ -243,7 +245,7 @@ def exact() -> dict[str, tuple[bytes, int]]:
                     63: TYPE3 % TYPE3_RESOURCES,
                 },
             ),
-            2 * (1 + 1),
+            4 * (1 + 1),
         ),
         "two annotations sharing one appearance, one hidden: each counts": (
             page_file(
@@ -355,7 +357,8 @@ def exact() -> dict[str, tuple[bytes, int]]:
                     },
                 ),
             ),
-            39 + CHAIN_45 + 1,
+            # Codes 97, 65 and 103, each as the largest glyph, 62.
+            39 + 3 * CHAIN_45,
         ),
     }
 
@@ -378,6 +381,7 @@ TWO_CONTEXTS = {
 TWO_CONTEXTS_COUNT = (1 + (1 + 3)) + (1 + (1 + 1))
 # Z1 (80) heads a chain of 45 forms, each drawing the next once. A stream at
 # depth 0 that draws Z1: itself, forms at depths 1 to 40, one at 41 not parsed.
+# Glyph 62 and the chain it draws, which starts at depth 1: 41 levels.
 CHAIN_45 = 1 + 40 + 1
 PATTERN_Z = (
     b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100]"
@@ -665,8 +669,9 @@ def lookups() -> dict[str, tuple[bytes, int]]:
             ),
             1,
         ),
-        "a Type 3 font without /Resources, selected in two forms: counted for each": (
-            # A's /X is a line, B's draws two lines; each glyph draws /X.
+        "a Type 3 font without /Resources, selected in two forms: the largest glyph of both": (
+            # A's /X is a line, B's draws two lines; glyph a draws /X. Codes 97,
+            # 65 and 103, each as the larger of a in B, 1 + 3.
             page_file(
                 b"/A Do /B Do",
                 b"<< /XObject << /A 20 0 R /B 21 0 R >> /Font << /T3 63 0 R >> >>",
@@ -685,7 +690,7 @@ def lookups() -> dict[str, tuple[bytes, int]]:
                     63: TYPE3 % b"",
                 },
             ),
-            (1 + (1 + 1) + 1) + (1 + (1 + 3) + 1),
+            1 + 1 + 3 * (1 + 3),
         ),
         "two Type 3 fonts written directly, sharing a glyph, each with its own /Resources": (
             page_file(
@@ -697,7 +702,8 @@ def lookups() -> dict[str, tuple[bytes, int]]:
                 + b" >> >>",
                 {**x3, 62: stream(b"100 0 0 0 100 100 d1 /X Do")},
             ),
-            (1 + 1) + (1 + 3),
+            # Each font codes 97, 65 and 103, as its glyph in its resources.
+            3 * (1 + 1) + 3 * (1 + 3),
         ),
     }
 
@@ -986,7 +992,9 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
 # Measured with PDFium 161.0.8216.0 (#266): a Type 3 glyph PDFium shows is
 # parsed once for the page, with the names of the first place it is shown,
 # however often and wherever it is shown. Forms A (20) and B (21) both use the
-# item, with the page's resources; each case is drawn in every order.
+# item, with the page's resources; each case is drawn in every order. A Type 3
+# font counts codes 97, shown, and 65 and 103, which PDFium loads when the font
+# is selected, each as its largest glyph.
 
 EMPTY_GLYPH = stream(b"100 0 0 0 100 100 d1")
 SHOWS_A = form(b"BT /T3 12 Tf (a) Tj ET")
@@ -1002,13 +1010,13 @@ def once_cases() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
             SHOWS_A,
             fonts,
             {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b""},
-            2,
+            3 * 1,
         ),
         "a Type 3 font with empty /Resources": (
             SHOWS_A,
             fonts,
             {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b"/Resources << >> "},
-            2,
+            3 * 1,
         ),
         "a Type 3 font with /Resources, a glyph drawing a form": (
             SHOWS_A,
@@ -1019,7 +1027,7 @@ def once_cases() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
                 66: EMPTY_GLYPH,
                 63: TYPE3 % TYPE3_RESOURCES,
             },
-            (1 + 1) + 1,
+            3 * (1 + 1),
         ),
         "a tiling pattern whose cell draws a form": (
             form(b"/Pattern cs /P1 scn 0 0 10 10 re f"),
@@ -1055,62 +1063,152 @@ def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawin
     counted(data, len(drawing) + once)
 
 
-# Measured with PDFium 161.0.8216.0 (the review of #266): PDFium parses a Type 3
-# glyph procedure once for each code it shows that names it, through
-# /Differences or the base encoding, StandardEncoding where /Encoding names
-# none; showing one code again parses nothing more.
+# What PDFium loads of a Type 3 font, read in its source (chromium/8216) and
+# measured with PDFium 161.0.8216.0 (#266): a code once for the font, kept
+# (CPDF_Type3Font::LoadChar); each code it shows with the font, also in a form
+# that inherits the font from what draws it; codes 65 and 103 when the font is
+# selected, and every code when its /FontBBox is empty in PDFium's units
+# (CPDF_Font::CheckFontMetrics); a code again at each of four levels when its
+# glyph loads it before the first load is kept. Which glyph a code names is not
+# looked at: each code counts as the font's largest glyph, here b, 1 + 1.
 
 
-def type3_font(encoding: bytes, procs: bytes = b"/a 62 0 R", resources: bytes = b"") -> bytes:
+def type3_font(
+    encoding: bytes = b"<< /Differences [97 /a /b] >>",
+    *,
+    box: bytes = b"/FontBBox [0 0 100 100]",
+    resources: bytes = TYPE3_RESOURCES,
+) -> bytes:
     return (
-        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0]"
-        b" /CharProcs << " + procs + b" >> /Encoding " + encoding + b" /FirstChar 0"
+        b"<< /Type /Font /Subtype /Type3 " + box + b" /FontMatrix [0.01 0 0 0.01 0 0]"
+        b" /CharProcs << /a 62 0 R /b 66 0 R >> /Encoding " + encoding + b" /FirstChar 0"
         b" /LastChar 255 /Widths [" + b"100 " * 256 + b"] " + resources + b">>"
     )
 
 
-def aliases() -> dict[str, tuple[bytes, int]]:
-    """Name: the font, and the glyph procedures PDFium may parse, all of them
-    one stream: one for each code that can name one."""
+LARGEST = 1 + 1
+GLYPHS = {10: LINE, 62: EMPTY_GLYPH, 66: stream(b"100 0 0 0 100 100 d1 /Fx Do")}
+
+
+def encodings() -> dict[str, bytes]:
     return {
-        "six codes name one procedure": (
-            type3_font(b"<< /Differences [97 /a /a /a /a /a /a] >>"),
-            6,
+        "/Differences: six codes name a": b"<< /Differences [97 /a /a /a /a /a /a] >>",
+        "no /Differences": b"<< >>",
+        # The review of #266: PDFium's MacRomanEncoding names pi at 185.
+        "MacRomanEncoding, and pi at 97": (
+            b"<< /BaseEncoding /MacRomanEncoding /Differences [97 /pi] >>"
         ),
-        "a code /Differences gives, and one StandardEncoding gives": (
-            type3_font(b"<< /Differences [98 /a] >>"),
-            2,
-        ),
-        "a base encoding named, and /Differences": (
-            type3_font(b"<< /BaseEncoding /WinAnsiEncoding /Differences [98 /a] >>"),
-            2,
-        ),
-        "codes of a base encoding pdfacts does not hold: each as the largest procedure": (
-            type3_font(
-                b"<< /BaseEncoding /MacExpertEncoding /Differences [97 /a /b] >>",
-                b"/a 62 0 R /b 66 0 R",
-            ),
-            2 + 254,
-        ),
+        # The review of #266: PDFium takes an empty name for none.
+        "an empty name in /Differences": b"<< /Differences [97 / /a] >>",
+        "a base encoding pdfacts holds no table for": b"<< /BaseEncoding /MacExpertEncoding >>",
+        "an /Encoding that is not one": b"(none)",
     }
 
 
-@pytest.mark.parametrize("shown", [b"aaaaaa", b"abcdef"])
-@pytest.mark.parametrize("name", list(aliases()))
-def test_a_type3_procedure_counts_once_for_each_code_that_can_name_it(name, shown):
-    """The page draws one form six times; the form shows six codes."""
-    font, parses = aliases()[name]
+@pytest.mark.parametrize("shown", [b"aaaaaa", b"abcdef", b"a\xb9"])
+@pytest.mark.parametrize("name", list(encodings()))
+def test_a_type3_font_counts_each_code_it_may_load_as_its_largest_glyph(name, shown):
+    """The page draws one form six times; the form shows `shown`. The codes
+    shown, and 65 and 103, count, whatever the encoding names."""
     data = page_file(
         b"/F Do " * 6,
         b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
         {
-            20: form(b"BT /T3 12 Tf (" + shown + b") Tj ET"),
-            62: EMPTY_GLYPH,
-            66: EMPTY_GLYPH,
-            63: font,
+            20: form(b"BT /T3 12 Tf <" + shown.hex().encode() + b"> Tj ET"),
+            63: type3_font(encodings()[name]),
+            **GLYPHS,
         },
     )
-    counted(data, 6 + parses)
+    counted(data, 6 + len(set(shown) | {65, 103}) * LARGEST)
+
+
+def selections() -> dict[str, tuple[bytes, bytes, int]]:
+    """Name: the page's content, the font's /FontBBox, and the codes counted."""
+    box = b"/FontBBox [0 0 100 100]"
+    return {
+        "the font selected, nothing shown: 65 and 103": (b"BT /T3 12 Tf ET", box, 2),
+        "the codes of a string, a name and a boolean Tj shows": (
+            b"BT /T3 12 Tf (b) Tj /c Tj true Tj ET",
+            box,
+            len({98, 99, *b"true", 65, 103}),
+        ),
+        "the strings of TJ, not its names": (b"BT /T3 12 Tf [(b) 100 /c] TJ ET", box, 3),
+        "' and \" show": (b"BT /T3 12 Tf (b) ' 1 2 (c) \" ET", box, 4),
+        "q and Q restore no font": (b"q BT /T3 12 Tf ET Q BT (b) Tj ET", box, 2),
+        "a name that is not a font selects PDFium's own font": (
+            b"BT /T3 12 Tf /Nope 12 Tf (b) Tj ET",
+            box,
+            2,
+        ),
+        # PDFium keeps the font it had where it cannot load the one selected;
+        # it loads this TrueType font, and does not show b with the Type 3 one.
+        "another font may not load: the Type 3 font stays": (
+            b"BT /T3 12 Tf /TT 12 Tf (b) Tj ET",
+            box,
+            3,
+        ),
+        "a gs whose /Font names the font": (b"/Named gs BT (b) Tj ET", box, 3),
+        "a gs whose /Font refers to the font: PDFium takes no name": (
+            b"/Referred gs BT (b) Tj ET",
+            box,
+            0,
+        ),
+        "an empty /FontBBox: every code, and one more": (
+            b"BT /T3 12 Tf ET",
+            b"/FontBBox [0 0 0 0]",
+            257,
+        ),
+        "no /FontBBox": (b"BT /T3 12 Tf ET", b"", 257),
+        "a /FontBBox of 0.9 units: empty": (b"BT /T3 12 Tf ET", b"/FontBBox [0 0 0.09 -0.09]", 257),
+        "a /FontBBox of 3 units": (b"BT /T3 12 Tf ET", b"/FontBBox [0 0 0 0.3]", 2),
+    }
+
+
+@pytest.mark.parametrize("name", list(selections()))
+def test_a_type3_font_counts_the_codes_pdfium_may_load_where_it_is_the_font(name):
+    """Codes counted as the largest glyph, after a form drawn twice."""
+    content, box, codes = selections()[name]
+    data = page_file(
+        content + b" /Fx Do /Fx Do",
+        b"<< /Font << /T3 63 0 R /TT 64 0 R >> /XObject << /Fx 10 0 R >>"
+        b" /ExtGState << /Named << /Font [/T3 12] >> /Referred << /Font [63 0 R 12] >> >> >>",
+        {
+            63: type3_font(box=box),
+            64: b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>",
+            **GLYPHS,
+        },
+    )
+    counted(data, 2 + codes * LARGEST)
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["selected before", "selected after"])
+def test_a_form_shows_with_the_font_of_what_draws_it(before):
+    """Form F shows b without a Tf: with the Type 3 font where the page selected
+    it before drawing F, with none where after."""
+    select = b"BT /T3 12 Tf ET"
+    content = select + b" /F Do" if before else b"/F Do " + select
+    data = page_file(
+        content,
+        b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
+        {20: form(b"BT (b) Tj ET"), 63: type3_font(), **GLYPHS},
+    )
+    counted(data, 1 + (3 if before else 2) * LARGEST)
+
+
+def test_a_glyph_that_loads_a_glyph_of_its_font_counts_four_times():
+    """Glyph b shows b with its own font, which PDFium loads again, not yet
+    kept, at each of four levels (measured: four times the time of one)."""
+    resources = b"/Resources << /Font << /T3 63 0 R >> >> "
+    data = page_file(
+        b"BT /T3 12 Tf (b) Tj ET",
+        b"<< /Font << /T3 63 0 R >> >>",
+        {
+            62: EMPTY_GLYPH,
+            66: stream(b"100 0 0 0 100 100 d1 BT /T3 12 Tf (b) Tj ET"),
+            63: type3_font(resources=resources),
+        },
+    )
+    counted(data, 3 * 1 * 4)
 
 
 def masking_font(xobject: int) -> bytes:
@@ -1122,8 +1220,9 @@ def masking_font(xobject: int) -> bytes:
 @pytest.mark.parametrize("drawing", [b"/A Do /B Do", b"/B Do /A Do"])
 def test_a_soft_mask_group_counts_once_for_each_resources_it_falls_back_on(drawing):
     """Fonts A and B set one group; in A's resources /Fx is a line, in B's a
-    chain of three forms. Each font's glyphs a and b once, the group once in
-    each font's resources."""
+    chain of three forms. Each font codes 97, 65 and 103, as its largest
+    glyph, 1: the group is parsed when the page is rendered, not in the glyph;
+    the group once in each font's resources."""
     data = page_file(
         drawing,
         b"<< /XObject << /A 20 0 R /B 21 0 R >> /Font << /A 63 0 R /B 65 0 R >> >>",
@@ -1139,7 +1238,7 @@ def test_a_soft_mask_group_counts_once_for_each_resources_it_falls_back_on(drawi
             **chain(11, 3, False),
         },
     )
-    forms, glyphs, masks = 2, 2 + 2, (1 + 1) + (1 + 3)
+    forms, glyphs, masks = 2, 3 * 1 + 3 * 1, (1 + 1) + (1 + 3)
     counted(data, forms + glyphs + masks)
 
 

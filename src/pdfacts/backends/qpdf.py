@@ -25,7 +25,6 @@ import pikepdf
 from pdfacts.backends.closing import close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import (
-    STANDARD_ENCODINGS,
     Font,
     FontEntries,
     FontInvalid,
@@ -1195,9 +1194,10 @@ class QpdfDocument:
 
         Counted as PDFium parses them (_ParsedStreams), without parsing
         anything for PDFium: each form each time it is drawn, down to
-        _FORM_DEPTH; a tiling pattern, a soft mask group and the glyph
-        procedures of a Type 3 font once for the page; every stream of
-        each annotation's normal appearance. None when the count cannot be
+        _FORM_DEPTH; a tiling pattern and a soft mask group once for the
+        page; a Type 3 font's codes PDFium may load, each once and as its
+        largest glyph procedure (_Type3Font); every stream of each
+        annotation's normal appearance. None when the count cannot be
         had: a content stream QPDF cannot read, a warning of QPDF's parser
         about an object it mis-read, or an object the two engines read
         differently (measured, 2026-10-01: a stream-object body inside an
@@ -2423,6 +2423,26 @@ class _Context:
             self._lookups[cache_key] = (found, holder)
         return found, holder
 
+    def lookup_bytes(self, kind: str, raw: bytes) -> tuple[object, tuple | None]:
+        """lookup for a name given by its bytes, as an /ExtGState's /Font may
+        give one."""
+        group = self._group(kind)
+        for key in group.keys() if group is not None else ():
+            if _key_bytes(key) == raw:
+                return self.lookup(kind, pikepdf.Name(key))
+        return None, None
+
+    def _group(self, kind: str) -> pikepdf.Dictionary | None:
+        """The group of names of `kind` that lookup looks in."""
+        resources = _dict_of(self.resources)
+        dictionary = _dict_of(resources.get(kind) if resources is not None else None)
+        if dictionary is not None:
+            return dictionary
+        if self.fallback is not None and self.fallback_key != self.key:
+            fallback = _dict_of(self.fallback)
+            return _dict_of(fallback.get(kind) if fallback is not None else None)
+        return None
+
     def _lookup(self, kind: str, name: pikepdf.Name) -> tuple[object, tuple | None]:
         resources = _dict_of(self.resources)
         group = resources.get(kind) if resources is not None else None
@@ -2445,9 +2465,13 @@ _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
 _MAX_OPERANDS = 7
 # How many names a context keeps the objects of.
 _KEPT_NAMES = 4096
-# The operators after which PDFium parses another content stream, and those
-# that may set a pattern colour.
-_PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
+# The operators after which PDFium parses another content stream, those that
+# select a font, show text with it, and save and restore it.
+_PARSE_OPS_MAP = {
+    b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf",
+    b"Tj": "Tj", b"TJ": "TJ", b"'": "'", b'"': '"', b"q": "q", b"Q": "Q",
+}  # fmt: skip
+# The operators that may set a pattern colour.
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
 
 
@@ -2604,24 +2628,144 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
     return parser.fault
 
 
+class _Type3Font:
+    """A Type 3 font a page selects, and the codes PDFium may load with it.
+
+    PDFium loads a code of the font once and keeps it, for the font and the
+    document (CPDF_Type3Font::LoadChar, core/fpdfapi/font/cpdf_type3font.cpp,
+    chromium/8216, lines 104-107 and 147-148). Which procedure a code names is
+    not looked at: each code may cost the largest procedure.
+    """
+
+    __slots__ = ("font", "codes", "largest", "leads", "places", "selected")
+
+    def __init__(self, font: pikepdf.Dictionary) -> None:
+        self.font = font
+        self.codes: set[int] = set()
+        # The largest count of one of its procedures, in any of its places.
+        self.largest = 0
+        # Whether a procedure can make PDFium load a glyph again (count).
+        self.leads = False
+        self.places: set = set()
+        self.selected = False
+
+    def count(self) -> int:
+        """What loading the font's codes makes PDFium parse, at most.
+
+        Each code shown with the font, and each it loads when the font is
+        selected: 65 and 103 (CPDF_Font::CheckFontMetrics,
+        core/fpdfapi/font/cpdf_font.cpp, lines 232-236, from
+        CPDF_StreamContentParser::FindFont,
+        core/fpdfapi/page/cpdf_streamcontentparser.cpp, lines 1289-1291), and
+        all 256 where its /FontBBox may be empty in PDFium's units (lines
+        199-229), with one parse more, which PDFium was measured to make then
+        (#266). A code whose procedure can make PDFium load a glyph again,
+        before the first load is kept, may be parsed once at each of four
+        levels (lines 24, 100-102 and 129-140 of cpdf_type3font.cpp).
+        """
+        if not self.largest:
+            return 0
+        codes = len(self.codes)
+        if self.selected:
+            if _box_may_be_empty(self.font):
+                codes = 256 + 1
+            else:
+                codes = len(self.codes | {65, 103})
+        return codes * self.largest * (_TYPE3_LEVELS if self.leads else 1)
+
+
+# The levels of Type 3 glyphs PDFium loads one inside another
+# (kMaxType3FormLevel, core/fpdfapi/font/cpdf_type3font.cpp, line 24).
+_TYPE3_LEVELS = 4
+
+
+def _box_may_be_empty(font: pikepdf.Dictionary) -> bool:
+    """Whether PDFium may take the font's /FontBBox for an empty box.
+
+    PDFium scales /FontBBox by /FontMatrix's a and d, then by 1000, and cuts
+    each side to an integer; an absent box, or one whose four sides all cut to
+    0, is empty (CPDF_Type3Font::Load, core/fpdfapi/font/cpdf_type3font.cpp,
+    lines 56-72). A side counts as 0 here below 2, not 1, so that PDFium's
+    single precision cannot make it 0 where this does not. A value that is not
+    a number is 0 for PDFium, a /FontMatrix that is not six values the
+    identity.
+    """
+    box = font.get("/FontBBox")
+    if not isinstance(box, pikepdf.Array):
+        return True
+    matrix = font.get("/FontMatrix")
+    xscale = yscale = 1.0
+    if isinstance(matrix, pikepdf.Array) and len(matrix) == 6:
+        xscale, yscale = _number(matrix[0]), _number(matrix[3])
+    for index, scale in ((0, xscale), (1, yscale), (2, xscale), (3, yscale)):
+        side = (_number(box[index]) if index < len(box) else 0.0) * scale * 1000
+        if not math.isfinite(side):
+            return True
+        if abs(side) >= 2:
+            return False
+    return True
+
+
+def _number(value: object) -> float:
+    """A value as PDFium takes it for a number: 0 where it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+        return 0.0
+    return float(value)
+
+
+def _shown_codes(op: str, operand: object) -> set[int]:
+    """The codes PDFium shows for the last operand of a Tj, ', " or TJ, one
+    byte each, as for any simple font.
+
+    A Tj, ' or " takes a string, a name's bytes or a boolean's word
+    (CPDF_StreamContentParser::GetString,
+    core/fpdfapi/page/cpdf_streamcontentparser.cpp, lines 538-560); a TJ the
+    strings of its array (lines 1437-1475).
+    """
+    if op == "TJ":
+        if not isinstance(operand, pikepdf.Array):
+            return set()
+        return {
+            code for item in operand if isinstance(item, pikepdf.String) for code in bytes(item)
+        }
+    if isinstance(operand, pikepdf.String):
+        return set(bytes(operand))
+    if isinstance(operand, pikepdf.Name):
+        return set(_name_bytes(_content_name(operand)) or b"")
+    if isinstance(operand, bool):
+        return set(b"true" if operand else b"false")
+    return set()
+
+
+class _Reading(NamedTuple):
+    """What _ParsedStreams._read finds in a stream: the operators that make
+    PDFium parse more, by name, with the first name and how often; the names
+    of the fonts it selects; and the codes it shows."""
+
+    found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]]
+    fonts: dict[bytes, pikepdf.Name]
+    codes: set[int]
+
+
 class _ParsedStreams:
     """What parsing a page makes PDFium parse, counted without parsing it.
 
     Measured with PDFium 153.0.7999.0 (issue G1): a form is parsed each time it
     is drawn; a tiling pattern and a soft mask group once, when first used,
-    however often they are used; a Type 3 font's glyph procedures once, and
-    only those shown (all of them are counted here: an upper bound); an
-    annotation's normal appearance once per annotation, also when two
-    annotations share it (every stream of /N is counted here, whichever one
-    PDFium selects: an upper bound). Names are looked up as PDFium looks them
-    up (_Context), and a stream is counted once per depth and per context.
+    however often they are used; an annotation's normal appearance once per
+    annotation, also when two annotations share it (every stream of /N is
+    counted here, whichever one PDFium selects: an upper bound). Names are
+    looked up as PDFium looks them up (_Context), and a stream is counted once
+    per depth and per context.
 
-    Measured with PDFium 161.0.8216.0 (#266): a Type 3 glyph PDFium shows is
-    parsed once for the page, with the names of the first place it is shown,
-    however often and in however many places it is shown. What is parsed once
-    is counted once for the page, after the content and apart from the forms
-    that use it, so the count does not depend on the order in which the page
-    draws them.
+    A Type 3 font is counted for the codes PDFium may load with it
+    (_Type3Font), each as its largest procedure: the codes shown while it is
+    the font, which a form inherits from what draws it, and those it loads
+    when selected. PDFium's names for the codes are not looked at (#266).
+
+    What is parsed once is counted once for the page, after the content and
+    apart from the forms that use it, so the count does not depend on the order
+    in which the page draws them (#266).
     """
 
     def __init__(self, compressed: frozenset[int]) -> None:
@@ -2629,13 +2773,16 @@ class _ParsedStreams:
         # document, which a count must not change.
         self._scratch = pikepdf.new()
         self._compressed = compressed
-        self._instructions: dict[tuple[int, int], dict] = {}
-        self._counted: dict[tuple, int] = {}
-        # The patterns, soft mask groups and Type 3 fonts met on the page (a
-        # font without /Resources with the place it is selected in); each is
-        # counted once, after the content (_defer).
+        self._instructions: dict[tuple[int, int], _Reading] = {}
+        self._followed: dict[tuple, tuple[dict, bool]] = {}
+        # The count of a stream at a depth in a context with the fonts it
+        # inherits, and whether parsing it can make PDFium load a glyph.
+        self._counted: dict[tuple, tuple[int, bool]] = {}
+        # The patterns, soft mask groups and places of Type 3 fonts met on
+        # the page; each is counted once, after the content (_defer).
         self._once: set = set()
         self._pending: list[Callable[[], int]] = []
+        self._fonts: dict[object, _Type3Font] = {}
 
     def page(self, page: pikepdf.Dictionary) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
@@ -2646,7 +2793,7 @@ class _ParsedStreams:
         resources = _dict_of(_inherited(page, "/Resources"))
         top = _Context(resources, ("page",), resources, ("page",))
         try:
-            total = self._content(self._page_content(page), None, top, 0)
+            total = self._content(self._page_content(page), None, top, 0, frozenset())[0]
             annots = page.get("/Annots")
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
                 for appearance in _normal_appearances(annot, self._compressed):
@@ -2654,6 +2801,7 @@ class _ParsedStreams:
             # What is parsed once for the page; counting one can defer more.
             while self._pending:
                 total += self._pending.pop()()
+            total += sum(font.count() for font in self._fonts.values())
         except MemoryError:
             raise
         except Exception:
@@ -2667,6 +2815,7 @@ class _ParsedStreams:
             # Each waiting count holds this counter and QPDF's objects; none
             # outlives the page, whatever ended it, an interrupt among them.
             self._pending.clear()
+            self._fonts.clear()
         return total
 
     def _page_content(self, page: pikepdf.Dictionary) -> pikepdf.Stream:
@@ -2685,16 +2834,48 @@ class _ParsedStreams:
         # runs on into the next (measured, C1).
         return pikepdf.Stream(self._scratch, b" ".join(part.read_bytes() for part in parts))
 
-    def _content(self, owner, key, context: _Context, depth: int) -> int:
-        """What parsing `owner` at `depth` makes PDFium parse besides it."""
+    def _content(
+        self, owner, key, context: _Context, depth: int, fonts: frozenset
+    ) -> tuple[int, bool]:
+        """What parsing `owner` at `depth` makes PDFium parse besides it, with
+        `fonts` the Type 3 fonts it may inherit, and whether it can make
+        PDFium load a glyph."""
         total = 0
-        for (operator, _), (name, times) in self._read(owner, key).items():
+        reading = self._read(owner, key)
+        if (
+            (fonts and reading.fonts)
+            or any(self._type3(context.lookup("/Font", name)) for name in reading.fonts.values())
+            or any(
+                self._state_font(name, context, select=False)
+                for (operator, _), (name, _) in reading.found.items()
+                if operator == "gs"
+            )
+        ):
+            # Which Type 3 font is the font depends on the order of the
+            # operators: read again, in this context.
+            found, leads = self._follow(owner, key, context, fonts)
+        else:
+            # No Type 3 font but those it inherits, the font throughout.
+            found = {
+                (operator, raw, fonts if operator == "Do" else frozenset()): value
+                for (operator, raw), value in reading.found.items()
+            }
+            leads = bool(reading.fonts)
+            for font in fonts if reading.codes else ():
+                self._fonts[font].codes.update(reading.codes)
+        for (operator, _, current), (name, times) in found.items():
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
-                    total += times * self._stream(drawn, context.drawing(drawn), depth + 1)
+                    # A form takes the text state of what draws it (AddForm,
+                    # cpdf_streamcontentparser.cpp, lines 860-869).
+                    count, inner = self._counted_stream(
+                        drawn, context.drawing(drawn), depth + 1, current
+                    )
+                    total += times * count
+                    leads = leads or inner
                 elif isinstance(drawn, pikepdf.Dictionary) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
@@ -2706,7 +2887,11 @@ class _ParsedStreams:
                 mask = _dict_of(mask)
                 group = mask.get("/G") if mask is not None else None
                 if isinstance(group, pikepdf.Stream):
-                    # Its own /Resources, else the page's (measured, issue G1).
+                    # Its own /Resources, else the page's (measured, issue G1);
+                    # parsed with no font, when the page is rendered
+                    # (CPDF_RenderStatus::LoadSMask,
+                    # core/fpdfapi/render/cpdf_renderstatus.cpp, lines 1451-1452),
+                    # so not inside a glyph PDFium loads.
                     page = _Context(
                         context.fallback,
                         context.fallback_key,
@@ -2721,10 +2906,13 @@ class _ParsedStreams:
                     )
                 else:
                     _read_otherwise(group, self._compressed)
-            elif operator in ("scn", "SCN"):
+            else:  # scn, SCN
                 pattern, _ = context.lookup("/Pattern", name)
                 if isinstance(pattern, pikepdf.Stream) and pattern.get("/PatternType") == 1:
-                    # Its own /Resources or none, and no fallback (measured).
+                    # Its own /Resources or none, and no fallback (measured);
+                    # parsed with no font (CPDF_TilingPattern::Load,
+                    # core/fpdfapi/page/cpdf_tilingpattern.cpp, lines 52-56)
+                    # when the page is rendered, so not inside a glyph.
                     alone = _Context(None, ("none",), None, None)
                     self._defer(
                         ("pattern", pattern.objgen),
@@ -2734,42 +2922,188 @@ class _ParsedStreams:
                     )
                 elif isinstance(pattern, pikepdf.Dictionary) and pattern.get("/PatternType") == 1:
                     _read_otherwise(pattern, self._compressed)
-            else:  # Tf
-                font, holder = context.lookup("/Font", name)
-                font = _dict_of(font)
-                if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
-                    self._type3(
-                        font, (holder, name) if not font.is_indirect else font.objgen, context
-                    )
-        return total
+        return total, leads
 
-    def _read(self, owner, key) -> dict[tuple[str, bytes], tuple[pikepdf.Name, int]]:
+    def _read(self, owner, key) -> _Reading:
         """The operators of `owner` that make PDFium parse more, each with the
-        name it takes and how often it takes it. A stream is read once, in
-        however many contexts it is drawn."""
+        name it takes and how often it takes it; the fonts it selects, and the
+        codes it shows. A stream is read once, in however many contexts it is
+        drawn."""
         if key is not None and key in self._instructions:
             return self._instructions[key]
-        found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
+        reading = _Reading({}, {}, set())
+        found, fonts, codes = reading
 
         def read(op: str | None, operands: list, count: int) -> None:
-            if op is None:
+            if op is None or op in ("q", "Q"):
                 return
             if not _operands_groupable(operands):
                 raise _CannotCount("an operator inside an operand")
+            if op in ("Tj", "'", '"', "TJ"):
+                if count and len(codes) < 256:
+                    codes.update(_shown_codes(op, operands[-1]))
+                return
             # PDFium takes operands counted from the operator: the name is the
             # last operand of Do, gs and scn, the one before the size of Tf.
             at = 2 if op == "Tf" else 1
             if count < at or not isinstance(operands[-at], pikepdf.Name):
                 return
             name = _content_name(operands[-at])
+            if op == "Tf":
+                fonts.setdefault(bytes(name), name)
+                return
             place = (op, bytes(name))
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
 
         _parse_content(owner, read, _PARSE_OPS_MAP)
         if key is not None:
-            self._instructions[key] = found
-        return found
+            self._instructions[key] = reading
+        return reading
+
+    def _follow(self, owner, key, context: _Context, fonts: frozenset) -> tuple[dict, bool]:
+        """_read's operators, each also with the Type 3 fonts that may be the
+        font where it comes, and whether `owner` selects a font, in `context`
+        with `fonts` inherited.
+
+        The codes it shows are given to the fonts that may be the font then:
+        `fonts` at the start, as q and Q save and restore them, and as Tf and
+        an /ExtGState's /Font select one (_select).
+        """
+        cache_key = (key, context.key, context.fallback_key, fonts)
+        if key is not None and cache_key in self._followed:
+            return self._followed[cache_key]
+        found: dict[tuple[str, bytes, frozenset], tuple[pikepdf.Name, int]] = {}
+        saved: list[frozenset] = []
+        current = fonts
+        selects = False
+
+        def read(op: str | None, operands: list, count: int) -> None:
+            nonlocal current, selects
+            if op is None:
+                return
+            if op == "q":
+                saved.append(current)
+                return
+            if op == "Q":
+                if saved:
+                    current = saved.pop()
+                return
+            if not _operands_groupable(operands):
+                raise _CannotCount("an operator inside an operand")
+            if op in ("Tj", "'", '"', "TJ"):
+                if current and count:
+                    shown = _shown_codes(op, operands[-1])
+                    for font in current if shown else ():
+                        self._fonts[font].codes.update(shown)
+                return
+            # PDFium takes operands counted from the operator: the name is the
+            # last operand of Do, gs and scn, the one before the size of Tf.
+            at = 2 if op == "Tf" else 1
+            if count < at or not isinstance(operands[-at], pikepdf.Name):
+                return
+            name = _content_name(operands[-at])
+            if op == "Tf":
+                selects = True
+                chosen = self._select(context.lookup("/Font", name), name, context)
+                if chosen is not None:
+                    current = chosen
+                return
+            if op == "gs":
+                chosen = self._state_font(name, context)
+                if chosen is not False:
+                    selects = True
+                    if chosen is not None:
+                        current = chosen
+            place = (op, bytes(name), current if op == "Do" else frozenset())
+            first, times = found.get(place, (name, 0))
+            found[place] = (first, times + 1)
+
+        _parse_content(owner, read, _PARSE_OPS_MAP)
+        if key is not None:
+            self._followed[cache_key] = (found, selects)
+        return found, selects
+
+    @staticmethod
+    def _type3(looked_up) -> bool:
+        """Whether what a name stands for is a Type 3 font."""
+        font = _dict_of(looked_up[0])
+        return font is not None and _subtype_is(font.get("/Subtype"), b"Type3")
+
+    def _select(self, looked_up, name, context: _Context) -> frozenset | None:
+        """The Type 3 fonts that may be the font after `name` is selected, from
+        what `name` stands for and where; None where they stay as they were.
+
+        PDFium takes its standard font for a name that is not a dictionary
+        (FindFont, lines 1277-1282), and keeps the font it had where it cannot
+        load the one selected (Handle_SetFont, lines 1242-1248;
+        CPDF_Font::Create, cpdf_font.cpp, lines 343-345); a Type 3 font always
+        loads (CPDF_Type3Font::Load). So another font changes nothing here,
+        which can only count more.
+        """
+        found, holder = looked_up
+        font = _dict_of(found)
+        if font is None:
+            return frozenset()
+        if not _subtype_is(font.get("/Subtype"), b"Type3"):
+            return None
+        key = font.objgen if font.is_indirect else (holder, bytes(name))
+        record = self._fonts.get(key)
+        if record is None:
+            record = self._fonts[key] = _Type3Font(font)
+        record.selected = True
+        own = _dict_of(font.get("/Resources"))
+        if own is not None:
+            where = ("font", key)
+            glyphs = _Context(own, where, own, where)
+        else:
+            # Without /Resources a glyph uses those of where the font was
+            # selected last before it is loaded (SetPageResources, line 1290):
+            # each place counts, and the font takes the largest.
+            where = ("font", key, context.key)
+            glyphs = _Context(context.resources, context.key, context.resources, context.key)
+        if where not in record.places:
+            record.places.add(where)
+            self._defer(("glyphs", where), lambda: self._procedures(record, glyphs))
+        return frozenset((key,))
+
+    def _state_font(self, name, context: _Context, *, select: bool = True):
+        """What a gs of `name` selects: as _select for an /ExtGState whose
+        /Font is an array, whose first value PDFium takes as the font's name
+        (CPDF_AllStates::ProcessExtGS, core/fpdfapi/page/cpdf_allstates.cpp,
+        lines 81-90); False where it selects none. Without `select`, only
+        whether it selects one."""
+        state, _ = context.lookup("/ExtGState", name)
+        state = _dict_of(state)
+        value = state.get("/Font") if state is not None else None
+        if not isinstance(value, pikepdf.Array):
+            return False
+        if not select:
+            return True
+        first = value[0] if len(value) else None
+        if isinstance(first, pikepdf.Name):
+            raw = _name_bytes(_content_name(first))
+        elif isinstance(first, pikepdf.String):
+            raw = bytes(first)
+        else:
+            raw = b""
+        return self._select(context.lookup_bytes("/Font", raw), raw, context)
+
+    def _procedures(self, record: _Type3Font, glyphs: _Context) -> int:
+        """Read the font's glyph procedures in one of its places: the largest
+        count of one, and whether one can make PDFium load a glyph. Counted
+        with the font, after the content (_Type3Font.count)."""
+        procs = _dict_of(record.font.get("/CharProcs"))
+        for proc in procs.values() if procs is not None else ():
+            if isinstance(proc, pikepdf.Stream):
+                # A glyph starts with no font (CPDF_Form::ParseContentForType3Char,
+                # core/fpdfapi/page/cpdf_form.cpp, lines 73-74).
+                count, leads = self._counted_stream(proc, glyphs.drawing(proc), 0, frozenset())
+                record.largest = max(record.largest, count)
+                record.leads = record.leads or leads
+            else:
+                _read_otherwise(proc, self._compressed)
+        return 0
 
     def _defer(self, key, count: Callable[[], int]) -> None:
         """Count `count()` once for the page, after the content, where `key` is new.
@@ -2784,102 +3118,25 @@ class _ParsedStreams:
         self._pending.append(count)
 
     def _stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
-        """1 for the stream, and what parsing it at `depth` in `context` makes PDFium parse."""
+        """1 for the stream, and what parsing it at `depth` in `context`, with
+        no font, makes PDFium parse."""
+        return self._counted_stream(stream, context, depth, frozenset())[0]
+
+    def _counted_stream(
+        self, stream: pikepdf.Stream, context: _Context, depth: int, fonts: frozenset
+    ) -> tuple[int, bool]:
+        """_stream with the Type 3 fonts the stream inherits, and whether
+        parsing it can make PDFium load a glyph."""
         if depth > _FORM_DEPTH:
-            return 1
-        key = (stream.objgen, depth, context.key, context.fallback_key)
+            return 1, False
+        key = (stream.objgen, depth, context.key, context.fallback_key, fonts)
         counted = self._counted.get(key)
         if counted is None:
             # A stream that draws itself does so one level deeper, under
             # another key, so the recursion ends at _FORM_DEPTH.
-            counted = 1 + self._content(stream, stream.objgen, context, depth)
-            self._counted[key] = counted
+            count, leads = self._content(stream, stream.objgen, context, depth, fonts)
+            counted = self._counted[key] = (1 + count, leads)
         return counted
-
-    def _type3(self, font: pikepdf.Dictionary, font_key, context: _Context) -> None:
-        """A Type 3 font's glyph procedures, all of them, counted once (_defer).
-
-        With its own /Resources a glyph uses those, and the font is counted
-        once. Without them a glyph uses the resources of where the font was
-        selected before it is shown (measured, issue G1). PDFium parses the
-        glyphs it shows once for the page, with the names of the first place
-        it shows them (measured, #266); the font is counted once for each place
-        it is selected, an upper bound in any order. A procedure counts once for
-        each code that can name it (_glyph_parses).
-        """
-        own = _dict_of(font.get("/Resources"))
-        if own is not None:
-            where = ("font", font_key)
-            glyphs = _Context(own, where, own, where)
-        else:
-            where = ("font", font_key, context.key)
-            glyphs = _Context(context.resources, context.key, context.resources, context.key)
-
-        def count() -> int:
-            procs = _dict_of(font.get("/CharProcs"))
-            costs: list[tuple[bytes | None, int]] = []
-            for key, proc in procs.items() if procs is not None else ():
-                if isinstance(proc, pikepdf.Stream):
-                    costs.append((_key_bytes(key), self._stream(proc, glyphs.drawing(proc), 0)))
-                else:
-                    _read_otherwise(proc, self._compressed)
-            return _glyph_parses(font.get("/Encoding"), costs)
-
-        self._defer(where, count)
-
-
-def _glyph_parses(encoding: object, costs: list[tuple[bytes | None, int]]) -> int:
-    """What a Type 3 font's glyph procedures make PDFium parse at most, from
-    each procedure's name in /CharProcs and its count.
-
-    PDFium parses a procedure once for each code it shows that names it
-    (measured, the review of #266): through /Differences, else the base
-    encoding, StandardEncoding where none is named; showing a code again parses
-    nothing more. So each procedure counts once for each code that can name it,
-    and at least once. Where the base encoding is a name pdfacts holds no table
-    for, or /Encoding or /Differences cannot be read, each code /Differences
-    does not give counts as the largest procedure: more, never less.
-    """
-    if not costs:
-        return 0
-    differences: tuple[tuple[int, bytes], ...] | None = ()
-    base: object = None
-    if isinstance(encoding, pikepdf.Dictionary):
-        differences = _differences(encoding.get("/Differences"))
-        base = encoding.get("/BaseEncoding")
-    elif isinstance(encoding, pikepdf.Name):
-        base = encoding
-    elif encoding is not None:
-        differences = None
-    given: dict[int, bytes] = {}
-    for code, name in differences or ():
-        if 0 <= code <= 255:
-            given[code] = name
-    tables = [STANDARD_ENCODINGS[b"StandardEncoding"]]
-    known = differences is not None
-    if isinstance(base, pikepdf.Name):
-        named = _name_bytes(base)
-        if named in STANDARD_ENCODINGS:
-            tables.append(STANDARD_ENCODINGS[named])
-        else:
-            known = False
-    elif base is not None:
-        known = False
-    naming: dict[bytes, int] = {}
-    unknown = 0
-    for code in range(256):
-        if code in given:
-            names = {given[code]}
-        elif known:
-            names = {table[code].encode() for table in tables if table[code] is not None}
-        else:
-            unknown += 1
-            continue
-        for name in names:
-            naming[name] = naming.get(name, 0) + 1
-    total = sum(cost * max(1, naming.get(name, 0)) for name, cost in costs if name is not None)
-    total += sum(cost for name, cost in costs if name is None)
-    return total + unknown * max(cost for _, cost in costs)
 
 
 # The operators of text and of the graphics state the text depends on, with

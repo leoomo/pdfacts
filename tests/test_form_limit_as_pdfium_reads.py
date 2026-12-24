@@ -123,7 +123,9 @@ def lenient() -> dict[str, tuple[bytes, int]]:
                     **chain(),
                 },
             ),
-            1 + SIX,
+            # Code 97 shown, 65 and 103 loaded when the font is selected,
+            # each as the glyph.
+            3 * (1 + SIX),
         ),
         # Upper bounds: PDFium takes no stream as an /ExtGState or a font.
         "an /ExtGState and its /SMask streams": (
@@ -157,7 +159,9 @@ def lenient() -> dict[str, tuple[bytes, int]]:
                     **chain(),
                 },
             ),
-            1 + SIX,
+            # Code 97 shown, 65 and 103 loaded when the font is selected,
+            # each as the glyph.
+            3 * (1 + SIX),
         ),
     }
 
