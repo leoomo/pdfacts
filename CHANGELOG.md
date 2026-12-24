@@ -99,7 +99,11 @@ may break callers.
   `/DecodeParms` gives default parameters). Before any resolved value is
   followed, every object stream container must be an uncompressed type-1
   stream at generation 0 passing that direct-only and shape check; if any
-  fails, `written_as` is unknown for every subpath in the document).
+  fails, `written_as` is unknown for every subpath in the document, `written_as`
+  is known only when the PDF header starts at byte 0 so any prefix refuses for
+  the whole document, `/Filter` and `/DecodeParms` must be present identically
+  in the raw dictionary and QPDF's, and any numeric token longer than 10 bytes
+  in `/Filter` or `/DecodeParms` refuses).
   While a retired walk view failed to close with `pikepdf.PdfError` or an
   engine failure, `written_as` stays unknown without opening new walk views
   until it closes at a later call or `close()`; `MemoryError` and programming

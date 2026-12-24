@@ -591,7 +591,16 @@ An absent `/DecodeParms` means default parameters for every filter, whether
 - no filter, with no `/DecodeParms`.
 
 Anything else gives `Unknown` (`unreadable`). This applies to the streams the
-walk reads and to every object stream container. Before any resolved value is
+walk reads and to every object stream container. Two more checks run on those
+streams and containers (#169 round 8). First, `written_as` is known only when
+the PDF header starts at byte 0 (`%PDF-` at the first byte): any prefix before
+it makes `written_as` `Unknown` (`unreadable`) for every subpath in the
+document, and `/Filter` and `/DecodeParms` must be present identically in the
+raw dictionary and QPDF's — a key present in only one refuses before any value
+is fetched. Second, every numeric token in a raw `/Filter` or `/DecodeParms`
+value (sign and decimal point included, at any nesting depth in arrays and
+dictionaries) must be at most 10 bytes long; a longer token gives `Unknown`
+(`unreadable`). Before any resolved value is
 followed, every object stream named by a type-2 cross-reference entry is
 checked: its container must be an uncompressed type-1 stream object at
 generation 0 whose own `/Filter` and `/DecodeParms` pass the direct-only rule

@@ -2621,7 +2621,7 @@ def test_r8_number_length_check_recurses_arrays_and_dicts():
     # Unit check on raw values: nested arrays and dicts must both reach numbers.
     checker = getattr(q, "_check_filter_number_lengths", None)
     assert checker is not None
-    assert checker({b"/A": [1, {b"/B": short_num}]}, None) is None
+    assert checker({b"/A": [1, {b"/B": short_num}]}, 0) is None
     for nested in (
         [long_num],
         {b"/K": long_num},

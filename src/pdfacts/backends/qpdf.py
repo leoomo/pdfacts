@@ -1053,9 +1053,12 @@ class QpdfDocument:
         returned paths without any warning; a refused, warned or failed walk
         retires it. Expected engine/data errors of the optional walk return
         None (`written_as` Unknown), never EngineFailure or EngineError;
-        MemoryError and KeyboardInterrupt still go up.
+        MemoryError and KeyboardInterrupt still go up. Round 8: only when
+        the PDF header starts at byte 0; any prefix gives None.
         """
         self._check_open()
+        if not self._data.startswith(b"%PDF-"):
+            return None
         if self._written_retired:
             # A previous retirement close failed: retry at the next non-session
             # call (session entry already tried one retry), and until it
@@ -1091,6 +1094,8 @@ class QpdfDocument:
     ) -> tuple[WalkedPath, ...] | None:
         """As page_path_walk(), for the normal appearance at `position`."""
         self._check_open()
+        if not self._data.startswith(b"%PDF-"):
+            return None
         if self._written_retired:
             # A previous retirement close failed: retry at the next non-session
             # call (session entry already tried one retry), and until it
@@ -4809,6 +4814,19 @@ def _outside_strings_outside_images(raw: bytes, images: list[tuple[int, int, int
 _RAW_WS = frozenset(b"\x00\t\n\x0c\r ")
 _RAW_DELIMS = frozenset(b"()<>[]{}/%")
 _RAW_OTHER = object()
+
+
+class _RawNumber:
+    """A numeric token in raw syntax whose byte length is `length` (sign and
+    decimal point included), kept so /Filter and /DecodeParms can refuse long
+    numeric tokens (#169 round 8) instead of trusting a truncated reading."""
+
+    __slots__ = ("length",)
+
+    def __init__(self, length: int) -> None:
+        self.length = length
+
+
 # One regex for white space and comments together: skips a run of either in
 # C, with no per-byte Python loop.
 _RAW_SKIP_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)*")
@@ -4881,8 +4899,9 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
     back in a small alphabet: a reference as (number, generation), a name as
     bytes with its slash, a dictionary as a dict keyed by those name bytes, an
     array as a list of its element values, null as None, and scalar other
-    values (strings, numbers that are not a reference, booleans) as
-    _RAW_OTHER. Bounded in depth and entries."""
+    values (strings and booleans) as _RAW_OTHER, and numbers that are not a
+    reference as _RawNumber with their token byte length. Bounded in depth
+    and entries."""
     if depth > 64:
         raise _CannotCount("a resource dictionary nests more than 64 deep")
     pos = _rawskip(buf, pos)
@@ -4963,7 +4982,7 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
                         and (r + 1 == n or _raw_boundary(buf[r + 1]))
                     ):
                         return (first, int(text2)), r + 1
-        return _RAW_OTHER, end1
+        return _RawNumber(end1 - pos), end1
     p = pos
     while p < n and not _raw_boundary(buf[p]):
         p += 1
@@ -5350,7 +5369,11 @@ def _check_direct_filter_value(raw_v: object, got: object) -> None:
                 "QPDF reads a different name in /Filter or /DecodeParms than written"
             )
         return
-    if raw_v is _RAW_OTHER or (isinstance(raw_v, (int, Decimal)) and not isinstance(raw_v, bool)):
+    if (
+        raw_v is _RAW_OTHER
+        or isinstance(raw_v, _RawNumber)
+        or (isinstance(raw_v, (int, Decimal)) and not isinstance(raw_v, bool))
+    ):
         if isinstance(got, bool) or not isinstance(got, (int, Decimal)):
             raise _CannotCount("a non-number value in /Filter or /DecodeParms")
         if isinstance(raw_v, (int, Decimal)) and not isinstance(raw_v, bool) and got != raw_v:
@@ -5428,22 +5451,51 @@ def _check_filter_shape(written: dict) -> None:
     raise _CannotCount("/Filter is neither a name nor an array")
 
 
+def _check_filter_number_lengths(value: object, depth: int = 0) -> None:
+    """Refuse any numeric token longer than 10 bytes (sign and point included)
+    anywhere in a raw `/Filter` or `/DecodeParms` value, recursing into arrays
+    and dictionaries (round 8, #169). Runs on `_RawNumber` token lengths from
+    `_rawvalue`, so it never depends on #220's code."""
+    if depth > 64:
+        raise _CannotCount("a filter or decode parameter nests too deep")
+    if isinstance(value, _RawNumber):
+        if value.length > 10:
+            raise _CannotCount(
+                f"a number of {value.length} bytes in /Filter or /DecodeParms is longer than 10"
+            )
+    elif isinstance(value, list):
+        for item in value:
+            _check_filter_number_lengths(item, depth + 1)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _check_filter_number_lengths(item, depth + 1)
+
+
 def _check_decode_refs(stream: pikepdf.Stream, raw_objs: _RawObjects) -> None:
-    """Verify /Filter and /DecodeParms of a stream are direct-only values that
-    match in shape and QPDF reads as written. Keys absent from the raw dict are
-    never fetched from QPDF (QPDF never adds them), and shape and raw references
-    are checked before any QPDF `.get` call can resolve one."""
+    """Verify /Filter and /DecodeParms of a stream are present identically in
+    the raw dictionary and QPDF's, have direct-only values, numeric tokens of
+    at most 10 bytes, and matching shapes read as QPDF reads them. Shape, key
+    presence, reference and number-length checks all run before any QPDF
+    `.get` call can resolve one."""
     if not stream.is_indirect:
         raise _CannotCount("a decoded content stream that is not an indirect object")
     written = raw_objs.dict_at(stream.objgen)
+    for raw_key, q_key in (
+        (b"/Filter", "/Filter"),
+        (b"/DecodeParms", "/DecodeParms"),
+    ):
+        if (raw_key in written) != (q_key in stream):
+            raise _CannotCount(f"{q_key} is present in only one of the raw dictionary and QPDF's")
     _check_filter_shape(written)
     if b"/Filter" in written:
         raw_f = written[b"/Filter"]
         _check_no_indirect_raw(raw_f)
+        _check_filter_number_lengths(raw_f)
         _check_direct_filter_value(raw_f, stream.get("/Filter"))
     if b"/DecodeParms" in written:
         raw_dp = written[b"/DecodeParms"]
         _check_no_indirect_raw(raw_dp)
+        _check_filter_number_lengths(raw_dp)
         _check_direct_filter_value(raw_dp, stream.get("/DecodeParms"))
 
 
