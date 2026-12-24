@@ -12,19 +12,33 @@ from enum import StrEnum
 
 
 class UnknownReason(StrEnum):
-    # The two engines describe the object differently.
+    """Why a value is unknown.
+
+    - `ENGINES_DISAGREE`: The two engines describe the object differently.
+    - `UNREADABLE`: The value could not be read from the file.
+    - `INVALID`: The file contains a value that the PDF specification does not
+      allow.
+    - `NOT_READ`: A kind of value pdfacts does not read; a later version may.
+    """
+
     ENGINES_DISAGREE = "engines-disagree"
-    # The value could not be read from the file.
     UNREADABLE = "unreadable"
-    # The file contains a value that the PDF specification does not allow.
     INVALID = "invalid-in-file"
-    # pdfacts does not read this kind of value; a later version may.
     NOT_READ = "not-read"
 
 
 @dataclass(frozen=True, slots=True)
 class Unknown:
-    """A value that could not be determined, and why."""
+    """A value that could not be determined, and why.
+
+    It has no truth value: `if value:` raises TypeError. Test it with
+    `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
+    detail are.
+
+    - `reason`: An `UnknownReason`, for programs.
+    - `detail`: What happened, for people; not to be parsed, and empty where
+      there is no more to say.
+    """
 
     reason: UnknownReason
     detail: str = ""

@@ -35,27 +35,34 @@ _PAGES = (
 
 
 class ContentsForm(StrEnum):
-    """How a page writes /Contents."""
+    """How a page writes /Contents.
+
+    - `STREAM`: A stream.
+    - `ARRAY`: An array written in the page.
+    - `INDIRECT_ARRAY`: An array that is an object of its own.
+    - `ABSENT`: No key, a null, or a reference to an object the file lacks.
+    - `OTHER`: Anything else: a number, a name, a dictionary.
+    """
 
     STREAM = "stream"
     ARRAY = "array"
-    # An array that is an object of its own.
     INDIRECT_ARRAY = "indirect-array"
-    # No key, a null, or a reference to an object the file lacks.
     ABSENT = "absent"
-    # Anything else: a number, a name, a dictionary.
     OTHER = "other"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ContentsStream:
-    """A stream of a page's /Contents and the /Length its dictionary writes."""
+    """A stream of a page's /Contents and the /Length its dictionary writes.
+
+    - `ref`: The stream's object.
+    - `length`: As written: in an encrypted file, the length of the encrypted
+      data; unknown, invalid, where it is below 0, which QPDF reads as 0.
+    - `length_indirect`: Whether `/Length` is a reference to the integer.
+    """
 
     ref: ObjectRef
-    # As written: in an encrypted file, the length of the encrypted data;
-    # unknown, invalid, where it is below 0, which QPDF reads as 0.
     length: int | Unknown
-    # /Length is a reference to the integer.
     length_indirect: bool
 
     def __post_init__(self) -> None:
@@ -67,12 +74,14 @@ class ContentsStream:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Contents:
-    """What a /Contents names: its streams, and its entries that are none."""
+    """What a /Contents names: its streams, and its entries that are none.
 
-    # In order: one for a stream, none for ABSENT and OTHER.
+    - `streams`: In order: one for STREAM, none for ABSENT and OTHER.
+    - `others`: The entries of the array that are no streams, a null included;
+      1 for OTHER, 0 for a stream and for ABSENT.
+    """
+
     streams: tuple[ContentsStream, ...]
-    # The entries of the array that are no streams, a null included; 1 for
-    # OTHER, 0 for a stream and for ABSENT.
     others: int
 
     def __post_init__(self) -> None:
@@ -91,18 +100,22 @@ _SHAPES = {
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PageContents:
-    """What a page writes in /Contents."""
+    """What a page writes in /Contents.
+
+    - `page_index`: From 0.
+    - `ref`: The page object as QPDF reads the file's page tree, not checked
+      against PDFium as a PageRef's is ("Object identity").
+    - `form`: The `ContentsForm` of its `/Contents`.
+    - `array`: The object of an indirect array; None otherwise.
+    - `contents`: What `/Contents` names, as an index into
+      `Inspection.contents`. Pages whose `/Contents` is the same stream or the
+      same indirect array give the same index.
+    """
 
     page_index: int
-    # The page object as QPDF reads the file's page tree, not checked against
-    # PDFium as a PageRef's is ("Object identity").
     ref: ObjectRef
     form: ContentsForm
-    # The object of an indirect array; None otherwise.
     array: ObjectRef | None
-    # What /Contents names, as an index into Inspection.contents. Pages whose
-    # /Contents is the same stream or the same indirect array give the same
-    # index.
     contents: int
 
     def __post_init__(self) -> None:
@@ -118,10 +131,15 @@ class PageContents:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ObjectCounts:
-    """The objects QPDF reads, and of them each kind."""
+    """The objects QPDF reads, and of them each kind.
+
+    - `total`: All objects, those of no kind below included.
+    - `streams`: Streams other than those of the next two kinds.
+    - `object_streams`, `cross_reference_streams`, `dictionaries`, `arrays`:
+      Those of each kind.
+    """
 
     total: int
-    # Streams other than object streams and cross-reference streams.
     streams: int
     object_streams: int
     cross_reference_streams: int
@@ -150,26 +168,31 @@ class ObjectCounts:
 
 
 class CryptMethod(StrEnum):
-    """How strings, streams or embedded files are encrypted (ISO 32000-2, 7.6)."""
+    """How strings, streams or embedded files are encrypted (ISO 32000-2, 7.6).
 
-    # The crypt filter /Identity, or none named: not encrypted.
+    - `IDENTITY`: The crypt filter /Identity, or none named: not encrypted.
+    - `RC4`: `/V` 1 and 2, or `/CFM` `/V2`.
+    - `AES`: `/CFM` `/AESV2` or `/AESV3`, with a key `Encryption.key_bits` long.
+      Both engines decrypt /AESV3 with the key of 128 bits of /V 4, and /AESV2
+      with the key of 256 bits of /V 5 (measured).
+    """
+
     IDENTITY = "identity"
-    # RC4: /V 1 and 2, or /CFM /V2.
     RC4 = "rc4"
-    # AES: /CFM /AESV2 or /AESV3, with a key Encryption.key_bits long. Both
-    # engines decrypt /AESV3 with the key of 128 bits of /V 4, and /AESV2 with
-    # the key of 256 bits of /V 5 (measured).
     AES = "aes"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CryptFilter:
-    """A crypt filter of the encryption dictionary's /CF, as written."""
+    """A crypt filter of the encryption dictionary's /CF, as written.
+
+    - `name`: Its key in `/CF`.
+    - `cfm`: `/CFM`; None where absent; unknown where it is no name, where the
+      filter is no dictionary, or where QPDF may have dropped it, as
+      `Encryption.filter`.
+    """
 
     name: Name | Unknown
-    # /CFM; None where absent; unknown where it is no name, where the filter
-    # is no dictionary, or where QPDF may have dropped it, as
-    # Encryption.filter.
     cfm: Name | None | Unknown
 
     def __post_init__(self) -> None:
@@ -184,18 +207,26 @@ class Permissions:
 
     Reported, not enforced. Revision 2 defines bits 3 to 6 only; there the
     others are None.
+
+    - `print`: Bit 3, printing.
+    - `modify`: Bit 4, changes other than those of bits 6, 9 and 11.
+    - `copy`: Bit 5, copying text and graphics.
+    - `annotate`: Bit 6, annotations and filling in fields.
+    - `fill_forms`: Bit 9, filling in fields, also where bit 6 is 0.
+    - `accessibility`: Bit 10, extraction for accessibility in ISO 32000-1;
+      ISO 32000-2 uses it no more, and has writers set it.
+    - `assemble`: Bit 11, inserting, turning and deleting pages.
+    - `print_high_quality`: Bit 12, printing without loss of quality.
     """
 
-    print: bool  # bit 3
-    modify: bool  # bit 4
-    copy: bool  # bit 5
-    annotate: bool  # bit 6
-    fill_forms: bool | None  # bit 9
-    # Bit 10, extraction for accessibility in ISO 32000-1; ISO 32000-2 uses
-    # it no more, and has writers set it.
+    print: bool
+    modify: bool
+    copy: bool
+    annotate: bool
+    fill_forms: bool | None
     accessibility: bool | None
-    assemble: bool | None  # bit 11
-    print_high_quality: bool | None  # bit 12
+    assemble: bool | None
+    print_high_quality: bool | None
 
     def __post_init__(self) -> None:
         for name in ("print", "modify", "copy", "annotate"):
@@ -230,44 +261,56 @@ def _permissions(p: int, r: int) -> Permissions:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Encryption:
-    """A file's encryption: its dictionary as written, and what follows from it."""
+    """A file's encryption: its dictionary as written, and what follows from it.
 
-    # The object the encryption dictionary is written in; None where the
-    # trailer holds it directly.
+    - `ref`: The object the encryption dictionary is written in; None where
+      the trailer holds it directly.
+    - `filter`, `sub_filter`: `/Filter` and `/SubFilter`, the names as
+      written; None where absent; unknown where of another type, or where QPDF
+      mis-read an object of the file and finds it absent, for QPDF drops a key
+      whose value it reads as null.
+    - `v`, `r`: `/V` and `/R` as written.
+    - `length`: `/Length` in bits as written; None and unknown as `filter`.
+    - `p`: `/P` as written.
+    - `permissions`: The bits of `p` for revision `r`.
+    - `encrypt_metadata`: `/EncryptMetadata` as written; None and unknown as
+      `filter`.
+    - `stream_filter`, `string_filter`, `embedded_file_filter`: `/StmF`,
+      `/StrF` and `/EFF`, the names of the crypt filters for streams, strings
+      and embedded files; None where absent, and unknown where QPDF mis-read
+      an object of the file, for it may have dropped one.
+    - `crypt_filters`: Those `/CF` defines, in the order of their keys' bytes;
+      unknown as the three before.
+    - `key_bits`: The key's length in bits, as QPDF gives it.
+    - `stream_method`, `string_method`, `embedded_file_method`: The methods
+      for streams, strings and embedded files, as ISO 32000-2 gives them for
+      the values above; unknown where they do not settle it: invalid for
+      another `/CFM`, a filter `/CF` lacks or an entry of another type;
+      unreadable where QPDF may have dropped what it rests on; the engines
+      disagreeing for `/CFM` `/None` or none, and for a filter named
+      `/Identity` that `/CF` defines.
+    - `user_password_matched`, `owner_password_matched`: Whether the password
+      given to `open()` matched the user's, and whether it matched the
+      owner's; no password is the empty one.
+    """
+
     ref: ObjectRef | None
-    # Names, a number or a flag as written; None where absent; unknown where
-    # of another type, or where QPDF mis-read an object of the file and finds
-    # it absent, for QPDF drops a key whose value it reads as null.
     filter: Name | None | Unknown
     sub_filter: Name | None | Unknown
     v: int
     r: int
-    # /Length in bits.
     length: int | None | Unknown
     p: int
-    # The bits of `p` for revision `r`.
     permissions: Permissions
     encrypt_metadata: bool | None | Unknown
-    # /StmF, /StrF and /EFF, and the crypt filters /CF defines, in the order of
-    # their keys' bytes; these unknown where QPDF mis-read an object of the
-    # file, for it may have dropped one.
     stream_filter: Name | None | Unknown
     string_filter: Name | None | Unknown
     embedded_file_filter: Name | None | Unknown
     crypt_filters: tuple[CryptFilter, ...] | Unknown
-    # QPDF's: the key's length in bits.
     key_bits: int
-    # The methods for streams, strings and embedded files, as ISO 32000-2
-    # gives them for the values above; unknown where they do not settle it:
-    # invalid for another /CFM, a filter /CF lacks or an entry of another
-    # type; unreadable where QPDF may have dropped what it rests on; the
-    # engines disagreeing for /CFM /None or none, and for a filter named
-    # /Identity that /CF defines.
     stream_method: CryptMethod | Unknown
     string_method: CryptMethod | Unknown
     embedded_file_method: CryptMethod | Unknown
-    # Whether the password given to open() matched the user's, and whether
-    # it matched the owner's; no password is the empty one.
     user_password_matched: bool
     owner_password_matched: bool
 
@@ -316,21 +359,26 @@ class Encryption:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Inspection:
-    """What pdfacts reads of a file's structure and its active content, through QPDF."""
+    """What pdfacts reads of a file's structure and its active content, through QPDF.
 
-    # The trailer's /Size, as Document.object_count gives it.
+    - `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+    - `objects`: The objects by kind.
+    - `pages`: A `PageContents` for each page, in page order.
+    - `contents`: What each page's /Contents names, in the order the pages
+      first name it: a stream or an indirect array once, however many pages
+      name it. Unknown where `pages` is, with its reason.
+    - `encryption`: An `Encryption`; None where the file is not encrypted.
+    - `active_content`: The actions, the XFA and the embedded files.
+    - `warnings`: What QPDF warned of while it read every object for the
+      inspection.
+    """
+
     size: int | Unknown
     objects: ObjectCounts | Unknown
-    # Each page's /Contents, in page order.
     pages: tuple[PageContents, ...] | Unknown
-    # What each page's /Contents names, in the order the pages first name it:
-    # a stream or an indirect array once, however many pages name it. Unknown
-    # where `pages` is, with its reason.
     contents: tuple[Contents, ...] | Unknown
-    # None where the file is not encrypted.
     encryption: Encryption | None | Unknown
     active_content: ActiveContent | Unknown
-    # What QPDF warned of while it read every object for the inspection.
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:

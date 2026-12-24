@@ -21,7 +21,12 @@ from pdfacts.core.errors import ConfigurationError
 
 
 class FontPolicy(StrEnum):
-    # Only fonts embedded in the file and the engine's built-in substitutes.
+    """Which fonts PDFium may use for a font the file does not embed.
+
+    - `EMBEDDED_ONLY`: Only fonts embedded in the file and the engine's
+      built-in substitutes.
+    """
+
     EMBEDDED_ONLY = "embedded-only"
 
 
