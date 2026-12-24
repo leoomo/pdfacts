@@ -155,6 +155,10 @@ may break callers.
   and does not say that it generated it; the character is left out, as those it
   calls generated are. Any other character of no text object that it does not
   call generated is still an error (#210).
+- They no longer raise `ZeroDivisionError` where the content has a text size of 0,
+  or `ValueError` where a number of it is beyond what a float holds. What such a
+  glyph has no extent or no place for is unknown, `unreadable`, as with
+  `TextRules.V2`, and it is in no word and no line (#235).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
 - `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
   the rules of `annotations()`. Before, they were None for every widget, also

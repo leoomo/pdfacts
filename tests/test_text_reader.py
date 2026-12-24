@@ -337,3 +337,54 @@ def test_a_space_drawn_within_right_to_left_text_is_a_glyph():
     assert texts.count(0x20) == 1
     with pdfacts.open(data) as document:
         assert [ord(glyph.text) for glyph in glyphs(document, 0)] == texts
+
+
+BEYOND = b"1" + b"0" * 40 + b".0"  # PDFium keeps 32 bits of it: infinite
+
+
+@pytest.mark.parametrize(
+    ("content", "place", "extent"),
+    [
+        (b"/F1 0 Tf -50 Tz 2 Tw (AB C) Tj", True, "extent"),
+        (b"/F1 10 Tf %s Tz (AB) Tj" % BEYOND, False, "beyond"),
+        (b"/F1 %s Tf (AB) Tj" % BEYOND, True, "beyond"),
+        (b"/F1 10 Tf %s 0 0 1 0 0 Tm (AB) Tj" % BEYOND, False, "beyond"),
+        (b"/F1 10 Tf 1 0 0 1 %s 0 Tm (AB) Tj" % BEYOND, False, None),
+        (b"/F1 10 Tf 1 0 0 1 0 -%s Tm (AB) Tj" % BEYOND, False, None),
+        (b"/F1 10 Tf %s Ts (AB) Tj" % BEYOND, False, None),
+    ],
+)
+def test_a_glyph_without_extent_or_beyond_a_float(content, place, extent):
+    """Its values are unknown, and it is in no word and no line (#235)."""
+    data = page_file(b"q BT " + content + b" ET Q BT /F1 10 Tf 100 200 Td (D) Tj ET")
+    found, made, joined = read(data)
+    *odd, last = found
+    assert odd
+    assert (last.text, last.origin, last.size, last.box) == ("D", Point(100, 200), 10.0, box(100))
+    assert (texts(made), texts(joined)) == (["D"], ["D"])
+    details = {
+        "extent": "the glyph matrix has no extent",
+        "beyond": "the glyph lies beyond what a float holds",
+    }
+    glyph = odd[0]
+    if place:
+        assert isinstance(glyph.origin, Point)
+    else:
+        assert glyph.origin == Unknown(UnknownReason.UNREADABLE, details["beyond"])
+    if extent is None:
+        assert (glyph.direction, glyph.size, glyph.upright) == (0.0, 10.0, True)
+        assert glyph.box == glyph.origin
+    else:
+        why = Unknown(UnknownReason.UNREADABLE, details[extent])
+        assert (glyph.direction, glyph.size, glyph.upright) == (why, why, why)
+        assert glyph.box == (why if place else glyph.origin)
+
+
+@pytest.mark.parametrize("reader", [glyphs, words, lines])
+def test_a_character_spacing_beyond_a_float(reader):
+    """The first character is where the content puts it; what comes after is not."""
+    data = page_file(b"BT /F1 10 Tf 100 200 Td %s Tc (AB) Tj ET" % BEYOND)
+    with pdfacts.open(data) as document:
+        found = reader(document, 0)
+    assert found[0].text == "A"
+    assert found[0].box in (box(100), Rect(100, 198, 110, 208))

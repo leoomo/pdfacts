@@ -28,6 +28,9 @@ _UNREADABLE = UnknownReason.UNREADABLE
 _INVALID = UnknownReason.INVALID
 _NOT_READ = UnknownReason.NOT_READ
 
+_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
+_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
+
 # The alphas where the glyph's rule set does not read them (TextRules.V1):
 # one Unknown object, shared by every glyph of the rule set.
 _ALPHAS_NOT_READ = Unknown(_NOT_READ, "the glyph's rule set does not read the alphas")
@@ -188,11 +191,13 @@ def _text_of(cluster: list[TextCharacter]) -> str | Unknown:
 
 def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharacter]) -> Glyph:
     first = cluster[0]
-    origin: Point | Unknown = (
-        point(*first.origin)
-        if first.origin is not None
-        else Unknown(_UNREADABLE, "PDFium gives no origin")
-    )
+    origin: Point | Unknown
+    if first.origin is None:
+        origin = Unknown(_UNREADABLE, "PDFium gives no origin")
+    elif all(map(math.isfinite, first.origin)):
+        origin = finite_point(*first.origin)
+    else:
+        origin = _BEYOND
     direction, size, along = _frame(first)
     box: Quad | Unknown
     if isinstance(origin, Unknown) or isinstance(along, Unknown):
@@ -244,11 +249,13 @@ def _frame(
     sign = 1.0 if character.font_size > 0 else -1.0
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
-    if length == 0 or area == 0:
-        why = Unknown(_UNREADABLE, "the glyph matrix has no extent")
-        return why, why, why
+    if not (math.isfinite(length) and math.isfinite(area) and math.isfinite(character.font_size)):
+        return _BEYOND, _BEYOND, _BEYOND
+    size = abs(character.font_size) * area / length if length else 0.0
+    if size == 0:
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
     unit = (sign * a / length, sign * b / length)
-    return degrees_of(*unit), abs(character.font_size) * area / length, unit
+    return degrees_of(*unit), size, unit
 
 
 def _box(
@@ -258,7 +265,7 @@ def _box(
     cluster: list[TextCharacter],
     ascent: float,
     descent: float,
-) -> Quad:
+) -> Quad | Unknown:
     """The advance box: along the baseline, the extent of PDFium's loose
     boxes; across, the descent and the ascent of the font at the glyph's size."""
     assert not isinstance(size, Unknown)
@@ -269,6 +276,8 @@ def _box(
         for x in (c.loose_box[0], c.loose_box[2])  # type: ignore[index]
         for y in (c.loose_box[1], c.loose_box[3])  # type: ignore[index]
     ]
+    if not all(math.isfinite(z) for corner in corners for z in corner):
+        return _BEYOND
     projected = [(x - origin.x) * ux + (y - origin.y) * uy for x, y in corners]
     start, end = min(projected), max(projected)
     low, high = descent * size, ascent * size
@@ -281,9 +290,6 @@ def _box(
 
 
 # --- TextRules.V2 ---------------------------------------------------------------------
-
-
-_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
 
 
 def content_glyphs_of(
@@ -351,7 +357,6 @@ _make_ref = maker(GlyphRef)
 
 _NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
 _NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
-_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
 
 type _Turn = tuple[float | Unknown, float | Unknown, bool | Unknown, tuple[float, float], float]
 
