@@ -608,6 +608,11 @@ PDFium's font configuration belongs to the process, so one process has one
 policy. It is installed before the first document is opened, and
 `engine_info()` names it in `font_policy`, because it changes the facts.
 
+PDFium stands two variable fonts in for the fonts that are neither embedded nor
+one of the standard 14, and leaves them as the glyph drawn last needed them. Every
+page is read and rendered with both as they are before anything is drawn, so
+that no other file and no earlier rendering changes a box (#241).
+
 Reason: 28 of 104 files gave different glyph facts on macOS and Linux. With
 host fonts ignored, all 104 were identical on macOS arm64, Linux arm64 and
 Linux x86_64, compared at 0.001 pt.

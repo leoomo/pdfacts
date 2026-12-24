@@ -21,6 +21,14 @@ may break callers.
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
 
+### Fixed
+
+- `TextRules.V1`: the boxes of glyphs in a font that is not embedded, and so of
+  words and lines, no longer depend on what the process rendered before. Nor does
+  `render()` where such a font has no `/Widths`. The boxes are those of a process
+  that has rendered nothing; the width PDFium has for `N` and `Ñ` in its font
+  without serifs is a thousandth of the font size smaller ("Fonts", #241).
+
 ## 0.3.0 (2026-12-24)
 
 This release adds two opt-in text rule sets, annotation reading, the scripts of
