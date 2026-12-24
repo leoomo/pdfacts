@@ -471,12 +471,14 @@ def test_quiet_key_is_the_same_for_the_same_annotation(monkeypatch):
 
 
 OVERFLOW_INT = b"18446744073709551617"
-DUP_KEY_DICT = b"<< /A 1 /A 2 >>"
+# A warning that still counts in _loses_a_value after #195 relaxed duplicate keys
+# (a broken hex string <zz> in the noise dictionary, still a mis-read of it).
+WARN_HEX_DICT = b"<< /A <zz> >>"
 
 NOISE_CASES = [
     ("P-overflow", b"/P 31 0 R", {31: OVERFLOW_INT}, True),
-    ("P-dup-key", b"/P 31 0 R", {31: DUP_KEY_DICT}, True),
-    ("Contents-dup-key", b"/Contents 31 0 R", {31: DUP_KEY_DICT}, True),
+    ("P-warn-hex", b"/P 31 0 R", {31: WARN_HEX_DICT}, True),
+    ("Contents-warn-hex", b"/Contents 31 0 R", {31: WARN_HEX_DICT}, True),
     ("C-overflow", b"/C 31 0 R", {31: OVERFLOW_INT}, True),
     (
         "AP-BBox-overflow",
@@ -488,14 +490,14 @@ NOISE_CASES = [
         False,
     ),
     (
-        "AP-Matrix-dup-key",
+        "AP-Matrix-warn-hex",
         b"/AP << /N 32 0 R >>",
         {
             32: stream(
                 b"0 0 m 4 0 l S",
                 b"/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Matrix 31 0 R",
             ),
-            31: DUP_KEY_DICT,
+            31: WARN_HEX_DICT,
         },
         False,
     ),
@@ -645,6 +647,37 @@ def test_widget_noise_costs_no_other_fact(noisy_entries, extra_objects, paths_sa
         ) == (warn_unread, warn_unread, warn_unread, warn_unread)
 
 
+def test_a_duplicate_key_noise_in_quiet_view_costs_no_quiet_fact():
+    """#195: a noise object that only repeats a key no longer makes the quiet
+    annotation view warn-count it, so the widget's quiet facts are read."""
+    clean = (
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (noisy) /Rect [10 10 110 30] /F 4"
+        b" /Contents (note) /C [0 1 0] /P 3 0 R >>"
+    )
+    dup_noise = (
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (noisy) /Rect [10 10 110 30] /F 4"
+        b" /Contents (note) /C [0 1 0] /P 31 0 R >>"
+    )
+    objs = {
+        **furniture(),
+        22: clean,
+        30: dup_noise,
+        31: b"<< /A 1 /A 2 >>",
+        3: page_dict(3, b"22 0 R 30 0 R"),
+        4: page_dict(4, b""),
+    }
+    data = build(objs, 1)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=20)) as doc:
+        widgets = pdfacts.widgets(doc, 0)
+        assert isinstance(widgets, tuple) and len(widgets) == 2, widgets
+        w_clean, w_dup = widgets
+        # Contents, colour and appearance do not depend on /P's object: known in both.
+        assert w_dup.contents == "note" and w_dup.colour == w_clean.colour
+        assert w_dup.appearance == w_clean.appearance
+        # /P names object 31 (an indirect object the file places there).
+        assert w_dup.written_page == pdfacts.ObjectRef(object_number=31, generation=0)
+
+
 def test_link_P_noise_leaves_links_other_facts_and_the_page_alone():
     link_clean = (
         b"<< /Type /Annot /Subtype /Link /Rect [20 20 60 40] /F 4"
@@ -659,7 +692,7 @@ def test_link_P_noise_leaves_links_other_facts_and_the_page_alone():
             **furniture(),
             22: link_clean,
             30: link_noisy,
-            31: DUP_KEY_DICT,
+            31: WARN_HEX_DICT,
             3: page_dict(3, b"22 0 R 30 0 R"),
             4: page_dict(4, b""),
         },
@@ -701,11 +734,11 @@ def test_more_than_eight_warning_steps_spend_the_views():
             b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w%d) /Rect [10 10 110 30] /F 4"
             b" /Contents (note) /C [0 1 0] /P %d 0 R >>" % (i, warn_obj)
         )
-        objects[warn_obj] = b"<< /A 1 /A 2 >>"
+        objects[warn_obj] = WARN_HEX_DICT
         entries0.append(b"%d 0 R" % number)
     # Two more noisy Links on page 1: the budget is per document, not per page.
-    objects[80] = b"<< /A 1 /A 2 >>"
-    objects[81] = b"<< /A 1 /A 2 >>"
+    objects[80] = WARN_HEX_DICT
+    objects[81] = WARN_HEX_DICT
     objects[82] = b"<< /Type /Annot /Subtype /Link /Rect [0 0 20 20] /P 80 0 R >>"
     objects[83] = b"<< /Type /Annot /Subtype /Link /Rect [20 0 40 20] /P 81 0 R >>"
     objects[3] = page_dict(3, b" ".join(entries0))
@@ -769,7 +802,7 @@ def test_a_direct_annotation_that_pages_share_is_read_once():
         **furniture(),
         2: b"<< /Type /Pages /Kids [%s] /Count 9 >>" % b" ".join(b"%d 0 R" % n for n in pages),
         30: b"[null << /Subtype /Link /Rect [10 10 20 20] /P 31 0 R >>]",
-        31: DUP_KEY_DICT,
+        31: WARN_HEX_DICT,
         32: stream(b"BT /F1 10 Tf /G gs (A) Tj ET"),
     }
     for number in pages:
@@ -796,7 +829,7 @@ def test_the_annotations_spend_no_view_of_the_text():
         b" /ExtGState << /G << /ca 0.5 >> >> >> >>"
         % b" ".join(b"<< /Subtype /Link /Rect [0 0 9 9] /P %d 0 R >>" % n for n in range(60, 70)),
         32: stream(b"BT /F1 10 Tf /G gs (A) Tj ET"),
-        **{n: DUP_KEY_DICT for n in range(60, 70)},
+        **{n: WARN_HEX_DICT for n in range(60, 70)},
     }
     with pdfacts.open(build(objects, 1)) as doc:
         links = pdfacts.annotations(doc, 0)
