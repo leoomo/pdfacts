@@ -33,17 +33,18 @@ may break callers.
 - `max_forms_per_page` no longer depends on the order in which a page draws
   the forms that use a tiling pattern or a soft mask group, where each drawing
   inherits the same state. Each was counted again with every drawing of the
-  form that met it first, so two forms drawn as AAB and as BAA counted 7 and 5. A soft mask group now counts for each
-  resources its names fall back on. A Type 3 font counts each code PDFium may
-  load with it as its largest glyph procedure: the codes shown with it, also
-  in a form that takes it from what draws it, codes 65 and 103 when it is
-  selected, and every code when its `/FontBBox` is empty. Before, its glyph
-  procedures were counted from their names and the font's encoding, and could
-  count less than PDFium parses. A page that may select a Type 3 font by a name
-  PDFium may read otherwise than QPDF is refused with `LimitUncheckedError`:
-  a key of an `/ExtGState` that begins with `Font` but is not `/Font`, a
-  `/Font` there that does not begin with a name, or a name with a byte outside
-  0x21 to 0x7E, a `#`, or 254 bytes or more (#266).
+  form that met it first, so two forms drawn as AAB and as BAA counted 7 and 5.
+  A soft mask group now counts for each resources its names fall back on.
+- `max_forms_per_page` counts a Type 3 font for being reachable, not for being
+  selected: each Type 3 font in a `/Font` that a counted stream's resources
+  hold, or that an array of any `/ExtGState` there refers to, counts once for
+  the page, as 257 times its largest glyph procedure (every code, and one parse
+  more), four times that where a procedure's bytes hold `Tf`, `gs` or `Do`.
+  Before, its glyph procedures were counted from where the page selects it,
+  their names and the font's encoding, and PDFium could parse more: it takes a
+  font's name from operands and keys QPDF reads otherwise, a boolean among
+  them. A page whose `/Font` holds an object QPDF mis-reads is refused with
+  `LimitUncheckedError`, also where the page does not use it (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

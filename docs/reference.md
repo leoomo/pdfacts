@@ -1813,9 +1813,9 @@ None means no limit. Each is checked as early as it can be.
   differently it can differ from what PDFium parses. Drawings in another
   order, each inheriting the same state, count the same, and it counts
   more than PDFium parses where an exact count is not simple, as for the
-  glyph procedures of a Type 3 font (#266). When QPDF cannot count them,
-  as where a Type 3 font may be selected by a name PDFium may read
-  otherwise, the page is refused with LimitUncheckedError.
+  glyph procedures of a Type 3 font, which count for every Type 3 font
+  the page can reach, whether or not it is selected (#266). When QPDF
+  cannot count them, the page is refused with LimitUncheckedError.
 
 ## Errors
 
