@@ -4,6 +4,16 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+### Added
+
+- [docs/reference.md](docs/reference.md): every exported name with its signature and
+  its docstring, which now says for each field what it is, its unit or space, when it
+  is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
+  what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
+  a process of its own. No behaviour changes (#209).
+
 ## 0.3.0 (2026-12-24)
 
 This release adds two opt-in text rule sets, annotation reading, the scripts of

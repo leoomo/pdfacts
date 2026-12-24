@@ -70,7 +70,8 @@ Publishing needs the maintainer's go-ahead for that version. The steps:
    `uv lock`, where nothing but that version may change, renames "Unreleased" in
    [CHANGELOG.md](CHANGELOG.md) to the version and its date, says there what a
    caller has to change, and records the gates in
-   [docs/capabilities.md](docs/capabilities.md). It is merged like any other.
+   [docs/capabilities.md](docs/capabilities.md). It sets the version in the address
+   under "Installation" of the [README](README.md) too. It is merged like any other.
 3. The merge commit is tagged `vX.Y.Z`, and the wheel and the source archive are
    built from a clean checkout of the tag with `uv build`.
 4. The GitHub release holds that section of the changelog, both files and their

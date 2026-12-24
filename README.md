@@ -81,13 +81,16 @@ So pdfacts cannot be installed beside a package that needs other versions of
 pypdfium2 or pikepdf; the installer then reports a conflict or takes an older
 release of that package. Give the two an environment each.
 
-The package is not on a public index yet; install it from a checkout:
+The package is not on a public index yet. Each version is a
+[release](https://github.com/leoomo/pdfacts/releases) with its SHA-256; this adds the
+wheel to a project:
 
 ```bash
-git clone https://github.com/leoomo/pdfacts.git
-cd pdfacts
-uv sync        # or: pip install .
+uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.3.0/pdfacts-0.3.0-py3-none-any.whl"
 ```
+
+`pip install` takes the same address in quotes. A checkout of the repository is
+installed with `uv sync`.
 
 Run Python in that environment, with `uv run python`:
 
