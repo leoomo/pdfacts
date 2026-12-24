@@ -1495,8 +1495,8 @@ annotations:
 - each form each time it is drawn, down to 40 levels below the content that
   draws it; one drawn deeper counts once and is not parsed;
 - a tiling pattern once, when first used, a soft mask group once per
-  fallback resource context, and a Type 3 font for the codes PDFium may load
-  with it, as below;
+  fallback resource context, and each Type 3 font the page can reach, as
+  below;
 - for each annotation, each stream of its normal appearance, hidden
   annotations too;
 - a page's content and an appearance each start their own 40 levels; a
@@ -1507,24 +1507,21 @@ Each of these that is counted once is counted once for the page, however
 often the forms that use it are drawn; drawing them in another order, with the
 state each drawing inherits unchanged, does not change the count (#266).
 
-Count each distinct code shown with a Type 3 font, including in forms
-inheriting it, plus 65 and 103 on selection. If the scaled `/FontBBox` may
-truncate to all zeros, count 257 instead (256 codes plus one measured
-allowance). Charge each code the largest procedure across selection contexts,
-four times if a procedure or a form it draws can select a font. Allow for a
-failed `Tf` retaining the current font (read in PDFium's source and measured,
-2026-12-24). Where a Type 3 font can be selected or be the font, the page is
-refused with `LimitUncheckedError` unless every name that may select one — a
-`Tf` or `gs` operand, a key of the fonts, the first value of an
-`/ExtGState`'s `/Font` — is a name written in place, of bytes 0x21 to 0x7E,
-without a `#` and of fewer than 254 bytes (a key, whose spelling QPDF does not
-keep, fewer than 85), and no `/ExtGState` key but `/Font` begins with `Font`.
+A Type 3 font the page can reach counts 257 times its largest glyph
+procedure, four times that where a procedure can select a font or draw a form,
+once per page however often it is used (#266). The page reaches each Type 3
+font in a `/Font` of the resources a counted stream uses or falls back on, and
+each one an array of any `/ExtGState` there refers to, whether or not it is
+selected; 257 is every code and one parse more, which PDFium was measured to
+make where it loads them all, and a procedure can select a font or draw a form
+where its bytes hold `Tf`, `gs` or `Do` (read in PDFium's source and measured,
+2026-12-24).
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance the page's, a
 soft mask group those its context falls back on, the page's or a Type 3
-font's, a glyph procedure those of its font or of where the font was
-selected, a pattern none; where the resources in use lack the
+font's, a glyph procedure those of its font or of each place the font is
+reached, a pattern none; where the resources in use lack the
 kind of name (`/XObject`, `/Font`, ...), PDFium looks in the page's, except for
 a pattern. Where PDFium reads leniently, so does the count (measured,
 2026-10-01): a stream's dictionary wherever a dictionary is expected, and a
