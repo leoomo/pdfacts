@@ -1101,13 +1101,16 @@ def test_a_header_is_checked_once_however_many_objects_it_holds(monkeypatch):
             looked_through.append(1)
             return super().__contains__(value)
 
-    read = qpdf._object_stream_header
+    read = qpdf._object_stream_parts
 
     def counted(pdf, number):
-        header = read(pdf, number)
-        return None if header is None else Header(header)
+        parts = read(pdf, number)
+        if parts is None:
+            return None
+        body, numbers, bounds = parts
+        return body, Header(numbers), bounds
 
-    monkeypatch.setattr(qpdf, "_object_stream_header", counted)
+    monkeypatch.setattr(qpdf, "_object_stream_parts", counted)
     compressed = [(9, b"2"), *((10 + i, b"1") for i in range(100))]
     indices = {number: index for index, (number, _) in enumerate(compressed)}
     with pdfacts.open(object_stream_file(compressed, indices)) as document:

@@ -593,9 +593,9 @@ def test_a_pattern_colour_space_whose_family_is_a_string(space, expected):
     ids=["a shading's white", "a tiling pattern's grey"],
 )
 def test_a_colour_pdfium_makes_up_is_unknown_where_qpdf_misses_the_pattern(shown, hidden):
-    """The part that sets the pattern is named with another generation:
-    PDFium reads it, QPDF reads null and does not warn (measured in review).
-    The colours PDFium makes up are not read where a pattern is set."""
+    """The part that sets the pattern is named with another generation
+    (`21 1 R` where only `21 0` exists): rule A (#220, "Object identity")
+    now makes every value from QPDF unknown on open before colours are read."""
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
         2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
@@ -610,7 +610,13 @@ def test_a_colour_pdfium_makes_up_is_unknown_where_qpdf_misses_the_pattern(shown
         21: stream(hidden),
         22: stream(RECT + b"f"),
     }
-    assert colours(build(objects, 1)) == [(FILL, None)]
+    detail = (
+        "object 4 0 refers to 21 1 R, and the cross-reference gives object 21 "
+        "with generation 0: QPDF reads null, PDFium object 21"
+    )
+    with pdfacts.open(build(objects, 1)) as document:
+        assert document.warnings[0] == detail
+        assert paths(document, 0) == Unknown(UnknownReason.ENGINES_DISAGREE, detail)
 
 
 def test_a_colour_space_named_as_a_device_colour_space_is_not_looked_up():

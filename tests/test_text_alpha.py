@@ -1103,20 +1103,18 @@ def test_thirty_three_small_factors_make_the_side_unreadable_on_the_range():
 
 
 def test_a_real_below_the_float_range_is_unreadable_on_the_range():
-    """/ca 1e-400: a positive number the float holds as 0."""
+    """/ca 1e-400 written in 402 bytes: past rule A's 256-byte object limit (#220)."""
+    num = b"0." + b"0" * 399 + b"1"
     data = page(
         b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
         extgstate=b"/G 6 0 R",
-        objects={6: b"<< /Type /ExtGState /ca 0." + b"0" * 399 + b"1 >>"},
+        objects={6: b"<< /Type /ExtGState /ca " + num + b" >>"},
     )
-    (glyph,) = v2(data)
-    assert alphas(glyph) == (
-        Unknown(
-            UnknownReason.UNREADABLE,
-            "the alphas multiply to a number above 0 and below 1e-300",
-        ),
-        None,
-    )
+    detail = f"object 6 0 writes a number of {len(num)} bytes, of which PDFium reads 256"
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, detail
+        )
 
 
 def test_a_real_zero_in_the_nesting_stays_zero():
@@ -1314,8 +1312,8 @@ def test_aliases_give_one_answer():
 
 
 def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
-    tiny = b"0." + b"0" * 399 + b"1"  # 10^-400, written as a PDF real
-    # Outer /ca 0 with inner 10^-400, and the reverse:
+    """tiny factor written in 402 bytes in ExtGState: rule A unknown on open (#220)."""
+    tiny = b"0." + b"0" * 399 + b"1"  # 10^-400 as a PDF decimal, 402 bytes
     for outer, inner in ((b"0", tiny), (tiny, b"0")):
         objects = {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -1334,8 +1332,14 @@ def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
             ),
             8: b"<< /Type /ExtGState /ca " + inner + b" >>",
         }
-        (glyph,) = v2(build(objects, 1))
-        assert glyph.fill_alpha == 0.0
+        obj_num = 10 if len(outer) > 256 else 8
+        detail = (
+            f"object {obj_num} 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+        )
+        with pdfacts.open(build(objects, 1)) as document:
+            assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, detail
+            )
 
 
 def test_nested_33_with_zero_stroke():
@@ -1349,8 +1353,8 @@ def test_nested_33_with_zero_stroke():
 
 
 def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
+    """tiny /ca written in 327 bytes: past rule A's 256-byte object limit (#220)."""
     tiny = b"0." + b"0" * 323 + b"3"  # 3e-324 as a plain PDF decimal
-    # Inner group with /ca .51, drawn under outer /ca tiny:
     data = page(
         b"/GS gs /G Do",
         extgstate=b"/GS 6 0 R",
@@ -1364,11 +1368,11 @@ def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
             9: b"<< /Type /ExtGState /ca .51 >>",
         },
     )
-    (glyph,) = v2(data)
-    assert glyph.fill_alpha == Unknown(
-        UnknownReason.UNREADABLE,
-        "the alphas multiply to a number above 0 and below 1e-300",
-    )
+    detail = f"object 6 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, detail
+        )
 
 
 def test_zero_does_not_override_an_unknown_for_another_reason():

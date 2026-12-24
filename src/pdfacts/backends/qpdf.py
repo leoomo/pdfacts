@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from itertools import islice
 from types import MappingProxyType
 from typing import NamedTuple
 
@@ -348,6 +349,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        tokens_read_otherwise: str | None = None,
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -358,6 +360,7 @@ class QpdfDocument:
         self._pages = pages
         self._pages_as_written = pages_as_written
         self._objects_as_written = objects_as_written
+        self._tokens_read_otherwise = tokens_read_otherwise
         self._cross_reference = cross_reference
         # Plain data kept so that shared objects convert once (issue #36).
         self._kept = _Kept()
@@ -410,7 +413,13 @@ class QpdfDocument:
                 # Walked now, so that what QPDF changed is among the warnings
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
-                as_written, table, objects_as_written = _prepared(unwalked)
+                parts_cache: dict[int, _ObjStmParts | None] = {}
+                as_written, table, objects_as_written = _prepared(unwalked, parts_cache)
+                tokens_detail = (
+                    _tokens_read_otherwise(data, unwalked, table, parts_cache)
+                    if objects_as_written
+                    else None
+                )
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -430,6 +439,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            tokens_detail,
         )
 
     def page_count(self) -> int:
@@ -453,6 +463,12 @@ class QpdfDocument:
         """Whether each compressed object is named once in its object stream, at its index."""
         self._check_open()
         return self._objects_as_written
+
+    def tokens_read_otherwise(self) -> str | None:
+        """Rule A (#220): the first number of more than 256 bytes or reference
+        to another generation in an object's syntax, or None."""
+        self._check_open()
+        return self._tokens_read_otherwise
 
     def security_handler_revision(self) -> int | None:
         """/R of the security handler; None where QPDF reads the file as not
@@ -1728,8 +1744,12 @@ def _encryption_dictionary(obj: object) -> bool:
     )
 
 
+_ObjStmParts = tuple[bytes, list[int], list[tuple[int, int]]]
+
+
 def _prepared(
     view: pikepdf.Pdf,
+    parts_cache: dict[int, _ObjStmParts | None] | None = None,
 ) -> tuple[
     tuple[tuple[int, int] | None, ...] | None, Mapping[tuple[int, int], pikepdf.XrefEntry], bool
 ]:
@@ -1742,7 +1762,7 @@ def _prepared(
     read from is prepared the same way (QpdfDocument._text_view)."""
     as_written = _page_objects_as_written(view)
     table = view.get_xref_table()
-    return as_written, table, _objects_as_written(view, table)
+    return as_written, table, _objects_as_written(view, table, parts_cache)
 
 
 def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, ...] | None:
@@ -1777,7 +1797,9 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
 
 
 def _objects_as_written(
-    pdf: pikepdf.Pdf, table: Mapping[tuple[int, int], pikepdf.XrefEntry]
+    pdf: pikepdf.Pdf,
+    table: Mapping[tuple[int, int], pikepdf.XrefEntry],
+    parts_cache: dict[int, _ObjStmParts | None] | None = None,
 ) -> bool:
     """Whether each compressed object is named once in its object stream, at its index.
 
@@ -1787,31 +1809,42 @@ def _objects_as_written(
     index. QPDF finds the object by the number in the stream's header and
     keeps the last of two with one number; PDFium takes what sits at the
     index. Both read the same only when the header names the object at that
-    index and names no number twice.
+    index and names no number twice. Decoded streams sit in `parts_cache` so
+    that the open checks share one decoding of each object stream.
     """
-    headers: dict[int, list[int]] = {}
+    cache: dict[int, _ObjStmParts | None] = {} if parts_cache is None else parts_cache
     for (number, _), entry in table.items():
         if entry.type != 2:
             continue
-        header = headers.get(entry.obj_stream_number)
-        if header is None:
-            header = _object_stream_header(pdf, entry.obj_stream_number)
-            if header is None or 0 in header or len(set(header)) != len(header):
-                return False
-            headers[entry.obj_stream_number] = header
+        stream_number = entry.obj_stream_number
+        if stream_number not in cache:
+            parts = _object_stream_parts(pdf, stream_number)
+            if parts is not None:
+                numbers = parts[1]
+                if 0 in numbers or len(set(numbers)) != len(numbers):
+                    parts = None
+            cache[stream_number] = parts
+        parts = cache[stream_number]
+        if parts is None:
+            return False
+        numbers = parts[1]
         index = entry.obj_stream_index
-        if not 0 <= index < len(header) or header[index] != number:
+        if not 0 <= index < len(numbers) or numbers[index] != number:
             return False
     return True
 
 
-def _object_stream_header(pdf: pikepdf.Pdf, number: int) -> list[int] | None:
-    """The object numbers the header of object stream `number` names, in order.
+def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
+    """One decoded object stream's body, its header's object numbers, and the
+    byte span (start, end) of each header slot in the body; None where unread.
 
     None when the object `(number, 0)` is not a stream, its /N or /First is
-    not an integer from 0, reading its data raises, or the bytes before
-    /First are not exactly 2 * N tokens of ASCII digits separated by PDF
-    white space. The even tokens are the numbers.
+    not an integer from 0, /First lies past the end of the body, reading its
+    data raises, or the bytes before /First are not exactly 2 * N tokens of
+    ASCII digits separated by PDF white space, or an offset cannot be read
+    as an int. Spans run from /First plus each slot's offset to the next
+    higher header offset, or to the end of the body, never past it and never
+    into a neighbouring object.
     """
     try:
         stream = pdf.get_object(number, 0)
@@ -1828,18 +1861,243 @@ def _object_stream_header(pdf: pikepdf.Pdf, number: int) -> list[int] | None:
             or first < 0
         ):
             return None
-        head = stream.read_bytes()[:first]
+        body = stream.read_bytes()
     except (pikepdf.PdfError, ValueError):
         return None
+    if first > len(body):
+        return None
+    head = body[:first]
     tokens = re.split(rb"[\x00\t\n\x0c\r ]+", head.strip(b"\x00\t\n\x0c\r "))
     if len(tokens) != 2 * count:
         return None
-    numbers = []
-    for token in tokens:
-        if not token.isdigit():
-            return None
-        numbers.append(int(token))
-    return numbers[::2]
+    try:
+        values = [int(token) for token in tokens if token.isdigit()]
+    except ValueError:
+        return None
+    if len(values) != 2 * count:
+        return None
+    numbers = values[::2]
+    offsets = values[1::2]
+    ordered = sorted((off, i) for i, off in enumerate(offsets))
+    bounds: list[tuple[int, int]] = [(0, 0)] * count
+    size = len(body)
+    for pos_idx, (off, slot) in enumerate(ordered):
+        next_off = ordered[pos_idx + 1][0] if pos_idx + 1 < len(ordered) else size - first
+        start = max(first, min(first + off, size))
+        finish = max(start, min(first + next_off, size))
+        bounds[slot] = (start, finish)
+    return body, numbers, bounds
+
+
+# --- Numbers and references as PDFium reads them (#220, rule A) ----------------
+
+# Lexical conventions of ISO 32000-1, 7.2 (Table 1 and delimiter characters):
+# the six white-space bytes, comments from '%' to CR or LF, and the ten delimiter
+# characters. Written from the specification, not from any engine's source.
+_SY_WS_BYTES = rb"\x00\x09\x0a\x0c\x0d\x20"
+_SY_WS_COMMENT_RE = re.compile(rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*")
+_SY_NAME_RE = re.compile(rb"/[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]*")
+_SY_TOKEN_CHARS_RE = re.compile(rb"[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]+")
+_SY_NUM_RE = re.compile(rb"[0-9+\-.]+")
+_SY_DIGITS_RE = re.compile(rb"\d+")
+_SY_STR_SPECIAL_RE = re.compile(rb"[()\\]")
+
+
+def _syntax_tokens(data: bytes, start: int, end: int):
+    """Yield (kind, s, e) tokens of PDF syntax in data[start:end].
+
+    kind 1 is a number token (made of digits and '+', '-', '.'), kind 2 is a
+    word or operator keyword, kind 0 is one non-word item (a name, a literal or
+    hex string, an array or dictionary delimiter, braces). White space and
+    comments yield nothing. A kind-0 token separates two numbers for the
+    caller, so `11 (x) 1 R` is never read as `11 1 R` while `11 1 R` is three
+    tokens. Nothing larger than a token position pair is kept; strings are
+    skipped in C with `find`/`search` and never decoded or copied.
+    """
+    pos = start
+    while pos < end:
+        pos = _SY_WS_COMMENT_RE.match(data, pos, end).end()
+        if pos >= end:
+            break
+        byte = data[pos]
+        if byte == 0x2F:  # '/' name: from '/' to white space or delimiter
+            m = _SY_NAME_RE.match(data, pos, end)
+            npos = m.end() if m is not None else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        if byte == 0x28:  # '(' literal string, nested parentheses and escapes
+            level = 1
+            p = pos + 1
+            while p < end and level > 0:
+                m = _SY_STR_SPECIAL_RE.search(data, p, end)
+                if m is None:
+                    p = end
+                    break
+                sp = m.start()
+                if data[sp] == 0x5C:  # '\\' escapes the byte after it
+                    p = sp + 2
+                    continue
+                level += 1 if data[sp] == 0x28 else -1
+                p = sp + 1
+            yield (0, pos, p)
+            pos = p
+            continue
+        if byte == 0x3C:  # '<' hex string or '<<' dict open
+            if pos + 1 < end and data[pos + 1] == 0x3C:
+                yield (0, pos, pos + 2)
+                pos += 2
+            else:
+                close = data.find(b">", pos + 1, end)
+                npos = end if close < 0 else close + 1
+                yield (0, pos, npos)
+                pos = npos
+            continue
+        if byte == 0x3E:  # '>' single or '>>'
+            npos = pos + 2 if (pos + 1 < end and data[pos + 1] == 0x3E) else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        m = _SY_TOKEN_CHARS_RE.match(data, pos, end)
+        if m is None:
+            # A delimiter other than '(' '<' '>' ('[', ']', '{', '}', ')').
+            yield (0, pos, pos + 1)
+            pos += 1
+            continue
+        npos = m.end()
+        kind = 1 if _SY_NUM_RE.fullmatch(data, pos, npos) is not None else 2
+        yield (kind, pos, npos)
+        pos = npos
+
+
+def _check_object_syntax_tokens(
+    buf: bytes,
+    start: int,
+    end: int,
+    onum: int,
+    ogen: int,
+    gens_by_num: Mapping[int, set[int]],
+    *,
+    stop_keywords: bool,
+) -> str | None:
+    """The first rule A finding in tokens of one object, or None.
+
+    Keeps only the two previous token spans so memory does not grow with the
+    length of an object. A reference is two digit-only numbers followed by the
+    keyword `R` with no token between them."""
+    prev2 = None
+    prev1 = None
+    for kind, s, e in _syntax_tokens(buf, start, end):
+        if stop_keywords and kind == 2 and e - s in (5, 6):
+            word = buf[s:e]
+            if word == b"endobj" or word == b"stream":
+                break
+        if kind == 1 and e - s > 256:
+            return (
+                f"object {onum} {ogen} writes a number of {e - s} bytes, of which PDFium reads 256"
+            )
+        if (
+            kind == 2
+            and e - s == 1
+            and buf[s] == 0x52  # 'R'
+            and prev2 is not None
+            and prev1 is not None
+            and prev2[0] == 1
+            and prev1[0] == 1
+            and prev2[2] - prev2[1] <= 500
+            and prev1[2] - prev1[1] <= 500
+            and _SY_DIGITS_RE.fullmatch(buf, prev2[1], prev2[2]) is not None
+            and _SY_DIGITS_RE.fullmatch(buf, prev1[1], prev1[2]) is not None
+        ):
+            num = int(buf[prev2[1] : prev2[2]])
+            gen = int(buf[prev1[1] : prev1[2]])
+            gens = gens_by_num.get(num)
+            if gens is not None and gen not in gens:
+                gens_text = ", ".join(str(g) for g in sorted(gens))
+                return (
+                    f"object {onum} {ogen} refers to {num} {gen} R, "
+                    f"and the cross-reference gives "
+                    f"object {num} with generation {gens_text}: "
+                    f"QPDF reads null, PDFium object {num}"
+                )
+        prev2, prev1 = prev1, (kind, s, e)
+    return None
+
+
+def _tokens_read_otherwise(
+    data: bytes,
+    pdf: pikepdf.Pdf,
+    table: Mapping[tuple[int, int], pikepdf.XrefEntry],
+    parts_cache: dict[int, _ObjStmParts | None] | None = None,
+) -> str | None:
+    """Rule A on open (#220): the detail of the first object the cross-reference
+    names that writes a number of more than 256 bytes or a reference `n g R`
+    where object `n` is in the cross-reference with another generation and not
+    with `g`, reading objects in ascending (number, generation) order; None if
+    none. Trailer is not read.
+
+    Free entries (xref type 0) are not held objects: both engines read a
+    reference to a free or absent number as null. Object stream headers are
+    checked by the object-stream check, which shares `parts_cache` with this
+    scan so each object stream is decoded once at open; a compressed object's
+    slot is scanned by bounds (start, end) in its decoded body without
+    slicing it, and released once all of that stream's objects are read."""
+    gens_by_num: dict[int, set[int]] = {}
+    left_in_stream: dict[int, int] = {}
+    for (number, gen), entry in table.items():
+        if entry.type in (1, 2) and number != 0:
+            gens_by_num.setdefault(number, set()).add(gen)
+        if entry.type == 2:
+            left_in_stream[entry.obj_stream_number] = (
+                left_in_stream.get(entry.obj_stream_number, 0) + 1
+            )
+
+    cache: dict[int, _ObjStmParts | None] = {} if parts_cache is None else parts_cache
+    n_data = len(data)
+    for (number, gen), entry in sorted(table.items(), key=lambda kv: kv[0]):
+        if entry.type == 1:
+            if entry.offset is None or not (0 <= entry.offset < n_data):
+                continue
+            header_tokens = list(islice(_syntax_tokens(data, entry.offset, n_data), 3))
+            if len(header_tokens) < 3:
+                continue
+            detail = _check_object_syntax_tokens(
+                data,
+                header_tokens[2][2],
+                n_data,
+                number,
+                gen,
+                gens_by_num,
+                stop_keywords=True,
+            )
+            if detail is not None:
+                return detail
+        elif entry.type == 2:
+            stm_num = entry.obj_stream_number
+            idx = entry.obj_stream_index
+            if stm_num not in cache:
+                cache[stm_num] = _object_stream_parts(pdf, stm_num)
+            layout = cache[stm_num]
+            detail = None
+            if layout is not None and idx is not None and 0 <= idx < len(layout[2]):
+                body = layout[0]
+                start, finish = layout[2][idx]
+                detail = _check_object_syntax_tokens(
+                    body,
+                    start,
+                    finish,
+                    number,
+                    gen,
+                    gens_by_num,
+                    stop_keywords=False,
+                )
+            remaining = left_in_stream.get(stm_num, 0) - 1
+            left_in_stream[stm_num] = remaining
+            if remaining <= 0:
+                cache.pop(stm_num, None)
+            if detail is not None:
+                return detail
+    return None
 
 
 # --- widgets and their fields, as written ---------------------------------------
@@ -2481,6 +2739,7 @@ class _ContentParser(pikepdf.StreamParser):
         "_broken",
         "_has_operands",
         "_inline",
+        "long_number",
         "_stopped",
         "fault",
         "raised",
@@ -2501,12 +2760,17 @@ class _ContentParser(pikepdf.StreamParser):
         # 0 outside an inline image; 1 in its header after BI; 2 after ID,
         # waiting for the image itself; 3 after the image, waiting for EI.
         self._inline = 0
+        self.long_number = False
         self._stopped = False
         self.fault: str | None = None
         self.raised: Exception | None = None
 
     def handle_object(self, item, offset, length) -> None:
         is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
+        # Numbers keep their whole byte count here (`length` is the token's
+        # length); inline image data items are pikepdf Objects, not int/Decimal.
+        if isinstance(item, (int, Decimal)) and not isinstance(item, bool) and length > 255:
+            self.long_number = True
         self._has_operands = not is_operator
         if self._stopped:
             return
@@ -2574,10 +2838,13 @@ class _ContentParser(pikepdf.StreamParser):
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
 
-def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
+def _parse_content(
+    owner, read, ops_map=None, *, strict: bool = False, long_flag: list[bool] | None = None
+) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
     raised, if it did; a failure of the reading itself comes before it. Gives
-    the parser's `fault`."""
+    the parser's `fault`. With `long_flag` given, appends whether a number of
+    more than 255 bytes was seen anywhere in the stream (#220, rule B)."""
     parser = _ContentParser(read, ops_map, strict=strict)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
@@ -2586,6 +2853,8 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
     raised = None
     try:
         pikepdf.Object._parse_stream(owner, parser)
+        if long_flag is not None:
+            long_flag.append(parser.long_number)
         raised = parser.raised
         if raised is not None:
             raise raised
@@ -3334,8 +3603,14 @@ def _read_text(
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, states, colours, entered)
 
-    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
+    long_numbers: list[bool] = []
+    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True, long_flag=long_numbers):
         raise TextUnread("invalid-in-file", fault)
+    if long_numbers and long_numbers[0]:
+        raise TextUnread(
+            "unreadable",
+            "the content writes a number of more than 255 bytes, of which PDFium reads 255",
+        )
     colours.read_in(entered[-1] if entered else None, images)
 
 

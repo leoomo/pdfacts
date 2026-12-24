@@ -23,6 +23,16 @@ may break callers.
 
 ### Changed
 
+- `open()` makes every value from QPDF unknown for the document,
+  `engines-disagree`, where an object the cross-reference names writes a
+  number of more than 256 bytes or a reference `n g R` whose number the
+  cross-reference gives with another generation and not with `g`, as the
+  file writes it. The facts read through PDFium (the visible box,
+  `TextRules.V1`, rendering) are given as usual; `inspect()` and `scripts()`
+  are unknown, and `decrypt()` refuses such a file. The text of `TextRules.V2`
+  and `V3` is unknown, `unreadable`, where a content stream or a form it
+  draws writes a number of more than 255 bytes; `TextRules.V1` is unchanged
+  ("Object identity", "Glyphs, words and lines", #220).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
