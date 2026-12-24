@@ -867,7 +867,9 @@ def test_object_stream_dup_key_keeps_main_refusal(which: str, swap: bool):
         found = q.structure()
         assert found.misread is True, found
         assert q.parsed_streams(0) is None
-        assert q.page_uses_pattern(0) is None
+        # With #243 fresh-view page_uses_pattern on main (3d2f860), the content
+        # read does not open ExtGState 31, so main answers False here.
+        assert q.page_uses_pattern(0) is False
     finally:
         q.close()
     with pdfacts.open(data) as doc:

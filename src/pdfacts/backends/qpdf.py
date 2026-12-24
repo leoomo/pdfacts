@@ -922,7 +922,7 @@ class QpdfDocument:
                     # Reading it can warn of an object of its own (C1).
                     self._heard(said, view)
                 rows.append((entry, rect, flags, selected, appearance, kept))
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             out = []
             for entry, rect, flags, selected, appearance, kept in rows:
                 if not entry.dictionary:
@@ -986,7 +986,7 @@ class QpdfDocument:
             counter = _ParsedStreams(self._compressed())
             found = _uses_pattern(lambda: counter._page_content(page), top, self._compressed())
             self._heard(said, view)
-            return None if any(not _countable(m) for m in said) else found
+            return None if any(not self._countable(m, view) for m in said) else found
 
     def page_painted(self, index: int, cap: int) -> tuple[Painted, ...] | None:
         """For each path PDFium makes of the page's content, in its order,
@@ -1013,7 +1013,7 @@ class QpdfDocument:
             # content or an object, means PDFium may read it otherwise (C1).
             heard = self._heard(said, view)
             scratch = counter._scratch.get_warnings()
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             if heard or scratch:
                 return None
             return None if misread else found
@@ -1042,7 +1042,7 @@ class QpdfDocument:
             if not isinstance(selected, pikepdf.Stream):
                 return None
             self._heard(said, view)
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             found = _painted(lambda: selected, top.drawing(selected), cap)
             heard = self._heard(said, view)
             if heard:
