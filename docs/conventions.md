@@ -1536,7 +1536,9 @@ stream writes a `#`, and the names it would be looked up in hold a form or a
 soft mask group, since PDFium takes a string or a boolean as the name and keeps
 254 bytes of one; a key of an `/ExtGState` other than `/SMask` that begins with
 `SMas` and holds a group, which PDFium takes as `/SMask`, in the state a `gs`
-names, or in any state where its operand is not a name (measured, 2026-12-24;
+names, or in any state where its operand is not a name, and any state a `gs`
+sets where the file writes more than 32 such names other than `/SMask`
+(measured, 2026-12-24;
 the name operand of `scn`, `SCN`, `sh`, `BDC` or `DP` is not refused where it is
 not a name, since PDFium parses no stream for it, and a string as the name of
 `scn` paints no tiling pattern),
