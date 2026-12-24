@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, _finite_float
-from pdfacts.core.made import finite_point, made, maker, point, quad
+from pdfacts.core.made import finite_point, made, maker, quad
 from pdfacts.core.refs import GlyphRef, _is_int
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
@@ -27,6 +27,9 @@ UPRIGHT_DEGREES = 1.0
 _UNREADABLE = UnknownReason.UNREADABLE
 _INVALID = UnknownReason.INVALID
 _NOT_READ = UnknownReason.NOT_READ
+
+_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
+_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
 
 # The alphas where the glyph's rule set does not read them (TextRules.V1):
 # one Unknown object, shared by every glyph of the rule set.
@@ -197,11 +200,13 @@ def _text_of(cluster: list[TextCharacter]) -> str | Unknown:
 
 def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharacter]) -> Glyph:
     first = cluster[0]
-    origin: Point | Unknown = (
-        point(*first.origin)
-        if first.origin is not None
-        else Unknown(_UNREADABLE, "PDFium gives no origin")
-    )
+    origin: Point | Unknown
+    if first.origin is None:
+        origin = Unknown(_UNREADABLE, "PDFium gives no origin")
+    elif all(map(math.isfinite, first.origin)):
+        origin = finite_point(*first.origin)
+    else:
+        origin = _BEYOND
     direction, size, along = _frame(first)
     box: Quad | Unknown
     if isinstance(origin, Unknown) or isinstance(along, Unknown):
@@ -253,11 +258,15 @@ def _frame(
     sign = 1.0 if character.font_size > 0 else -1.0
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
-    if length == 0 or area == 0:
-        why = Unknown(_UNREADABLE, "the glyph matrix has no extent")
-        return why, why, why
+    if not (math.isfinite(length) and math.isfinite(area) and math.isfinite(character.font_size)):
+        return _BEYOND, _BEYOND, _BEYOND
+    size = abs(character.font_size) * area / length if length else 0.0
+    if size == 0:
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND
     unit = (sign * a / length, sign * b / length)
-    return degrees_of(*unit), abs(character.font_size) * area / length, unit
+    return degrees_of(*unit), size, unit
 
 
 def _box(
@@ -267,7 +276,7 @@ def _box(
     cluster: list[TextCharacter],
     ascent: float,
     descent: float,
-) -> Quad:
+) -> Quad | Unknown:
     """The advance box: along the baseline, the extent of PDFium's loose
     boxes; across, the descent and the ascent of the font at the glyph's size."""
     assert not isinstance(size, Unknown)
@@ -282,17 +291,16 @@ def _box(
     start, end = min(projected), max(projected)
     low, high = descent * size, ascent * size
     vx, vy = -uy, ux
-
-    def at(u: float, v: float) -> Point:
-        return point(origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
-
-    return quad(at(start, low), at(end, low), at(end, high), at(start, high))
+    places = [
+        (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
+        for u, v in ((start, low), (end, low), (end, high), (start, high))
+    ]
+    if not all(math.isfinite(z) for place in (*corners, *places) for z in place):
+        return _BEYOND
+    return quad(*(finite_point(x, y) for x, y in places))
 
 
 # --- TextRules.V2 ---------------------------------------------------------------------
-
-
-_BEYOND = Unknown(_UNREADABLE, "the glyph lies beyond what a float holds")
 
 
 def content_glyphs_of(
@@ -360,7 +368,6 @@ _make_ref = maker(GlyphRef)
 
 _NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
 _NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
-_NO_EXTENT = Unknown(_UNREADABLE, "the glyph matrix has no extent")
 
 type _Turn = tuple[float | Unknown, float | Unknown, bool | Unknown, tuple[float, float], float]
 
@@ -373,13 +380,17 @@ def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
     area = abs(a * d - b * c)
     if not (math.isfinite(length) and math.isfinite(area)):
         return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
-    if length == 0 or area == 0:
+    # Two numbers above 0 can have a quotient that is 0, or infinite, to a float.
+    size = area / length if length else 0.0
+    if size == 0:
         return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
     ux, uy = a / length, b / length
     direction = degrees_of(ux, uy)
     shown = (direction - rotation) % 360
     upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
-    return direction, area / length, upright, (ux, uy), length
+    return direction, size, upright, (ux, uy), length
 
 
 def _paint(
