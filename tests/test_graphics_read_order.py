@@ -662,3 +662,58 @@ def test_t161_first_page_using_shared_pattern_not_depended_on_prior_pages(prior)
             assert r0[0].fill_colour == _COLOUR_PAIR_UNKNOWN, (prior, r0[0].fill_colour)
             assert pdfacts.images(d, 0) == ()
         assert d.warnings == w
+
+
+# --- Task 173 (#243 round 8): shared selection view contract ------------------
+
+
+@pytest.mark.parametrize(
+    "annots, first_obj, second_obj",
+    [
+        pytest.param(b"[8 0 R 12 0 R]", 8, 12, id="bad-then-clean"),
+        pytest.param(b"[12 0 R 8 0 R]", 12, 8, id="clean-then-bad"),
+    ],
+)
+def test_r8_selection_warning_leaves_all_appearances_undecided_in_both_orders(
+    annots, first_obj, second_obj
+):
+    from test_pattern_paths import FORM, RECT, page_file
+
+    # Construction: page content paints blue (`0 0 1 rg`), annotation 8's appearance
+    # 9 names bad `/Resources` 11 (`/Fx#00` -> QPDF mis-reads during selection), and
+    # annotation 12's appearance 13 is an independent green square with clean inline
+    # resources. Lead's decision for the one shared selection view: warnings heard
+    # while selecting appearances leave EVERY appearance of that page undecided
+    # (one placeholder unknown path and one placeholder unknown image per appearance),
+    # while the page's own blue path stays blue.
+    extra = {
+        8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 130] /AP << /N 9 0 R >> >>",
+        9: stream(
+            b"1 0 0 rg 0 0 10 10 re f",
+            FORM + b" /Resources 11 0 R",
+        ),
+        11: b"<< /XObject << /Fx#00 7 0 R >> >>",
+        12: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 130] /AP << /N 13 0 R >> >>",
+        13: stream(b"0 1 0 rg 0 0 10 10 re f", FORM + b" /Resources << >>"),
+    }
+    data = page_file(b"0 0 1 rg" + RECT + b"f", annots=annots, extra=extra)
+    blue = DisplayColour(0, 0, 255, 255)
+    unk = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it misread an object of the file")
+    with pdfacts.open(data) as doc:
+        p1, i1 = pdfacts.paths(doc, 0), pdfacts.images(doc, 0)
+        p2, i2 = pdfacts.paths(doc, 0), pdfacts.images(doc, 0)
+        assert p1 == p2 and i1 == i2
+    assert isinstance(p1, tuple) and len(p1) == 3, p1
+    assert [x.fill_colour for x in p1] == [blue, unk, unk], [x.fill_colour for x in p1]
+    assert p1[0].ref.annotation is None and p1[0].annotation_flags is None
+    assert (
+        p1[1].ref.annotation.annotation_index == 0
+        and p1[1].ref.annotation.object_number == first_obj
+    )
+    assert (
+        p1[2].ref.annotation.annotation_index == 1
+        and p1[2].ref.annotation.object_number == second_obj
+    )
+    assert p1[1].subpaths == unk and p1[2].subpaths == unk
+    assert isinstance(i1, tuple) and len(i1) == 2, i1
+    assert all(isinstance(x.corners, Unknown) and x.corners == unk for x in i1)

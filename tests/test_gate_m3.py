@@ -242,7 +242,7 @@ def test_6_the_two_reads_are_compared(monkeypatch, name):
     assert m3.exit_status({"errors": {}, "files": {"a.pdf": entry}}) == 1
 
 
-def test_7_each_read_opens_the_file_anew():
+def test_7_each_read_opens_the_file_anew(monkeypatch):
     """Page 1's content has a /Length too long: QPDF warns on page 1's content
     and page 1's stroke colour is unknown, while page 0's clean content keeps
     its black stroke on every read (#243: per content, even on one document)."""
@@ -267,7 +267,27 @@ def test_7_each_read_opens_the_file_anew():
         assert isinstance(after1, tuple) and len(after1) == 1
         assert isinstance(after1[0].stroke_colour, pdfacts.Unknown)
         assert after1[0].stroke_colour.reason is pdfacts.UnknownReason.UNREADABLE
+    entered: list[object] = []
+    real_open = pdfacts.open
+
+    def spy_open(*args, **kwargs):
+        class _SpyCM:
+            def __init__(self, cm):
+                self._cm = cm
+
+            def __enter__(self):
+                doc = self._cm.__enter__()
+                entered.append(doc)
+                return doc
+
+            def __exit__(self, *exc):
+                return self._cm.__exit__(*exc)
+
+        return _SpyCM(real_open(*args, **kwargs))
+
+    monkeypatch.setattr(pdfacts, "open", spy_open)
     entry = m3.read_file(data)
+    assert len(entered) == 2 and entered[0] is not entered[1], entered
     assert entry["stable"] is True
     assert entry["unknown"] == {"page stroke_colour unreadable": 1}
 
