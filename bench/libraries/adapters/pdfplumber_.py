@@ -2,9 +2,10 @@
 from the objects of the file; the adapter does the same."""
 
 import re
+import sys
 
 import pdfplumber
-from asking import LowLevel, NeedsPassword, NotKnown, answer
+from asking import LowLevel, NeedsPassword, NotKnown, answer, measure
 from pdfminer.converter import PDFLayoutAnalyzer
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
@@ -117,6 +118,40 @@ def options(path: str) -> list:
 def contradiction(path: str) -> list[str]:
     return [widget(path)["V"].name, widget(path)["AS"].name]
 
+
+def time_open_pages(path: str, password: str | None) -> int:
+    with pdfplumber.open(path, password=password) as pdf:
+        return len(pdf.pages)
+
+
+def time_words(path: str, password: str | None) -> int:
+    with pdfplumber.open(path, password=password) as pdf:
+        return sum(len(page.extract_words()) for page in pdf.pages)
+
+
+def is_widget(data: dict) -> bool:
+    subtype = resolve1(data.get("Subtype"))
+    return getattr(subtype, "name", None) == "Widget" or str(subtype).lstrip("/") == "Widget"
+
+
+def time_fields(path: str, password: str | None) -> int:
+    """Widget annotations of page.annots, the way part 1 reads fields here.
+
+    `raise_unicode_errors=False` (default True) keeps one broken annotation
+    string from stopping the enumeration of the pages' annotations."""
+    with pdfplumber.open(path, password=password, raise_unicode_errors=False) as pdf:
+        return sum(1 for page in pdf.pages for a in page.annots if is_widget(a["data"]))
+
+
+TIMED_TASKS = {
+    "open-pages": time_open_pages,
+    "words-boxes": time_words,
+    "fields": LowLevel(time_fields),
+}
+
+if sys.argv[1] in TIMED_TASKS:
+    measure(TIMED_TASKS, (PdfminerException,))
+    sys.exit(0)
 
 answer(
     {

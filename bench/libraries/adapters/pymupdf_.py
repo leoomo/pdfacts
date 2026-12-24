@@ -4,8 +4,10 @@ Its coordinates have y downwards from the top left corner of the crop box, befor
 page is rotated.
 """
 
+import sys
+
 import pymupdf
-from asking import LowLevel, NeedsPassword, NotKnown, answer
+from asking import LowLevel, NeedsPassword, NotKnown, answer, measure
 
 # Without this flag a code of unknown meaning is U+FFFD, not the code itself.
 FLAGS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE
@@ -133,6 +135,49 @@ def partial_names(path: str) -> list[str]:
     parent = int(entry(path, found.xref, "Parent").split()[0])
     return [entry(path, parent, "T"), entry(path, found.xref, "T")]
 
+
+def opened_with_password(path: str, password: str | None) -> pymupdf.Document:
+    doc = pymupdf.open(path)
+    if doc.needs_pass:
+        if password is None or not doc.authenticate(password):
+            doc.close()
+            raise NeedsPassword("Document.needs_pass")
+    return doc
+
+
+def time_open_pages(path: str, password: str | None) -> int:
+    doc = opened_with_password(path, password)
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def time_words(path: str, password: str | None) -> int:
+    doc = opened_with_password(path, password)
+    try:
+        return sum(len(page.get_text("words")) for page in doc)
+    finally:
+        doc.close()
+
+
+def time_fields(path: str, password: str | None) -> int:
+    doc = opened_with_password(path, password)
+    try:
+        return sum(len(list(page.widgets())) for page in doc)
+    finally:
+        doc.close()
+
+
+TIMED_TASKS = {
+    "open-pages": time_open_pages,
+    "words-boxes": time_words,
+    "fields": time_fields,
+}
+
+if sys.argv[1] in TIMED_TASKS:
+    measure(TIMED_TASKS, (pymupdf.FileDataError, pymupdf.EmptyFileError))
+    sys.exit(0)
 
 answer(
     {

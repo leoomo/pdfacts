@@ -1272,7 +1272,7 @@ def test_the_entries_of_fields():
     ]
 
 
-def test_the_deadline_between_the_two_reads(monkeypatch):
+def test_the_deadline_between_the_two_reads(monkeypatch, clock):
     """Checked again before the active content is read, every object read a
     second time: here the clock passes it while the structure is read."""
     from pdfacts.core.document import FeatureAccess
@@ -1290,9 +1290,8 @@ def test_the_deadline_between_the_two_reads(monkeypatch):
 
     monkeypatch.setattr(FeatureAccess, "structure", structure)
     monkeypatch.setattr(FeatureAccess, "active_content", active_content)
-    with pdfacts.open(
-        one_page(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(one_page(), limits=Limits(deadline_seconds=5)) as document:
         with pytest.raises(LimitExceededError):
             inspect(document)
 
@@ -1311,7 +1310,7 @@ def test_no_second_read_where_qpdf_misread(monkeypatch):
     assert found.active_content == Unknown(UnknownReason.UNREADABLE, MISREAD)
 
 
-def test_the_deadline(monkeypatch):
+def test_the_deadline(monkeypatch, clock):
     """Checked when inspect() begins, as for the other features: before the
     structure is read."""
     from pdfacts.core.document import FeatureAccess
@@ -1320,9 +1319,8 @@ def test_the_deadline(monkeypatch):
         raise AssertionError("the structure read")
 
     now = [0.0]
-    with pdfacts.open(
-        one_page(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(one_page(), limits=Limits(deadline_seconds=5)) as document:
         monkeypatch.setattr(FeatureAccess, "structure", structure)
         now[0] = 6.0
         with pytest.raises(LimitExceededError) as raised:

@@ -20,9 +20,27 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
+  accepted a member's value; `reason` is still read as an `UnknownReason`
+  (#272).
+- `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
+  memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
+  and PyMuPDF on the forms and general corpora beside part 1's constructed-
+  fact table, with pinned versions and adapters (#200).
 
 ### Changed
 
+- When pdfacts translates an engine failure, it no longer chains that failure
+  or its underlying engine exception to the public error. The detail of
+  `RecoveryFailedError` still includes QPDF's message (#272).
+- `glyphs()`, `words()` and `lines()` take `rules` by name only:
+  `glyphs(document, page_index, rules=TextRules.V2)`. Passing rules by
+  position raises `TypeError` (#272).
+- `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
+  `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
+  reads `time.monotonic` as before (#272).
+- `EngineInfo.as_dict()` is removed: `dataclasses.asdict(engine_info())` gives
+  the same dictionary, and a method would become permanent at 1.0 (#272).
 - The versioning rule says what 1.0 promises in more places: which error a
   function raises for which condition, type annotations, the exclusion of
   the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
@@ -69,6 +87,27 @@ may break callers.
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
   `pickle`. After each release the version becomes the next minor's `.dev0`
   (#253).
+- `paths()` and `images()`: QPDF colours of a page's content and of an
+  appearance were read from a view shared with earlier readers and earlier
+  calls, where QPDF gives some warnings (such as a truncated Flate object
+  stream holding a pattern) only once per view, and appearances were selected
+  one by one as earlier warnings were heard. The page's pattern check and
+  appearance selection now share one fresh prepared view per call in that
+  fixed order. Where QPDF warns in that shared selection view, while
+  preparing it, during the pattern check or while selecting appearances, that
+  it mis-read an object, every appearance of the page is undecided (its facts
+  unknown), in any `/Annots` order. Each content's
+  and each appearance's colours are read in fresh prepared views of their
+  own, so warnings given once per view are heard on every call whatever was
+  read first, and a warning heard in a content's or an appearance's own
+  colour walk leaves only that content's or appearance's colours unread
+  (closes #243; refers to #254 item 3).
+- `paths()` and `images()` decide a page's appearances after the page's
+  content and appearances have been read and their warnings heard: where
+  QPDF mis-read an entry such as a later broken entry of `/Annots`
+  (`/Annots [5 0 R 7 0 R]`), an appearance was known on the first call and
+  unknown on later ones; they now give the same unknown appearance on every
+  call (refers to #254 item 3).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and

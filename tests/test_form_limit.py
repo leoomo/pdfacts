@@ -599,7 +599,7 @@ def test_content_that_ends_in_a_string_is_counted_as_pdfium_reads_it():
                 document.pages[0]
 
 
-def test_the_deadline_is_checked_after_the_count(monkeypatch):
+def test_the_deadline_is_checked_after_the_count(monkeypatch, clock):
     now = [0.0]
     real = QpdfDocument.parsed_streams
 
@@ -609,9 +609,8 @@ def test_the_deadline_is_checked_after_the_count(monkeypatch):
 
     monkeypatch.setattr(QpdfDocument, "parsed_streams", slow)
     data, _ = exact()["one form drawn three times"]
-    with pdfacts.open(
-        data, limits=Limits(max_forms_per_page=3, deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=3, deadline_seconds=5)) as document:
         with pytest.raises(LimitExceededError) as raised:
             document.pages[0]
     assert raised.value.limit == "deadline_seconds"

@@ -339,11 +339,11 @@ text_readers = pytest.mark.parametrize("read", TEXT_READERS, ids=["glyphs", "wor
 def test_v1_counts_the_characters_of_a_glyph_that_holds_several(read):
     """Three glyphs, B A B, and four characters: B, f, i, B."""
     with pdfacts.open(LIGATURE, limits=Limits(max_items_per_page=4)) as document:
-        found = [item.text for item in read(document, 0, TextRules.V1)]
+        found = [item.text for item in read(document, 0, rules=TextRules.V1)]
     assert found == (["B", "fi", "B"] if read is pdfacts.glyphs else ["BfiB"])
     with pdfacts.open(LIGATURE, limits=Limits(max_items_per_page=3)) as document:
         with pytest.raises(LimitExceededError) as raised:
-            read(document, 0, TextRules.V1)
+            read(document, 0, rules=TextRules.V1)
     assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
         "max_items_per_page",
         3,
@@ -355,11 +355,11 @@ def test_v1_counts_the_characters_of_a_glyph_that_holds_several(read):
 def test_v1_counts_one_character_for_a_glyph_without_a_ligature(read):
     """The control: three glyphs, B A B, three characters."""
     with pdfacts.open(NO_LIGATURE, limits=Limits(max_items_per_page=3)) as document:
-        found = [item.text for item in read(document, 0, TextRules.V1)]
+        found = [item.text for item in read(document, 0, rules=TextRules.V1)]
     assert found == (["B", "A", "B"] if read is pdfacts.glyphs else ["BAB"])
     with pdfacts.open(NO_LIGATURE, limits=Limits(max_items_per_page=2)) as document:
         with pytest.raises(LimitExceededError) as raised:
-            read(document, 0, TextRules.V1)
+            read(document, 0, rules=TextRules.V1)
     assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
         "max_items_per_page",
         2,
@@ -372,10 +372,10 @@ def test_v1_counts_one_character_for_a_glyph_without_a_ligature(read):
 def test_words_and_lines_fail_the_item_limit(read, rules):
     """Hello: five characters with V1, five codes with V3."""
     with pdfacts.open(HELLO, limits=Limits(max_items_per_page=5)) as document:
-        assert [item.text for item in read(document, 0, rules)] == ["Hello"]
+        assert [item.text for item in read(document, 0, rules=rules)] == ["Hello"]
     with pdfacts.open(HELLO, limits=Limits(max_items_per_page=4)) as document:
         with pytest.raises(LimitExceededError) as raised:
-            read(document, 0, rules)
+            read(document, 0, rules=rules)
     assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
         "max_items_per_page",
         4,
@@ -480,7 +480,7 @@ def test_glyphs_meet_a_failure_of_an_engine(rules, backend, method, engine, monk
         document.pages[0]
         monkeypatch.setattr(backend, method, failing())
         with pytest.raises(EngineError) as raised:
-            pdfacts.glyphs(document, 0, rules)
+            pdfacts.glyphs(document, 0, rules=rules)
     assert (raised.value.engine, raised.value.detail) == (engine, "it failed")
 
 

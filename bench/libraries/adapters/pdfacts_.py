@@ -1,9 +1,10 @@
 """pdfacts, through what the package exports. PDFACTS_RULES names the text rules."""
 
 import os
+import sys
 from pathlib import Path
 
-from asking import Failed, NeedsPassword, NotKnown, answer
+from asking import Failed, NeedsPassword, NotKnown, answer, measure
 
 import pdfacts
 
@@ -93,6 +94,42 @@ def annotation(path: str) -> pdfacts.Annotation:
     (found,) = read(pdfacts.annotations(opened(path), 0))
     return found
 
+
+def opened_with_password(path: str, password: str | None) -> pdfacts.Document:
+    """As opened(), with the manifest's password where the file has one."""
+    data = Path(path).read_bytes()
+    try:
+        return pdfacts.open(data, password=password)
+    except pdfacts.DamagedFileError:
+        return pdfacts.open(pdfacts.recover(data).data, password=password)
+
+
+def time_open_pages(path: str, password: str | None) -> int:
+    with opened_with_password(path, password) as document:
+        return document.page_count
+
+
+def time_words(path: str, password: str | None) -> int:
+    with opened_with_password(path, password) as document:
+        return sum(
+            len(read(pdfacts.words(document, i, rules=RULES))) for i in range(document.page_count)
+        )
+
+
+def time_fields(path: str, password: str | None) -> int:
+    with opened_with_password(path, password) as document:
+        return len(read(pdfacts.fields(document)))
+
+
+TIMED_TASKS = {
+    "open-pages": time_open_pages,
+    "words-boxes": time_words,
+    "fields": time_fields,
+}
+
+if sys.argv[1] in TIMED_TASKS:
+    measure(TIMED_TASKS, (pdfacts.PdfactsError,))
+    sys.exit(0)
 
 answer(
     {

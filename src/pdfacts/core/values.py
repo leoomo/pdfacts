@@ -27,7 +27,7 @@ class UnknownReason(StrEnum):
     NOT_READ = "not-read"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class Unknown:
     """A value that could not be determined, and why.
 
@@ -35,7 +35,8 @@ class Unknown:
     `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
     detail are.
 
-    - `reason`: An `UnknownReason`, for programs.
+    - `reason`: An `UnknownReason`, for programs. It may be given as the
+      member's value, `Unknown("unreadable")`, and is read as the member.
     - `detail`: What happened, for people; not to be parsed, and empty where
       there is no more to say.
     """
@@ -43,11 +44,14 @@ class Unknown:
     reason: UnknownReason
     detail: str = ""
 
-    def __post_init__(self) -> None:
-        # UnknownReason(...) accepts a member or its value and rejects anything else.
-        object.__setattr__(self, "reason", UnknownReason(self.reason))
-        if not isinstance(self.detail, str):
-            raise TypeError(f"detail must be a string, not {type(self.detail).__name__}")
+    def __init__(self, reason: UnknownReason | str, detail: str = "") -> None:
+        # Written out, so that the reason is given as a member or its value and
+        # read as a member (#272). UnknownReason(...) accepts a member or its
+        # value and rejects anything else.
+        object.__setattr__(self, "reason", UnknownReason(reason))
+        if not isinstance(detail, str):
+            raise TypeError(f"detail must be a string, not {type(detail).__name__}")
+        object.__setattr__(self, "detail", detail)
 
     def __bool__(self) -> bool:
         raise TypeError(
