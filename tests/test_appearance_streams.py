@@ -817,7 +817,10 @@ def test_large_inflating_appearance_streams_under_shared_bound_use_bounded_memor
     assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
     summary = json.loads(proc.stdout.strip().splitlines()[-1])
     assert summary["count"] == 8 and summary["reasons"] == ["not-read"], summary
-    assert summary["peak_mb"] < 128.0 and summary["grown_mb"] < 32.0, summary
+    # What the read added to the process: 256 MiB of data is never inflated.
+    # The process's own size before the read depends on the platform (about
+    # 100 MiB on macOS, 140 MiB on Linux), so it is no bound.
+    assert summary["grown_mb"] < 32.0, summary
     assert wall < 2.0, wall
 
 
