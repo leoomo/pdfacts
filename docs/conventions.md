@@ -861,14 +861,15 @@ before returning items even when the page was already loaded (`LimitExceededErro
 - Absent, failed and value are three separate outcomes of every reading in
   this path, never two. Absent means the entry is not written, is `null`, or
   is a dangling reference that QPDF reads as null without warning; an absent
-  entry or `/AP` gives no items in the intermediate plan. Value means the
+  entry or `/AP` gives no items in the intermediate plan. Failed means QPDF
+  warned while reading it; a failed reading is never absent. Value means the
   reading finished without a warning. Only where planning the page's shared
   plans finished with no warning does an item keep its own value or
   `invalid-in-file` result: an `/AP` that is no dictionary, an entry under
   `/N`, `/R` or `/D` that is neither a stream nor a states dictionary, or a
   state value that is read cleanly without warning and is no stream gives
-  one item with `data` unknown, `invalid-in-file`. Each `/AP` and each stream
-  is read in its own quiet step during planning, and no step reuses a view
+  one item with `data` unknown, `invalid-in-file`. Each `/AP` is read in its
+  own quiet step during planning, and no step reuses a view
   in which an earlier step warned. Once **any warning QPDF gives during
   planning** occurs on the page (resolving the page, its ancestors,
   `/Annots`, entries, `/AP` or object streams), the intermediate shared plans
