@@ -14,6 +14,7 @@ import dataclasses
 import math
 import struct
 import sys
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,6 +23,7 @@ import pytest
 import pdfacts
 from pdfacts import Glyph, LimitExceededError, Limits, Quad, TextRules, Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
+from test_inspection import at_offset_0
 
 sys.path.insert(0, str(Path(__file__).parent))
 from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
@@ -625,21 +627,122 @@ def test_a_font_whose_read_makes_qpdf_warn_is_read_again_by_each_page(font_reads
     # time it decodes the cut stream.
     warns = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
     assert found == [warns, warns]
-    assert len(font_reads) == 2
+    # A page QPDF warns of is read twice, to tell what it says again (#242): two pages, two
+    # reads each.
+    assert len(font_reads) == 4
 
 
 def test_a_warning_given_once_while_a_font_was_read_leaves_the_next_page_unreadable(font_reads):
     # "unreadable", docs/conventions.md: a wrong /Length is a warning that names an object, QPDF
-    # mis-read it; it warns once, as it reads the stream, so the first page hears it while it
-    # reads the content and the next begins with it collected.
+    # mis-read it. It warns once, as it reads the stream while the first page is read; that page
+    # and the next say the same (#242).
     objects = {5: WITH_TO_UNICODE, 7: b"<< /Length 5 >>\nstream\n" + CMAP + b"\nendstream"}
     show = b"BT /F1 10 Tf 0 0 Td (A) Tj ET"
     found = read_pages(pages([show, show], objects=objects), 2)
     assert found == [
-        Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
+        Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
     ]
     assert len(font_reads) == 2
+
+
+@pytest.mark.parametrize(
+    "first", [pdfacts.glyphs, pdfacts.words, pdfacts.lines], ids=["glyphs", "words", "lines"]
+)
+def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_first(first):
+    # The wrong /Length is in the content of the page itself: QPDF warns of it once, when the
+    # first of the three reads the page (#242).
+    content = b"BT /F1 10 Tf 0 0 Td (A) Tj ET"
+    data = page(content, objects={4: b"<< /Length 5 >>\nstream\n" + content + b"\nendstream"})
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(data) as document:
+        answers = [first(document, 0, rules=TextRules.V2)]
+        # The rules alternate, so that each read reads the page again.
+        answers += [
+            read(document, 0, rules=rules)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V3, TextRules.V2)
+        ]
+    assert answers == [lost] * 7
+
+
+def compressed_object_in_a_cut_stream() -> bytes:
+    """A page drawing /X, object 9, kept in an object stream whose Flate data is cut:
+    QPDF warns of the stream once, by its offset alone, as it first reads object 9.
+    The page's content has a duplicated /Length, which QPDF mis-reads."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R "
+            b"/Resources << /XObject << /X 9 0 R >> >> >>",
+            5: stream(b"/X Do", b"/Length 5"),
+        },
+        [(9, b"null")],
+        {9: 0},
+        1,
+    )
+    start, end = data.index(b"7 0 obj"), data.index(b"8 0 obj")
+    cut = zlib.compress(b"9 0 null ")[:-2]
+    head = data[:start] + b"7 0 obj\n"
+    head += stream(cut, b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode") + b"\nendobj\n"
+    # The cross-reference stream gives the object stream's new length as the place of
+    # what follows it.
+    tail = data[end:].replace(struct.pack(">BIH", 1, end, 0), struct.pack(">BIH", 1, len(head), 0))
+    return head + tail.replace(b"startxref\n%d" % end, b"startxref\n%d" % len(head))
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [(TextRules.V2, TextRules.V3, TextRules.V2), (TextRules.V3, TextRules.V2, TextRules.V3)],
+)
+def test_a_warning_given_once_by_an_offset_alone_counts_as_once(rules):
+    # Review of #242: a warning without an object can be given once as well; the page is read
+    # again, and only what QPDF says again counts as a warning of the content.
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(compressed_object_in_a_cut_stream()) as document:
+        answers = [
+            read(document, 0, rules=rule)
+            for read, rule in zip(
+                (pdfacts.lines, pdfacts.glyphs, pdfacts.words), rules, strict=True
+            )
+        ]
+        assert any("output may still be valid" in warning for warning in document.warnings)
+    assert answers == [lost] * 3
+
+
+def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content():
+    # Object 6, which the page draws, is listed at offset 0: QPDF warns of it once,
+    # naming the object without an offset, which is no mis-read object. The page's
+    # own content has a duplicated /Length, which is one (#242, review).
+    shown = b"/X Do"
+    data = at_offset_0(
+        page(shown, xobjects=b"/X 6 0 R", objects={4: stream(shown, b"/Length 5"), 6: b"null"}),
+        6,
+    )
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(data) as document:
+        answers = [
+            read(document, 0, rules=rules)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V2, TextRules.V3)
+        ]
+    assert answers == [lost] * 6
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])
+def test_a_page_whose_content_warns_says_so_after_another_page_mis_read_an_object(order):
+    # Page 0 makes QPDF warn of its content each time it is read; page 1 has a
+    # duplicated /Length, which QPDF warns of once (#242, review).
+    data = pages([b"BT ET )", stream(b"q Q", b"/Length 3")])
+    expected = {
+        0: Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
+        1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
+    }
+    with pdfacts.open(data) as document:
+        for rules in (TextRules.V2, TextRules.V3, TextRules.V2):
+            for index in order:
+                assert pdfacts.words(document, index, rules=rules) == expected[index]
 
 
 def test_a_font_whose_read_warns_is_read_once_for_each_page_however_often_tf_names_it(font_reads):
@@ -648,8 +751,9 @@ def test_a_font_whose_read_warns_is_read_once_for_each_page_however_often_tf_nam
     found = read_pages(pages([show, show], objects=objects), 2)
     warns = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
     assert found == [warns, warns]
-    # Two pages, six Tf: one read for each page.
-    assert len(font_reads) == 2
+    # Two pages, six Tf: one read for each read of a page, and a page QPDF warns of is read
+    # twice (#242).
+    assert len(font_reads) == 4
 
 
 TIMES = b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>"

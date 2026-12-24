@@ -13,3 +13,11 @@ def nothing_left_to_close():
     by its first operation."""
     with runtime.engine():
         pass
+
+
+@pytest.fixture
+def started():
+    """The runtime started, as open() starts it before any page is read: the
+    tests that call a backend directly read pages with the font policy that the
+    substitute fonts depend on (docs/conventions.md, "Fonts")."""
+    runtime.start()
