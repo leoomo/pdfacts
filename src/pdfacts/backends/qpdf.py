@@ -381,9 +381,6 @@ class QpdfDocument:
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         self._written_names = _WrittenNames(self._written)
-        # The Type 3 fonts each resources dictionary reaches, by what it is in
-        # the file, kept for the pages of the document (_ParsedStreams._reach).
-        self._reached_fonts: dict[tuple, tuple[tuple[object, tuple | None], ...]] = {}
         # The fonts the text of the last page read used, whose dictionaries
         # are indirect objects, by those objects: the next page takes them
         # instead of reading them again. Replaced at the end of each page
@@ -1454,9 +1451,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed(), self._reached_fonts).page(
-                page, self._written_names
-            )
+            found = _ParsedStreams(self._compressed()).page(page, self._written_names)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -3844,18 +3839,10 @@ class _ParsedStreams:
     in which the page draws them (#266).
     """
 
-    def __init__(
-        self,
-        compressed: frozenset[int],
-        reached: dict[tuple, tuple[tuple[object, tuple | None], ...]] | None = None,
-    ) -> None:
+    def __init__(self, compressed: frozenset[int]) -> None:
         # Where the parts of a page's /Contents are joined, apart from the
         # document, which a count must not change.
         self._scratch = pikepdf.new()
-        # The Type 3 fonts each resources dictionary reaches, by what it is in
-        # the file (_owner), with their holders, kept for the pages of the
-        # document (_reach).
-        self._reached_by = {} if reached is None else reached
         self._compressed = compressed
         self._instructions: dict[tuple[int, int], dict] = {}
         # The count of a stream at a depth in a context.
@@ -4095,58 +4082,33 @@ class _ParsedStreams:
             resources = _dict_of(resources)
             if resources is None or not self._first(("reach", owner or where)):
                 continue
-            # What the resources are in the file (_owner): their object, or
-            # the object that holds them written in place and the path.
-            if owner is not None and owner in self._reached_by:
-                for value, holder in self._reached_by[owner]:
-                    self._reached(value, holder)
-                continue
-            reached: list[tuple[object, tuple | None]] = []
-            self._walk(resources, owner, reached)
-            if owner is not None:
-                self._reached_by[owner] = tuple(reached)
+            self._names(resources)
+            for kind in ("/XObject", "/Pattern"):
+                self._names(resources.get(kind))
+            written = resources.get("/Font")
+            fonts = _dict_of(written)
+            self._names(fonts)
+            within = _owner(written, _within(owner, "/Font"))
+            for name, value in fonts.items() if fonts is not None else ():
+                self._reached(value, _within(within, name))
+            written = resources.get("/ExtGState")
+            states = _dict_of(written)
+            self._names(states)
+            within = _owner(written, _within(owner, "/ExtGState"))
+            for name, value in states.items() if states is not None else ():
+                state = _dict_of(value)
+                self._names(state)
+                at = _owner(value, _within(within, name))
+                for entry in self._written.font_keys() if state is not None else ():
+                    if entry not in state:
+                        continue
+                    item = state[entry]
+                    array = _owner(item, _within(at, entry))
+                    for index, font in enumerate(item if isinstance(item, pikepdf.Array) else ()):
+                        self._reached(font, _within(array, index))
 
-    def _walk(self, resources: pikepdf.Dictionary, owner: tuple | None, reached: list) -> None:
-        """_reach in `resources`, held as `owner`: each Type 3 font met is
-        counted (_reached) and added to `reached` with its holder, in order,
-        so that a later page that reaches the same resources, the same object
-        or the same place in one, counts them again without the walk. A walk
-        that raises is not kept, so that a later page raises again. One that
-        completes has resolved each object it reads, and has refused none of
-        their names, which a later page would find the same: QPDF resolves an
-        object once, and warns of it then."""
-        self._names(resources)
-        for kind in ("/XObject", "/Pattern"):
-            self._names(resources.get(kind))
-        written = resources.get("/Font")
-        fonts = _dict_of(written)
-        self._names(fonts)
-        within = _owner(written, _within(owner, "/Font"))
-        for name, value in fonts.items() if fonts is not None else ():
-            holder = _within(within, name)
-            if self._reached(value, holder):
-                reached.append((value, holder))
-        written = resources.get("/ExtGState")
-        states = _dict_of(written)
-        self._names(states)
-        within = _owner(written, _within(owner, "/ExtGState"))
-        for name, value in states.items() if states is not None else ():
-            state = _dict_of(value)
-            self._names(state)
-            at = _owner(value, _within(within, name))
-            for entry in self._written.font_keys() if state is not None else ():
-                if entry not in state:
-                    continue
-                item = state[entry]
-                array = _owner(item, _within(at, entry))
-                for index, font in enumerate(item if isinstance(item, pikepdf.Array) else ()):
-                    holder = _within(array, index)
-                    if self._reached(font, holder):
-                        reached.append((font, holder))
-
-    def _reached(self, value: object, holder: tuple | None) -> bool:
-        """Count `value` where it is a Type 3 font, once for the page; whether
-        it is one.
+    def _reached(self, value: object, holder: tuple | None) -> None:
+        """Count `value` where it is a Type 3 font, once for the page.
 
         A font written in place is known by `holder`, the object that holds it
         and the path inside that object, not by the way it was reached, which a
@@ -4155,14 +4117,13 @@ class _ParsedStreams:
         font = _dict_of(value)
         self._names(font)
         if font is None or not _subtype_is(font.get("/Subtype"), b"Type3"):
-            return False
+            return
         key = _owner(font, holder)
         if key is None:
             raise _CannotCount("a Type 3 font written in place in an object that is not known")
         if key not in self._fonts:
             record = self._fonts[key] = _Type3Font(font)
             self._defer(("glyphs", key), lambda: self._procedures(record))
-        return True
 
     def _procedures(self, record: _Type3Font) -> int:
         """Read the font's glyph procedures: the largest count of one, counted
