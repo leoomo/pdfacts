@@ -1062,7 +1062,7 @@ neither is read without the other. A `/Fields` that is no array or holds
 anything else, a null or a reference to one too, is unknown, `invalid-in-file`, and so are `/Flags`
 that are no integer; each for itself alone.
 
-`scripts(document, max_bytes)` gives the script of each action of kind
+`scripts(document, max_bytes=N)` gives the script of each action of kind
 `JavaScript`, in the order of `actions`, and is unknown where `actions` is. A
 script is text the file brings: it is decoded and given back, never run,
 searched or judged.

@@ -23,6 +23,10 @@ may break callers.
 
 ### Changed
 
+- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
+  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+  page reader's call, but it reads the whole file, here with an allowance of
+  zero bytes (#254).
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
@@ -81,6 +85,14 @@ may break callers.
 
 ### Fixed
 
+- The sdist includes `examples/`, which `docs/questions.md` links to and its
+  tests read; 17 of them failed in the unpacked sdist. The checks now run
+  those tests from the unpacked sdist (#258).
+- A build from the repository between releases has a version of its own,
+  `0.4.0.dev0`, in `__version__` and `engine_info().pdfacts`. It reported
+  `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
+  `pickle`. After each release the version becomes the next minor's `.dev0`
+  (#253).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and

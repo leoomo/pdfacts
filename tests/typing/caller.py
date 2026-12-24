@@ -39,7 +39,7 @@ def read(data: bytes) -> None:
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
         assert_type(pdfacts.annotations(document, 0), tuple[pdfacts.Annotation, ...] | Unknown)
         assert_type(pdfacts.fields(document), tuple[pdfacts.Field, ...] | Unknown)
-        assert_type(pdfacts.scripts(document, 1024), tuple[pdfacts.Script, ...] | Unknown)
+        assert_type(pdfacts.scripts(document, max_bytes=1024), tuple[pdfacts.Script, ...] | Unknown)
         assert_type(pdfacts.inspect(document), pdfacts.Inspection)
         assert_type(document.warnings, tuple[str, ...])
         if isinstance(glyphs, Unknown):
