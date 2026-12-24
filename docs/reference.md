@@ -590,6 +590,17 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
 
+`Unknown` with reason `unreadable` for the whole call where QPDF warns
+that it mis-read an object while the field tree's own view opens, or warns
+while building the tree in that view — resolving `/AcroForm` or
+`/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
+value of the tree. Clean `null` or missing `/V` still gives `None` and a
+clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
+a name has a stray `#` does not by itself give this whole-call unknown:
+such a name keeps its own `invalid-in-file` rule ("Text strings and
+names"); nor does a duplicated key that "Limits" relaxes (#195), whose
+last value is read.
+
 Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
 and EngineError (docs/conventions.md, "Errors").
 
