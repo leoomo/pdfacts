@@ -3287,6 +3287,11 @@ class _ContentParser(pikepdf.StreamParser):
                     self._give_image(None, None)
                 if op == b"ID" and self._header is not None:
                     self._after_id = True
+                    if len(self._header) % 2:
+                        # The header owes the last key its value: PDFium takes
+                        # this ID for it and begins no image, QPDF begins one
+                        # (the review of #266, task 219).
+                        self._give_image(None, None)
                 elif op == b"ID":
                     # QPDF begins an image at any ID, PDFium only after BI's
                     # header: where they end it is not known (the review of

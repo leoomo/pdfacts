@@ -1883,3 +1883,31 @@ def test_white_space_after_the_size_of_an_image_is_counted(after):
     """Only white space, as PDFium reads it, between the size and QPDF's EI."""
     content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a" + after + b"EI " + DRAW_TWICE
     counted(page_file(content, FX, BOX), 2)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"BI /Fx ID /Fx Do /Fx Do EI",
+        b"BI /W 6 /H 1 /BPC 8 /CS ID /Fx Do /Fx Do EI",
+        b"BI /W 6 /H ID abc EI /Fx Do",
+        b"BI 1 ID /Fx Do EI",
+    ],
+    ids=["one key", "the last key", "a key before the data", "an integer"],
+)
+def test_an_id_where_the_image_header_owes_a_value_leaves_the_page_unchecked(content):
+    """An odd number of items between BI and ID: PDFium takes the ID for the
+    value of the last key and begins no image, so it draws what follows;
+    QPDF begins an image at the ID (the review of #266, task 219). PDFium
+    161.0.8216.0 makes 2, 2, 1 and 0 forms of these pages."""
+    unchecked(page_file(content, FX, BOX))
+
+
+def test_fifty_forms_after_an_id_that_ends_no_header_leave_the_page_unchecked():
+    """The review's case: PDFium draws the form 50 times; the limit of 1 is
+    not passed."""
+    content = b"BI /Fx ID " + b"/Fx Do " * 50 + b"EI"
+    with pdfacts.open(page_file(content, FX, BOX), limits=Limits(max_forms_per_page=1)) as d:
+        with pytest.raises(LimitUncheckedError):
+            d.pages[0]
+        assert d.warnings == ()

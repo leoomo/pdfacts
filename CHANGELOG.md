@@ -182,7 +182,8 @@ may break callers.
   data of any other must not hold `EI`, nor the rest of the stream an `EI`
   that ends no image; the size is unknown where an entry of the header is
   written with more than the 255 bytes PDFium keeps, and an `ID` with no `BI`
-  header before it counts as such an image (#266). And it refuses a page that looks an
+  header before it, or after a header of an odd number of items, counts as
+  such an image (#266). And it refuses a page that looks an
   `/ExtGState` up where the file writes more than 32 names other than `/Font`
   whose first four bytes are `Font`, or other than `/SMask` whose first four
   bytes are `SMas`: each is looked up in each state, whose other entries are
