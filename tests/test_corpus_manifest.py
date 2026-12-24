@@ -100,6 +100,36 @@ def test_a_manifest_without_the_state_column_still_works():
     assert fetch.verified_source(old) == "https://forms.example/a.pdf"
 
 
+def test_files_folder_of_each_manifest(tmp_path):
+    assert fetch.files_folder(fetch.MANIFEST) == fetch.HERE / "files"
+    other = tmp_path / "general.csv"
+    assert fetch.files_folder(other) == tmp_path / "general"
+    assert fetch.files_folder(tmp_path / "third.csv") == tmp_path / "third"
+
+
+def test_a_manifest_of_its_own_is_fetched_into_its_folder(tmp_path, capsys):
+    """fetch.py with --manifest: the files land beside that manifest, in a
+    folder named by its stem; the network stays unused with --verify-only."""
+    general = tmp_path / "bench" / "corpus"
+    local = tmp_path / "local"
+    (local.mkdir(), general.mkdir(parents=True))
+    (local / "a.pdf").write_bytes(PDF)
+    with (general / "general.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["id", "file", "sha256", "source_url", "source_state"])
+        writer.writerow(["01", "a.pdf", hashlib.sha256(PDF).hexdigest(), "", "verified"])
+    arguments = [
+        "--manifest",
+        str(general / "general.csv"),
+        "--from",
+        str(local),
+        "--verify-only",
+    ]
+    assert fetch.main(arguments) == 0
+    assert (general / "general" / "a.pdf").read_bytes() == PDF
+    assert "copied from local folder" in capsys.readouterr().out
+
+
 def test_download_writes_the_file_when_the_hash_matches(tmp_path):
     state, _ = fetch.process(
         row(), files=tmp_path, local=None, network=True, pacer=fetch.Pacer(), request=lambda u: PDF
