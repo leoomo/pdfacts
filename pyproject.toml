@@ -40,6 +40,7 @@ bench = [
     "pypdf==7.4.2",
 ]
 dev = [
+    "mypy==2.5.0",
     "numpy==2.5.3",
     "pytest>=8.3",
     "ruff>=0.8",

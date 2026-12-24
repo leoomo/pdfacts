@@ -11,6 +11,7 @@ from importlib import metadata
 
 from pdfacts.backends import pdfium, qpdf
 from pdfacts.core import runtime
+from pdfacts.core.runtime import FontPolicy
 from pdfacts.core.values import _check_str_tuple
 
 
@@ -36,7 +37,7 @@ class EngineInfo:
     pdfium_flags: tuple[str, ...]
     pikepdf: str
     qpdf: str
-    font_policy: runtime.FontPolicy | None
+    font_policy: FontPolicy | None
 
     def __post_init__(self) -> None:
         for name in ("pdfacts", "pypdfium2", "pdfium", "pdfium_origin", "pikepdf", "qpdf"):
@@ -44,7 +45,7 @@ class EngineInfo:
             if type(value) is not str:
                 raise TypeError(f"{name} must be a str, not {type(value).__name__}")
         _check_str_tuple("pdfium_flags", self.pdfium_flags)
-        if self.font_policy is not None and not isinstance(self.font_policy, runtime.FontPolicy):
+        if self.font_policy is not None and not isinstance(self.font_policy, FontPolicy):
             raise TypeError(
                 f"font_policy must be a FontPolicy or None, not {type(self.font_policy).__name__}"
             )
