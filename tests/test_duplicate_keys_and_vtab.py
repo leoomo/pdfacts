@@ -2716,18 +2716,27 @@ def test_r3_normal_short_scalars_and_keywords_still_relax():
 def test_r3_vtab_lf_only_comments_linear_time():
     import time
 
-    data = _page_pdf(b"%abc\n" * 80_000 + b"(x\x0b) Tj")
-    q = qpdf_backend.QpdfDocument.open(data, None)
-    try:
-        # Content stream is object 3 in _page_pdf.
-        s = q._unwalked.get_object((3, 0))
-        t0 = time.process_time()
-        res = qpdf_backend._vtab_outside_string(s)
-        dt = time.process_time() - t0
-    finally:
-        q.close()
-    assert res is False  # the only 0x0B is inside the string `(x\x0b)`
-    assert dt < 0.12, f"80k LF-only comments took {dt:.4f}s CPU (quadratic comment scan)"
+    def scan(count: int) -> float:
+        data = _page_pdf(b"%abc\n" * count + b"(x\x0b) Tj")
+        q = qpdf_backend.QpdfDocument.open(data, None)
+        try:
+            # Content stream is object 3 in _page_pdf.
+            s = q._unwalked.get_object((3, 0))
+            t0 = time.process_time()
+            res = qpdf_backend._vtab_outside_string(s)
+            dt = time.process_time() - t0
+        finally:
+            q.close()
+        assert res is False  # the only 0x0B is inside the string `(x\x0b)`
+        return dt
+
+    # Eight times the comments: a linear scan takes about eight times as long,
+    # a quadratic one sixty-four. A ratio, not a bound in seconds, so that a
+    # slow or emulated host does not fail it (#303). The best of three runs
+    # each keeps a pause of the host out of the ratio.
+    small = min(scan(10_000) for _ in range(3))
+    large = min(scan(80_000) for _ in range(3))
+    assert large < 24 * max(small, 1e-4), (small, large)
 
 
 # --- Fourth review of #195 (task 165 at 759e4b2): narrow allowlist -------------
