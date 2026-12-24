@@ -24,7 +24,14 @@ import pikepdf
 
 from pdfacts.backends.closing import close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
-from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
+from pdfacts.backends.fonts import (
+    STANDARD_ENCODINGS,
+    Font,
+    FontEntries,
+    FontInvalid,
+    FontNotRead,
+    font_of,
+)
 from pdfacts.backends.protocols import (
     Action,
     ActionPlace,
@@ -2656,6 +2663,10 @@ class _ParsedStreams:
             # and any exception where a warning filter makes one of its
             # warnings an error; none of them leaves a count.
             return None
+        finally:
+            # Each waiting count holds this counter and QPDF's objects; none
+            # outlives the page, whatever ended it, an interrupt among them.
+            self._pending.clear()
         return total
 
     def _page_content(self, page: pikepdf.Dictionary) -> pikepdf.Stream:
@@ -2702,8 +2713,10 @@ class _ParsedStreams:
                         context.fallback,
                         context.fallback_key,
                     )
+                    # Its names fall back on the page's resources, or a
+                    # glyph's: counted once for each (the review of #266).
                     self._defer(
-                        ("mask", group.objgen),
+                        ("mask", group.objgen, context.fallback_key),
                         lambda group=group, page=page: self._stream(group, page.drawing(group), 0),
                     )
                 else:
@@ -2791,7 +2804,8 @@ class _ParsedStreams:
         selected before it is shown (measured, issue G1). PDFium parses the
         glyphs it shows once for the page, with the names of the first place
         it shows them (measured, #266); the font is counted once for each place
-        it is selected, an upper bound in any order.
+        it is selected, an upper bound in any order. A procedure counts once for
+        each code that can name it (_glyph_parses).
         """
         own = _dict_of(font.get("/Resources"))
         if own is not None:
@@ -2803,15 +2817,69 @@ class _ParsedStreams:
 
         def count() -> int:
             procs = _dict_of(font.get("/CharProcs"))
-            total = 0
-            for proc in procs.values() if procs is not None else ():
+            costs: list[tuple[bytes | None, int]] = []
+            for key, proc in procs.items() if procs is not None else ():
                 if isinstance(proc, pikepdf.Stream):
-                    total += self._stream(proc, glyphs.drawing(proc), 0)
+                    costs.append((_key_bytes(key), self._stream(proc, glyphs.drawing(proc), 0)))
                 else:
                     _read_otherwise(proc, self._compressed)
-            return total
+            return _glyph_parses(font.get("/Encoding"), costs)
 
         self._defer(where, count)
+
+
+def _glyph_parses(encoding: object, costs: list[tuple[bytes | None, int]]) -> int:
+    """What a Type 3 font's glyph procedures make PDFium parse at most, from
+    each procedure's name in /CharProcs and its count.
+
+    PDFium parses a procedure once for each code it shows that names it
+    (measured, the review of #266): through /Differences, else the base
+    encoding, StandardEncoding where none is named; showing a code again parses
+    nothing more. So each procedure counts once for each code that can name it,
+    and at least once. Where the base encoding is a name pdfacts holds no table
+    for, or /Encoding or /Differences cannot be read, each code /Differences
+    does not give counts as the largest procedure: more, never less.
+    """
+    if not costs:
+        return 0
+    differences: tuple[tuple[int, bytes], ...] | None = ()
+    base: object = None
+    if isinstance(encoding, pikepdf.Dictionary):
+        differences = _differences(encoding.get("/Differences"))
+        base = encoding.get("/BaseEncoding")
+    elif isinstance(encoding, pikepdf.Name):
+        base = encoding
+    elif encoding is not None:
+        differences = None
+    given: dict[int, bytes] = {}
+    for code, name in differences or ():
+        if 0 <= code <= 255:
+            given[code] = name
+    tables = [STANDARD_ENCODINGS[b"StandardEncoding"]]
+    known = differences is not None
+    if isinstance(base, pikepdf.Name):
+        named = _name_bytes(base)
+        if named in STANDARD_ENCODINGS:
+            tables.append(STANDARD_ENCODINGS[named])
+        else:
+            known = False
+    elif base is not None:
+        known = False
+    naming: dict[bytes, int] = {}
+    unknown = 0
+    for code in range(256):
+        if code in given:
+            names = {given[code]}
+        elif known:
+            names = {table[code].encode() for table in tables if table[code] is not None}
+        else:
+            unknown += 1
+            continue
+        for name in names:
+            naming[name] = naming.get(name, 0) + 1
+    total = sum(cost * max(1, naming.get(name, 0)) for name, cost in costs if name is not None)
+    total += sum(cost for name, cost in costs if name is None)
+    return total + unknown * max(cost for _, cost in costs)
 
 
 # The operators of text and of the graphics state the text depends on, with

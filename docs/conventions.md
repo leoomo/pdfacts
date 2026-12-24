@@ -1507,10 +1507,17 @@ annotations:
 Each of these that is counted once is counted once for the page, however
 often the forms that use it are drawn and in whatever order the page draws
 them, so the count does not depend on that order (#266). PDFium parses a Type
-3 glyph it shows once for the page, with the names of the first place it shows
-it, and does not parse one it does not show (measured, 2026-12-24); counting
-all of a font's glyphs, and a font without `/Resources` once for each place it
-is selected, is an upper bound in any order.
+3 glyph it shows once for the page and each code that names it, with the names
+of the first place it shows it, and does not parse one it does not show
+(measured, 2026-12-24). So a glyph procedure counts once for each code that can
+name it, through `/Differences` or the base encoding, `StandardEncoding` where
+none is named, and at least once; where the base encoding is another than
+`StandardEncoding`, `WinAnsiEncoding` and `MacRomanEncoding`, or the encoding
+cannot be read, each code `/Differences` does not give counts as the largest
+procedure. A soft mask group counts once for each resources its names fall back
+on, the page's or a Type 3 font's. Counting all of a font's glyphs so, and a
+font without `/Resources` once for each place it is selected, is an upper bound
+in any order.
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance and a soft

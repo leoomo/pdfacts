@@ -16,6 +16,7 @@ import pytest
 import pdfacts
 from pdfacts import LimitExceededError, Limits, LimitUncheckedError, UnknownReason
 from pdfacts.backends import pdfium
+from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream, stream
 
@@ -1052,3 +1053,142 @@ def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawin
     )
     # One for each form drawn, and the item's streams once.
     counted(data, len(drawing) + once)
+
+
+# Measured with PDFium 161.0.8216.0 (the review of #266): PDFium parses a Type 3
+# glyph procedure once for each code it shows that names it, through
+# /Differences or the base encoding, StandardEncoding where /Encoding names
+# none; showing one code again parses nothing more.
+
+
+def type3_font(encoding: bytes, procs: bytes = b"/a 62 0 R", resources: bytes = b"") -> bytes:
+    return (
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0]"
+        b" /CharProcs << " + procs + b" >> /Encoding " + encoding + b" /FirstChar 0"
+        b" /LastChar 255 /Widths [" + b"100 " * 256 + b"] " + resources + b">>"
+    )
+
+
+def aliases() -> dict[str, tuple[bytes, int]]:
+    """Name: the font, and the glyph procedures PDFium may parse, all of them
+    one stream: one for each code that can name one."""
+    return {
+        "six codes name one procedure": (
+            type3_font(b"<< /Differences [97 /a /a /a /a /a /a] >>"),
+            6,
+        ),
+        "a code /Differences gives, and one StandardEncoding gives": (
+            type3_font(b"<< /Differences [98 /a] >>"),
+            2,
+        ),
+        "a base encoding named, and /Differences": (
+            type3_font(b"<< /BaseEncoding /WinAnsiEncoding /Differences [98 /a] >>"),
+            2,
+        ),
+        "codes of a base encoding pdfacts does not hold: each as the largest procedure": (
+            type3_font(
+                b"<< /BaseEncoding /MacExpertEncoding /Differences [97 /a /b] >>",
+                b"/a 62 0 R /b 66 0 R",
+            ),
+            2 + 254,
+        ),
+    }
+
+
+@pytest.mark.parametrize("shown", [b"aaaaaa", b"abcdef"])
+@pytest.mark.parametrize("name", list(aliases()))
+def test_a_type3_procedure_counts_once_for_each_code_that_can_name_it(name, shown):
+    """The page draws one form six times; the form shows six codes."""
+    font, parses = aliases()[name]
+    data = page_file(
+        b"/F Do " * 6,
+        b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
+        {
+            20: form(b"BT /T3 12 Tf (" + shown + b") Tj ET"),
+            62: EMPTY_GLYPH,
+            66: EMPTY_GLYPH,
+            63: font,
+        },
+    )
+    counted(data, 6 + parses)
+
+
+def masking_font(xobject: int) -> bytes:
+    """A Type 3 font whose own resources set the soft mask of object 64 and name
+    /Fx, where the group, without /Resources of its own, looks it up."""
+    return TYPE3 % (b"/Resources " + SOFT_MASK[:-2] + b" /XObject << /Fx %d 0 R >> >> " % xobject)
+
+
+@pytest.mark.parametrize("drawing", [b"/A Do /B Do", b"/B Do /A Do"])
+def test_a_soft_mask_group_counts_once_for_each_resources_it_falls_back_on(drawing):
+    """Fonts A and B set one group; in A's resources /Fx is a line, in B's a
+    chain of three forms. Each font's glyphs a and b once, the group once in
+    each font's resources."""
+    data = page_file(
+        drawing,
+        b"<< /XObject << /A 20 0 R /B 21 0 R >> /Font << /A 63 0 R /B 65 0 R >> >>",
+        {
+            20: form(b"BT /A 12 Tf (a) Tj ET"),
+            21: form(b"BT /B 12 Tf (a) Tj ET"),
+            62: stream(b"100 0 0 0 100 100 d1 /G1 gs 0 0 10 10 re f"),
+            66: EMPTY_GLYPH,
+            63: masking_font(10),
+            65: masking_font(11),
+            64: stream(b"/Fx Do", GROUP.split(b" /Resources")[0]),
+            10: LINE,
+            **chain(11, 3, False),
+        },
+    )
+    forms, glyphs, masks = 2, 2 + 2, (1 + 1) + (1 + 3)
+    counted(data, forms + glyphs + masks)
+
+
+def recording(monkeypatch) -> list:
+    """Each _ParsedStreams that counts a page, from here on."""
+    made: list = []
+    real = qpdf_backend._ParsedStreams.page
+
+    def page(self, page):
+        made.append(self)
+        return real(self, page)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "page", page)
+    return made
+
+
+def test_nothing_waits_to_be_counted_after_a_page_that_cannot_be_counted(monkeypatch):
+    """The page sets a soft mask, waiting to be counted, then draws a form in a
+    filter QPDF does not know."""
+    made = recording(monkeypatch)
+    data = page_file(
+        b"/G1 gs /Fx Do",
+        SOFT_MASK[:-2] + b" /XObject << /Fx 10 0 R >> >>",
+        {64: stream(b"", GROUP), 10: form(b"", extra=b" /Filter /Bogus")},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        with pytest.raises(LimitUncheckedError):
+            document.pages[0]
+    assert [counter._pending for counter in made] == [[]]
+
+
+def test_nothing_waits_to_be_counted_after_an_interrupt(monkeypatch):
+    """A pattern and a soft mask wait to be counted; an interrupt comes while
+    the mask group, the last one queued, is counted."""
+    made = recording(monkeypatch)
+    real = qpdf_backend._ParsedStreams._stream
+
+    def interrupted(self, stream_, context, depth):
+        if stream_.objgen == (64, 0):
+            raise KeyboardInterrupt
+        return real(self, stream_, context, depth)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "_stream", interrupted)
+    data = page_file(
+        b"/Pattern cs /P1 scn 0 0 10 10 re f /G1 gs",
+        SOFT_MASK[:-2] + b" /Pattern << /P1 61 0 R >> >>",
+        {10: LINE, 61: stream(b"/Fx Do", PATTERN), 64: stream(b"/Fx Do", GROUP)},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document:
+        with pytest.raises(KeyboardInterrupt):
+            document.pages[0]
+    assert [counter._pending for counter in made] == [[]]
