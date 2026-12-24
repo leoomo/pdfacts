@@ -148,6 +148,17 @@ may break callers.
 
 ### Fixed
 
+- A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
+  resources, written with more than the 254 bytes after its slash that PDFium
+  keeps, is no longer compared whole: PDFium looks up the name cut short.
+  After `Do`, `gs` or `Tf` the text `TextRules.V2` and `V3` read from the
+  content is unknown, `unreadable`; after `Do`, `cs`, `CS`, `scn` or `SCN` the
+  colours of the page are unknown; after `Do`, `gs`, `scn`, `SCN` or `Tf`
+  `max_forms_per_page` refuses the page with `LimitUncheckedError`. Before, a
+  form PDFium draws under the cut name was not counted, V2 and V3 read the
+  text of the form or font QPDF finds under the whole name, and the colour of
+  a path under a Pattern colour space PDFium selects by the cut name was given
+  as known (#291).
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

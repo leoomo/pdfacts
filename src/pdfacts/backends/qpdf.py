@@ -3124,6 +3124,20 @@ _KEPT_NAMES = 4096
 # that may set a pattern colour.
 _PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
+# The most bytes of a name's syntax, its slash among them, that PDFium keeps
+# of an operand: it cuts a longer one and looks up what is left (measured,
+# PDFium 161.0.8216.0, #291). The count and the pattern check look up the name
+# of each operator they take; the text, those of Do, gs and Tf, while the
+# colours of glyphs refuse any name of a colour space or an XObject of more
+# than 84 bytes (_whole_name's bound, which every longer written name passes).
+_PDFIUM_NAME = 255
+_PARSE_LOOKUPS = frozenset(_PARSE_OPS_MAP.values())
+_PATTERN_LOOKUPS = frozenset(_PATTERN_OPS_MAP.values())
+_TEXT_LOOKUPS = frozenset({"Do", "gs", "Tf"})
+_LONG_NAME = (
+    "a name an operator looks up in the resources is written with more than"
+    f" the {_PDFIUM_NAME - 1} bytes after its slash that PDFium keeps"
+)
 
 
 class _ContentParser(pikepdf.StreamParser):
@@ -3143,6 +3157,10 @@ class _ContentParser(pikepdf.StreamParser):
     otherwise, what follows it is still seen. With `strict` the others are
     looked at too, for an operand that holds an operator, and a header is
     passed over.
+
+    Where an operator of `lookups` takes a name written longer than PDFium
+    keeps (_PDFIUM_NAME), the reading stops with the fault _LONG_NAME: PDFium
+    looks up the name cut short, QPDF the whole one (#291).
 
     `fault` says what is wrong with the content: such an operand, an operator
     that is not UTF-8, or an EI before the ID of its BI.
@@ -3164,14 +3182,19 @@ class _ContentParser(pikepdf.StreamParser):
         "_has_operands",
         "_inline",
         "_stopped",
+        "_long",
+        "_lookups",
         "fault",
         "raised",
     )
 
-    def __init__(self, read, ops_map=None, *, strict: bool = False) -> None:
+    def __init__(
+        self, read, ops_map=None, *, strict: bool = False, lookups: frozenset[str] = frozenset()
+    ) -> None:
         super().__init__()
         self._read = read
         self._ops_map = ops_map
+        self._lookups = lookups
         self._strict = strict
         self._headers = ops_map is None or strict
         self._operands: list = []
@@ -3184,6 +3207,9 @@ class _ContentParser(pikepdf.StreamParser):
         # waiting for the image itself; 3 after the image, waiting for EI.
         self._inline = 0
         self._stopped = False
+        # Whether a name written longer than PDFium keeps has come since the
+        # last operator.
+        self._long = False
         self.fault: str | None = None
         self.raised: Exception | None = None
 
@@ -3207,6 +3233,7 @@ class _ContentParser(pikepdf.StreamParser):
             operands, count = self._operands, self._count
             if count:
                 self._operands, self._count, self._broken = [], 0, False
+            long, self._long = self._long, False
             if op == b"BI" and self._headers:
                 self._inline = 1
                 return
@@ -3222,6 +3249,10 @@ class _ContentParser(pikepdf.StreamParser):
                         self.fault = "an operand that holds an operator"
                     return
             if name is not None:
+                if long and name in self._lookups:
+                    self.fault = _LONG_NAME
+                    self._stopped = True
+                    return
                 self._give(name, operands, count)
             return
         if self._inline:
@@ -3234,6 +3265,8 @@ class _ContentParser(pikepdf.StreamParser):
                 self._give(None, [offset, length], 2)
             return
         self._count += 1
+        if length > _PDFIUM_NAME and isinstance(item, pikepdf.Name):
+            self._long = True
         operands = self._operands
         operands.append(item)
         if len(operands) > _MAX_OPERANDS:
@@ -3256,11 +3289,13 @@ class _ContentParser(pikepdf.StreamParser):
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
 
-def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
+def _parse_content(
+    owner, read, ops_map=None, *, strict: bool = False, lookups: frozenset[str] = frozenset()
+) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
     raised, if it did; a failure of the reading itself comes before it. Gives
     the parser's `fault`."""
-    parser = _ContentParser(read, ops_map, strict=strict)
+    parser = _ContentParser(read, ops_map, strict=strict, lookups=lookups)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
@@ -3419,7 +3454,8 @@ class _ParsedStreams:
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
 
-        _parse_content(owner, read, _PARSE_OPS_MAP)
+        if fault := _parse_content(owner, read, _PARSE_OPS_MAP, lookups=_PARSE_LOOKUPS):
+            raise _CannotCount(fault)
         if key is not None:
             self._instructions[key] = found
         return found
@@ -4025,8 +4061,10 @@ def _read_text(
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, states, colours, entered)
 
-    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
-        raise TextUnread("invalid-in-file", fault)
+    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True, lookups=_TEXT_LOOKUPS):
+        # A name written longer than PDFium keeps is allowed by ISO 32000-1;
+        # the text is unknown because PDFium looks up another name.
+        raise TextUnread("unreadable" if fault == _LONG_NAME else "invalid-in-file", fault)
     colours.read_in(entered[-1] if entered else None, images)
 
 
@@ -4634,7 +4672,8 @@ def _pattern_in(
                 return True
         return False
 
-    _parse_content(owner, read, _PATTERN_OPS_MAP)
+    if fault := _parse_content(owner, read, _PATTERN_OPS_MAP, lookups=_PATTERN_LOOKUPS):
+        raise _CannotCount(fault)
     return found
 
 
