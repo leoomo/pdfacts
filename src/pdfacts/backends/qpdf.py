@@ -1232,27 +1232,18 @@ class QpdfDocument:
 
     def _written(self) -> Iterator[bytes]:
         """The names the file writes where a key of the counted view can be
-        written, without the slash (_WrittenNames): in each object the
-        cross-reference places in the file, as far as it goes before the next
-        (_object_names), and in each object stream it names.
+        written (_file_names).
 
-        open() has read each of these object streams on this view already
+        open() has read each object stream on this view already
         (_objects_as_written), and a document whose object streams it could
         not read is not counted.
         """
         with _translated():
-            table = self._unwalked.get_xref_table()
-            offsets = sorted(
-                {entry.offset for entry in table.values() if entry.type == 1 and entry.offset}
+            yield from _file_names(
+                self._data,
+                self._unwalked.get_xref_table(),
+                lambda number: self._unwalked.get_object(number, 0).read_bytes(),
             )
-            ends = [*offsets[1:], len(self._data)]
-            for start, end in zip(offsets, ends, strict=True):
-                yield from _object_names(self._data, start, end)
-            numbers = sorted(
-                {entry.obj_stream_number for entry in table.values() if entry.type == 2}
-            )
-            for number in numbers:
-                yield from _ANY_NAME.findall(self._unwalked.get_object(number, 0).read_bytes())
 
     def _compressed(self) -> frozenset[int]:
         """The numbers of the objects the cross-reference holds in object streams.
@@ -2874,29 +2865,74 @@ def _images_unsure(data: bytes, images: list[tuple[list | None, int | None, int 
     return False
 
 
-class _WrittenNames:
-    """The names holding 0x80 or 0xFF that a file writes, and the indirect
-    dictionaries already found to hold none of them as a key, for the pages
-    of one document (QpdfDocument._written_names).
+# How many names other than the key itself that PDFium takes as /Font or
+# /SMask by their first four bytes a file may write; each is looked up in
+# each state. The corpora write at most 8 for /Font and none for /SMask.
+_KEPT_KEYS = 32
+_MANY_KEYS = (
+    f"the file writes more than {_KEPT_KEYS} names PDFium takes as /Font, or as /SMask,"
+    " other than the key itself"
+)
 
-    PDFium ends a name at either byte, QPDF does not: /Subtype /Type3\xff is
-    a Type 3 font for PDFium and none for QPDF, and /Fx\xff a key that PDFium
-    reads as /Fx. QPDF gives the name decoded, so a byte written #FF is
-    refused alike (the review of #266).
+
+class _WrittenNames:
+    """The keys a file writes that the count looks up, for the pages of one
+    document (QpdfDocument._written_names): those holding 0x80 or 0xFF, and
+    those PDFium takes as /Font or /SMask by their first four bytes.
+
+    PDFium ends a name at 0x80 or 0xFF, QPDF does not: /Subtype /Type3\xff
+    is a Type 3 font for PDFium and none for QPDF, and /Fx\xff a key that
+    PDFium reads as /Fx. QPDF gives the name decoded, so a byte written #FF
+    is refused alike (the review of #266). PDFium tells a key of an
+    /ExtGState by its first four bytes (ProcessExtGS,
+    core/fpdfapi/page/cpdf_allstates.cpp, chromium/8216, lines 81
+    and 110).
 
     The keys of a dictionary are not listed, which makes QPDF resolve every
     value and so read objects the page does not otherwise read, whose
-    warnings would refuse every page (#62). The names are taken from what
-    the file writes (_white_keys), and each is looked up, which resolves
-    the value of that key only (measured, QPDF 12.4.4).
+    warnings would refuse every page (#62). The names are taken once from
+    what the file writes (_file_names), and each is looked up with `in`,
+    which resolves the value of that key only (measured, QPDF 12.4.4).
     """
 
-    __slots__ = ("_names", "_keys", "_clean")
+    __slots__ = ("_names", "_white", "_font", "_mask", "_clean")
 
     def __init__(self, names: Callable[[], Iterable[bytes]]) -> None:
         self._names = names
-        self._keys: frozenset[str] | None = None
+        self._white: frozenset[str] | None = None
+        self._font: tuple[str, ...] = ()
+        self._mask: tuple[str, ...] = ()
         self._clean: set[tuple[int, int]] = set()
+
+    def _load(self) -> frozenset[str]:
+        """The keys holding 0x80 or 0xFF, the others found with them."""
+        if self._white is None:
+            white, font, mask = set(), set(), set()
+            for written in self._names():
+                name = _qpdf_name(written) if b"#" in written else written
+                if _PDFIUM_WHITE.search(name) is not None:
+                    white.add(_pikepdf_key(name))
+                if name[:4] == b"Font":
+                    font.add(_pikepdf_key(name))
+                elif name[:4] == b"SMas":
+                    mask.add(_pikepdf_key(name))
+            self._font, self._mask = tuple(sorted(font)), tuple(sorted(mask))
+            self._white = frozenset(white)
+        return self._white
+
+    def font_keys(self) -> tuple[str, ...]:
+        """The keys PDFium takes as an /ExtGState's /Font, /Font among them."""
+        self._load()
+        if sum(key != "/Font" for key in self._font) > _KEPT_KEYS:
+            raise _CannotCount(_MANY_KEYS)
+        return self._font
+
+    def mask_keys(self) -> tuple[str, ...]:
+        """The keys PDFium takes as an /ExtGState's /SMask, /SMask among them."""
+        self._load()
+        if sum(key != "/SMask" for key in self._mask) > _KEPT_KEYS:
+            raise _CannotCount(_MANY_KEYS)
+        return self._mask
 
     def refuse(self, value: object) -> None:
         """Refuse to count where `value`, a dictionary or a stream's, has a
@@ -2911,28 +2947,40 @@ class _WrittenNames:
             item = dictionary.get(name)
             if isinstance(item, pikepdf.Name) and _white_in(str(item)):
                 raise _CannotCount(_WHITE_NAME)
-        if self._keys is None:
-            self._keys = _white_keys(self._names())
-        if any(key in dictionary for key in self._keys):
+        if any(key in dictionary for key in self._load()):
             raise _CannotCount(_WHITE_NAME)
         if indirect:
             self._clean.add(dictionary.objgen)
 
 
-def _white_keys(names: Iterable[bytes]) -> frozenset[str]:
-    """The keys, as pikepdf gives them, of the names, as written without the
-    slash, that QPDF reads as holding 0x80 or 0xFF: written as the byte, or
-    as # and its two hex digits."""
-    keys = set()
-    for written in names:
-        if b"#" not in written and _PDFIUM_WHITE.search(written) is None:
-            continue
-        name = _NAME_ESCAPE.sub(
-            lambda m: bytes([int(m.group(1), 16)]) if m.group(1) else b"\x00", written
-        )
-        if _PDFIUM_WHITE.search(name) is not None:
-            keys.add("/" + name.decode("utf-8", "surrogateescape"))
-    return frozenset(keys)
+def _qpdf_name(written: bytes) -> bytes:
+    """A name as written, without the slash, as QPDF decodes it (_NAME_ESCAPE)."""
+    return _NAME_ESCAPE.sub(
+        lambda m: bytes([int(m.group(1), 16)]) if m.group(1) else b"\x00", written
+    )
+
+
+def _pikepdf_key(name: bytes) -> str:
+    """A decoded name as pikepdf gives it as a key."""
+    return "/" + name.decode("utf-8", "surrogateescape")
+
+
+def _file_names(
+    data: bytes, table: Mapping[tuple[int, int], pikepdf.XrefEntry], object_stream
+) -> Iterator[bytes]:
+    """The names a file writes where a key of a dictionary QPDF reads can be
+    written, without the slash: in each object the cross-reference `table`
+    places in `data`, as far as it goes before the next (_object_names, which
+    reads no stream's data), and in each object stream it names, whose data
+    `object_stream(number)` gives. A key may be given more than once, and
+    names that are no key are among them."""
+    offsets = sorted({entry.offset for entry in table.values() if entry.type == 1 and entry.offset})
+    ends = [*offsets[1:], len(data)]
+    for start, end in zip(offsets, ends, strict=True):
+        yield from _object_names(data, start, end)
+    numbers = sorted({entry.obj_stream_number for entry in table.values() if entry.type == 2})
+    for number in numbers:
+        yield from _ANY_NAME.findall(object_stream(number))
 
 
 def _object_names(data: bytes, start: int, end: int) -> list[bytes]:
@@ -2989,11 +3037,13 @@ def _white_in(name: str) -> bool:
     return _PDFIUM_WHITE.search(name.encode("utf-8", "surrogateescape")) is not None
 
 
-def _holds_countable(resources: object) -> bool:
+def _holds_countable(resources: object, written: _WrittenNames) -> bool:
     """Whether `resources` hold anything a stream that uses them can make PDFium
     parse: a form, a Type 3 font, the group of a soft mask or a tiling pattern,
-    under any key (#266). Taken with values(), as _normal_appearances takes
-    them."""
+    under any key (#266). The members of a group are taken with values(), as
+    _normal_appearances takes them; a state's entries only under the keys
+    PDFium takes as /SMask or /Font that the file writes (`written`), not
+    listed, which would resolve every value."""
     resources = _dict_of(resources)
     if resources is None:
         return False
@@ -3015,11 +3065,14 @@ def _holds_countable(resources: object) -> bool:
     group = _dict_of(resources.get("/ExtGState"))
     for value in group.values() if group is not None else ():
         state = _dict_of(value)
-        for entry in state.values() if state is not None else ():
-            # A soft mask under any key PDFium may take for /SMask.
-            mask = _dict_of(entry)
+        if state is None:
+            continue
+        for key in written.mask_keys():
+            mask = _dict_of(state[key]) if key in state else None
             if mask is not None and mask.get("/G") is not None:
                 return True
+        for key in written.font_keys():
+            entry = state[key] if key in state else None
             for item in entry if isinstance(entry, pikepdf.Array) else ():
                 font = _dict_of(item)
                 if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
@@ -3270,7 +3323,7 @@ class _ParsedStreams:
             name = owner if owner is not None else where
             found = self._countable.get(name)
             if found is None:
-                found = self._countable[name] = _holds_countable(resources)
+                found = self._countable[name] = _holds_countable(resources, self._written)
             if found:
                 return True
         return False
@@ -3278,11 +3331,14 @@ class _ParsedStreams:
     def _reach(self, context: _Context) -> None:
         """Take each Type 3 font a stream in `context` can reach, whether or
         not it is selected: in the /Font of its resources and of those it
-        falls back on, and in any array of any /ExtGState there, whatever its
-        key and whether or not a gs names it. Each is resolved, so that QPDF
-        warns of one it mis-reads (issue #62's rule). Entries are taken with
-        items(): a key that is no UTF-8 comes with surrogate escapes, which
-        get() refuses (measured, issue G1)."""
+        falls back on, and in the array of any /ExtGState there under a key
+        PDFium takes as /Font, whether or not a gs names it. Each is
+        resolved, so that QPDF warns of one it mis-reads (issue #62's rule).
+        The members of a group are taken with items(): a key that is no UTF-8
+        comes with surrogate escapes, which get() refuses (measured, issue
+        G1). A state's entries are not listed, which would resolve every
+        value: only the keys PDFium takes as /Font that the file writes are
+        looked up (_WrittenNames)."""
         for resources, owner, where in (
             (context.resources, context.owner, context.key),
             (context.fallback, context.fallback_owner, context.fallback_key),
@@ -3307,7 +3363,10 @@ class _ParsedStreams:
                 state = _dict_of(value)
                 self._names(state)
                 at = _owner(value, _within(within, name))
-                for entry, item in state.items() if state is not None else ():
+                for entry in self._written.font_keys() if state is not None else ():
+                    if entry not in state:
+                        continue
+                    item = state[entry]
                     array = _owner(item, _within(at, entry))
                     for index, font in enumerate(item if isinstance(item, pikepdf.Array) else ()):
                         self._reached(font, _within(array, index))

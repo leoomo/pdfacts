@@ -37,7 +37,8 @@ may break callers.
   A soft mask group now counts for each resources its names fall back on.
 - `max_forms_per_page` counts a Type 3 font for being reachable, not for being
   selected: each Type 3 font in a `/Font` that a counted stream's resources
-  hold, or that an array of any `/ExtGState` there refers to, counts once for
+  hold, or that the array of an `/ExtGState` there refers to under a key whose
+  first four bytes are `Font`, which PDFium takes as `/Font`, counts once for
   the page, as 257 times its largest glyph procedure (every code, and one parse
   more). A font written in place is known by the object that holds it. Before,
   its glyph procedures were counted from where the page selects it, their
@@ -61,7 +62,10 @@ may break callers.
   where QPDF ends it and the resources hold something counted: an unfiltered
   image whose size is known must end where PDFium's size ends it, and the
   data of any other must not hold `EI`, nor the rest of the stream an `EI`
-  that ends no image (#266).
+  that ends no image (#266). And it refuses a page that reaches an
+  `/ExtGState` where the file writes more than 32 names other than `/Font`
+  whose first four bytes are `Font`, or other than `/SMask` whose first four
+  bytes are `SMas`: each is looked up in each state (#266).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

@@ -987,8 +987,9 @@ def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawin
 
 # A Type 3 font counts for being reachable, not for being selected (#266):
 # PDFium takes a font's name from operands and keys QPDF can read otherwise, so
-# every Type 3 font in a /Font the page's streams use, and every one an array of
-# any /ExtGState there refers to, counts once for the page: each code, 256, and
+# every Type 3 font in a /Font the page's streams use, and every one the array
+# of an /ExtGState there refers to under a key PDFium takes as /Font, its first
+# four bytes "Font", counts once for the page: each code, 256, and
 # one parse more, as its largest glyph. A glyph whose bytes hold Tf, gs, Do,
 # sh, scn or SCN may make PDFium parse another stream, and the page is refused
 # (read in PDFium's source, chromium/8216, and measured with PDFium 161.0.8216.0).
@@ -1061,9 +1062,9 @@ def reachable() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
             glyphs,
             ALL_CODES,
         ),
-        "only in an array of an /ExtGState no gs names, under any key": (
+        "only in an array of an /ExtGState no gs names, under a key taken as /Font": (
             b"",
-            b"<< /ExtGState << /Z << /Whatever [63 0 R 12] >> >> >>",
+            b"<< /ExtGState << /Z << /FontWhatever [63 0 R 12] >> >> >>",
             glyphs,
             ALL_CODES,
         ),
@@ -1665,4 +1666,81 @@ def test_a_name_in_the_data_of_a_stream_is_no_key():
     with pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as document:
         document.pages[0]
         assert document._qpdf.parsed_streams(0) == 2
-        assert document._qpdf._written_names._keys == frozenset()
+        assert document._qpdf._written_names._white == frozenset()
+
+
+def two_pages(state: bytes, objects: dict[int, bytes]) -> bytes:
+    """The file of the review of #271, round 3: a first page that sets the
+    state /G1 by its name, a second whose content is q Q."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources "
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page + b"<< /ExtGState << /G1 " + state + b" >> >> /Contents 5 0 R >>",
+            4: page + b"<< >> /Contents 6 0 R >>",
+            5: stream(b"/G1 gs"),
+            6: stream(b"q Q"),
+            **objects,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_key_of_a_state_the_count_does_not_read_is_not_resolved(order):
+    """/Foo names an object QPDF warns about. A state's entries are not
+    listed; only the keys PDFium takes as /Font are looked up, so the warning
+    is not given and both pages pass, as on main."""
+    data = two_pages(b"<< /Foo 22 0 R >>", {22: b"]"})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        for index in order:
+            assert document.pages[index].index == index
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize("key", [b"/Font", b"/FontX", b"/F#6Fnt"])
+def test_a_type_3_font_under_a_key_pdfium_takes_as_font_counts(key):
+    """PDFium takes an /ExtGState key by its first four bytes: a Type 3 font
+    in the array of any key beginning with Font, however written, counts,
+    beside an entry that names an object QPDF warns about."""
+    state = b"<< /Foo 22 0 R " + key + b" [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {22: b"]", 63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=ALL_CODES)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == ALL_CODES
+        assert document.warnings == ()
+
+
+def test_an_array_under_a_key_pdfium_does_not_take_as_font_does_not_count():
+    """/Fon is no /Font for PDFium; a Type 3 font in its array is not reached."""
+    state = b"<< /Fon [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_more_than_32_names_pdfium_takes_as_font_leave_a_page_with_a_state_unchecked():
+    """Each state is looked up for each name beginning with Font that the
+    file writes; more than 32 other than /Font refuse a page that reaches a
+    state, and leave one that reaches none."""
+    names = {30: b"<< " + b" ".join(b"/Font%d 1" % i for i in range(33)) + b" >>"}
+    unchecked(page_file(b"q Q", b"<< /ExtGState << /G1 << /LW 1 >> >> >>", names))
+    with pdfacts.open(page_file(b"q Q", b"<< >>", names), limits=Limits(max_forms_per_page=1)) as d:
+        assert d.pages[0].index == 0
+    counted_data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 << /LW 1 >> >> >>",
+        {30: names[30].replace(b" /Font32 1", b"")},
+    )
+    with pdfacts.open(counted_data, limits=Limits(max_forms_per_page=1)) as d:
+        assert d.pages[0].index == 0
