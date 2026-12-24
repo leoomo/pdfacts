@@ -199,11 +199,11 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     install from it into a fresh environment, collect its tests and run
     those that read the documents and the examples.
 
-    The tests are collected, not run: they are the ones the step "tests" ran,
-    and what can go wrong here is a file that the sdist lacks. A file that a
-    test imports is missed when the tests are collected; the files and the
-    directories of the root are looked for by name, and the tests that read
-    the documents and the examples are run (#258).
+    Most tests are collected, not run: they are the ones the step "tests"
+    ran, and what can go wrong here is a file that the sdist lacks. A file
+    that a test imports is missed when the tests are collected; the files and
+    the directories of the root are looked for by name, and the tests that
+    read the documents and the examples are run (#258).
     """
     sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
     if len(sdists) != 1:
@@ -218,16 +218,8 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     if (checkout / ".git").exists():
         # --in-place in a developer's checkout: what git would commit, so that
         # ignored build products such as dist/ are not looked for.
-        listed = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-            cwd=checkout,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-        names = {line.split("/", 1)[0] for line in listed}
-        root = {n for n in names if (checkout / n).exists()}
-        root = {n for n in root if (checkout / n).is_file() or not n.startswith(".")}
+        names = {name.split("/", 1)[0] for name in files_to_copy(checkout)}
+        root = {n for n in names if (checkout / n).is_file() or not n.startswith(".")}
     else:
         # The copy holds what git would commit, so its directories that are
         # not hidden are those git tracks.
