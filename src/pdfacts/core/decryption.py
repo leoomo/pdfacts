@@ -29,7 +29,14 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Colour
-from pdfacts.core.document import Document, FeatureAccess, _deadline, _open, classified
+from pdfacts.core.document import (
+    Document,
+    FeatureAccess,
+    _deadline,
+    _open,
+    _translated,
+    classified,
+)
 from pdfacts.core.errors import (
     DamagedFileError,
     DecryptionFailedError,
@@ -147,10 +154,7 @@ def _decrypted(
     _check_encrypted(source)
     # The runtime started in open().
     with runtime.engine():
-        try:
-            written = qpdf.rewrite_decrypted(data, password)
-        except EngineFailure as failure:
-            raise _decryption_error(failure) from failure
+        written = _translated(lambda: qpdf.rewrite_decrypted(data, password), _decryption_error)
     deadline()
     if written.warnings:
         raise DecryptionFailedError(

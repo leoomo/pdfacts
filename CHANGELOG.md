@@ -23,6 +23,11 @@ may break callers.
 
 ### Changed
 
+- A public error no longer carries an engine's exception: its `__cause__` and
+  `__context__` hold no object of pikepdf, pypdfium2 or `pdfacts.backends`.
+  `recover(b"%PDF-1.7\n")` raised `RecoveryFailedError` from an `EngineFailure`
+  raised from pikepdf's `PdfError`, so a caller could reach an engine's type
+  through `__cause__`. The engine's message stays in `detail` (#272).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of

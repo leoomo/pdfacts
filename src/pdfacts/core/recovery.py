@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pdfacts.backends import qpdf
 from pdfacts.backends.protocols import EngineFailure, FailureKind, RecoveredBytes
 from pdfacts.core import runtime
-from pdfacts.core.document import _deadline, classified, open
+from pdfacts.core.document import _deadline, _translated, classified, open
 from pdfacts.core.errors import (
     EngineError,
     InputError,
@@ -143,10 +143,10 @@ def _recovered(
     deadline is the caller's, checked once the file is rebuilt and once the
     result is checked."""
     with runtime.engine():
-        try:
-            rewritten = qpdf.rewrite_recovered(data, password)
-        except EngineFailure as failure:
-            raise _recovery_error(failure, password) from failure
+        rewritten = _translated(
+            lambda: qpdf.rewrite_recovered(data, password),
+            lambda failure: _recovery_error(failure, password),
+        )
     deadline()
     if limits.max_pages is not None and rewritten.page_count > limits.max_pages:
         raise LimitExceededError(

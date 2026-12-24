@@ -604,12 +604,16 @@ class Document(_InThisProcess):
         if self._qpdf is None or self._qpdf_unknown is not None:
             # Raised, not asserted: python -O removes an assert.
             raise AssertionError("open() lets no document without QPDF's values take this limit")
+        refused = None
         try:
             found = self._qpdf.parsed_streams(index)
         except EngineFailure as failure:
             if failure.kind is not FailureKind.FORMAT:
-                raise EngineError(engine="qpdf", detail=failure.detail) from failure
+                refused = EngineError(engine="qpdf", detail=failure.detail)
             found = Unknown(UnknownReason.UNREADABLE, failure.detail)
+        if refused is not None:
+            # Raised once the handler has ended (#272).
+            raise refused
         if found is None:
             found = Unknown(
                 UnknownReason.UNREADABLE,
@@ -726,10 +730,10 @@ def _open(
 
     runtime.start()
     with runtime.engine():
-        try:
-            pdfium = PdfiumDocument.open(data, password)
-        except EngineFailure as failure:
-            raise _open_error(failure, password) from failure
+        pdfium = _translated(
+            lambda: PdfiumDocument.open(data, password),
+            lambda failure: _open_error(failure, password),
+        )
         qpdf: QpdfDocument | None = None
         try:
             page_count = _pdfium_call(pdfium.page_count)
@@ -740,10 +744,7 @@ def _open(
                 raise LimitExceededError(
                     limit="max_pages", allowed=limits.max_pages, found=page_count
                 )
-            try:
-                pdfium.check_pages()
-            except EngineFailure as failure:
-                raise _open_error(failure, password) from failure
+            _translated(pdfium.check_pages, lambda failure: _open_error(failure, password))
             revision = _pdfium_call(pdfium.security_handler_revision)
             qpdf, qpdf_unknown = _open_qpdf(data, password, page_count, revision)
             object_count = _object_count(qpdf, qpdf_unknown)
@@ -1012,17 +1013,27 @@ def _open_error(failure: EngineFailure, password: str | None) -> Exception:
     return EngineError(engine="pdfium", detail=failure.detail)
 
 
-def _pdfium_call[T](call: Callable[[], T]) -> T:
-    """call(), with a failure of PDFium as EngineError."""
+def _translated[T](call: Callable[[], T], translate: Callable[[EngineFailure], Exception]) -> T:
+    """call(), with a failure of an engine raised as the public error that
+    `translate` makes of it.
+
+    The error is raised once the handler has ended, so that neither the
+    EngineFailure nor the engine's own exception is its __cause__ or
+    __context__: no object of an engine reaches the caller (#272). The
+    engine's message is in the error's detail.
+    """
     try:
         return call()
     except EngineFailure as failure:
-        raise EngineError(engine="pdfium", detail=failure.detail) from failure
+        error = translate(failure)
+    raise error
+
+
+def _pdfium_call[T](call: Callable[[], T]) -> T:
+    """call(), with a failure of PDFium as EngineError."""
+    return _translated(call, lambda failure: EngineError(engine="pdfium", detail=failure.detail))
 
 
 def _qpdf_call[T](call: Callable[[], T]) -> T:
     """call(), with a failure of QPDF as EngineError."""
-    try:
-        return call()
-    except EngineFailure as failure:
-        raise EngineError(engine="qpdf", detail=failure.detail) from failure
+    return _translated(call, lambda failure: EngineError(engine="qpdf", detail=failure.detail))
