@@ -652,8 +652,8 @@ class QpdfDocument:
             if closables:
                 with suppress(pikepdf.PasswordError, pikepdf.PdfError):
                     close_each(*closables)
-        self._hdr_origin_ready = True
         self._hdr_origin = origin
+        self._hdr_origin_ready = True
         return origin
 
     def appearance_streams(
@@ -676,8 +676,11 @@ class QpdfDocument:
                 )
             if isinstance(planned, _ApFailed):
                 return planned.detail
-            places, holder_plans, total_items = planned
+            places, holder_plans, total_items, plan_failed = planned
             check_items(total_items)
+            if plan_failed:
+                with _translated():
+                    return _failed_plan_rows(places, holder_plans)
             groups = tuple(
                 (replace(holder_plans[canon][0], index=pos), holder_plans[canon][1])
                 for pos, _entry_base, canon in places
@@ -5635,8 +5638,9 @@ def _ap_places_step(
 def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tuple:
     """((entry, heard), heard) pair for _QuietView.read(warned_apart=True).
 
-    Ancestor warnings (page, /Annots) on the walk to the entry are drained first
-    so they are never counted as warnings of this annotation entry.
+    Warnings of ancestors (page, /Annots) on the walk to the entry are drained
+    and counted in `heard` (`pre_warned or bool(view.get_warnings())`): they do
+    count, and as planning warnings they fail every planned item of the page.
     """
     base, keys = holder
     pre_warned = False
@@ -5726,7 +5730,7 @@ def _ap_state_values_step(view: pikepdf.Pdf, holder: _Holder, keys: tuple) -> tu
     """
     holding = _ap_path(view, holder)
     if not isinstance(holding, pikepdf.Dictionary):
-        return ("vals", ((), None)), False
+        return ("vals", ((), None)), bool(view.get_warnings())
     tris = []
     any_warned = False
     first_warn: int | None = None
@@ -5862,15 +5866,17 @@ def _plan_page_segments(
     page_objgen: tuple[int, int],
     data: bytes,
     header_origin: int | None,
-) -> tuple[tuple, dict, int] | _ApFailed:
-    """(places, holder_plans, total_items) or _ApFailed for whole-call failure.
+) -> tuple[tuple, dict, int, bool] | _ApFailed:
+    """(places, holder_plans, total_items, plan_failed) or _ApFailed whole-call failure.
 
     `holder_plans` maps each canonical holder key to `(entry, segments or None)`
     once per distinct canonical holder, and `places` is `/Annots` `(pos, holder,
     canon)` in place order. `total_items` is the exact number of items the groups
     will yield, computed by arithmetic from each group's multiplicity and its
     segments' counts WITHOUT building the per-place product. Callers run
-    `check_items(total_items)` before expanding rows.
+    `check_items(total_items)` before expanding rows. Shared plans are left
+    unchanged for that count; `plan_failed` is True when QPDF warned during
+    planning, and the caller then emits failed rows only after `check_items`.
 
     An indirect annotation has one canonical plan per object (objgen key). A
     direct annotation in `/Annots` has one canonical plan per identical raw
@@ -5966,21 +5972,47 @@ def _plan_page_segments(
     for canon, (_entry, segs) in holder_plans.items():
         if segs is not None:
             total_items += len(members[canon]) * sum(_seg_count(seg) for seg in segs)
-    if quiet.warned_steps != warned_at_start:
-        # Task-177 rule (same rule as #243): ANY warning QPDF gives while planning
-        # this page's appearances (page, ancestors, /Annots, entries, /AP, object
-        # streams — wherever QPDF resolves an object stream as a whole) leaves
-        # every planned appearance item with the documented failed row, never
-        # some entries known by per-object attribution that cannot be exact.
-        # Item counts (and `annotation` refs per place) stay unchanged.
-        for canon, (entry, segs) in list(holder_plans.items()):
-            if segs is not None:
-                n_items = sum(_seg_count(seg) for seg in segs)
-                holder_plans[canon] = (
-                    entry,
-                    tuple(_Seg(None, "fixed", (None, _AP_FAIL_UNREAD)) for _ in range(n_items)),
+    # Task-177/185 rule (same rule as #243): ANY warning QPDF gives while
+    # planning this page's appearances (page, ancestors, /Annots, entries, /AP,
+    # object streams — wherever QPDF resolves an object stream as a whole)
+    # leaves every planned appearance item with the documented failed row.
+    # Shared intermediate plans are kept untouched for the arithmetic count
+    # above (`total_items`, already computed) and `check_items` runs first;
+    # only then are failed rows built (never one failed _Seg per item per
+    # holder, which grew memory quadratically).
+    plan_failed = quiet.warned_steps != warned_at_start
+    return tuple(places), holder_plans, total_items, plan_failed
+
+
+def _failed_plan_rows(places: tuple, holder_plans: dict) -> tuple[AppearanceStreamRow, ...]:
+    """The failed rows of a page whose planning warned, built after `check_items`.
+
+    For each place whose holder has segments in the shared plan, emits one
+    failed `AppearanceStreamRow` per planned item of that holder's segments,
+    in place order. No intermediate failed `_Seg` tuples are allocated.
+    """
+    rows: list[AppearanceStreamRow] = []
+    for pos, _entry_base, canon in places:
+        raw_entry, segs = holder_plans[canon]
+        if segs is None:
+            continue
+        entry = replace(raw_entry, index=pos)
+        item_count = sum(_seg_count(seg) for seg in segs)
+        for _ in range(item_count):
+            rows.append(
+                AppearanceStreamRow(
+                    annotation=entry,
+                    kind=None,
+                    state=None,
+                    ref=None,
+                    bbox=None,
+                    matrix=None,
+                    data=None,
+                    reason=_AP_FAIL_UNREAD.reason,
+                    detail=_AP_FAIL_UNREAD.detail,
                 )
-    return tuple(places), holder_plans, total_items
+            )
+    return tuple(rows)
 
 
 def _seg_rows(seg: _Seg) -> Iterator[tuple]:

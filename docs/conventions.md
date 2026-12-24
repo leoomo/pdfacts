@@ -861,42 +861,30 @@ before returning items even when the page was already loaded (`LimitExceededErro
 - Absent, failed and value are three separate outcomes of every reading in
   this path, never two. Absent means the entry is not written, is `null`, or
   is a dangling reference that QPDF reads as null without warning; an absent
-  entry or `/AP` gives no items. Failed means QPDF warned while reading that
-  entry or object, or the object was read as null because it warned; a failed
-  reading is never absent and never an empty tuple. Value means the reading
-  finished without a warning; a value that is no appearance stream still
-  gives `invalid-in-file` below.
-- An `/AP` that is no dictionary, an entry under `/N`, `/R` or `/D` that is
-  neither a stream nor a states dictionary, or a state value that is read
-  cleanly without warning and is no stream gives one item with `data` unknown,
-  `invalid-in-file`. An entry that warned is `unreadable` instead: only the
-  entry whose reading warned is `unreadable`, while its `null` or dangling
-  siblings stay absent and its clean siblings keep their streams. Nothing
-  read in a view that warned is given as known. Each `/AP` and each stream is
-  read in its own quiet step, and a step whose view warns is thrown away with
-  its view. A states dictionary's names are listed in one quiet step and its
-  values are read after that; two states naming the same failed object both
-  give `unreadable`, and a genuine `null` or dangling sibling stays absent
-  without giving that failure to a neighbour. Values are first attempted in
-  one shared step with warnings drained per entry (clean states cost one
-  view); entries up to the first warning were read in a view with no prior
-  warning and keep those results, and each key after the first warning is
-  read again in its own quiet step in sorted key order, so a failed object
-  warns afresh for each sibling naming it and clean or `null` keys share one
-  warning-free view. No step reuses a view in which an earlier step warned.
-  Where `/AP` warns on reading, that `/AP` gives one item with `data`
-  unknown, `unreadable`. Where a states dictionary warns while its names are
-  listed, that kind gives one item with `data` unknown, `unreadable`. A stream
-  whose own step warns is unknown, `unreadable` for every item naming it (with
-  `ref`, `bbox` and `matrix` None), while a stream whose step stayed silent
-  keeps its bytes. Planning steps and stream-data steps are separate for warnings: as
-  stated above, ANY warning QPDF gives during planning (resolving the page, its
-  ancestors, `/Annots`, entries, `/AP` or object streams while making plans)
-  gives the documented failed row to every planned item of the page — warnings
-  of ancestors or shared object streams are not kept apart to keep sibling
-  entries known, because QPDF resolves an object stream as a whole. Only once
-  planning has finished without a planning warning are rows kept clean; warnings
-  of later stream-data steps then affect only the rows naming that stream.
+  entry or `/AP` gives no items in the intermediate plan. Value means the
+  reading finished without a warning. Only where planning the page's shared
+  plans finished with no warning does an item keep its own value or
+  `invalid-in-file` result: an `/AP` that is no dictionary, an entry under
+  `/N`, `/R` or `/D` that is neither a stream nor a states dictionary, or a
+  state value that is read cleanly without warning and is no stream gives
+  one item with `data` unknown, `invalid-in-file`. Each `/AP` and each stream
+  is read in its own quiet step during planning, and no step reuses a view
+  in which an earlier step warned. Once **any warning QPDF gives during
+  planning** occurs on the page (resolving the page, its ancestors,
+  `/Annots`, entries, `/AP` or object streams), the intermediate shared plans
+  are used **for counting only** — `max_items_per_page` is checked against
+  their arithmetic `total_items` before any row is built — and the returned
+  rows for **every planned item of the page are failed rows** (`kind`, `state`,
+  `ref`, `bbox` and `matrix` None, `data` unknown `unreadable`, detail
+  saying QPDF warns while an appearance stream is read). Neither clean
+  siblings nor earlier keys keep their streams or earlier results after a
+  planning warning: clean or `null` or dangling siblings stay absent in the
+  intermediate plan (so they contribute no rows themselves), and a `/AP` or
+  states dictionary that warned contributes its planned item count, whose
+  returned rows are the same failed rows. Only after planning has finished
+  without any warning are rows read for stream data; stream-data steps then
+  run in their own quiet views and a warning there affects only the rows
+  naming that stream (`unreadable` with `ref`, `bbox` and `matrix` None).
   These warnings stay in the quiet views and cost no other fact of the page.
 - Nothing is inferred from a step that was not run. Wherever the eight quiet
   views of the call run out, whether while planning entries or while reading
@@ -935,7 +923,7 @@ before returning items even when the page was already loaded (`LimitExceededErro
   `<num> <gen> obj` at that spot and PDF white space and `%` comments as
   separators and never searching ahead, or from a Flate or unfiltered object
   stream without a predictor whose header entry for that object index holds
-  that object number. The header origin is accepted only when the `%PDF-` header starts at byte 1023 or earlier (bounded by start offset, independent of version spelling, so e.g. `%PDF-001.7` at 1023 is accepted) and QPDF did not warn `can't find PDF header` on open; otherwise raw spans are unbound. Where raw byte spans
+  that object number. The header origin is accepted only when the `%PDF-` header starts at byte 1023 or earlier (bounded by start offset, independent of version spelling, so e.g. `%PDF-001.7` at 1023 is accepted) and QPDF did not warn `can't find PDF header` on open; otherwise raw spans are unbound for uncompressed objects. Raw spans of compressed objects in an object stream are read from the decoded object-stream bytes and use no file offsets, so they are bound without the header origin (a rejected origin leaves them known). Where raw byte spans
   cannot be read or bound unambiguously and a direct entry needs one,
   planning never falls back to array positions: `appearances()` gives one
   whole-call `Unknown` with reason `unreadable` whose detail says the written
