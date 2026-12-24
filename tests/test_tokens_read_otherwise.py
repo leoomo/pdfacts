@@ -1248,10 +1248,19 @@ def test_220r6_interrupted_tokens_scan_never_loses_walked_warnings():
     o[4] = o[4].replace(b"/MediaBox [0 0 600 600]", b"")
     data = build(o, 1)
     expected_size = max(o, default=0) + 1
+    # Expected from construction: object 4's dictionary starts at the first
+    # `<<` after `4 0 obj\n` (QPDF reports its 1-based byte offset), and only
+    # /MediaBox is missing -> exactly one QPDF warning, never zero or doubled.
+    page_obj = 4
+    q_offset = data.index(b"<<", data.index(b"%d 0 obj\n" % page_obj)) + 1
+    expected_w = (
+        f"stream <input>, object {page_obj} 0 at offset {q_offset}: "
+        "kid 0 (from 0) MediaBox is undefined; setting to letter / ANSI A",
+    )
     with pdfacts.open(data) as d:
-        normal_w = d.warnings
+        assert d.warnings == expected_w
         assert d.trailer_size == expected_size
-    assert normal_w and any("MediaBox is undefined" in w for w in normal_w), normal_w
+        assert d.warnings == expected_w
 
     fn = pdfacts.backends.qpdf.QpdfDocument.tokens_read_otherwise
     code = fn.__code__
@@ -1276,5 +1285,32 @@ def test_220r6_interrupted_tokens_scan_never_loses_walked_warnings():
             if did_fire:
                 fired += 1
             assert d.trailer_size == expected_size, (target, did_fire)
-            assert d.warnings == normal_w, (target, did_fire, d.warnings, normal_w)
+            assert d.warnings == expected_w, (target, did_fire, d.warnings, expected_w)
     assert fired > 0, "settrace sweep never interrupted tokens_read_otherwise"
+
+
+@pytest.mark.parametrize(
+    ("key", "decoded_name"),
+    [
+        (b"/Side", "/Side"),
+        (b"/can\x27t#20find#20PDF#20header", "/can't find PDF header"),
+    ],
+    ids=["side", "name-contains-header-phrase"],
+)
+def test_220r7_duplicate_key_names_do_not_fake_header_failure(key, decoded_name):
+    o = _standard_objects()
+    expected_size = max(o, default=0) + 1
+    o[4] = o[4].replace(b"<<", b"<< " + key + b" 1 " + key + b" 2 ", 1)
+    data = build(o, 1)
+    assert data.startswith(b"%PDF-")
+    page_obj = 4
+    q_offset = data.index(b"<<", data.index(b"%d 0 obj\n" % page_obj)) + 1
+    expected_w = (
+        f"stream <input> (object {page_obj} 0, offset {q_offset}): "
+        f"dictionary has duplicated key {decoded_name}; last occurrence overrides earlier ones",
+    )
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
+        assert d.warnings == expected_w
+        assert d.warnings == expected_w
+        assert d.trailer_size == expected_size
