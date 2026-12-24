@@ -53,7 +53,7 @@ def opened_by_both(data: bytes, password: str) -> None:
     """open() reads the file without a warning, QPDF's values known."""
     with pdfacts.open(data, password=password) as document:
         assert document.warnings == ()
-        assert isinstance(document.object_count, int)
+        assert isinstance(document.trailer_size, int)
 
 
 @pytest.mark.parametrize("options", REVISIONS, ids=IDS)
@@ -61,7 +61,7 @@ def test_a_user_password_outside_ascii(options):
     """Both engines open the file with it, and the values from QPDF are known."""
     with pdfacts.open(encrypted(WORD, options), password=WORD) as document:
         assert document.warnings == ()
-        assert isinstance(document.object_count, int)
+        assert isinstance(document.trailer_size, int)
         encryption = pdfacts.inspect(document).encryption
         assert encryption.user_password_matched is True
         assert encryption.r == options["R"]
@@ -223,8 +223,8 @@ def test_a_password_qpdf_cannot_take():
     """At revision 6 a password of 128 bytes opens the file in PDFium alone: a
     known gap, every value from QPDF unknown."""
     with pdfacts.open(encrypted("a" * 128, {"R": 6}), password="a" * 128) as document:
-        assert isinstance(document.object_count, pdfacts.Unknown)
-        assert document.object_count.reason is pdfacts.UnknownReason.UNREADABLE
+        assert isinstance(document.trailer_size, pdfacts.Unknown)
+        assert document.trailer_size.reason is pdfacts.UnknownReason.UNREADABLE
         assert document.warnings[0].startswith("QPDF could not open the file")
 
 
@@ -315,6 +315,6 @@ def test_a_password_of_128_bytes_from_revision_5_on(revision):
     assert raised.value.kind is FailureKind.PASSWORD
     with pdfacts.open(data, password=written) as document:
         assert document.warnings
-        assert isinstance(document.object_count, Unknown)
+        assert isinstance(document.trailer_size, Unknown)
     with pytest.raises(PasswordRequiredError):
         pdfacts.recover(data, password=written)

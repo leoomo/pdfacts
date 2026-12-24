@@ -53,7 +53,7 @@ def boxes(data: bytes) -> list[tuple[float, ...]]:
     baseline and its origin's x."""
     with pdfacts.open(data) as opened:
         found = pdfacts.glyphs(opened, 0)
-    return [(g.box.p1.x, g.box.p3.x, g.origin.x) for g in found]
+    return [(g.quad.p1.x, g.quad.p3.x, g.origin.x) for g in found]
 
 
 def draw(data: bytes) -> bytes:
