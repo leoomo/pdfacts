@@ -1490,7 +1490,11 @@ def test_what_the_checks_read_of_the_backend():
     }
     # The entries of /Annots that are no widget PDFium's reading compares;
     # every widget is a dictionary whose /Subtype is /Widget.
-    left_out = {PageAnnotations: {"entries"}, AnnotationEntry: {"dictionary", "subtype"}}
+    left_out = {
+        PageAnnotations: {"entries"},
+        AnnotationEntry: {"dictionary", "subtype"},
+        FieldTree: {"unreadable"},
+    }
     for kind, names in compared.items():
         assert {field.name for field in dataclasses.fields(kind)} == names | left_out.get(
             kind, set()

@@ -159,6 +159,27 @@ may break callers.
   text of the form or font QPDF finds under the whole name, and the colour of
   a path under a Pattern colour space PDFium selects by the cut name was given
   as known (#291).
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
+- `fields()` no longer reports a value QPDF failed to read as absent (#251).
+  The field tree is built once in a fresh QPDF view; if QPDF warns that it
+  mis-read an object while that view opens, or gives any warning while
+  building the tree (resolving `/AcroForm` or `/Fields`, walking nodes or
+  reading `/V`, `/DV`, `/Ff`, or converting any value of the tree), `fields()`
+  returns `Unknown` with reason `unreadable` for the whole call instead of
+  partial known values, `()` or `Field.value=None` for unread values. Clean
+  `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
+  unchanged. The answer does not depend on call order or on reuse of the
+  cached field tree, and all warnings of that view are drained and recorded
+  before it closes. Opening resolves the catalog, the root of the page tree
+  and the object stream each is in, so a mis-read there that has nothing to do
+  with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
+  and a duplicated key relaxed by #195 are recorded without making the call
+  `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
+  last value.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in
