@@ -991,10 +991,13 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
     )
     # Sentence shape (fullmatch) is separate from the raw-bytes key/value check
     # _DupKeyRules applies per object in a real file.
-    for good in (ok_plain, ok_objstm, ok_key_space):
+    ok_no_prefix = ok_plain.removeprefix("stream <input> ")
+    for good in (ok_plain, ok_key_space):
         assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(good) is not None
 
     not_dup_sentence = [
+        ok_objstm,
+        ok_no_prefix,
         "note: " + ok_plain,
         ok_plain + " and another warning",
         ok_plain + ", expected endstream",
@@ -2169,18 +2172,28 @@ def _has_bdc_dup_warning(warnings) -> bool:
 
 
 @pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
-def test_review_4_joined_content_dup_keeps_main_refusal(parts: int):
-    # Round 8: no scratch-view warning collection for content relaxation (main's
-    # Document.warnings and main's V2 answer are kept; measured on main).
-    data = _bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts)
+@pytest.mark.parametrize(
+    "key",
+    [b"/K", b"/#28object#201#200,#20offset#201#29"],
+    ids=["plain-K", "marker-in-key"],
+)
+def test_review_4_joined_content_dup_keeps_main_refusal(parts: int, key: bytes):
+    # Round 8 and 9: content warnings in scratch are collected into `said`
+    # unconditionally. Even a key that decodes to "/(object 1 0, offset 1)" (so
+    # QPDF prints (object 1 0, offset 1) inside the key text) is NOT an object
+    # warning of a file object: both parts=1 and parts=2 give main's V2/V3
+    # Unknown(unreadable, "QPDF warns while it reads the content").
+    data = _bdc_text_pdf(b"<< " + key + b" 1 " + key + b" 2 >>", parts=parts)
     warn_c = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
     with pdfacts.open(data) as doc:
-        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == warn_c
+        for rules in (TextRules.V2, TextRules.V3):
+            assert pdfacts.glyphs(doc, 0, rules=rules) == warn_c, (rules, parts)
         dw = list(doc.warnings)
-        if parts == 1:
-            assert _has_bdc_dup_warning(dw), dw
-        else:
-            assert not _has_bdc_dup_warning(dw), dw
+        if key == b"/K":
+            if parts == 1:
+                assert _has_bdc_dup_warning(dw), dw
+            else:
+                assert not _has_bdc_dup_warning(dw), dw
 
 
 def test_review_4_content_dup_with_invalid_operand_keeps_main_answer():
@@ -3368,3 +3381,31 @@ def test_r8_4_truncated_objstm_flate_keeps_main_answer(cut: int):
         with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(d, 0)
         assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 2
+
+
+def test_r9_relaxed_requires_exact_stream_prefix_live():
+    # Nonblocking point of task 196: on an eligible uncompressed /F 1 /F 4
+    # duplicate at header byte 0, the actual warning (with exact prefix
+    # `stream <input> `) relaxes, while stripping that prefix or replacing it
+    # with `stream <input> object stream 7 ` must not relax.
+    data = _page_pdf(
+        page_extra=b" /Annots [6 0 R]",
+        objects={6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 8 8] /F 1 /F 4 >>"},
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        _ = q._unwalked.get_object((6, 0)).get("/F")
+        ws = q.warnings()
+        matched = [w for w in ws if "duplicated key /F;" in w and "(object 6 0," in w]
+        assert matched, ws
+        w = matched[0]
+        assert w.startswith("stream <input> "), w
+        rules = q._dup_rules_for(None)
+        assert rules.relaxed(w) is True, w
+        w_no_prefix = w.removeprefix("stream <input> ")
+        w_objstm_prefix = w.replace("stream <input> ", "stream <input> object stream 7 ", 1)
+        for bad in (w_no_prefix, w_objstm_prefix):
+            assert rules.relaxed(bad) is False, bad
+            assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(bad) is None, bad
+    finally:
+        q.close()
