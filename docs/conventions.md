@@ -695,41 +695,69 @@ including those of widgets, as a tuple of `AppearanceStream` items. Items
 follow the order of `/Annots`. Within one annotation they follow the normal
 entry `/N`, then the rollover entry `/R`, then the down entry `/D`. Within a
 states dictionary they follow the state names in byte order of their names.
-Where `annotations()` is unknown for the page as a whole, `appearances()`
-gives the same unknown.
 
-- `annotation` is the `AnnotationRef` of the annotation, equal to the one
-  `annotations()` or `widgets()` gives it.
+Where the page's list of annotations is unknown, `appearances()` gives the
+same unknown as `annotations()`. That holds where QPDF's values for the file
+are unknown, where the page's object number is unknown, where `/Annots` is
+not an array, where the two engines count different numbers of entries, and
+where QPDF has already warned that it misread an object of the file. It also
+gives the errors of `pages[i]` and raises `LimitExceededError` for
+`max_items_per_page` when the page's list of annotations is over that limit.
+`appearances()` does not run the appearance selection of `annotations()`.
+An unknown or an error that only reading an annotation's own entries or
+selecting its appearance would meet in `annotations()` is not shared.
+`/AP` and its streams are read in quiet views of this call, and their warnings
+do not enter the document's warnings.
+
+- `annotation` is the `AnnotationRef` of the annotation, with the object
+  number and generation QPDF reads. For a non-widget it equals the reference
+  `annotations()` gives. For a widget it equals the one `widgets()` gives it
+  where `widgets()` keeps the object number. Where a check fails and
+  `widgets()` withholds the object number and generation, `annotation` keeps
+  the numbers QPDF read. A widget with `/F` 4294967297 is such a case.
 - `kind` says whether the stream is the normal, rollover or down appearance
   (`AppearanceKind`). It is None where the `/AP` itself is no dictionary or
-  cannot be read as one, because QPDF warned on it.
-- `state` is the state's `Name` where the stream is an entry of a states
-  dictionary. It is None where the stream stands directly under `/N`, `/R`
-  or `/D` or where no stream is named.
-- `ref` is the `ObjectRef` of the stream. It is None where no stream is
-  named by the item.
+  warned while it was read, and where the annotation entry itself warned
+  while it was read.
+- `state` is the state's `Name` for an entry of a states dictionary. It is
+  also that name where the entry names no stream, so `/Yes` with value `5`
+  keeps `Yes`. It is None where the stream stands directly under `/N`, `/R`
+  or `/D`, where the item is about `/AP` itself or about a `/N`, `/R` or `/D`
+  entry that is not a states dictionary, where the whole states dictionary
+  could not be read, and where the state key has no bytes.
+- `ref` is the `ObjectRef` of the stream. It is None where no stream is named
+  by the item or where the object named is not a stream.
 - `bbox` and `matrix` are the stream's `/BBox` and `/Matrix` by the rules of
   `AnnotationAppearance`, and are None where no stream is named.
-- `data` is the stream's bytes read under the bound, or an `Unknown`. Length
-  and SHA-256 follow from `data` itself.
+- `data` is the stream's bytes read under the bound, or an `Unknown`.
 - `max_bytes` bounds all stream data read in one call together, and it is
   read by the same stream and filter rules as `scripts()`. A stream that
   several items name is read, held and counted once. One that does not fit
   what is left, or has another filter, a predictor or `/F`, is unknown,
   `not-read`, and later streams are still read where they fit. Damaged or
-  truncated Flate data is unknown, `unreadable`.
-- An annotation without `/AP` gives no items, and null counts as absent. An
-  `/AP` that is no dictionary, an entry under `/N`, `/R` or `/D` that is
-  neither a stream nor a states dictionary, or a state value that is no
-  stream gives one item with `data` unknown, `invalid-in-file`. Where QPDF
-  warns on an `/AP` or on a states dictionary, that `/AP` or that kind gives
-  one item with `data` unknown, `unreadable`. A stream QPDF warns on gives
-  `unreadable` for every item naming it, and a stream not yet read when the
-  eight quiet views are spent is `unreadable` too. These warnings stay in
-  that quiet view and cost no other fact of the page.
+  truncated Flate data is unknown, `unreadable`. Filter caches live only
+  inside the view that made them and are discarded with that view.
+- An annotation without `/AP` gives no items. Null and a dangling reference
+  that QPDF reads as null without warning count as absent. An `/AP` that is
+  no dictionary, an entry under `/N`, `/R` or `/D` that is neither a stream
+  nor a states dictionary, or a state value that is no stream gives one item
+  with `data` unknown, `invalid-in-file`. A value that QPDF gives as null
+  because its object warned is not absent and gives `unreadable` instead.
+  Nothing read in a view that warned is given as known. Each `/AP` and each
+  stream is read in its own quiet step, and a step whose view warns is
+  thrown away with its view. Where `/AP` warns on reading, that `/AP` gives
+  one item with `data` unknown, `unreadable`. Where a states dictionary
+  warns while its names are listed, that kind gives one item with `data`
+  unknown, `unreadable`. A stream whose own step warns is unknown,
+  `unreadable` for every item naming it, while a stream whose step stayed
+  silent keeps its bytes. An item not yet read when the eight quiet views
+  are spent gives `data` unknown, `unreadable`. These warnings stay in the
+  quiet views and cost no other fact of the page.
 - `max_items_per_page` bounds the number of items, and is checked before any
-  item is built. Without it a small file can ask for very many: one that names
-  the same `/AP` of 100 states in 100 annotations asks for 10,000.
+  item is built or any stream data is read. Shared states entries are kept
+  once and counted by their lengths before any item is expanded. Without
+  this limit a small file can ask for very many: one that names the same
+  `/AP` of 100 states in 100 annotations asks for 10,000.
 
 ## Forms
 
@@ -1107,7 +1135,7 @@ What each entry raises (measured, 2026-10-06):
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
-| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `annotations()` |
+| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `max_items_per_page`; `EngineError` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |

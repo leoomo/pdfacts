@@ -9,9 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pdfacts.annotation.reader import _box_and_matrix, annotations
+from pdfacts.annotation.reader import _LOST, _box_and_matrix
 from pdfacts.backends.protocols import AppearanceStreamRow
 from pdfacts.core.document import Document
+from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import Matrix, Rect
 from pdfacts.core.refs import AnnotationRef, ObjectRef, _is_int
 from pdfacts.core.strings import Name, decode_name
@@ -34,7 +35,7 @@ class AppearanceStream:
 
     `bbox` and `matrix` are the stream's /BBox and /Matrix as in
     `AnnotationAppearance`; `data` is its bytes read and decoded under the
-    bound, or `Unknown`. Length and digest follow from `data`.
+    bound, or `Unknown`.
     """
 
     annotation: AnnotationRef
@@ -68,6 +69,10 @@ class AppearanceStream:
             raise TypeError(f"data must be bytes or Unknown, not {type(self.data).__name__}")
         if self.ref is None and isinstance(self.data, bytes):
             raise ValueError("data without the ref of the stream it is from")
+        if self.ref is None and (self.bbox is not None or self.matrix is not None):
+            raise ValueError("bbox or matrix without the ref of a stream")
+        if self.kind is None and (self.state is not None or self.ref is not None):
+            raise ValueError("kind None cannot have a state or a ref")
 
 
 def _data_of(row: AppearanceStreamRow) -> bytes | Unknown:
@@ -140,8 +145,8 @@ def appearances(
 
     Order: /Annots, then N, R, D, then the state names in byte order; widgets
     included. All data read in the call together is bounded by `max_bytes`
-    (an int of at least 0, never a bool). Unknown where `annotations()` is
-    unknown for the page as a whole, with that same unknown.
+    (an int of at least 0, never a bool). Unknown where the page's list of
+    annotations is unknown; /AP itself is read only in quiet views.
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
@@ -150,10 +155,33 @@ def appearances(
     if max_bytes < 0:
         raise ValueError(f"max_bytes is at least 0, not {max_bytes}")
 
-    listed = annotations(document, page_index)
-    if isinstance(listed, Unknown):
-        return listed
+    page = document.pages[page_index]  # the page and its index checks, as annotations()
     with document._access() as access:
+        if access.qpdf_unknown is not None:
+            return access.qpdf_unknown
+        if isinstance(page.ref.object_number, Unknown):
+            return page.ref.object_number
+        count = access.annotation_count(page_index)
+        if count is None:
+            if access.lost_a_value():
+                return _LOST
+            return Unknown(UnknownReason.INVALID, "/Annots is not an array")
+        theirs = access.pdfium_annotation_count(page_index)
+        if access.max_items_per_page is not None and max(count, theirs) > access.max_items_per_page:
+            raise LimitExceededError(
+                limit="max_items_per_page",
+                allowed=access.max_items_per_page,
+                found=max(count, theirs),
+            )
+        if access.lost_a_value():
+            return _LOST
+        if count != theirs:
+            return Unknown(
+                UnknownReason.ENGINES_DISAGREE,
+                f"QPDF finds {count} annotations on the page, PDFium {theirs}",
+            )
         rows = access.appearance_streams(page_index, max_bytes)
+        if access.lost_a_value():
+            return _LOST
     document._deadline()
     return _row_facts(rows, page_index)
