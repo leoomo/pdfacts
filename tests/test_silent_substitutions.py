@@ -538,6 +538,9 @@ def test_pattern_appearance_colour_fault_exempt_but_non_colour_fault_refuses():
 
 
 def test_stray_close_bracket_in_xobject_dict_case():
+    # `expected endobj` on object 9 is a warning, not an exception: with point 4
+    # narrowed to exceptions only it leaves the page to the operand check, which
+    # enters form 10 and finds `(3) w` (string operand for `w`) from construction.
     data = build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -552,7 +555,7 @@ def test_stray_close_bracket_in_xobject_dict_case():
         },
         1,
     )
-    want = Unknown(UnknownReason.UNREADABLE, _SCAN_UNREAD_DETAIL)
+    want = Unknown(UnknownReason.INVALID, "w with operands ISO 32000-1 does not allow")
     with pdfacts.open(data) as doc:
         r1 = pdfacts.paths(doc, 0)
         r2 = pdfacts.paths(doc, 0)

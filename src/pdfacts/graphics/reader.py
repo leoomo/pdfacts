@@ -86,8 +86,8 @@ def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     where QPDF's reading finds a listed operator with operands wrong in type
     or count — except that on a page (or selected appearance) that sets a
     pattern colour, a fault in a colour operator keeps the documented pattern
-    colour answer — and `Unknown` with reason `unreadable` where the operand
-    scan itself cannot check a scope (page content and `Do` forms to 40 levels,
+    colour answer — and `Unknown` with reason `unreadable` where an exception
+    in the operand scan stops a scope (page content and `Do` forms to 40 levels,
     and each selected normal appearance; docs/conventions.md, "Paths and
     images"). `images()` is not affected by this check.
 
@@ -114,8 +114,8 @@ _PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", 
 def _path_operand_unknown(findings, page_pattern, appearances) -> Unknown | None:
     """The Unknown paths() gives from operand scan findings, or None.
 
-    `unreadable` (a scope the scan could not check) comes first and is never
-    exempted by a pattern colour. Then the first `invalid-in-file` fault that
+    `unreadable` (an exception stopped the scan of a scope) comes first and
+    is never exempted by a pattern colour. Then the first `invalid-in-file` fault that
     is not a colour-operator fault on a scope that sets a pattern colour (each
     annotation judged by its own appearance's `uses_pattern`, never the page's
     pattern flag)."""

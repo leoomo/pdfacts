@@ -573,12 +573,15 @@ The scan runs in a fresh QPDF view of its own prepared with `_prepared(view)`
 `finally`. Warnings QPDF gives when opening and preparing that view are
 drained before scanning, as in the text view, and every warning drained from
 it (and from its scratch streams) stays in local lists, never entering
-`Document.warnings` (`self._warnings`) or changing another fact. **Where the
-scan cannot check a scope** — an exception during that scope's scan (for
-example a stream QPDF cannot decode while reading its bytes) or any warning
-in the scan view for which `_countable` is false (a warning naming an object
-and offset in the `(object N G, offset O)` form) — that scope gives
-`unreadable`, and `paths()` gives one whole-page `Unknown` with reason
+`Document.warnings` (`self._warnings`) or changing another fact. Warnings
+during the scan — a mis-read warning included — are likewise drained and
+discarded locally and **leave the page to main's answer above**: a mis-read
+warning alone does not make the page's paths and images unknown as a whole
+(the paragraph above in this section), and main's own rules already make the
+facts that warning leaves unread unknown. **Only an exception in the scan**
+during that scope's scan (for example a stream QPDF cannot decode while
+reading its bytes, or a failure to open, prepare or read the page of the
+scan's view) makes `paths()` give one whole-page `Unknown` with reason
 `unreadable` and detail `QPDF cannot read the content to check path operands`
 (regardless of pattern colours). Among findings, `unreadable` findings take
 precedence in scan order, then the first non-exempt `invalid-in-file` finding

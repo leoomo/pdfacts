@@ -67,8 +67,8 @@ class PathOperandFinding:
     # None for the page's content scope, or the position in /Annots of the
     # annotation whose selected normal appearance stream was scanned.
     appearance_index: int | None
-    # "invalid-in-file" for an operator operand fault, "unreadable" where the
-    # scope could not be checked (scan exception or non-_countable warning).
+    # "invalid-in-file" for an operator operand fault, "unreadable" where an
+    # exception in the scan prevented checking the scope.
     reason: str
     detail: str
     # Operator name of an operand fault; None for reason "unreadable".

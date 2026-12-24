@@ -1218,8 +1218,9 @@ class QpdfDocument:
         this check. Returns one finding per scope that failed in a
         deterministic order: page scope first (`appearance_index=None`), then
         each selected normal appearance in `/Annots` order. Inside each scope
-        an unreadable condition (an exception in the scan or a warning that is
-        not `_countable`) takes precedence over an operand fault (#276 point 4).
+        an exception in the scan makes it `unreadable` (taking precedence over
+        an operand fault in that scope); warnings are drained and left to main's
+        own answer, never making the page unreadable (#276 point 4 narrowed).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -1260,7 +1261,6 @@ class QpdfDocument:
                         fault_op: str | None = None
                         fault_detail = ""
                         failed = False
-                        ws: list[str] = []
                         try:
                             with warnings.catch_warnings():
                                 warnings.simplefilter("ignore")
@@ -1273,10 +1273,15 @@ class QpdfDocument:
                             failed = True
                         finally:
                             try:
-                                ws = [str(m) for m in view.get_warnings()]
+                                view.get_warnings()
                             except Exception:
                                 failed = True
-                        if failed or any(not _countable(w) for w in ws):
+                        # #276 point 4 as narrowed by Lead: only an exception in
+                        # the scan makes the scope unreadable; a warning (mis-read
+                        # included) leaves the page to main's answer (conventions:
+                        # a mis-read warning alone does not make paths unknown
+                        # as a whole). Warnings were drained locally and discarded.
+                        if failed:
                             findings.append(
                                 PathOperandFinding(
                                     app_index, "unreadable", _PATH_SCAN_UNREAD_DETAIL, None
@@ -3459,8 +3464,8 @@ _PATH_OPS_MAP = {op.encode("ascii"): op for op in _PATH_OPERANDS_OPS}
 _PDFIUM_WHITE = re.compile(rb"[\x80\xff]")
 _AS_SPACES = bytes.maketrans(b"\x80\xff", b"  ")
 
-# Detail of paths()'s Unknown(unreadable) when the operand scan itself cannot
-# check a page or selected appearance (#276 point 4).
+# Detail of paths()'s Unknown(unreadable) when the operand scan itself raises
+# an exception and cannot check a scope (#276 point 4, exceptions only).
 _PATH_SCAN_UNREAD_DETAIL = "QPDF cannot read the content to check path operands"
 
 
