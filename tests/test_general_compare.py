@@ -47,10 +47,17 @@ def fn_facts(digest: str = "1" * 64, count: int = 3, unknown=None, errors=None, 
 def opened_entry(page_count=2, warnings=0, digest="1" * 64, count=3) -> dict:
     return {
         "page_count": page_count,
+        "warnings_at_open": 0,
         "warnings": warnings,
         "open_seconds": 0.1,
+        "peak_kib": 50_000,
         "functions": {name: fn_facts(digest, count) for name in general_compare.FUNCTIONS},
     }
+
+
+def failed(kind: str) -> dict:
+    """The entry of a file that gave its expected error."""
+    return {"error": kind, "open_seconds": 0.1, "peak_kib": 40_000}
 
 
 def receipt(files=None, **changes) -> dict:
@@ -88,6 +95,7 @@ def test_1_identical_receipts_and_ignored_times_and_environment(tmp_path):
     r1, r2 = receipt(), copy.deepcopy(receipt())
     r2["files"]["a.pdf"]["functions"]["glyphs-v2"]["seconds"] = 99.9
     r2["files"]["a.pdf"]["open_seconds"] = 42.0
+    r2["files"]["a.pdf"]["peak_kib"] = 99_999
     r2["seconds"] = 888.0
     r2["environment"]["platform"] = "Linux-6.1-aarch64"
     r2["environment"]["machine"] = "aarch64"
@@ -95,14 +103,13 @@ def test_1_identical_receipts_and_ignored_times_and_environment(tmp_path):
 
 
 def test_2_expected_errors_that_are_equal_compare_equal(tmp_path):
-    files = {"a.pdf": {"error": "DamagedFileError"}}
+    files = {"a.pdf": failed("DamagedFileError")}
     assert run_compare(tmp_path, receipt(files=dict(files)), receipt(files=dict(files))) == 0
-    files2 = {"a.pdf": {"error": "PasswordRequiredError"}}
+    files2 = {"a.pdf": failed("PasswordRequiredError")}
     assert run_compare(tmp_path, receipt(files=dict(files)), receipt(files=dict(files2))) == 1
     # An expected error on one platform and an opened document on another differs.
     assert (
-        run_compare(tmp_path, receipt(files={"a.pdf": {"error": "DamagedFileError"}}), receipt())
-        == 1
+        run_compare(tmp_path, receipt(files={"a.pdf": failed("DamagedFileError")}), receipt()) == 1
     )
 
 
@@ -117,9 +124,18 @@ def test_2_expected_errors_that_are_equal_compare_equal(tmp_path):
             lambda e: e["functions"]["paths"].update(errors={"LimitExceededError": [0]}),
         ),
         ("warnings", lambda e: e.update(warnings=3)),
+        ("warnings at open", lambda e: e.update(warnings_at_open=1)),
         ("page count", lambda e: e.update(page_count=5)),
     ],
-    ids=["digest", "count", "unknown with reasons", "errors by page", "warnings", "page count"],
+    ids=[
+        "digest",
+        "count",
+        "unknown with reasons",
+        "errors by page",
+        "warnings",
+        "warnings at open",
+        "page count",
+    ],
 )
 def test_3_what_is_not_a_time_or_memory_is_compared(tmp_path, target, change):
     second = copy.deepcopy(receipt())
@@ -135,14 +151,15 @@ def test_4_limits_are_compared(tmp_path):
 
 def test_5_a_receipt_with_findings_does_not_pass_even_if_identical(tmp_path):
     bad = receipt(
-        files={"a.pdf": {"error": "DamagedFileError"}},
+        files={"a.pdf": failed("DamagedFileError")},
         errors={"b.pdf": "crashed (exit 9)"},
         findings={"b.pdf": "crashed"},
     )
-    assert run_compare(tmp_path, receipt(), bad) == 1
+    clean = receipt(files={"a.pdf": opened_entry(), "b.pdf": opened_entry()})
+    assert run_compare(tmp_path, clean, bad) == 1
     assert run_compare(tmp_path, bad, copy.deepcopy(bad)) == 1
     # errors without findings is also a finding-carrying receipt.
-    errs_only = receipt(files={"a.pdf": {"error": "DamagedFileError"}}, errors={"b.pdf": "crashed"})
+    errs_only = receipt(files={"a.pdf": failed("DamagedFileError")}, errors={"b.pdf": "crashed"})
     assert run_compare(tmp_path, errs_only, copy.deepcopy(errs_only)) == 1
 
 
@@ -166,6 +183,63 @@ def _mangle_missing_digest(r):
     del r["files"]["a.pdf"]["functions"]["glyphs-v1"]["digest"]
 
 
+def _mangle_missing_function(r):
+    # Missing on both sides, it would compare equal (review of #194).
+    del r["files"]["a.pdf"]["functions"]["glyphs-v3"]
+
+
+def _mangle_missing_peak(r):
+    del r["files"]["a.pdf"]["peak_kib"]
+
+
+def _mangle_other_files(r):
+    r["files"]["b.pdf"] = opened_entry()
+
+
+def _mangle_blank_digest(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["digest"] = ""
+
+
+def _mangle_negative_count(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["count"] = -1
+
+
+def _mangle_missing_seconds(r):
+    del r["files"]["a.pdf"]["functions"]["words-v2"]["seconds"]
+
+
+def _mangle_missing_open_seconds(r):
+    del r["files"]["a.pdf"]["open_seconds"]
+
+
+def _mangle_extra_key(r):
+    r["files"]["a.pdf"]["extra"] = "text of the document"
+
+
+def _mangle_unknown_without_reason(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["unknown"] = {"text of the document": 1}
+
+
+def _mangle_error_of_no_pdfacts_class(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["errors"] = {"ValueError": [0]}
+
+
+def _mangle_endless_seconds(r):
+    r["files"]["a.pdf"]["open_seconds"] = float("inf")
+
+
+def _mangle_error_of_a_list(r):
+    r["files"]["a.pdf"] = {"error": [], "open_seconds": 0.1, "peak_kib": 10}
+
+
+def _mangle_error_of_a_dict(r):
+    r["files"]["a.pdf"] = {"error": {}, "open_seconds": 0.1, "peak_kib": 10}
+
+
+def _mangle_seconds_beyond_a_float(r):
+    r["files"]["a.pdf"]["open_seconds"] = 10**400
+
+
 def _mangle_missing_top(r):
     del r["findings"]
 
@@ -182,6 +256,20 @@ def _mangle_both_lists(r):
         _mangle_commit,
         _mangle_engine,
         _mangle_missing_digest,
+        _mangle_missing_function,
+        _mangle_missing_peak,
+        _mangle_other_files,
+        _mangle_blank_digest,
+        _mangle_negative_count,
+        _mangle_missing_seconds,
+        _mangle_missing_open_seconds,
+        _mangle_extra_key,
+        _mangle_unknown_without_reason,
+        _mangle_error_of_no_pdfacts_class,
+        _mangle_endless_seconds,
+        _mangle_error_of_a_list,
+        _mangle_error_of_a_dict,
+        _mangle_seconds_beyond_a_float,
         _mangle_missing_top,
         _mangle_both_lists,
     ],
@@ -191,6 +279,20 @@ def _mangle_both_lists(r):
         "another commit",
         "another engine",
         "missing function digest",
+        "missing function",
+        "missing peak memory",
+        "other files",
+        "blank digest",
+        "negative count",
+        "missing seconds",
+        "missing open seconds",
+        "extra key",
+        "unknown without a reason",
+        "error of no pdfacts class",
+        "endless seconds",
+        "error of a list",
+        "error of a dict",
+        "seconds beyond a float",
         "missing top key",
         "file in files and errors",
     ],
@@ -199,6 +301,10 @@ def test_6_receipts_that_cannot_be_compared_are_refused(tmp_path, mangle):
     broken = receipt()
     mangle(broken)
     assert run_compare(tmp_path, receipt(), broken) == 2
+    assert run_compare(tmp_path, broken, receipt()) == 2
+    if mangle not in (_mangle_commit, _mangle_engine, _mangle_other_files):
+        # Malformed in itself: refused even beside a copy of itself.
+        assert run_compare(tmp_path, broken, copy.deepcopy(broken)) == 2
     assert not (tmp_path / "refused-wrote.json").exists()
 
 
@@ -211,7 +317,7 @@ def test_6b_fewer_than_two_receipts_or_unreadable_receipt(tmp_path):
 
 def test_7_other_gates_are_untouched_and_do_not_take_general(tmp_path, monkeypatch):
     assert "general" not in compare.GATES
-    assert set(compare.GATES) == {"m1", "m4a", "m4b", "m5a", "m5b"}
+    assert set(compare.GATES) == {"m1", "m4a", "m4b", "m5a", "m5b", "damage"}
     general_paths = []
     for n in range(2):
         p = tmp_path / f"g{n}.json"
@@ -272,7 +378,7 @@ def test_10_the_table_from_receipts_counts_from_the_receipt():
     e1["functions"]["words-v2"]["unknown"] = {"not-read CMap /X": 2}
     e1["functions"]["lines-v2"]["unknown"] = {"not-read CMap /X": 3}
     e2["functions"]["glyphs-v2"]["unknown"] = {"not-read CMap /Y": 2}
-    files = {"f1.pdf": e1, "t1.pdf": e2, "f2.pdf": {"error": "DamagedFileError"}}
+    files = {"f1.pdf": e1, "t1.pdf": e2, "f2.pdf": failed("DamagedFileError")}
     rows = [
         {**r, "expect": "DamagedFileError" if r["file"] == "f2.pdf" else r["expect"]}
         for r in manifest_rows()
@@ -287,23 +393,59 @@ def test_10_the_table_from_receipts_counts_from_the_receipt():
     assert "`f2.pdf`: `DamagedFileError` (expected: `DamagedFileError`)" in text
 
 
+def _table_refuses(*receipts) -> None:
+    with pytest.raises(ValueError):
+        general_table.table_from_receipts(list(receipts), manifest_rows())
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [_mangle_error_of_a_list, _mangle_error_of_a_dict, _mangle_seconds_beyond_a_float],
+    ids=["error of a list", "error of a dict", "seconds beyond a float"],
+)
+def test_11b_the_table_refuses_values_no_receipt_holds(mangle):
+    """Review of #194: refused as malformed, not raised from the check."""
+    broken = receipt()
+    mangle(broken)
+    _table_refuses(broken, copy.deepcopy(broken))
+
+
 def test_11_the_table_refuses_findings_partial_or_disagreeing_receipts():
-    files = {"f1.pdf": opened_entry(), "f2.pdf": {"error": "DamagedFileError"}}
-    with pytest.raises(ValueError):
-        general_table.table_from_receipts(
-            [receipt(files=files, findings={"x": "crash"})], manifest_rows()
-        )
-    with pytest.raises(ValueError):
-        general_table.table_from_receipts([receipt(files=files, partial=True)], manifest_rows())
-    other = opened_entry(digest="9" * 64)
-    with pytest.raises(ValueError):
-        general_table.table_from_receipts(
-            [
-                receipt(files=files),
-                receipt(files={"f1.pdf": other, "f2.pdf": {"error": "DamagedFileError"}}),
-            ],
-            manifest_rows(),
-        )
+    def files() -> dict:
+        return {
+            "f1.pdf": opened_entry(),
+            "f2.pdf": failed("DamagedFileError"),
+            "t1.pdf": opened_entry(),
+        }
+
+    # Accepted as it is: what each case below changes is what refuses it.
+    general_table.table_from_receipts(
+        [receipt(files=files()), receipt(files=files())], manifest_rows()
+    )
+    _table_refuses(receipt(files=files(), findings={"x": "crash"}))
+    _table_refuses(receipt(files=files(), partial=True))
+    other = files()
+    other["f1.pdf"] = opened_entry(digest="9" * 64)
+    _table_refuses(receipt(files=files()), receipt(files=other))
+    # Review of #194: an incomplete entry, files that are not the manifest's,
+    # and receipts of another commit, other engines or other limits.
+    incomplete = files()
+    del incomplete["f1.pdf"]["functions"]["glyphs-v3"]
+    _table_refuses(receipt(files=incomplete), receipt(files=copy.deepcopy(incomplete)))
+    fewer = files()
+    del fewer["t1.pdf"]
+    _table_refuses(receipt(files=fewer))
+    more = {**files(), "x.pdf": opened_entry()}
+    _table_refuses(receipt(files=more))
+    later = receipt(files=files())
+    later["environment"]["commit"] = "1" * 40
+    _table_refuses(receipt(files=files()), later)
+    newer = receipt(files=files())
+    newer["environment"]["engine_info"]["pdfium"] = "999.0.0.0"
+    _table_refuses(receipt(files=files()), newer)
+    looser = receipt(files=files())
+    looser["limits"]["memory_mib"] = 4096
+    _table_refuses(receipt(files=files()), looser)
 
 
 def test_12_write_block_replaces_only_the_marked_block(tmp_path):
@@ -315,3 +457,18 @@ def test_12_write_block_replaces_only_the_marked_block(tmp_path):
     text = doc.read_text(encoding="utf-8")
     assert text.startswith("head\n") and text.endswith("\ntail\n")
     assert "NEW TABLE" in text and "old" not in text
+
+
+def test_the_reasons_and_errors_it_knows_are_those_of_pdfacts():
+    """general_compare names them with the standard library alone."""
+    import inspect
+
+    import pdfacts
+    from pdfacts.core import errors
+
+    assert {reason.value for reason in pdfacts.UnknownReason} == general_compare.REASONS
+    assert {
+        name
+        for name, kind in inspect.getmembers(errors, inspect.isclass)
+        if issubclass(kind, pdfacts.PdfactsError)
+    } == general_compare.ERRORS

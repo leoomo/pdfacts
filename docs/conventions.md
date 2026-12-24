@@ -608,6 +608,32 @@ PDFium's font configuration belongs to the process, so one process has one
 policy. It is installed before the first document is opened, and
 `engine_info()` names it in `font_policy`, because it changes the facts.
 
+PDFium stands two variable fonts in for the fonts that are neither embedded nor
+one of the standard 14, and leaves them as the glyph drawn last needed them.
+Before each page is loaded, pdfacts measures both, and where they are not as it
+set them, sets them again to the weight and width they have before anything is
+drawn, as near as PDFium can be told; so what was read or rendered before, by
+pdfacts or by other code in the process, does not change the glyphs of
+`TextRules.V1` (#241). The limits:
+
+- The measurement takes three glyphs of each font; a change it does not see is
+  not set back.
+- PDFium sets the fonts where it makes an outline it has not kept, and keeps it
+  by glyph, weight, width and slant while a font that uses it is open. pdfacts
+  makes one with a slant of its own, which it measures after: where as many
+  slants in a row as it tries are already kept, as a file can write them, the
+  page is not read (`EngineError`). The first time, a setting counts only where
+  the measurement sees it change, in each of the two fonts, the sizes of the
+  glyphs a setting to other weights made. The slants begin at a place of their
+  own in each process.
+- Where the font without serifs has no `/Widths`, `N` and `Ñ` are a thousandth
+  of the font size narrower than in a process that has drawn nothing, and each
+  moves the glyphs after it as far.
+- What PDFium measures while it draws a page, the text of a pattern or of an
+  annotation's appearance in such a font, is measured after what the page drew
+  before it, and PDFium keeps what it drew: `render()` of such a page can give
+  other pixels the second time.
+
 Reason: 28 of 104 files gave different glyph facts on macOS and Linux. With
 host fonts ignored, all 104 were identical on macOS arm64, Linux arm64 and
 Linux x86_64, compared at 0.001 pt.

@@ -23,6 +23,8 @@ only.
 from __future__ import annotations
 
 import json
+import math
+import re
 import sys
 from collections.abc import Sequence
 
@@ -69,31 +71,108 @@ def _is_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+# The reasons of pdfacts.UnknownReason and the names of the PdfactsError classes,
+# written here for the standard library alone; tests/test_general_compare.py
+# checks them against pdfacts.
+REASONS = frozenset({"engines-disagree", "unreadable", "invalid-in-file", "not-read"})
+ERRORS = frozenset(
+    {
+        "ClosedError",
+        "ConfigurationError",
+        "DamagedFileError",
+        "DecryptionFailedError",
+        "EmptyInputError",
+        "EngineError",
+        "InputError",
+        "LimitError",
+        "LimitExceededError",
+        "LimitUncheckedError",
+        "NotEncryptedError",
+        "NotPdfError",
+        "PasswordRequiredError",
+        "PdfactsError",
+        "RecoveryFailedError",
+        "UnsupportedError",
+    }
+)
+OPENED_KEYS = frozenset({"page_count", "warnings_at_open", "warnings", "open_seconds", "functions"})
+FACT_KEYS = frozenset({"digest", "count", "unknown", "errors", "seconds"})
+
+
+def _count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _seconds(value: object) -> bool:
+    """A time that is not negative and that a float holds, as the table writes it."""
+    if not _is_number(value) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _unknown_key(key: object) -> bool:
+    """A reason of pdfacts, a space and a detail."""
+    if not isinstance(key, str):
+        return False
+    reason, _, detail = key.partition(" ")
+    return reason in REASONS and bool(detail)
+
+
+def _unit(value: object) -> bool:
+    return _count(value) or value == "document"
+
+
+def valid_facts(facts: object) -> bool:
+    """What one function gave over a file: exactly its keys, a SHA-256 digest,
+    counts that are not negative, the units of each error, and its time."""
+    return (
+        isinstance(facts, dict)
+        and set(facts) == FACT_KEYS
+        and isinstance(facts["digest"], str)
+        and _DIGEST.fullmatch(facts["digest"]) is not None
+        and _count(facts["count"])
+        and _seconds(facts["seconds"])
+        and isinstance(facts["unknown"], dict)
+        and all(_unknown_key(k) and _count(n) and n > 0 for k, n in facts["unknown"].items())
+        and isinstance(facts["errors"], dict)
+        and all(
+            k in ERRORS and isinstance(units, list) and units and all(map(_unit, units))
+            for k, units in facts["errors"].items()
+        )
+    )
+
+
+def valid_opened(entry: object, more: frozenset[str] = frozenset()) -> bool:
+    """A file that opened, read by every function: exactly the keys of a child's
+    entry and `more`, counts that are not negative and the time of opening."""
+    return (
+        isinstance(entry, dict)
+        and set(entry) == OPENED_KEYS | more
+        and all(_count(entry[k]) for k in ("page_count", "warnings_at_open", "warnings"))
+        and _seconds(entry["open_seconds"])
+        and isinstance(entry["functions"], dict)
+        and set(entry["functions"]) == set(FUNCTIONS)
+        and all(map(valid_facts, entry["functions"].values()))
+    )
+
+
 def _valid_file_entry(entry: object) -> bool:
-    if not isinstance(entry, dict):
+    """A complete entry of a receipt: an expected error, or every function; with
+    the time of opening and the peak memory of the child that read it."""
+    if not isinstance(entry, dict) or not _count(entry.get("peak_kib")):
         return False
     if "error" in entry:
-        return set(entry) == {"error"} and isinstance(entry["error"], str) and bool(entry["error"])
-    if not {"page_count", "warnings", "functions"} <= set(entry):
-        return False
-    if type(entry["page_count"]) is not int or type(entry["warnings"]) is not int:
-        return False
-    functions = entry["functions"]
-    if not isinstance(functions, dict) or not functions:
-        return False
-    for facts in functions.values():
-        if not isinstance(facts, dict):
-            return False
-        if not {"digest", "count", "unknown", "errors"} <= set(facts):
-            return False
-        if (
-            not isinstance(facts["digest"], str)
-            or type(facts["count"]) is not int
-            or not isinstance(facts["unknown"], dict)
-            or not isinstance(facts["errors"], dict)
-        ):
-            return False
-    return True
+        return (
+            set(entry) == {"error", "open_seconds", "peak_kib"}
+            and isinstance(entry["error"], str)
+            and entry["error"] in ERRORS
+            and _seconds(entry["open_seconds"])
+        )
+    return valid_opened(entry, frozenset({"peak_kib"}))
 
 
 def read_receipt(path: str) -> tuple[dict | None, int]:
@@ -190,7 +269,9 @@ def compare_dicts(receipts: list[dict]) -> int:
                     if "error" in entry:
                         values.append(comparable(entry))
                     elif label == "page count / warnings":
-                        values.append((entry["page_count"], entry["warnings"]))
+                        values.append(
+                            (entry["page_count"], entry["warnings_at_open"], entry["warnings"])
+                        )
                     else:
                         values.append(comparable(entry["functions"].get(label)))
             cells.append("identical" if all(v == values[0] for v in values) else "differs")
@@ -220,10 +301,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if receipt is None:
             return status
         receipts.append(receipt)
+    disagreeing = disagreement(paths, receipts)
+    if disagreeing is not None:
+        return refuse(*disagreeing)
+    return compare_dicts(receipts)
+
+
+def disagreement(paths: Sequence[str], receipts: list[dict]) -> tuple[str, str] | None:
+    """(path, reason) of the first receipt that names another commit, other
+    engines or another set of files than the first; None where all agree."""
     first = receipts[0]
+    named = set(first["files"]) | set(first["errors"])
     for path, receipt in zip(paths, receipts, strict=True):
         if receipt["environment"]["commit"] != first["environment"]["commit"]:
-            return refuse(path, "names another commit than " + paths[0])
+            return path, "names another commit than " + paths[0]
         if receipt["environment"]["engine_info"] != first["environment"]["engine_info"]:
             differing = sorted(
                 k
@@ -232,8 +323,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if receipt["environment"]["engine_info"].get(k)
                 != first["environment"]["engine_info"].get(k)
             )
-            return refuse(path, "engine_info differs in " + ", ".join(differing))
-    return compare_dicts(receipts)
+            return path, "engine_info differs in " + ", ".join(differing)
+        if set(receipt["files"]) | set(receipt["errors"]) != named:
+            return path, "names other files than " + paths[0]
+    return None
 
 
 if __name__ == "__main__":

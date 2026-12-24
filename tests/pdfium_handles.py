@@ -1,7 +1,9 @@
 """Which PDFium document handles a test loads, and which of them PDFium frees.
 
 Only handles loaded while the watch runs count: the garbage collector can free
-documents that earlier tests left behind at any moment of a later test.
+documents that earlier tests left behind at any moment of a later test. The files that
+measure PDFium's substitute fonts before every page and set them back do not count;
+test_text_substitutes.py has them.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from collections.abc import Callable
 
 import pypdfium2.raw
 
+from pdfacts.backends import pdfium
 from pdfacts.core import runtime
 
 
@@ -21,6 +24,17 @@ def collect() -> None:
     gc.collect()
     with runtime.engine():
         pass
+
+
+LENGTH = max(len(pdfium._BEFORE_SLANT), len(pdfium._BEFORE_UPSET))
+
+
+def _of_the_fonts(data) -> bool:
+    """Whether `data` is a file that measures or sets the substitute fonts."""
+    start = bytes(data[:LENGTH])
+    return start.startswith((pdfium._BEFORE_SLANT, pdfium._BEFORE_UPSET)) or (
+        bytes(data[: len(pdfium._MEASURE) + 1]) == pdfium._MEASURE
+    )
 
 
 def _address(handle: object) -> int:
@@ -46,9 +60,9 @@ def watch(monkeypatch, on_free: Callable[[], object] | None = None) -> Handles:
     handles = Handles()
     load, free = pypdfium2.raw.FPDF_LoadMemDocument64, pypdfium2.raw.FPDF_CloseDocument
 
-    def loading(*args):
-        handle = load(*args)
-        if handle:
+    def loading(data, *args):
+        handle = load(data, *args)
+        if handle and not _of_the_fonts(data):
             handles.loaded.add(_address(handle))
         return handle
 

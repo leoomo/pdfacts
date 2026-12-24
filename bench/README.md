@@ -136,7 +136,7 @@ installed the font policy. What is there:
 | --- | --- |
 | `digest.py` | SHA-256 over int, float and str values; the module states the encoding |
 | `gates/m1.py` | reads the corpus and writes one receipt: per file a geometry digest, a glyph digest, counts, warnings |
-| `gates/compare.py` | compares two or more receipts of one gate, the M1, the M4a, the M4b, the M5a or the M5b gate, prints one table per file and column: identical, differs, missing, error |
+| `gates/compare.py` | compares two or more receipts of one gate, the M1, the M4a, the M4b, the M5a, the M5b or the damage gate, prints one table per file and column: identical, differs, missing, error |
 | `gates/m2.py`, `gates/m2_referee.py` | the M2 gate: the widgets and fields of the corpus, against a referee that reads the dictionaries with pikepdf |
 | `gates/m3.py` | the M3 gate: the paths and images of the corpus, read twice, their numbers against PDFium's own |
 | `gates/m4a.py` | the M4a gate: the glyphs, words and lines of the corpus, digested for comparing platforms, their characters against PDFium's own count, and what the rule set leaves out or may get wrong, counted |
@@ -145,6 +145,7 @@ installed the font policy. What is there:
 | `gates/m5a.py` | the M5a gate: what `pdfacts.inspect()` finds, checked with pikepdf; the encrypted files decrypted, and read and written by pypdf and PyMuPDF; faults introduced into the results of `decrypt()` and `recover()` |
 | `gates/m5b.py` | the M5b gate: the annotations other than widgets and the words and lines of `TextRules.V3` of the corpus, digested for comparing platforms; per file an EditSession with `Decrypt` alone and one with `Rewrite` alone, each compared with the function it replaces |
 | `gates/general.py` | the general gate: every file of `general.csv` in a process of its own, with a wall time and a memory limit, read through the public interface; per function the pages known and unknown, the time and a digest |
+| `gates/damage.py` | the gate of damaged files: files made from the small corpus files and from `tests/synthetic`, broken by a seed, each read in a child process by every public reader, `recover()`, `decrypt()` and an edit session, without limits and with small ones, and every reader again after its deadline; per source the counts of what was given and raised, a digest of the facts and one of the pixels rendered |
 
 The M2, M3, M4a, M4b, M5a and M5b gates take the same `--commit`, `--out`,
 `--only` and `--corpus` as the M1 gate and refuse a run on the same grounds;
@@ -193,7 +194,7 @@ never a warning text.
 python3 bench/gates/run.py m1
 ```
 
-`run.py` takes the gate, `m1`, `m4a`, `m4b`, `m5a` or `m5b`, and runs
+`run.py` takes the gate, `m1`, `m4a`, `m4b`, `m5a`, `m5b` or `damage`, and runs
 `bench/gates/<gate>.py` on
 macOS natively (in a fresh copy of the working tree) and in the Linux arm64
 and Linux x86_64 containers of `tools/checks.py`, all three over the same
@@ -302,6 +303,22 @@ whose gate fails leaves `run.py` no receipt to compare:
 uv run python bench/gates/compare.py bench/out/m5b-darwin-arm64.json bench/out/m5b-linux-arm64.json bench/out/m5b-linux-amd64.json
 ```
 
+For the damage gate, `python3 bench/gates/run.py damage` writes
+`damage-darwin-arm64.json`, `damage-linux-arm64.json` and
+`damage-linux-amd64.json`: 600 files of seed 1. No damaged file is stored;
+`uv run --locked python bench/gates/damage.py --variant N --write PATH` makes
+file N again. The gate exits 1 when a call
+raises what is not a `PdfactsError`, when a reader answers after its deadline,
+and when a child ends before its answer, takes more than 120 seconds over a
+file or more than 2 GiB. A pass says that these files found no fault, not that
+none exists. The comparison has a column for the files made, one for what was
+read, and one for the pixels rendered, which are no facts and are compared
+apart:
+
+```bash
+uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/out/damage-linux-arm64.json bench/out/damage-linux-amd64.json
+```
+
 ### The general gate
 
 The general gate measures what pdfacts gives for files beyond official
@@ -334,15 +351,22 @@ the child starts.
 Each child is started with `Popen` and waited for with `os.wait4` in a short
 loop to the deadline, then killed and reaped with `os.wait4`. Its peak
 resident size comes from `wait4`'s `ru_maxrss` for every child, however fast
-(bytes on macOS, KiB on Linux; recorded in KiB). Linux children also set
+(bytes on macOS, KiB on Linux; recorded in KiB as `peak_kib` for every file,
+one that gave its expected error too, whose `open_seconds` is kept as well).
+Linux children also set
 `RLIMIT_AS`; on macOS nothing stops a child before its end or its deadline,
 so a peak above the memory limit is a finding even after a normal end, and
 so is ending after the deadline. Before each step the child writes
-`STEP <name>` to stderr, and the last such line names what a stopped or
-crashed child was in.
+`STEP <name>` to stderr, and the last such line whose name is one of the
+gate's steps names what a stopped or crashed child was in. Nothing else the
+child writes reaches the receipt: a traceback can quote the file. The count
+of warnings is taken twice, `warnings_at_open` after `open()` and `warnings`
+after every function has read the file.
 
 The child writes one complete entry or one error and the SHA-256 of the
-bytes it read; anything else, a missing key among them, is a finding. A
+bytes it read; anything else, a missing or an extra key among them, a digest
+that is not a SHA-256, a negative count or a missing time, is a finding, and
+`general_compare.py` refuses the same in a receipt. A
 finding is: a crash, a time or memory limit, an `EngineError` from any
 function, an error other than `expect`,
 an `expect` that does not come, a page count other than the manifest's, a
@@ -370,9 +394,12 @@ uv run python bench/gates/general_table.py --write docs/capabilities.md bench/ou
 
 `general_compare.py` compares everything except times, memory sizes and
 the environment (digests, counts, unknown pages with reasons, errors by
-page, warnings, page counts, expected errors and `limits`). A receipt
-with findings never passes. It refuses a partial receipt, another gate's
-receipt, or receipts with different commits or engines with status 2.
+page, both counts of warnings, page counts, expected errors and `limits`). A
+receipt with findings never passes. It refuses with status 2 a partial
+receipt, another gate's receipt, an entry without every function or without
+its peak memory, and receipts with different commits, engines or files.
+`general_table.py` refuses the same, and receipts whose files are not those
+of the manifest, whose limits differ, or that have findings.
 
 ## Comparison with other libraries
 

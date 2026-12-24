@@ -35,8 +35,8 @@ from synthetic.builder import build, stream  # noqa: E402
 from synthetic.cases import TEXT_DESCRIPTOR, TEXT_FONT  # noqa: E402
 from synthetic.encryption import encrypt  # noqa: E402
 
-# One page of 400 x 300 with the codes "(SECRET-PHRASE-42)": 17 codes, one
-# word of 17 characters, one line.
+# One page of 400 x 300 with the codes "(SECRET-PHRASE-42)": 16 codes, one
+# word of 16 characters, one line.
 CONTENT_TEXT = "SECRET-PHRASE-42"
 CODES = len(CONTENT_TEXT)
 
@@ -258,7 +258,8 @@ def test_2_a_constructed_file_is_read_with_every_function_and_no_text(tmp_path, 
     assert receipt["gate"] == "general" and receipt["partial"] is False
     assert receipt["errors"] == {} and receipt["findings"] == {}
     entry = receipt["files"]["a.pdf"]
-    assert entry["page_count"] == 1 and entry["warnings"] == 0
+    assert entry["page_count"] == 1 and entry["warnings_at_open"] == entry["warnings"] == 0
+    assert isinstance(entry["peak_kib"], int) and entry["peak_kib"] > 0
     fns = entry["functions"]
     assert fns["glyphs-v2"]["count"] == CODES
     assert fns["words-v2"]["count"] == 1
@@ -267,6 +268,19 @@ def test_2_a_constructed_file_is_read_with_every_function_and_no_text(tmp_path, 
     assert fns["fields"]["count"] == 0
     assert fns["glyphs-v2"]["unknown"] == {}
     assert fns["glyphs-v2"]["errors"] == {}
+
+
+def test_2d_the_warnings_of_the_readers_are_counted_apart_from_those_of_opening(
+    tmp_path, monkeypatch
+):
+    # QPDF warns of the stray ")" when the text of TextRules.V2 reads the content,
+    # not when the file is opened (review of #194).
+    folder = corpus(tmp_path, monkeypatch, [Spec("w.pdf", page_file(b"BT ET )"), pages=1)])
+    out = tmp_path / "receipt.json"
+    assert run(folder, out) == 0
+    entry = receipt_of(out)["files"]["w.pdf"]
+    assert entry["warnings_at_open"] == 0
+    assert entry["warnings"] == 1
 
 
 def test_2b_the_page_loop_gives_facts_unknown_and_error_in_one_function():
@@ -322,8 +336,14 @@ def test_3_expected_errors_pass_and_unexpected_errors_are_findings(tmp_path, mon
     out = tmp_path / "receipt.json"
     assert run(folder, out) == 1
     receipt = receipt_of(out)
-    assert receipt["files"]["damaged-expected.pdf"] == {"error": "DamagedFileError"}
-    assert receipt["files"]["locked-expected.pdf"] == {"error": "PasswordRequiredError"}
+    for name, kind in (
+        ("damaged-expected.pdf", "DamagedFileError"),
+        ("locked-expected.pdf", "PasswordRequiredError"),
+    ):
+        entry = receipt["files"][name]
+        assert set(entry) == {"error", "open_seconds", "peak_kib"} and entry["error"] == kind
+        # The time and the memory of the child are kept for an expected error too.
+        assert entry["open_seconds"] >= 0 and entry["peak_kib"] > 0
     for name in (
         "intact-but-expected-error.pdf",
         "wrong-error-expected.pdf",
@@ -377,6 +397,9 @@ def opt(name):
 target = os.path.basename(opt("--file"))
 if target == "crash.pdf":
     sys.stderr.write("STEP widgets\n")
+    # What a child writes besides the names of its steps can quote the file.
+    sys.stderr.write("STEP paths SECRET-PHRASE-42\n")
+    sys.stderr.write("Traceback: SECRET-PHRASE-42\n")
     sys.stderr.flush()
     os._exit(9)
 if target == "hang.pdf":
@@ -450,6 +473,7 @@ def test_6_a_child_that_crashes(tmp_path, monkeypatch):
     receipt = receipt_of(out)
     message = receipt["errors"]["crash.pdf"]
     assert "crashed" in message and "widgets" in message  # the last step it named
+    assert CONTENT_TEXT not in out.read_text(encoding="utf-8")
 
 
 def test_7_a_child_that_runs_too_long(tmp_path, monkeypatch):
@@ -527,7 +551,7 @@ def test_11_every_selected_row_gets_one_outcome_and_all_futures_are_collected(
     assert not (set(receipt["files"]) & set(receipt["errors"]))
 
 
-def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, object]:
+def judged(*, wall: float = 0.1, errors: dict | None = None, spoil=None) -> tuple[str, object]:
     """What judge() says of a complete report of PLAIN whose child took `wall`
     of 2 seconds and whose lines-v1 gave `errors`."""
     functions = {
@@ -536,17 +560,76 @@ def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, objec
     }
     functions["lines-v1"]["errors"] = errors or {}
     sha = hashlib.sha256(PLAIN).hexdigest()
-    entry = {"page_count": 1, "warnings": 0, "open_seconds": 0.1, "functions": functions}
+    entry = {
+        "page_count": 1,
+        "warnings_at_open": 0,
+        "warnings": 0,
+        "open_seconds": 0.1,
+        "functions": functions,
+    }
+    if spoil is not None:
+        spoil(entry)
     result = {
         "exit": 0,
         "wall": wall,
         "peak_kib": 10,
         "killed_for_time": False,
         "last_step": "inspect",
-        "tail": "",
         "report": {"entry": entry, "sha256": sha},
     }
     return general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda e: e["functions"]["words-v2"].update(digest=""),
+        lambda e: e["functions"]["words-v2"].update(count=-1),
+        lambda e: e["functions"]["words-v2"].pop("seconds"),
+        lambda e: e.pop("open_seconds"),
+        lambda e: e.update(extra=CONTENT_TEXT),
+        lambda e: e["functions"]["words-v2"].update(unknown={CONTENT_TEXT: 1}),
+        lambda e: e["functions"]["words-v2"].update(errors={CONTENT_TEXT: [0]}),
+        lambda e: e["functions"]["words-v2"].update(errors={"ValueError": [0]}),
+        lambda e: e.update(open_seconds=float("inf")),
+        lambda e: e.update(open_seconds=10**400),
+    ],
+    ids=[
+        "blank digest",
+        "negative count",
+        "no seconds",
+        "no open seconds",
+        "extra key",
+        "text for a reason",
+        "text for an error",
+        "error of no pdfacts class",
+        "endless seconds",
+        "seconds beyond a float",
+    ],
+)
+def test_12c_a_report_with_a_malformed_entry_is_a_finding(spoil):
+    """Review of #194: nothing the child wrote reaches the receipt unchecked."""
+    kind, reason = judged(spoil=spoil)
+    assert kind == "finding" and "malformed" in reason
+    assert CONTENT_TEXT not in reason
+
+
+@pytest.mark.parametrize("pdfacts_error", [True, False])
+def test_12d_a_whole_file_error_whose_name_is_no_class_name_is_not_quoted(pdfacts_error):
+    """Review of #194: the name of the error of a file is checked before it is quoted."""
+    sha = hashlib.sha256(PLAIN).hexdigest()
+    report = {"error": CONTENT_TEXT, "pdfacts": pdfacts_error, "seconds": 0, "sha256": sha}
+    result = {
+        "exit": 0,
+        "wall": 0.1,
+        "peak_kib": 10,
+        "killed_for_time": False,
+        "last_step": "open",
+        "report": report,
+    }
+    kind, reason = general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)
+    assert kind == "finding" and "malformed" in reason
+    assert CONTENT_TEXT not in reason
 
 
 def test_12_a_child_that_ends_after_its_deadline_is_a_finding():
