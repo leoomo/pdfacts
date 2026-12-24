@@ -196,7 +196,7 @@ def test_a_content_glyph_at_negative_zero_is_as_constructed(e, f, turn):
     (glyph,) = content_glyphs_of(0, 0, [content_glyph((*turn, e, f))])
     assert glyph.origin == Point(e, f)
     assert repr(glyph.origin) == repr(Point(e, f))
-    assert isinstance(glyph.box, Quad)
+    assert isinstance(glyph.quad, Quad)
     assert_as_constructed([glyph])
 
 
@@ -235,7 +235,7 @@ def test_what_pdfium_gives_beyond_a_float_is_unknown(changed):
     }
     (glyph,) = glyphs_of(0, 0, [TextCharacter(**{**values, **changed})])
     beyond = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float holds")
-    assert glyph.box == beyond
+    assert glyph.quad == beyond
     if "loose_box" not in changed:
         assert glyph.origin == beyond
     assert_as_constructed([glyph])

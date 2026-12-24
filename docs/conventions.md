@@ -158,7 +158,7 @@ its values:
 | text | the characters as PDFium maps the codes, U+0002 for a hyphen at the end of a line; unknown where PDFium finds no character for a code, or gives half of a surrogate pair alone |
 | direction | of the glyph matrix, PDFium's matrix scaled by the font size: the angle of its x axis, a font size below 0 turning it half round |
 | size | the font size across the baseline: the glyph matrix's area over its length along the baseline, so that horizontal scaling and shear leave it as it is |
-| box | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes |
+| quad | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes |
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
 | fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
@@ -492,6 +492,20 @@ every value unknown with the reason, its flags included. Where PDFium draws an
 annotation that has no `/Subtype` to name it by, or an empty one, the page's
 paths and images are unknown.
 
+A mis-read warning alone does not make the page's paths and images unknown as
+a whole. Where it leaves an appearance undecided, the annotation's facts are
+unknown as above. An empty answer means PDFium draws nothing of the requested
+kind. It does not certify that QPDF read all of /Annots. The page's pattern check
+and appearance selection share one fresh prepared QPDF view for the call
+(the pattern check first). Where QPDF warns in that shared selection view,
+while preparing it, during the pattern check or while selecting appearances,
+that it mis-read an object, every appearance of that page is undecided, so
+each appearance's facts are unknown as above whichever order `/Annots` has. Each content's and each
+appearance's colours are read in fresh prepared views of their own, so a
+warning QPDF gives once per view is heard the same way on every call whatever
+was read before, and a warning heard in a content's or an appearance's own
+colour walk leaves only that content's or appearance's colours unread (#243).
+
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the
 annotation's `/Rect`, and each point goes through the `/Matrix` and then that
@@ -501,7 +515,7 @@ annotation's facts unknown, `invalid-in-file`.
 
 | Value | Where it is unknown |
 | --- | --- |
-| fill and stroke colour | where the content, or a form it draws, selects a pattern colour space or sets a pattern colour (PDFium then reports a colour of its own): a side of a path whose colour QPDF does not read as PDFium reports it (the rules follow the table), and every colour of the content where QPDF cannot take its paths one by one with PDFium's; where QPDF cannot read that content or warns that it misread an object of the file, and where the pattern check reads a name without bytes from the content ("Text strings and names"; measured, 2026-10-03), every colour of the content; and where PDFium gives no colour. QPDF's warnings gather as it reads the file, so a colour known at first can be unknown once another page was read |
+| fill and stroke colour | where the content, or a form it draws, selects a pattern colour space or sets a pattern colour (PDFium then reports a colour of its own): a side of a path whose colour QPDF does not read as PDFium reports it (the rules follow the table), and every colour of the content where QPDF cannot take its paths one by one with PDFium's; where QPDF cannot read that content or warns that it misread an object of the file, and where the pattern check reads a name without bytes from the content ("Text strings and names"; measured, 2026-10-03), every colour of the content; and where PDFium gives no colour. |
 | line width, dash | where the transform does not scale every direction alike: its two scales differ by more than a thousandth, or the cosine of the angle between its two directions exceeds about a thousandth; elsewhere they are given in user space, scaled by the geometric mean of the two scales. A negative width or dash length and a dash of zeros are `invalid-in-file`; a transform that makes every dash length 0 leaves the dash unknown |
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
@@ -1039,12 +1053,12 @@ neither is read without the other. A `/Fields` that is no array or holds
 anything else, a null or a reference to one too, is unknown, `invalid-in-file`, and so are `/Flags`
 that are no integer; each for itself alone.
 
-`scripts(document, max_bytes=N)` gives the script of each action of kind
+`scripts(document, max_script_bytes=N)` gives the script of each action of kind
 `JavaScript`, in the order of `actions`, and is unknown where `actions` is. A
 script is text the file brings: it is decoded and given back, never run,
 searched or judged.
 
-- `max_bytes` bounds all scripts of the call together, counted in bytes after
+- `max_script_bytes` bounds all scripts of the call together, counted in bytes after
   decoding by the filter and before decoding as text. A script several actions
   share counts once. One that does not fit what the scripts before it left is
   unknown, `not-read`, and no more than one byte past what is left is decoded to
@@ -1141,10 +1155,10 @@ What each entry raises (measured, 2026-10-06):
 | `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
-| `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
+| `scripts()` | `TypeError` where the first argument is no `Document` or `max_script_bytes` no `int`; `ValueError` for a negative `max_script_bytes`; the errors of `inspect()` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
-| `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
-| `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
+| `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a pixel format that is no `PixelFormat`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
+| `Document.page_count`, `trailer_size`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
 | `Document.warnings` | `ClosedError`, `EngineError` |
 | `Document.close()`, leaving `with` | `EngineError` where an engine fails to close; the document is closed all the same, and a further `close()` does nothing |
 | `configure()` | `ValueError` for a name that is no `FontPolicy`; `ConfigurationError`, which does not occur in this version |

@@ -455,14 +455,14 @@ def test_11_the_backend_is_restored_after_each_fault():
     assert m5a.qpdf_backend.rewrite_recovered.__module__ == "pdfacts.backends.qpdf"
 
 
-class Colour(enum.Enum):
+class PixelFormat(enum.Enum):
     RED = "red"
 
 
 @pytest.mark.parametrize(
     ("one", "other"),
     [
-        ("red", Colour.RED),
+        ("red", PixelFormat.RED),
         ("ab", b"ab"),
         (1, 1.0),
         (True, 1),

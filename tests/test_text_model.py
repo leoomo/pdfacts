@@ -36,7 +36,7 @@ def glyph(**changes) -> Glyph:
         origin=Point(100, 100),
         direction=0.0,
         size=10.0,
-        box=BOX,
+        quad=BOX,
         upright=True,
         render_mode=0,
         hyphen=False,
@@ -100,7 +100,7 @@ def test_a_glyph_with_every_value_known_and_with_every_value_unknown():
         origin=WHY,
         direction=WHY,
         size=WHY,
-        box=WHY,
+        quad=WHY,
         upright=WHY,
         render_mode=WHY,
         hyphen=WHY,
@@ -122,12 +122,12 @@ def test_a_glyph_with_every_value_known_and_with_every_value_unknown():
         ({"size": float("inf")}, ValueError),
         ({"size": 0.0}, ValueError),
         ({"size": -10.0}, ValueError),
-        ({"box": Rect(100, 98, 110, 108)}, TypeError),
+        ({"quad": Rect(100, 98, 110, 108)}, TypeError),
         ({"upright": 1}, TypeError),
         ({"render_mode": 8}, ValueError),
         ({"render_mode": True}, TypeError),
         ({"hyphen": 0}, TypeError),
-        ({"direction": WHY, "box": WHY}, ValueError),
+        ({"direction": WHY, "quad": WHY}, ValueError),
     ],
     ids=[
         "ref no GlyphRef",
@@ -156,7 +156,7 @@ def test_a_known_box_needs_its_origin_direction_and_size():
     for name in ("origin", "direction", "size"):
         with pytest.raises(ValueError):
             glyph(**{name: WHY, "upright": WHY})
-    assert glyph(origin=WHY, box=WHY).box is WHY
+    assert glyph(origin=WHY, quad=WHY).quad is WHY
 
 
 def test_a_direction_given_as_an_int_is_a_float():

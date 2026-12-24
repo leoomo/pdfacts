@@ -33,10 +33,19 @@ may break callers.
   "Deprecated" and "Removed" headings of this changelog. README lists what is
   not covered, `pdfacts.backends` among it, and SECURITY.md which
   versions receive fixes: the newest release only (#273).
-- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
-  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+- `scripts()` takes its allowance by name only:
+  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
+- Four names say what they hold (#281). Callers rename them; there are no aliases:
+  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
+    apart from `Limits.max_bytes`, which bounds the input file.
+  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
+    as QPDF reads it, not a count of objects. In a well-formed file it is one more
+    than the highest object number.
+  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
+  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
+    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
 
 ### Fixed
 
@@ -56,6 +65,27 @@ may break callers.
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
   `pickle`. After each release the version becomes the next minor's `.dev0`
   (#253).
+- `paths()` and `images()`: QPDF colours of a page's content and of an
+  appearance were read from a view shared with earlier readers and earlier
+  calls, where QPDF gives some warnings (such as a truncated Flate object
+  stream holding a pattern) only once per view, and appearances were selected
+  one by one as earlier warnings were heard. The page's pattern check and
+  appearance selection now share one fresh prepared view per call in that
+  fixed order. Where QPDF warns in that shared selection view, while
+  preparing it, during the pattern check or while selecting appearances, that
+  it mis-read an object, every appearance of the page is undecided (its facts
+  unknown), in any `/Annots` order. Each content's
+  and each appearance's colours are read in fresh prepared views of their
+  own, so warnings given once per view are heard on every call whatever was
+  read first, and a warning heard in a content's or an appearance's own
+  colour walk leaves only that content's or appearance's colours unread
+  (closes #243; refers to #254 item 3).
+- `paths()` and `images()` decide a page's appearances after the page's
+  content and appearances have been read and their warnings heard: where
+  QPDF mis-read an entry such as a later broken entry of `/Annots`
+  (`/Annots [5 0 R 7 0 R]`), an appearance was known on the first call and
+  unknown on later ones; they now give the same unknown appearance on every
+  call (refers to #254 item 3).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and

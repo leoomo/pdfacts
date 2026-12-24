@@ -71,10 +71,10 @@ Document.pages -> Pages
 
 The pages, each read when it is first asked for.
 
-#### Document.object_count
+#### Document.trailer_size
 
 ```python
-Document.object_count -> int | Unknown
+Document.trailer_size -> int | Unknown
 ```
 
 The /Size of the trailer, as QPDF reads it.
@@ -161,7 +161,7 @@ Page.render(
     scale: float = 1.0,
     *,
     region: Rect | None = None,
-    colour: Colour | str = Colour.GREY,
+    pixel_format: PixelFormat | str = PixelFormat.GREY,
 ) -> Bitmap
 ```
 
@@ -266,7 +266,7 @@ class Bitmap:
     height: int
     row_length: int
     channels: int
-    colour: Colour
+    pixel_format: PixelFormat
     data: bytes
     scale: float
     display_region: Rect
@@ -282,7 +282,7 @@ a copy; the bitmap holds no memory of the engine.
 - `width`, `height`: Columns and rows of pixels.
 - `row_length`: Bytes per row; may be more than `width * channels`.
 - `channels`: Bytes per pixel, 1 for GREY and 3 for RGB.
-- `colour`: What the bytes of a pixel are, a `Colour`.
+- `pixel_format`: What the bytes of a pixel are, a `PixelFormat`.
 - `data`: `row_length * height` bytes; row 0 is the top.
 - `scale`: Pixels per user space unit, as asked for.
 - `display_region`: The rendered region in display space, cut to the page;
@@ -290,10 +290,10 @@ a copy; the bitmap holds no memory of the engine.
 - `display_to_pixel`: The `Matrix` from display space to pixel
   coordinates.
 
-### Colour
+### PixelFormat
 
 ```python
-class Colour(StrEnum):
+class PixelFormat(StrEnum):
     GREY = "grey"
     RGB = "rgb"
 ```
@@ -439,7 +439,7 @@ class Glyph:
     origin: Point | Unknown
     direction: float | Unknown
     size: float | Unknown
-    box: Quad | Unknown
+    quad: Quad | Unknown
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
@@ -469,7 +469,7 @@ content, or several it gives at one origin, a ligature it expanded.
 - `direction`: The angle of the baseline, in degrees counterclockwise from
   the x axis, from 0 up to 360.
 - `size`: The font size across the baseline, in user space.
-- `box`: The advance box, its corners in the order: the start of the
+- `quad`: The advance box, a quadrilateral, its corners in the order: the start of the
   baseline at the descent, its end at the descent, its end at the ascent,
   its start at the ascent; known only where the origin, the direction and
   the size are.
@@ -1128,13 +1128,13 @@ content, read through QPDF, every object read (docs/conventions.md,
 ### scripts
 
 ```python
-scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown
+scripts(document: Document, *, max_script_bytes: int) -> tuple[Script, ...] | Unknown
 ```
 
 The script of each action of kind `JavaScript`, in the order of
 `inspect(document).active_content.actions`; unknown where that is.
 
-All scripts together take no more than `max_bytes` bytes, as they stand
+All scripts together take no more than `max_script_bytes` bytes, as they stand
 in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
@@ -1155,7 +1155,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+- `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages

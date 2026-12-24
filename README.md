@@ -259,7 +259,7 @@ under a byte bound you give — a script is untrusted text, never executed:
 
 ```python
 with pdfacts.open(data) as document:
-    scripts = pdfacts.scripts(document, max_bytes=100_000)
+    scripts = pdfacts.scripts(document, max_script_bytes=100_000)
     if isinstance(scripts, pdfacts.Unknown):
         print(scripts.reason)
     else:
