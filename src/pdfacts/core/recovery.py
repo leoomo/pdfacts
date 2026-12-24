@@ -8,14 +8,13 @@ those bytes.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pdfacts.backends import qpdf
 from pdfacts.backends.protocols import EngineFailure, FailureKind, RecoveredBytes
 from pdfacts.core import runtime
-from pdfacts.core.document import _deadline, classified, open
+from pdfacts.core.document import _deadline, _start, _translated, classified, open
 from pdfacts.core.errors import (
     EngineError,
     InputError,
@@ -63,7 +62,6 @@ def recover(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Recovery:
     """The file QPDF rebuilds from `data`, written anew and checked.
 
@@ -125,9 +123,9 @@ def recover(
     unencrypted with its strings and streams still encrypted
     (docs/conventions.md, "Damaged files").
     """
-    started = _clock()
+    started, clock = _start()
     limits = classified(data, password, limits)
-    deadline = _deadline(limits.deadline_seconds, started, _clock)
+    deadline = _deadline(limits.deadline_seconds, started, clock)
     rewritten = _recovered(data, password, limits, deadline)
     return Recovery(
         data=rewritten.data, page_count=rewritten.page_count, warnings=rewritten.warnings
@@ -143,10 +141,10 @@ def _recovered(
     deadline is the caller's, checked once the file is rebuilt and once the
     result is checked."""
     with runtime.engine():
-        try:
-            rewritten = qpdf.rewrite_recovered(data, password)
-        except EngineFailure as failure:
-            raise _recovery_error(failure, password) from failure
+        rewritten = _translated(
+            lambda: qpdf.rewrite_recovered(data, password),
+            lambda failure: _recovery_error(failure, password),
+        )
     deadline()
     if limits.max_pages is not None and rewritten.page_count > limits.max_pages:
         raise LimitExceededError(

@@ -9,12 +9,10 @@ expressible here beside them.
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
-from pdfacts.core.document import _deadline, _open, classified
+from pdfacts.core.document import _deadline, _open, _start, classified
 from pdfacts.core.errors import DamagedFileError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
@@ -70,7 +68,6 @@ class EditSession:
         self,
         *,
         limits: Limits | None = None,
-        _clock: Callable[[], float] = time.monotonic,
     ) -> Edited:
         """The file with every operation applied, checked.
 
@@ -80,9 +77,9 @@ class EditSession:
         of apply(). The session stays as it is and can be applied again.
         """
         operations = tuple(self._operations) or (Rewrite(),)
-        started = _clock()
+        started, clock = _start()
         limits = classified(self._data, self._password, limits)
-        deadline = _deadline(limits.deadline_seconds, started, _clock)
+        deadline = _deadline(limits.deadline_seconds, started, clock)
         if not any(isinstance(operation, Decrypt) for operation in operations):
             rewritten = _recovered(self._data, self._password, limits, deadline)
             deadline()

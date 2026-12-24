@@ -3,12 +3,13 @@ interface, which it publishes as `pypdfium2.raw`."""
 
 import ctypes
 import math
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pypdfium2
 import pypdfium2.raw as c
-from asking import Failed, LowLevel, NeedsPassword, NotKnown, answer
+from asking import Failed, LowLevel, NeedsPassword, NotKnown, answer, measure
 
 
 def page_of(path: str) -> pypdfium2.PdfPage:
@@ -146,6 +147,58 @@ def partial_names(path: str) -> list[str]:
         raise Failed(f"{full!r} cannot be told apart with {own!r}")
     return [parent, own]
 
+
+def time_open_pages(path: str, password: str | None) -> int:
+    doc = pypdfium2.PdfDocument(path, password=password)
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def time_fields(path: str, password: str | None) -> int:
+    """Widget annotations of every page after init_forms(), as PDFium reads them.
+
+    A negative FPDFPage_GetAnnotCount or a null FPDFPage_GetAnnot handle for an
+    index inside that count is a failure of the file (`Failed`), never zero
+    widgets and never a skipped annotation.
+    """
+    doc = pypdfium2.PdfDocument(path, password=password)
+    count = 0
+    try:
+        doc.init_forms()
+        for i in range(len(doc)):
+            page = doc[i]
+            try:
+                n_annots = c.FPDFPage_GetAnnotCount(page.raw)
+                if n_annots < 0:
+                    raise Failed(f"FPDFPage_GetAnnotCount returned {n_annots} on page {i}")
+                for j in range(n_annots):
+                    annot = c.FPDFPage_GetAnnot(page.raw, j)
+                    if not annot:
+                        raise Failed(f"FPDFPage_GetAnnot gave null on page {i} at {j}")
+                    try:
+                        if c.FPDFAnnot_GetSubtype(annot) == c.FPDF_ANNOT_WIDGET:
+                            count += 1
+                    finally:
+                        c.FPDFPage_CloseAnnot(annot)
+            finally:
+                page.close()
+    finally:
+        doc.close()
+    return count
+
+
+TIMED_TASKS = {
+    "open-pages": time_open_pages,
+    # PDFium's text page gives characters and character boxes, not words with boxes.
+    "words-boxes": None,
+    "fields": LowLevel(time_fields),
+}
+
+if sys.argv[1] in TIMED_TASKS:
+    measure(TIMED_TASKS, (pypdfium2.PdfiumError,))
+    sys.exit(0)
 
 answer(
     {

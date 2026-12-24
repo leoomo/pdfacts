@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import hashlib
 import json
 import math
@@ -235,7 +236,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "environment": {
             "commit": arguments.commit,
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
-            "engine_info": engine_info().as_dict() | {"pymupdf": version},
+            "engine_info": dataclasses.asdict(engine_info()) | {"pymupdf": version},
             "machine": platform.machine(),
             "platform": platform.platform(),
             "python": platform.python_version(),

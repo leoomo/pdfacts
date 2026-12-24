@@ -636,7 +636,11 @@ _ABSENT = (_OBJECT_UNKNOWN, _OBJECT_NULLOBJ)
 
 
 def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown:
-    """The widgets of one page, their facts checked against what PDFium reads."""
+    """The widgets of one page, their facts checked against what PDFium reads.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     page = document.pages[page_index]  # the index checks of Document._page
@@ -694,7 +698,11 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 
 def fields(document: Document) -> tuple[Field, ...] | Unknown:
-    """The terminal fields of the document, depth first from /AcroForm /Fields."""
+    """The terminal fields of the document, depth first from /AcroForm /Fields.
+
+    Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+    and EngineError (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     with document._access() as access:

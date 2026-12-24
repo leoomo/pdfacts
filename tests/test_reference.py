@@ -33,6 +33,11 @@ def test_every_exported_name_stands_in_one_section():
     assert sorted(listed) == sorted(pdfacts.__all__)
 
 
+def test_the_exported_names_are_sorted():
+    # #272: a name is found, and a new one placed, without reading the list.
+    assert pdfacts.__all__ == sorted(pdfacts.__all__)
+
+
 def test_the_tool_refuses_a_name_without_a_section(monkeypatch):
     monkeypatch.setattr(pdfacts, "Novel", pdfacts.Point, raising=False)
     monkeypatch.setattr(pdfacts, "__all__", [*pdfacts.__all__, "Novel"])

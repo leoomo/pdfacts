@@ -44,7 +44,7 @@ ENVIRONMENTS = {
 }
 # Printed in each environment for the receipt: the builds behind a library.
 BUILDS = {
-    "pdfacts": "import pdfacts as m; build = m.engine_info().as_dict()",
+    "pdfacts": "import dataclasses, pdfacts as m; build = dataclasses.asdict(m.engine_info())",
     "pypdfium2": "import pypdfium2 as m; build = str(m.PDFIUM_INFO)",
     "pypdf": "import pypdf as m; build = None",
     "pdfplumber": "import pdfplumber as m; build = None",
