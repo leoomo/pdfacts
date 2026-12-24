@@ -257,6 +257,10 @@ Keep these from the versions you actually ship, unaltered and unabridged:
   `doc/licenses/elementtree.txt` for that license, and `elementtree.txt` is
   **not** shipped in the wheel (no `elementtree.txt` anywhere in `lxml/` in
   the installed wheel; `_elementpath.py` carries the permission header).
+  Also carry libxml2's file-specific copyright and permission notices for
+  `dict.c` and `list.c` (next subsection after ElementTree below): `LICENSES.txt`
+  expressly excludes those two files from its Veillard grant, so keeping
+  `LICENSES.txt` alone does NOT supply their notices.
 - **packaging**: `packaging-<version>.dist-info/licenses/LICENSE` together
   with `LICENSE.APACHE` or `LICENSE.BSD` (or keep all three).
 
@@ -349,7 +353,9 @@ text says `LGPL 2.1` and links the URL above):
   - §6(e): verify the user has already received a copy of those materials or
     that you have already sent this user a copy.
 
-lxml's own code is BSD-3-Clause (`LICENSE.txt`). `difflib`-derived code and
+lxml's own code is BSD-3-Clause (`LICENSE.txt`); libxml2's `dict.c` and `list.c`
+carry their own file notices (section below) excluded from `LICENSES.txt`.
+`difflib`-derived code and
 newer CPython `xml.etree`-derived code are referenced to PSF v2 in
 `LICENSES.txt` (supply PSF v2 text), and `lxml.cssselect`/`lxml.html` are BSD
 as stated there. `_elementpath.py` carries its **own** ElementTree/Fredrik
@@ -425,6 +431,92 @@ Duties that places on a redistributor (from that header's own words):
 
 Upstream reference for the same header lines:
 `https://github.com/lxml/lxml/blob/lxml-6.1.3/src/lxml/_elementpath.py#L19-L48`.
+
+### libxml2's `dict.c` and `list.c` file notices (linked into lxml's binary wheel, notices not in the wheel)
+
+Verified on this machine's locked lxml 6.1.3 wheel (macOS arm64):
+- lxml's `etree` links **libxml2 2.14.6**: `lxml.etree.LIBXML_COMPILED_VERSION`
+  prints `(2, 14, 6)`. Both functions from the two files are in the binary:
+  `nm -g` on `lxml/etree*.so` lists defined `T _xmlDictCreate` and `T _xmlListCreate`.
+- lxml's `LICENSES.txt` expressly **excludes** them from the Veillard grant it
+  prints — its own sentence (verbatim, line break joined) is:
+  `"Except where otherwise noted in the source code (e.g. the files dict.c and list.c, which are covered by a similar licence but with different Copyright notices) all the files are:"`
+- The wheel's `lxml-*.dist-info/licenses/*.txt` files supply **neither**
+  header's copyright or permission text (`2003-2012 Daniel` and
+  `2000 Gary Pennington` appear in none of them). Keeping `LICENSES.txt`
+  therefore omits these two file-specific notices entirely.
+- Where in the source these apply: in upstream `dict.c` at tag `v2.14.6`,
+  `xmlDictCreate` is defined at line **265**, above the comment block at
+  lines **458–463** (`"The code below was rewritten and
+  is additionally licensed under the main license in file 'Copyright'"` at line
+  460), so that later secondary licence block does not cover
+  `xmlDictCreate` — the file-header licence below does. `xmlListCreate` is
+  defined at `list.c` line **188**.
+
+Where the notices come from (upstream GNOME/libxml2 at tag `v2.14.6`, matching
+the linked `LIBXML_COMPILED_VERSION` here):
+- `dict.c` lines **5–14**:
+  `https://github.com/GNOME/libxml2/blob/v2.14.6/dict.c#L5-L14` (raw
+  `https://raw.githubusercontent.com/GNOME/libxml2/v2.14.6/dict.c`). Fetched
+  2026-12-24 via both raw URL and `gh api` (`ref=v2.14.6`), byte-identical;
+  whole file 25565 bytes, SHA-256 `52cf71efecaf1854f77be151b0402f841df169f41860380f4bdc9b042c71f21d`.
+- `list.c` lines **4–13**:
+  `https://github.com/GNOME/libxml2/blob/v2.14.6/list.c#L4-L13` (raw
+  `https://raw.githubusercontent.com/GNOME/libxml2/v2.14.6/list.c`). Fetched
+  2026-12-24 via both raw URL and `gh api`, byte-identical; whole file
+  15650 bytes, SHA-256 `3dcfd2c41f7490f687dd88e4000ccd82b60a64045ba9542fa71fb307ae34f198`.
+
+Both headers below are quoted **byte for byte** from those exact numbered
+source lines, removing only the C comment margin (` * ` before text, ` *` on a
+blank comment line); punctuation (including `` ``AS IS'' ``), spacing and
+capitalisation are unchanged:
+
+`dict.c` lines 5–14 (verbatim text inside comment margin):
+```text
+Copyright (C) 2003-2012 Daniel Veillard.
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE AUTHORS AND
+CONTRIBUTORS ACCEPT NO RESPONSIBILITY IN ANY CONCEIVABLE MANNER.
+```
+
+`list.c` lines 4–13 (verbatim text inside comment margin):
+```text
+Copyright (C) 2000 Gary Pennington and Daniel Veillard.
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE AUTHORS AND
+CONTRIBUTORS ACCEPT NO RESPONSIBILITY IN ANY CONCEIVABLE MANNER.
+```
+
+Duty on someone redistributing lxml's binary wheel:
+- Both headers state their permission condition verbatim:
+  `"provided that the above copyright notice and this permission notice appear in all copies."`
+  So carry **both the copyright notice and the permission notice in all copies**
+  of lxml/libxml2 you redistribute — for binary redistribution include both
+  copyright lines (`Copyright (C) 2003-2012 Daniel Veillard.` and
+  `Copyright (C) 2000 Gary Pennington and Daniel Veillard.`), both permission
+  notices and their disclaimers in the licence/notice files or documentation
+  shipped with every copy of your product (and in source form of any source
+  you ship). Neither header is in lxml's wheel licence files, so add them
+  yourself to your redistributed third-party notices.
+- Carry the headers matching the libxml2 version **actually linked** in the
+  lxml wheel you ship (check `lxml.etree.LIBXML_COMPILED_VERSION`; here
+  `(2, 14, 6)` = upstream `v2.14.6`, whose headers are quoted above; if a
+  different libxml2 version is linked, obtain and carry `dict.c`/`list.c`
+  headers from that libxml2 tag).
+- These are dependency notices in lxml's linked libxml2 code; they do **not**
+  change pdfacts's `License-Expression`.
 
 ### pypdfium2 / PDFium (BSD-3-Clause, Apache-2.0 and PDFium component notices)
 
@@ -542,8 +634,13 @@ Where the wheels carry the texts:
   (libjpeg-turbo license file with its own roll-up and Modified BSD text) and
   `libjpeg-turbo-README.ijg.txt` (IJG README), with the `libjpeg` shared library
   (`pikepdf/.dylibs/libjpeg.8.3.2.dylib` on macOS, linked by `libqpdf`).
-- Pillow: IJG and FreeType notices inside the full
-  `pillow-<version>.dist-info/licenses/LICENSE`.
+- Pillow: `pillow-<version>.dist-info/licenses/LICENSE` contains a `LIBJPEG`
+  IJG README section (line 937 here), but **no** libjpeg-turbo
+  Modified (3-clause) BSD text and no `TurboJPEG` section: `Commander`,
+  `Szathmáry` and `TurboJPEG` appear nowhere in Pillow 13.0.0's `LICENSE`
+  (verified). Never take libjpeg-turbo's Modified BSD text from Pillow's
+  `LICENSE` (see §2.2 below for where to get it). FreeType's notices are in
+  Pillow's `LICENSE` too (see FreeType below).
 
 Both `libjpeg_turbo.md` (pypdfium2) and `libjpeg-turbo.txt` (pikepdf) contain a
 `Complying with the libjpeg-turbo Licenses` roll-up whose numbered sections
@@ -593,11 +690,23 @@ It applies when you distribute only libjpeg-turbo binaries without source
     or uses the TurboJPEG API or associated programs, cjpeg, or djpeg, then
     your product documentation must include the text of the Modified BSD
     License (see below.)"` (verbatim words, line break joined).
-  If you distribute libjpeg-turbo binaries, put the Modified (3-clause) BSD
-  License text (copyright lines, conditions and disclaimer from that wheel's
-  `libjpeg_turbo.md` or `libjpeg-turbo.txt` or Pillow's `LICENSE`) in your
-  product documentation as that section requires — safest is to include it
-  for any libjpeg-turbo binary you ship.
+  When §2.2 applies, put the Modified (3-clause) BSD License text (copyright
+  lines, conditions and disclaimer) in your product documentation, taken from
+  the **applicable libjpeg-turbo release** matching the libjpeg-turbo build in
+  your binary:
+  - the release's upstream `LICENSE.md` at that release tag
+    (`https://github.com/libjpeg-turbo/libjpeg-turbo` — for example
+    `https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.0/LICENSE.md` for
+    release 3.2.0; match the release tag to the binary you ship), or
+  - the `The Modified (3-clause) BSD License` section printed in that wheel's
+    own `libjpeg_turbo.md` (pypdfium2 `BUILD_LICENSES/`) or `libjpeg-turbo.txt`
+    (pikepdf `third-party-licenses/`) — check the copyright lines in the file
+    you use (the wheels' libjpeg-turbo licence files carry the
+    Commander/Szathmáry notices).
+  Do **not** source this Modified BSD text from Pillow's `LICENSE` (it carries
+  only the IJG `LIBJPEG` notice, no Commander/Szathmáry Modified BSD text).
+  Include the applicable libjpeg-turbo Modified BSD text in your product
+  documentation whenever §2.2 applies.
 
 **Advertising / publicity restriction (roll-up section 3, from IJG License
 and Modified BSD clause 3)** — verbatim from both roll-ups:
@@ -632,22 +741,62 @@ binary-only README duty)** — these apply only under section 1's condition
 > unaltered; and any additions, deletions, or changes to the original files
 > must be clearly indicated in accompanying documentation.
 
-**Recommended retention vs required conditions** — distinguished:
-- Required on binary-only distributions: the section 2 documentation message
-  (and §2.2 Modified BSD text in product documentation where applicable),
-  the section 3 no-advertising/no-publicity use of names, the MIT/Apache/etc.
-  licence texts of the other components in Pillow's `LICENSE` or the BSD-3
-  text, and keeping copyright/permission notices where the underlying
-  licenses require them (IJG no-warranty/copyright notice in `.ijg`).
-- Recommended (strongly, and easiest way to satisfy all terms): keep all of
-  the wheel's libjpeg-turbo licence files unabridged with your distribution —
+**Required on executable-only distribution vs recommended retention**
+- Required by IJG clause (2) on executable-only distributions: **only the
+  documentation acknowledgment** — the accompanying documentation stating
+  `"this software is based in part on the work of the Independent JPEG Group"`
+  as quoted in clause (2) above — plus roll-up §2.2's Modified BSD text in product documentation **where §2.2
+  applies** (see the §2.2 trigger wording above) and the no-advertising clause
+  / roll-up §3 restriction below. The IJG copyright and no-warranty notice
+  preservation requirement belongs to source clause **(1)** (and roll-up
+  §1.3), **not** to executable-only clause (2); it is therefore kept in the
+  recommended-retention bullet only.
+- Recommended retention (recommended so full terms and attributions reach
+  recipients — not a clause (2) condition): keep the libjpeg-turbo licence
+  files of the applicable release/wheel unabridged with your distribution —
   `libjpeg_turbo.md` and `libjpeg_turbo.ijg` (pypdfium2 `BUILD_LICENSES/`),
   `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt` (pikepdf
-  `third-party-licenses/`), and Pillow's full `LICENSE` — so recipients also
-  receive the IJG copyright and no-warranty notice (`libjpeg_turbo.ijg` prints
+  `third-party-licenses/`), and/or the applicable upstream release's
+  `LICENSE.md` — so recipients also receive the IJG copyright and no-warranty
+  notice (`libjpeg_turbo.ijg` prints
   `This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.`
-  in the `.ijg` file here), the Modified BSD copyright/terms, zlib/PNG terms,
-  and roll-up §4's no-warranty statement.
+  in the `.ijg` file here), the IJG README text as in clause (1), the Modified
+  BSD notices from the applicable libjpeg-turbo release (not from Pillow's
+  `LICENSE`), and zlib/PNG terms. Keeping Pillow's own full `LICENSE` alongside
+  Pillow remains required by Pillow's MIT-CMU licence as stated in the Pillow
+  section (just not as a source for libjpeg-turbo's Modified BSD text).
+
+**Other IJG licence conditions (terms of the grant, separate from notices)** —
+verbatim from `libjpeg_turbo.ijg` (pypdfium2) and `libjpeg-turbo-README.ijg.txt`
+(pikepdf); both clauses below were verified word-for-word (line breaks joined)
+in both of those files in their respective wheels:
+
+- Clause **(3)** — permission granted on user's acceptance of responsibility
+  and no liability (verbatim):
+
+  > (3) Permission for use of this software is granted only if the user accepts
+  > full responsibility for any undesirable consequences; the authors accept
+  > NO LIABILITY for damages of any kind.
+
+  Clause (3) is one of the `"subject to these conditions"` conditions of the
+  permission grant, not a notice-retention clause and not clause (1) or (2):
+  permission for use is granted only if the user accepts full responsibility
+  for undesirable consequences and the authors accept no liability for
+  damages. (Roll-up §4 likewise states the licence's no-warranty/no-liability
+  text as a licence term, separate from notice retention.)
+
+- **Commercial warranty and liability line** — verbatim (with the condition
+  it places on commercial products, stated separately from notices):
+
+  > We specifically permit and encourage the use of this software as the basis of
+  > commercial products, provided that all warranty or liability claims are
+  > assumed by the product vendor.
+
+  This is a condition on the licence's permission to use the software as the
+  basis of commercial products: commercial products are permitted, provided
+  that **all warranty or liability claims are assumed by the product vendor**
+  — the vendor, not the IJG authors, bears warranty and liability claims. It
+  is a liability condition of commercial use, not an attribution notice.
 
 - **FreeType** (`BUILD_LICENSES/freetype.txt`, and FreeType section in
   Pillow's `LICENSE`): section 2's binary condition requires that binary
@@ -655,8 +804,13 @@ binary-only README duty)** — these apply only under section 1's condition
   stating that the software is based in part on the work of the FreeType
   Team. The licence's credits section also states that use of FreeType code
   must be acknowledged in documentation and gives a preferred credit line
-  (`Portions of this software are copyright © <year> The FreeType Project
-  (www.freetype.org). All rights reserved.`). For `<year>` use the copyright
+   (verbatim from `freetype.txt`, line break joined and two spaces after
+`(www.freetype.org).` preserved):
+
+  > Portions of this software are copyright © <year> The FreeType Project (www.freetype.org).  All rights reserved.
+
+  `freetype.txt` stores `©` as Latin-1 byte `0xA9` (here written as UTF-8 `©`;
+  Pillow's `LICENSE` writes `©` in UTF-8). For `<year>` use the copyright
   year from the FreeType version used: `freetype.txt` itself says `"Please
   replace <year> with the value from the FreeType version you actually use."`
   (so fill in the copyright year of that FreeType release, not a pdfacts or
