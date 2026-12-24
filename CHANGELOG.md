@@ -23,31 +23,40 @@ may break callers.
 
 ### Changed
 
-- `open()` makes every value from QPDF unknown for the document,
-  `engines-disagree`, where an object the latest cross-reference names as in
-  use writes a number of more than 256 bytes in object syntax or a reference
-  `n g R` (integer tokens, signs and leading zeros included) whose number the
-  cross-reference gives with another generation and not with `g`, or its
-  object span is uncertain (a header that does not match its cross-reference
-  entry, a span ending before `stream` or `endobj`, an unclosed string,
-  unbalanced array or dictionary delimiters, or an undecodable object stream).
-  Uncompressed objects are checked inside cross-reference spans from their
-  adjusted offsets to the next uncompressed offset or end of file, stopping
-  at `stream` or `endobj` so stream data is never entered and total work is
-  linear; superseded objects and earlier revisions are not read. The facts
-  read through PDFium (the visible box, `TextRules.V1`,
-  rendering) are given as usual; `inspect()` returns an `Inspection` whose
-  fields are that unknown, `scripts()` returns that unknown, and `decrypt()`
-  raises `DecryptionFailedError`. `recover()` and `EditSession.apply()` still
-  write QPDF's reading and verify it: when QPDF's rewrite removes the cause
-  they succeed with no separate rule A warning, and when a refused number
-  survives the rewrite verification raises `RecoveryFailedError`. The text
-  of `TextRules.V2` and `V3` is unknown, `unreadable`, where a content stream
-  or a form it draws writes a number of more than 255 bytes — inside `TJ`
-  arrays and other aggregate operands, and in arrays or dictionaries of an
-  inline image header, as well as at the top level;
-  `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and lines",
-  "Damaged files", #220).
+- On first use of a QPDF value (or `document.warnings`), `engines-disagree`
+  makes every value from QPDF unknown for the document where an object the
+  latest cross-reference names as in use writes a number of more than 256
+  bytes in object syntax or a reference `n g R` (integer tokens, signs and
+  leading zeros included) whose number the cross-reference gives with another
+  generation and not with `g`, or its object span is uncertain (a header that
+  does not match its cross-reference entry, a span ending before `stream` or
+  `endobj`, an unclosed string, unbalanced array or dictionary delimiters, or
+  an undecodable object stream). The span scan runs lazily and its verdict is
+  cached on the document, so `open()` alone does not run it; an in-use entry
+  at cross-reference offset 0 with no matching `n g obj` header anywhere in
+  the file is exempt. Uncompressed objects are checked inside
+  cross-reference spans from their adjusted offsets to the next uncompressed
+  offset or end of file, stopping at `stream` or `endobj` so stream data is
+  never entered and total work is linear; superseded objects and earlier
+  revisions are not read. The facts read through PDFium (the visible box,
+  `TextRules.V1`, rendering) are given as usual; `inspect()` returns an
+  `Inspection` whose fields are that unknown, `scripts()` returns that
+  unknown, and `decrypt()` raises `DecryptionFailedError`. `recover()` and
+  `EditSession.apply()` still write QPDF's reading and verify it: when QPDF's
+  rewrite removes the cause they succeed with no separate rule A warning, and
+  when a refused number survives the rewrite verification raises
+  `RecoveryFailedError`. The text of `TextRules.V2` and `V3` is unknown,
+  `unreadable`, where a content stream or a form it draws writes a number of
+  more than 255 bytes — inside `TJ` arrays and other aggregate operands, and
+  in arrays or dictionaries of an inline image header, as well as at the top
+  level; `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and
+  lines", "Damaged files", #220).
+- The versioning rule says what 1.0 promises in more places: which error a
+  function raises for which condition, type annotations, the exclusion of
+  the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
+  "Deprecated" and "Removed" headings of this changelog. README lists what is
+  not covered, `pdfacts.backends` among it, and SECURITY.md which
+  versions receive fixes: the newest release only (#273).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
@@ -55,6 +64,14 @@ may break callers.
 
 ### Fixed
 
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
+  data and BSD-3-Clause for the Adobe Glyph List bundled in
+  `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which
+  dependency versions pdfacts pins (`pypdfium2`, `pikepdf`) and which are only
+  `uv.lock` versions, and states what redistributors of those dependencies
+  must keep and do, including lxml's statically linked iconv (LGPL 2.1) and
+  pikepdf's MPL-2.0 binary duties (#259).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

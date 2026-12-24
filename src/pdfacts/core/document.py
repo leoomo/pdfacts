@@ -132,11 +132,14 @@ class Page(_InThisProcess):
         """The page, or a region of it, as raw bytes.
 
         `scale` is pixels per user space unit, finite and greater than 0.
-        `region` is in user space, like every fact; None is the whole visible
-        page. The region is cut to the page; one without area on the page
-        raises ValueError, and nothing is rendered for it. So does one of which
-        less than a pixel is left at this scale, and a scale at which the page
-        is more pixels than the engine addresses.
+        `region` is in user space, like glyph boxes, path coordinates and
+        widget rectangles;
+        None is the whole visible page. The region is cut to the page; one
+        without area on the page raises ValueError, and nothing is rendered for
+        it. So does one of which no pixel is left once the engine has rounded
+        the page and the cut to whole pixels, so that a region narrower than a
+        pixel may give one or raise; and a scale at which the page is more
+        pixels than the engine addresses.
 
         LimitExceededError when the pixels, counted from the region and the
         scale, exceed max_render_pixels; the engine is not called then. A page
