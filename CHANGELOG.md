@@ -148,6 +148,16 @@ may break callers.
 
 ### Fixed
 
+- A dictionary written as an operand of content that PDFium gives up before
+  QPDF ends it no longer hides what PDFium draws after it. PDFium gives the
+  dictionary up at a word that is not a name where a key belongs, or that
+  begins no value it reads, and reads on as content; QPDF takes the rest up to
+  `>>`, or of the stream, into the dictionary. Where that rest holds an
+  operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`
+  and every colour of the content's paths is unknown. Before,
+  `<< 1 /Fx Do /Fx Do` counted no form where PDFium draws two, and a pattern
+  colour set after such a dictionary left a colour PDFium made up for it given
+  as known (#297).
 - A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
   resources, written with more than the 254 bytes after its slash that PDFium
   keeps, is no longer compared whole: PDFium looks up the name cut short.
