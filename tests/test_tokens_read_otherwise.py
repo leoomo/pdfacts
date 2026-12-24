@@ -1683,14 +1683,12 @@ def test_220r9_short_and_256_byte_runs_stay_known(placement):
 
 
 @pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data", "in-hex-string"])
-def test_220r9_long_runs_in_strings_comments_stream_data_refused(place):
+def test_220r9_long_runs_in_non_hex_places_refused(place):
     tok = b"3" * 300
     assert len(tok) == 300
     objs = _standard_objects()
     if place == "in-string":
         objs[30] = b"(" + tok + b")"
-    elif place == "in-hex-string":
-        objs[30] = b"<" + tok + b">"
     elif place == "in-comment":
         objs[30] = b"<< /A 1 % " + tok + b"\n >>"
     else:
@@ -1738,9 +1736,10 @@ def test_220r10_signature_hex_contents_1500_zeros_excused_known():
     inner = b"0123456789abcdef" * 4 + b"0" * 1500
     assert b"0" * 1500 in inner
     data = _r10_sig_pdf(inner)
+    expected_size = max([*_standard_objects(), 30]) + 1  # construction: 31
     with pdfacts.open(data) as d:
         assert type(d.trailer_size) is int
-        assert d.trailer_size == 14  # construction: max object number 13 + 1
+        assert d.trailer_size == expected_size
         assert d.warnings == ()
         assert type(d.pages[0].ref.object_number) is int
 

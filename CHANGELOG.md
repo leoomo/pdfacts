@@ -36,8 +36,10 @@ may break callers.
   at cross-reference offset 0 with no matching `n g obj` header anywhere in
   the file is exempt. A linear scan of the raw file bytes first refuses
   any run of PDF number characters (`0`-`9`, `+`, `-`, `.`) longer than 256
-  bytes anywhere — comments, strings and stream data included (deliberate
-  over-refusal). Object numbers inside decoded object streams are still
+  bytes anywhere — comments, literal strings and stream data included
+  (deliberate over-refusal) — except a run lying wholly inside a single-line
+  hex string (`<` not preceded by `<`, hex digits and space/tab/form feed/NUL
+  only, no CR/LF, then `>`). Object numbers inside decoded object streams are still
   checked per slot. Uncompressed objects' references and spans are checked
   inside cross-reference spans up to `stream` or `endobj` in linear total
   work; superseded objects and earlier revisions are not span-checked. The facts read through PDFium (the visible box,

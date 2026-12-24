@@ -1953,6 +1953,33 @@ _SY_ANY_OBJ_HEADER_RE = re.compile(
 # PDF number characters ('0'-'9', '+', '-', '.') longer than PDFium's 256 bytes.
 _RAW_LONG_RUN_RE = re.compile(rb"[0-9+\-.]{257,}")
 
+# Single-line hex strings excused from the raw run scan (#220 round 10): a `<`
+# not preceded by `<`, then only hex digits, space, tab, form feed or NUL (no CR
+# or LF anywhere), then `>`. Interior holds no `<` or `>`, so matched spans are
+# disjoint and non-overlapping; possessive inner quantifier keeps finditer linear.
+_HEX_LINE_SPAN_RE = re.compile(rb"(?<!<)<[0-9A-Fa-f \t\f\x00]*+>")
+
+
+def _first_unexcused_long_run(data: bytes) -> int | None:
+    """Byte length of the first >256-byte number-character run not wholly inside
+    a single-line hex span, or None. One merged two-pointer pass over two sorted,
+    non-overlapping streams (`finditer` spans and `finditer` runs): the span
+    cursor only advances forward and no span is ever rescanned per run."""
+    spans = list(_HEX_LINE_SPAN_RE.finditer(data))
+    if not spans:
+        run = _RAW_LONG_RUN_RE.search(data)
+        return None if run is None else run.end() - run.start()
+    si = 0
+    n_spans = len(spans)
+    for run in _RAW_LONG_RUN_RE.finditer(data):
+        rs, re_ = run.start(), run.end()
+        while si < n_spans and spans[si].end() <= rs:
+            si += 1
+        if si < n_spans and spans[si].start() <= rs and re_ <= spans[si].end():
+            continue
+        return re_ - rs
+    return None
+
 
 def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
     """Of `numbers`, those for which an `N G obj` header appears somewhere in
@@ -2249,10 +2276,12 @@ def _tokens_read_otherwise(
     bad_pdf_header: bool = False,
 ) -> str | None:
     """Rule A (#220, lazy): refuse the document (`engines-disagree` detail) if
-    either its raw bytes anywhere hold a numeric run of more than 256 bytes
-    (digits, `+`, `-` or `.`, in comments, strings and stream data included,
-    found in one linear C regex pass — over-refusal accepted, never a wrong
-    known value), or an object the latest cross-reference names as in use
+    either its raw bytes hold a numeric run of more than 256 bytes outside a
+    single-line hex string (digits, `+`, `-` or `.`, in comments, literal
+    strings and stream data included; single-line hex spans matched in one
+    linear pass and merged with run matches in one linear pass — over-refusal
+    outside hex strings accepted, never a wrong known value), or an object
+    the latest cross-reference names as in use
     writes a reference `n g R` whose number the cross-reference holds at
     another generation and not `g`, or an object or compressed-object span is
     uncertain; None when none. Object streams' decoded slots are also checked
@@ -2274,9 +2303,9 @@ def _tokens_read_otherwise(
     next is decoded. Strings, hex strings, names and comments are skipped by
     the tokenizer. Free cross-reference entries (type 0) are not held objects
     (both engines read a reference to them as null)."""
-    raw_run = _RAW_LONG_RUN_RE.search(data)
-    if raw_run is not None:
-        run_len = raw_run.end() - raw_run.start()
+    raw_run_len = _first_unexcused_long_run(data)
+    if raw_run_len is not None:
+        run_len = raw_run_len
         return (
             f"the file writes a number of {run_len} bytes in its raw bytes, "
             "of which PDFium reads 256"
