@@ -2973,6 +2973,12 @@ class _DupKeyRules:
         self._header_at_zero = _HEADER.match(data) is not None
         self._xref = None
         self._obj_cache: dict[str, bool] = {}
+        # Each object's verified value span, and each dictionary's pairs by
+        # decoded key, found once: an object that writes many keys twice gives
+        # one warning per key, and parsing it again for each was quadratic
+        # (#295).
+        self._spans: dict[tuple[int, int], tuple[int, int] | None] = {}
+        self._dicts: dict[tuple[int, int], dict[bytes | None, list[tuple[bytes, bool]]] | None] = {}
 
     def countable(self, message: str) -> bool:
         """Not a mis-read of an object: not an (object N G, offset O) warning at
@@ -3009,41 +3015,74 @@ class _DupKeyRules:
             return False
         if not self._header_at_zero:
             return False
-        entry = self._xref_table().get((objnum, gen))
-        if entry is None or entry.type != 1 or entry.offset is None:
+        if (objnum, gen) not in self._spans:
+            self._spans[(objnum, gen)] = self._value_span(objnum, gen)
+        span = self._spans[(objnum, gen)]
+        if span is None:
             return False
+        vs, vend = span
         raw = self._data
-        body_start = _obj_header_end_at(raw, int(entry.offset), objnum, gen)
-        if body_start is None:
-            return False
-        # The whole object's value span from `body_start` must be well-formed
-        # with bracket/dictionary nesting depth <= 32; for a stream dictionary
-        # _value_at ends at its `>>` before opaque stream bytes.
-        vs = _skip_raw_ws(raw, body_start, len(raw))
-        vres = _value_at(raw, vs, len(raw))
-        if vres is None:
-            return False
-        vend = vres[0]
-        obj_d = _max_value_nesting_depth(raw, vs, vend)
-        if obj_d is None or obj_d > _DUP_VALUE_DEPTH_MAX:
-            return False
         # QPDF's offset for a dictionary-key warning is the byte just after
         # that dictionary's opening `<<`: check `<<` there, find its `>>`, and
         # require that span to lie inside the verified value span.
         dstart = o - 2
         if dstart < vs or dstart >= len(raw) or raw[dstart:o] != b"<<":
             return False
+        # By the span too: offsets that point into another object can give two
+        # spans around one dictionary.
+        if (dstart, vend) not in self._dicts:
+            self._dicts[(dstart, vend)] = self._keys_of(dstart, vend)
+        keys = self._dicts[(dstart, vend)]
+        if keys is None:
+            return False
+        return self._pairs_ok(keys, key_text)
+
+    def _value_span(self, objnum: int, gen: int) -> tuple[int, int] | None:
+        """Where the value of object `objnum gen` lies, verified: the
+        object's exact header at its xref offset, a well-formed value with
+        nesting depth <= 32. None where any condition fails."""
+        entry = self._xref_table().get((objnum, gen))
+        if entry is None or entry.type != 1 or entry.offset is None:
+            return None
+        raw = self._data
+        body_start = _obj_header_end_at(raw, int(entry.offset), objnum, gen)
+        if body_start is None:
+            return None
+        # The whole object's value span from `body_start` must be well-formed
+        # with bracket/dictionary nesting depth <= 32; for a stream dictionary
+        # _value_at ends at its `>>` before opaque stream bytes.
+        vs = _skip_raw_ws(raw, body_start, len(raw))
+        vres = _value_at(raw, vs, len(raw))
+        if vres is None:
+            return None
+        vend = vres[0]
+        obj_d = _max_value_nesting_depth(raw, vs, vend)
+        if obj_d is None or obj_d > _DUP_VALUE_DEPTH_MAX:
+            return None
+        return vs, vend
+
+    def _keys_of(
+        self, dstart: int, vend: int
+    ) -> dict[bytes | None, list[tuple[bytes, bool]]] | None:
+        """The pairs of the keys the dictionary at `dstart` writes more than
+        once, by decoded key, each as (raw key, plain integer value); None
+        where it does not close inside `vend` or does not parse. A key written
+        once is never relaxed (_pairs_ok), so it is not kept."""
+        raw = self._data
         dend = _dict_end_at(raw, dstart, len(raw))
         if dend is None or dend > vend:
-            return False
+            return None
         pairs = _dict_pairs(raw, dstart + 2, dend - 2)
         if pairs is None:
-            return False
-        return self._pairs_ok(pairs, key_text)
+            return None
+        keys: dict[bytes | None, list[tuple[bytes, bool]]] = {}
+        for raw_k, dec, simple in pairs:
+            keys.setdefault(dec, []).append((raw_k, simple))
+        return {dec: found for dec, found in keys.items() if len(found) > 1}
 
     def _pairs_ok(
         self,
-        pairs: list[tuple[bytes, bytes | None, bool]],
+        keys: dict[bytes | None, list[tuple[bytes, bool]]],
         key_text: str,
     ) -> bool:
         """Condition 3 (task-176 rule): the duplicated key is non-empty and
@@ -3057,7 +3096,7 @@ class _DupKeyRules:
             want = key_text.encode("utf-8")
         except UnicodeEncodeError:
             return False
-        matching = [(raw_k, simple) for raw_k, dec, simple in pairs if dec == want]
+        matching = keys.get(want, [])
         if len(matching) < 2:
             return False
         first_raw = matching[0][0]
