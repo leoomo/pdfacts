@@ -178,7 +178,12 @@ Not covered:
   `Pages` and `Page`, which `open()` gives. Callers make `Limits`, the operations
   and the `EditSession`, the geometry (`Point`, `Rect`, `Quad`, `Matrix`), and
   what they stored of references (`PageRef`, `AnnotationRef`, `FieldRef`,
-  `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one).
+  `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one);
+- the constructors of the error classes, which pdfacts raises and callers
+  catch: a parameter without a default may be added, and `PdfactsError` may
+  stop accepting attributes its classes do not document. The classes, what
+  they derive from, their documented attributes, and which error a function
+  raises for which condition are covered, as above.
 
 A name that is to go is deprecated first: for at least one minor version it
 keeps working and warns with `DeprecationWarning`, and the changelog says so
