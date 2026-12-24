@@ -37,11 +37,15 @@ may break callers.
 - `paths()` (#276): paths whose known line width, points or colour PDFium
   substituted for a malformed listed operator (`(3) w`, `cm` with fewer than
   six numbers, `Do` without one name, `0 1 rg` on a page without a pattern,
-  and non-colour operator faults on pattern pages) now give one whole-page
-  `Unknown` with reason `invalid-in-file`; pages where an exception in the new
+  and non-colour operator faults on pattern pages, even after an exempt
+  colour-operator fault in the same scope) now give one whole-page
+  `Unknown` with reason `invalid-in-file`; `J` and `j` also accept
+  whole-valued reals such as `1.0`. Pages where an exception in the new
   operand scan prevents checking operands give `Unknown` with reason
-  `unreadable` (warnings alone keep main's answer). `images()` does not
-  change.
+  `unreadable`, except that an annotation whose facts are already unknown
+  keeps its documented unknown placeholder; warnings alone keep main's
+  answer (content parse warnings stay a documented boundary of #297).
+  `images()` does not change.
 
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
@@ -161,11 +165,15 @@ may break callers.
   path operands (#276). On every page, a listed path operator with operands
   wrong in type or count gives whole-page `Unknown` with reason
   `invalid-in-file` (except a colour-operator fault on a scope that sets a
-  pattern colour, which keeps main's documented colour answer), and an
-  exception in the operand scan itself gives `Unknown` with reason
-  `unreadable` (warnings alone leave main's answer); `images()` is unaffected.
-  Conventions document non-integer `/Rotate` under the page check rule and
-  three `TextRules.V1` omissions without changing those behaviours.
+  pattern colour, which keeps main's documented colour answer and does not
+  hide a later non-colour fault), and an exception in the operand scan itself
+  gives `Unknown` with reason `unreadable` (warnings alone leave main's
+  answer; an annotation whose facts are already unknown keeps its
+  placeholder); `images()` is unaffected. Content parse warnings such as an
+  unclosed `<<` and inline images ended early by QPDF are documented as
+  boundaries (#297). Conventions also document non-integer `/Rotate` under
+  the page check rule and three `TextRules.V1` omissions without changing
+  those behaviours.
 - `fields()` no longer reports a value QPDF failed to read as absent (#251).
   The field tree is built once in a fresh QPDF view; if QPDF warns that it
   mis-read an object while that view opens, or gives any warning while
@@ -181,7 +189,8 @@ may break callers.
   with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
   and a duplicated key relaxed by #195 are recorded without making the call
   `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
-  last value.- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  last value.
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in
   `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which

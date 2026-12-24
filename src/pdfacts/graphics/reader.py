@@ -86,10 +86,11 @@ def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     where QPDF's reading finds a listed operator with operands wrong in type
     or count — except that on a page (or selected appearance) that sets a
     pattern colour, a fault in a colour operator keeps the documented pattern
-    colour answer — and `Unknown` with reason `unreadable` where an exception
-    in the operand scan stops a scope (page content and `Do` forms to 40 levels,
-    and each selected normal appearance; docs/conventions.md, "Paths and
-    images"). `images()` is not affected by this check.
+    colour answer and does not hide a later non-colour fault — and `Unknown`
+    with reason `unreadable` where an exception in the operand scan stops a
+    scope, unless that scope is an annotation whose facts are already unknown
+    (docs/conventions.md, "Paths and images"). `images()` is not affected by
+    this check.
 
     Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
@@ -111,18 +112,27 @@ def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
 _PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"))
 
 
-def _path_operand_unknown(findings, page_pattern, appearances) -> Unknown | None:
+def _path_operand_unknown(
+    findings, page_pattern, appearances, unknown_annotations: set[int]
+) -> Unknown | None:
     """The Unknown paths() gives from operand scan findings, or None.
 
     `unreadable` (an exception stopped the scan of a scope) comes first and
-    is never exempted by a pattern colour. Then the first `invalid-in-file` fault that
-    is not a colour-operator fault on a scope that sets a pattern colour (each
-    annotation judged by its own appearance's `uses_pattern`, never the page's
-    pattern flag)."""
+    is never exempted by a pattern colour — except for an annotation scope
+    whose annotation's facts are already unknown (`unknown_annotations`,
+    the `/Annots` positions given an unknown placeholder by `_Out.unknown`),
+    where main's documented placeholder stands (review 221 blocking 2).
+    Then the first `invalid-in-file` fault that is not a colour-operator
+    fault on a scope that sets a pattern colour (each annotation judged by
+    its own appearance's `uses_pattern`, never the page's pattern flag)."""
     for f in findings:
         if f.reason == "unreadable":
+            if f.appearance_index is not None and f.appearance_index in unknown_annotations:
+                continue
             return Unknown(_UNREADABLE, f.detail)
     for f in findings:
+        if f.reason != "invalid-in-file":
+            continue
         if f.operator in _PATH_COLOUR_OPS:
             if f.appearance_index is None:
                 pattern_here = page_pattern is True
@@ -215,7 +225,9 @@ def _read(
         if page_unknown is not None:
             return page_unknown
     if for_paths:
-        found_unknown = _path_operand_unknown(path_findings, pattern, appearances)
+        found_unknown = _path_operand_unknown(
+            path_findings, pattern, appearances, out.unknown_annotations
+        )
         if found_unknown is not None:
             return found_unknown
     return tuple(out.paths), tuple(out.images)
@@ -228,6 +240,8 @@ class _Out:
         self.page_index = page_index
         self.paths: list[Path] = []
         self.images: list[Image] = []
+        # Positions in /Annots whose facts are already unknown placeholders.
+        self.unknown_annotations: set[int] = set()
 
     def ref(self, annotation: AnnotationRef | None) -> GraphicRef:
         index = len(self.paths) + len(self.images)
@@ -253,6 +267,7 @@ class _Out:
         Every value is unknown with the reason, the flags included: where the
         engines disagree, they may disagree on the flags.
         """
+        self.unknown_annotations.add(annotation.annotation_index)
         self.paths.append(
             Path(
                 ref=self.ref(annotation),

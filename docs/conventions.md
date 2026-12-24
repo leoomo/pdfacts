@@ -532,7 +532,10 @@ operands that are not what ISO 32000-1 allows in **type and count** (type and
 count only: no value range is applied and no sign or zero rule is added to
 `w`; the detail of the `Unknown` is `<op> with operands ISO 32000-1 does not
 allow` for that operator `op`). The operators and operands checked are: `w`
-(one number); `J` and `j` (one integer each); `M` (one number); `d` (an array
+(one number); `J` and `j` (one whole number each — an integer or a finite
+whole-valued real such as `1.0`; PDFium renders `0.0`, `1.0` and `2.0` on
+`J` and `j` pixel-identically to `0`, `1` and `2`, substituting nothing,
+measured on PDFium 161.0.8216.0); `M` (one number); `d` (an array
 of any number of numbers and a number, with no count cap); `g` and `G` (one
 number); `rg` and `RG` (three numbers); `k` and `K` (four numbers); `cs` and
 `CS` (one name); `sc` and `SC` (one to four numbers); `scn` and `SCN` (any
@@ -551,7 +554,9 @@ gives `Do` nine operands, not one name. `0x80` and
 `0xFF` are read as white space in this scan, as PDFium reads them, by parsing
 a copy of the stream's decoded bytes with each of those two bytes replaced
 by a space where any is present (the space replacement does not change the
-length of strings or comment lines).
+length of strings or comment lines). Such a copy of a stream is made at most
+once per `paths()` call in the scan's scratch document, however many times
+the form is drawn.
 
 The rule runs on **every page**, whatever `page_uses_pattern` answers
 (`True`, `False` or `None`). It covers the page's content (its `/Contents`
@@ -566,12 +571,18 @@ colour** — the page's scope when `page_uses_pattern` is `True`, or an
 annotation's own appearance scope when that appearance's `uses_pattern` is
 `True` (an annotation is judged by its own appearance's flag, never by the
 page's pattern flag) — a fault in one of the **colour operators** (`g`, `G`,
-`rg`, `RG`, `k`, `K`, `cs`, `CS`, `sc`, `SC`, `scn`, `SCN`) keeps main's
-documented colour answer above (the colour rules speak only of colours), and
-is skipped here. A fault in any other listed operator — including line width
-`w`, `cm` or geometry `m`/`re` — gives whole-page `Unknown` `invalid-in-file`
-on every page, pattern or not, and gives `Unknown` on an annotation's scope
-whatever colour outcome main's pattern rules give that annotation.
+`rg`, `RG`, `k`, `K`, `cs`, `CS`, `sc`, `SC`, `scn`, `SCN`) is **exempt**: the
+scan notes the first such fault of the scope and **continues past it**,
+stopping only at the first fault in a listed **non-colour** operator. An
+exempt colour fault keeps main's documented colour answer above (the colour
+rules speak only of colours) and is skipped when findings are read, so it
+never hides a later non-colour fault — whether later in the same scope or
+in a later scope. A fault in any non-colour listed operator — including line
+width `w`, `cm` or geometry `m`/`re` — gives whole-page `Unknown`
+`invalid-in-file` on every page, pattern or not, and on an annotation's
+scope whatever colour outcome main's pattern rules give that annotation.
+On a scope that does not set a pattern colour, a colour-operator fault is
+not exempt, and the first fault in scan order of that scope applies.
 
 The scan runs in a fresh QPDF view of its own prepared with `_prepared(view)`
 (like the text view), never in `_unwalked` or a shared view, and is closed in
@@ -579,23 +590,53 @@ The scan runs in a fresh QPDF view of its own prepared with `_prepared(view)`
 drained before scanning, as in the text view, and every warning drained from
 it (and from its scratch streams) stays in local lists, never entering
 `Document.warnings` (`self._warnings`) or changing another fact. Warnings
-during the scan — a mis-read warning included — are likewise drained and
-discarded locally and **leave the page to main's answer above**: a mis-read
-warning alone does not make the page's paths and images unknown as a whole
-(the paragraph above in this section), and main's own rules already make the
-facts that warning leaves unread unknown. **Only an exception in the scan**
-during that scope's scan (for example a stream QPDF cannot decode while
-reading its bytes, or a failure to open, prepare or read the page of the
-scan's view) makes `paths()` give one whole-page `Unknown` with reason
-`unreadable` and detail `QPDF cannot read the content to check path operands`
-(regardless of pattern colours). Among findings, `unreadable` findings take
-precedence in scan order, then the first non-exempt `invalid-in-file` finding
-in deterministic scope order (page scope first, then selected appearances in
-`/Annots` position order); colour-exempt findings are skipped while looking
-for that first non-exempt fault, so a non-exempt fault in another scope still
-makes the page unknown. `images()` neither runs this scan nor changes its
-answer, and `paths()` keeps an earlier whole-page `Unknown` from the checks
-above where it already fails before giving paths.
+during the scan — a mis-read warning or a content parse warning included —
+are likewise drained and discarded locally and **leave the page to main's
+answer above**: a mis-read warning alone does not make the page's paths and
+images unknown as a whole (the paragraph above in this section), and a
+content parse warning is not made a refusal here either (boundary below).
+**Only an exception in the scan** during that scope's scan (for example a
+stream QPDF cannot decode while reading its bytes, or a failure to open,
+prepare or read the page of the scan's view) makes that scope `unreadable`
+with detail `QPDF cannot read the content to check path operands`, giving
+`paths()` one whole-page `Unknown` with reason `unreadable` (regardless of
+pattern colours) — **except** that an `unreadable` finding of an
+annotation's scope is skipped where that annotation's facts are already
+unknown by the rules above (for example where QPDF cannot decode the
+appearance stream): there the annotation's documented placeholder — one
+unknown path and one unknown image beside the page's facts — stands.
+Among findings, non-skipped `unreadable` findings take precedence in scan
+order, then the first non-exempt `invalid-in-file` finding in deterministic
+scope order (page scope first, then selected appearances in `/Annots`
+position order, and within a scope its noted first colour fault before the
+non-colour fault that stopped its walk); colour-exempt findings are skipped
+while looking for that first non-exempt fault, so a non-exempt fault in
+another scope still makes the page unknown. `images()` neither runs this
+scan nor changes its answer, and `paths()` keeps an earlier whole-page
+`Unknown` from the checks above where it already fails before giving paths.
+
+Two boundaries of this scan are stated explicitly and not closed here:
+
+- **Content parse warnings, such as an unclosed `<<` dictionary (issue
+  #297, for the maintainer's decision):** where QPDF stops reading an
+  operator and warns `parse error while reading object` — for example
+  `<< 1 n 5 w (3) w 10 10 30 30 re B`, where QPDF swallows the rest of the
+  content into the unclosed dictionary while PDFium reads on — the scan
+  sees no operand fault in the tokens QPDF did emit and discards the
+  warning, so `paths()` gives main's answer. That answer can hold a value
+  PDFium made from tokens QPDF swallowed (there a known rectangle with
+  `line_width` 0.0 and known black fill and stroke colours). Unlike an
+  object mis-read, **main has no rule of its own making line width or
+  geometry unknown on such a warning**. Making content warnings give
+  whole-page `Unknown` `unreadable` changes eight of main's tests that
+  pin known answers on malformed contents and is left to issue #297.
+- **Inline image data ended early by QPDF:** QPDF ends an inline image's
+  data at an `EI` token it reads while PDFium reads the data length its
+  header declares. Where raw inline image data holds `EI` followed by
+  operator-like bytes (for example ` EI (3) w `, or `0xFF` bytes around
+  `EI`), the scan can find an operand fault in bytes PDFium draws as
+  image data and refuse the page with `invalid-in-file`. Rare, and kept
+  as a boundary here.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.

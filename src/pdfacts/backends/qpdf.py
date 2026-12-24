@@ -1273,12 +1273,15 @@ class QpdfDocument:
         other facts cannot change. Open/preparation warnings are drained
         before scanning, as in `_text_view`, and never added to
         `self._warnings`, so `Document.warnings` does not gain warnings from
-        this check. Returns one finding per scope that failed in a
-        deterministic order: page scope first (`appearance_index=None`), then
-        each selected normal appearance in `/Annots` order. Inside each scope
-        an exception in the scan makes it `unreadable` (taking precedence over
-        an operand fault in that scope); warnings are drained and left to main's
-        own answer, never making the page unreadable (#276 point 4 narrowed).
+                Returns findings per scope that found a fault in a deterministic
+        order: page scope first (`appearance_index=None`), then each selected
+        normal appearance in `/Annots` order. A colour-operator fault is noted
+        without stopping the scope's walk, so a later non-colour fault in the
+        same scope is still found (the colour fault is reported first, in scan
+        order); only a non-colour fault stops the walk. Inside each scope an
+        exception in the scan makes it `unreadable` instead of reporting its
+        operand faults; warnings are drained and left to main's own answer,
+        never making the page unreadable (#276 point 4 narrowed).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -1303,6 +1306,9 @@ class QpdfDocument:
                     resources = _inherited(page, "/Resources")
                     top = _Context(resources, ("page",), resources, ("page",))
                     scratch = pikepdf.new()
+                    # One 0x80/0xFF-adjusted copy per indirect stream for this
+                    # scan call, however often a form is drawn (review 221).
+                    copies: dict[tuple[int, int], pikepdf.Object] = {}
 
                     def page_join() -> pikepdf.Stream:
                         contents = page.get("/Contents")
@@ -1319,10 +1325,13 @@ class QpdfDocument:
                         fault_op: str | None = None
                         fault_detail = ""
                         failed = False
+                        colour_fault: list[tuple[str, str]] = []
                         try:
                             with warnings.catch_warnings():
                                 warnings.simplefilter("ignore")
-                                _walk_path_operands(make_owner(), ctx, 0, (), scratch)
+                                _walk_path_operands(
+                                    make_owner(), ctx, 0, (), scratch, copies, colour_fault
+                                )
                         except MemoryError:
                             raise
                         except _PathOperandFault as fault:
@@ -1336,16 +1345,25 @@ class QpdfDocument:
                                 failed = True
                         # #276 point 4 as narrowed by Lead: only an exception in
                         # the scan makes the scope unreadable; a warning (mis-read
-                        # included) leaves the page to main's answer (conventions:
-                        # a mis-read warning alone does not make paths unknown
-                        # as a whole). Warnings were drained locally and discarded.
+                        # or content parse warning included) leaves the page to
+                        # main's answer (boundary of #297 documented in
+                        # conventions). Warnings were drained locally and
+                        # discarded.
                         if failed:
                             findings.append(
                                 PathOperandFinding(
                                     app_index, "unreadable", _PATH_SCAN_UNREAD_DETAIL, None
                                 )
                             )
-                        elif fault_op is not None:
+                            return
+                        # Any noted colour fault was met before the non-colour
+                        # fault that stopped the walk (scan order).
+                        if colour_fault:
+                            cop, cdetail = colour_fault[0]
+                            findings.append(
+                                PathOperandFinding(app_index, "invalid-in-file", cdetail, cop)
+                            )
+                        if fault_op is not None:
                             findings.append(
                                 PathOperandFinding(
                                     app_index, "invalid-in-file", fault_detail, fault_op
@@ -3474,7 +3492,8 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
 
 
 # Path operators checked for operand type and count by paths() (#276): fixed
-# arities with `n` a number, `i` an integer and `/` a name, and the variable
+# arities with `n` a number, `i` a whole number (integer or whole-valued real)
+# and `/` a name, and the variable
 # forms `d`, `sc`, `SC`, `scn` and `SCN` below. `Do` takes one name; a valid `Do`
 # is also walked into its form.
 _PATH_FIXED_OPERANDS: dict[str, str] = {
@@ -3514,6 +3533,9 @@ _PATH_FIXED_OPERANDS: dict[str, str] = {
 }
 _PATH_OPERANDS_OPS = frozenset((*_PATH_FIXED_OPERANDS, "d", "sc", "SC", "scn", "SCN"))
 _PATH_OPS_MAP = {op.encode("ascii"): op for op in _PATH_OPERANDS_OPS}
+# Colour-setting operators exempted on a scope that sets a pattern colour
+# (same set as `_PATH_COLOUR_OPS` in graphics/reader.py; a test guards equality).
+_PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"))
 
 # Local equivalent of #266's `_PDFIUM_WHITE`, `_AS_SPACES` and `_as_pdfium_reads`
 # (commit 25e56ee, not yet merged on main at #276 round 2): PDFium reads 0x80
@@ -3537,6 +3559,24 @@ def _as_pdfium_reads(owner: pikepdf.Stream, scratch: pikepdf.Pdf) -> pikepdf.Str
     return pikepdf.Stream(scratch, data.translate(_AS_SPACES))
 
 
+def _pdfium_stream_for(
+    owner: pikepdf.Stream,
+    scratch: pikepdf.Pdf,
+    copies: dict[tuple[int, int], pikepdf.Object],
+) -> pikepdf.Stream:
+    """`_as_pdfium_reads`, computed once per indirect stream of the scan's view
+    and kept for the rest of the scan call (keyed by objgen; direct streams
+    such as the joined page content are not cached here)."""
+    if not owner.is_indirect:
+        return _as_pdfium_reads(owner, scratch)
+    key = owner.objgen
+    found = copies.get(key)
+    if found is None:
+        found = _as_pdfium_reads(owner, scratch)
+        copies[key] = found
+    return found
+
+
 def _path_num(value: object) -> bool:
     return isinstance(value, (int, Decimal)) and not isinstance(value, bool)
 
@@ -3551,6 +3591,9 @@ def _path_operands_ok(op: str, operands: list, count: int) -> bool:
     Type and count only (#276): no value ranges and no `w >= 0` check. `scn` and
     `SCN` take any number of numeric components followed by at most one name
     (DeviceN can have more than four); `d` takes any length of numeric array.
+    `J` and `j` take one whole number: an integer or a whole-valued real such
+    as `1.0` (PDFium renders `0.0`/`1.0`/`2.0` on `J` and `j` like `0`/`1`/`2`,
+    substituting nothing; measured on PDFium 161.0.8216.0).
     """
     if op == "d":
         return (
@@ -3581,7 +3624,13 @@ def _path_operands_ok(op: str, operands: list, count: int) -> bool:
             if not _path_num(item):
                 return False
         elif kind == "i":
-            if not (isinstance(item, int) and not isinstance(item, bool)):
+            if isinstance(item, bool):
+                return False
+            if isinstance(item, int):
+                continue
+            if not (
+                isinstance(item, Decimal) and item.is_finite() and item == item.to_integral_value()
+            ):
                 return False
         elif not isinstance(item, pikepdf.Name):
             return False
@@ -3601,18 +3650,29 @@ def _walk_path_operands(
     depth: int,
     entered: tuple,
     scratch: pikepdf.Pdf,
+    copies: dict[tuple[int, int], pikepdf.Object],
+    colour_fault: list[tuple[str, str]],
 ) -> None:
-    """Raise _PathOperandFault at the first checked operator of `owner` (or a
-    form it draws by `Do` within depth < _FORM_DEPTH) whose operands fail type
-    or count. Inline images and operators outside the list are skipped. Any
-    other exception from reading or walking propagates to the caller (#276
-    point 4: an exception in the scan means the scope cannot be checked)."""
+    """Walk `owner` (and forms drawn by `Do` within depth < _FORM_DEPTH).
+
+    A fault in a colour operator records the scope's first colour fault in
+    `colour_fault` and the walk goes on; a fault in a non-colour operator
+    raises `_PathOperandFault` and stops the walk of this scope (review 221:
+    an exempt colour fault must not hide a later non-colour fault). Inline
+    images and operators outside the list are skipped. Any other exception
+    from reading or walking propagates to the caller (#276 point 4: an
+    exception in the scan means the scope cannot be checked)."""
 
     def read(op: str | None, operands: list, count: int) -> None:
         if op is None:
             return
         if op in _PATH_OPERANDS_OPS and not _path_operands_ok(op, operands, count):
-            raise _PathOperandFault(op, f"{op} with operands ISO 32000-1 does not allow")
+            detail = f"{op} with operands ISO 32000-1 does not allow"
+            if op in _PATH_COLOUR_OPS:
+                if not colour_fault:
+                    colour_fault.append((op, detail))
+                return
+            raise _PathOperandFault(op, detail)
         if op == "Do":
             # Operands passed _path_operands_ok: exactly one Name.
             drawn, _ = context.lookup("/XObject", operands[0])
@@ -3621,9 +3681,11 @@ def _walk_path_operands(
                 if depth < _FORM_DEPTH and (key is None or key not in entered):
                     inner = context.drawing(drawn)
                     next_entered = (*entered, key) if key is not None else entered
-                    _walk_path_operands(drawn, inner, depth + 1, next_entered, scratch)
+                    _walk_path_operands(
+                        drawn, inner, depth + 1, next_entered, scratch, copies, colour_fault
+                    )
 
-    parsed_owner = _as_pdfium_reads(owner, scratch)
+    parsed_owner = _pdfium_stream_for(owner, scratch, copies)
     _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True)
 
 
