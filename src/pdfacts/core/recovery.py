@@ -29,13 +29,15 @@ from pdfacts.core.values import Unknown, _check_str_tuple
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Recovery:
-    """A damaged file rebuilt, written anew and checked."""
+    """A damaged file rebuilt, written anew and checked.
 
-    # The recovered file.
+    - `data`: The recovered file.
+    - `page_count`: Pages in the recovered file.
+    - `warnings`: What QPDF reported while it read the damaged file.
+    """
+
     data: bytes = field(repr=False)
-    # Pages in the recovered file.
     page_count: int
-    # What QPDF reported while it read the damaged file.
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:
@@ -61,7 +63,7 @@ def recover(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Recovery:
     """The file QPDF rebuilds from `data`, written anew and checked.
 
@@ -120,8 +122,6 @@ def recover(
     names; if the cut took that too, nothing tells, and the result is
     unencrypted with its strings and streams still encrypted
     (docs/conventions.md, "Damaged files").
-
-    `_clock` is for tests.
     """
     started = _clock()
     limits = classified(data, password, limits)

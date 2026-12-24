@@ -67,11 +67,13 @@ OTHERWISE = {
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decryption:
-    """An encrypted file written anew without encryption, and checked."""
+    """An encrypted file written anew without encryption, and checked.
 
-    # The decrypted file.
+    - `data`: The decrypted file.
+    - `page_count`: Pages in the decrypted file, as many as in the input.
+    """
+
     data: bytes = field(repr=False)
-    # Pages in the decrypted file, as many as in the input.
     page_count: int
 
     def __post_init__(self) -> None:
@@ -83,7 +85,7 @@ def decrypt(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Decryption:
     """The encrypted file `data`, written anew by QPDF without encryption and
     checked against the input.
@@ -124,8 +126,6 @@ def decrypt(
     The object numbers of the result may differ from those of the input. Its
     /ID keeps the first part of the input's and gets a second made from its
     content. A signature of the input no longer matches the bytes.
-
-    `_clock` is for tests.
     """
     started = _clock()
     limits = classified(data, password, limits)

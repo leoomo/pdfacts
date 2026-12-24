@@ -72,27 +72,38 @@ class Glyph:
     """What one place of a page's text draws: a character PDFium reads from the
     content, or several it gives at one origin, a ligature it expanded.
 
-    `text` is the characters as PDFium maps the codes, U+0002 standing for a
-    hyphen at the end of a line; unknown where PDFium finds no character for a
-    code. `direction` is the angle of the baseline, in degrees counterclockwise
-    from the x axis, from 0 up to 360. `size` is the font size across the
-    baseline. `box` is the advance box, its corners in the order: the start of
-    the baseline at the descent, its end at the descent, its end at the
-    ascent, its start at the ascent; it is known only where the origin, the
-    direction and the size are. `upright` is true where the baseline runs left
-    to right as the page is shown, within one degree; it is known only where
-    the direction is. `render_mode` is 0 to 7 as Tr sets it; 3 and 7 paint
-    nothing. `fill_alpha` and `stroke_alpha`, from 0 to 1, are the alpha
-    constants the glyph is filled and stroked with, times those of the
-    transparency groups it is drawn in; None where the render mode does not
-    fill or not stroke. They are not the opacity of the text on the page: a
-    pattern, the content of a Type 3 glyph and what lies over the text are not
-    looked at. `font_name` is the `/BaseFont` of the font as the file writes it,
-    a subset's prefix included; None where the font has none. `fill_colour` is
-    the colour the content fills the glyph with, as PDFium converts it for
-    display, `Path.fill_colour` likewise; None where the render mode does not
-    fill; unknown on a page that sets a pattern colour. `TextRules.V1` reads
-    neither the alphas nor these two.
+    - `ref`: The page, the place in the content order and the rule set that
+      counts it.
+    - `text`: The characters as the font or PDFium maps the code, with
+      `TextRules.V1` U+0002 for a hyphen at the end of a line; unknown where
+      no character is found for a code.
+    - `origin`: Where the glyph begins on the baseline, in user space.
+    - `direction`: The angle of the baseline, in degrees counterclockwise from
+      the x axis, from 0 up to 360.
+    - `size`: The font size across the baseline, in user space.
+    - `box`: The advance box, its corners in the order: the start of the
+      baseline at the descent, its end at the descent, its end at the ascent,
+      its start at the ascent; known only where the origin, the direction and
+      the size are.
+    - `upright`: Whether the baseline runs left to right as the page is shown,
+      within one degree; known only where the direction is.
+    - `render_mode`: 0 to 7 as `Tr` sets it; 3 and 7 paint nothing.
+    - `hyphen`: Whether it is a hyphen at the end of a line: as PDFium says
+      with `TextRules.V1`; a hyphen that nothing but white space follows on
+      its line with `V2` and `V3`.
+    - `fill_alpha`, `stroke_alpha`: From 0 to 1, the alpha constants the glyph
+      is filled and stroked with, times those of the transparency groups it is
+      drawn in; None where the render mode does not fill or not stroke.
+      They are not the opacity of the text on the page: a pattern, the
+      content of a Type 3 glyph and what lies over the text are not looked at.
+    - `font_name`: The `/BaseFont` of the font as the file writes it, a
+      subset's prefix included. None where the font has none.
+    - `fill_colour`: The colour the content fills the glyph with, as PDFium
+      converts it for display, the way of `Path.fill_colour`. None where the
+      render mode does not fill, unknown on a page that sets a pattern colour.
+
+    `TextRules.V1` does not read the alphas, the font's name and the colour:
+    they are unknown, `not-read`.
     """
 
     ref: GlyphRef

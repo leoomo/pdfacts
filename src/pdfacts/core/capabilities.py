@@ -13,6 +13,22 @@ from types import MappingProxyType
 
 
 class Capability(StrEnum):
+    """Something a version of pdfacts can or cannot do; see `capabilities()`.
+
+    - `PAGE_GEOMETRY`: `Page.geometry`.
+    - `USER_UNIT`: `PageGeometry.user_unit`.
+    - `OBJECT_NUMBERS`: The object numbers in references.
+    - `RENDERING`: `Page.render()`.
+    - `RECOVERY`: `recover()`.
+    - `FORMS`: `fields()` and `widgets()`.
+    - `GRAPHICS`: `paths()` and `images()`.
+    - `TEXT`: `glyphs()`, `words()` and `lines()`.
+    - `INSPECTION`: `inspect()`.
+    - `DECRYPTION`: `decrypt()`.
+    - `ANNOTATIONS`: `annotations()`.
+    - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
+    """
+
     PAGE_GEOMETRY = "page-geometry"
     USER_UNIT = "user-unit"
     OBJECT_NUMBERS = "object-numbers"

@@ -15,6 +15,11 @@ may break callers.
   that sets a pattern colour are unknown. `TextRules.V1` gives both unknown,
   `not-read`. A Glyph pickled by an earlier version has to be read anew
   ("Glyphs, words and lines", #166).
+- [docs/reference.md](docs/reference.md): every exported name with its signature and
+  its docstring, which now says for each field what it is, its unit or space, when it
+  is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
+  what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
+  a process of its own. No behaviour changes (#209).
 
 ## 0.3.0 (2026-12-24)
 
