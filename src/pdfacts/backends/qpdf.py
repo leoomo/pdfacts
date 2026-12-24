@@ -2573,47 +2573,6 @@ def _dict_pairs(
     return pairs
 
 
-def _inner_dict_around(data: bytes, start: int, end: int, o: int) -> tuple[int, int] | None:
-    """Byte span `(start, end)` of the innermost `<< ... >>` dictionary containing
-    byte offset `o` within `[start, end)`, None if none or strings are open."""
-    stack: list[int] = []
-    best: tuple[int, int] | None = None
-    i = start
-    while i < end:
-        b = data[i]
-        if b == 0x25:  # % comment
-            i += 1
-            while i < end and data[i] not in (0x0D, 0x0A):
-                i += 1
-        elif b == 0x28:  # ( string
-            e2 = _literal_end(data, i, end)
-            if e2 is None:
-                return None
-            i = e2
-        elif b == 0x3C:  # < or <<
-            if i + 1 < end and data[i + 1] == 0x3C:
-                stack.append(i)
-                i += 2
-            else:
-                e2 = data.find(b">", i + 1, end)
-                if e2 == -1:
-                    return None
-                i = e2 + 1
-        elif b == 0x3E:  # > or >>
-            if i + 1 < end and data[i + 1] == 0x3E:
-                if not stack:
-                    return None
-                s = stack.pop()
-                if s <= o < i + 2 and (best is None or s > best[0]):
-                    best = (s, i + 2)
-                i += 2
-            else:
-                i += 1
-        else:
-            i += 1
-    return best
-
-
 def _dict_end_at(data: bytes, i: int, end: int) -> int | None:
     """End after `>>` of the outer dictionary starting at `<<` at `data[i]`."""
     if data[i : i + 2] != b"<<":
@@ -2840,9 +2799,6 @@ class _DupKeyRules:
                 if m is None or (int(m.group(1)), int(m.group(2))) != (objnum, gen):
                     return False
             body_start = m.end()
-            limit = raw.find(b"endobj", body_start)
-            if limit == -1:
-                limit = len(raw)
         else:
             os_number = entry.obj_stream_number
             if os_number is None:
@@ -2852,13 +2808,16 @@ class _DupKeyRules:
                 return False
             raw = got
             body_start = 0
-            limit = len(raw)
-        if not body_start <= o < limit:
+        # QPDF's offset for a dictionary-key warning is the byte just after
+        # that dictionary's opening `<<`: check `<<` there and end its span
+        # without scanning any stream bytes before or after it.
+        dstart = o - 2
+        if dstart < body_start or raw[dstart:o] != b"<<":
             return False
-        span = _inner_dict_around(raw, body_start, limit, o)
-        if span is None:
+        dend = _dict_end_at(raw, dstart, len(raw))
+        if dend is None:
             return False
-        pairs = _dict_pairs(raw, span[0] + 2, span[1] - 2)
+        pairs = _dict_pairs(raw, dstart + 2, dend - 2)
         if pairs is None:
             return False
         return self._pairs_ok(pairs, key_text)
@@ -2875,12 +2834,13 @@ class _DupKeyRules:
                 content = owner.read_bytes()
         except (pikepdf.PdfError, RuntimeError, KeyError, TypeError):
             return False
-        if not 0 <= o < len(content):
+        dstart = o - 2
+        if dstart < 0 or content[dstart:o] != b"<<":
             return False
-        span = _inner_dict_around(content, 0, len(content), o)
-        if span is None:
+        dend = _dict_end_at(content, dstart, len(content))
+        if dend is None:
             return False
-        pairs = _dict_pairs(content, span[0] + 2, span[1] - 2)
+        pairs = _dict_pairs(content, dstart + 2, dend - 2)
         if pairs is None:
             return False
         return self._pairs_ok(pairs, key_text)

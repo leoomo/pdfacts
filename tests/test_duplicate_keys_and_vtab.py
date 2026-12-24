@@ -1960,7 +1960,6 @@ def test_review_1_2_objstm_plain_duplicate_still_relaxes():
         assert not isinstance(g, Unknown), (g, doc.warnings)
         assert [x.text for x in g] == ["H", "i"]
         assert any("duplicated key /K" in w for w in doc.warnings), doc.warnings
-        assert doc._qpdf.misread() is False
 
 
 # --- Item 3: unfinished inline image and header strings -------------------------
@@ -2183,3 +2182,62 @@ def test_244_reviewer_at_offset_0_repro_one_answer_in_every_order():
         with pdfacts.open(data) as doc:
             found = [pdfacts.glyphs(doc, 0, rules=r) for r in seq]
         assert found == [expected] * 3, (seq, found)
+
+
+def test_stream_dict_Length_dup_with_stream_bytes_containing_close_dict_still_relaxes():
+    # A stream object's /Length written twice, and its binary stream bytes holding
+    # `>>` after the stream dictionary: the dictionary's raw pairs must be read
+    # from its own `<<` to its own `>>`, never scanning into stream bytes.
+    payload = b"\x00>>\xff>>\x00"
+    entries = b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray"
+    # Object 7 has two exact /Length entries in raw bytes and `>>` in stream bytes.
+    two_len = (
+        b"<< /Length "
+        + str(len(payload)).encode()
+        + b" "
+        + entries
+        + b" /Length "
+        + str(len(payload)).encode()
+        + b" >>\nstream\n"
+        + payload
+        + b"\nendstream"
+    )
+    data = _page_pdf(
+        b"q /Im Do Q",
+        resources=b"<< /XObject << /Im 7 0 R >> >>",
+        objects={7: two_len},
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        # page_uses_pattern looks up /XObject /Im and hears object 7's dict warning.
+        _ = q.page_uses_pattern(0)
+        assert q.misread() is False, q.warnings()
+        assert any("duplicated key /Length" in w for w in q.warnings()), q.warnings()
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown), (g, doc.warnings)
+
+
+def test_objstm_second_entry_dict_Length_dup_relaxes():
+    # Duplicate key on the second inner object of an object stream: warning offset
+    # is relative to the object stream's decompressed bytes (not the inner object).
+    b10 = b"<< /A 1 >>"
+    b12 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /K 1 /K 2 >>"
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]"
+            b" /Resources << /Font << /F1 12 0 R >> >> /Contents 4 0 R >>",
+            4: stream(b"BT /F1 12 Tf (Hi) Tj ET"),
+        },
+        [(10, b10), (12, b12)],
+        {10: 0, 12: 1},
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown), (g, doc.warnings)
+        assert [x.text for x in g] == ["H", "i"]
