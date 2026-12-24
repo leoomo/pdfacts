@@ -175,8 +175,9 @@ def _near(a: float, b: float) -> bool:
 class FillRule(StrEnum):
     """Which points are inside a path (ISO 32000-1, 8.5.3.3).
 
-    - `NONZERO`: By the nonzero winding number rule, the operators f and B.
-    - `EVEN_ODD`: By the even-odd rule, the operators f* and B*.
+    - `NONZERO`: By the nonzero winding number rule, the operators f, F, B
+      and b.
+    - `EVEN_ODD`: By the even-odd rule, the operators f*, B* and b*.
     """
 
     NONZERO = "nonzero"
