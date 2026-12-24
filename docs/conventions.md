@@ -1530,9 +1530,16 @@ operand of `Do`, `gs`, `scn`, `SCN` or `Tf` of a content stream writes,
 refused as a mis-read object is: QPDF's warning about it names the content
 stream and an offset, not in the form that names an object, and where
 `/Contents` is an array no warning reaches the document (measured, 2026-10-03)
-— an operand of `Do` or `gs` that is not a name, or none, where the names it
-would be looked up in hold a form or a soft mask group, since PDFium takes a
-string or a boolean as the name (measured, 2026-12-24),
+— the name operand of `Do` or `gs` where it is not a name, or is missing, or is
+a name PDFium may cut short, of 254 bytes or more, or of 85 or more where the
+stream writes a `#`, and the names it would be looked up in hold a form or a
+soft mask group, since PDFium takes a string or a boolean as the name and keeps
+254 bytes of one; a key of an `/ExtGState` other than `/SMask` that begins with
+`SMas` and holds a group, which PDFium takes as `/SMask`, in the state a `gs`
+names, or in any state where its operand is not a name (measured, 2026-12-24;
+the name operand of `scn`, `SCN`, `sh`, `BDC` or `DP` is not refused where it is
+not a name, since PDFium parses no stream for it, and a string as the name of
+`scn` paints no tiling pattern),
 or the two engines read an object differently, the entry of an object stream
 whose body is a stream object, which QPDF reads as a dictionary and PDFium
 parses as a stream (measured, 2026-10-01), a set limit makes `open()` or the
