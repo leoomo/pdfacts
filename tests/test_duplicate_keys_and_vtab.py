@@ -532,11 +532,12 @@ _PLACE_NAMES = [
     "form_Matrix",
     "annot_Rect",
     "annot_F",
-    "field_T",
-    "field_V",
     "field_FT",
-    "catalog_Lang",
 ]
+
+# Places whose duplicated values are literal strings: outside the task-165
+# allowlist, so main's refusal is expected (tested separately below).
+_STR_PLACE_NAMES = ["field_T", "field_V", "catalog_Lang"]
 
 _REF_PLACE_NAMES = [
     "page_Contents",
@@ -623,6 +624,38 @@ def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
         q.close()
 
 
+@pytest.mark.parametrize("name", _STR_PLACE_NAMES)
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
+    # Expected from construction (literal string values -> outside allowlist) and
+    # verified on main e488974 for all six cases: annotations and inspect objects
+    # Unknown, misread/lost_a_value True, parsed_streams None, form limit unchecked.
+    data, _kind, _exp, key, _counts, _expected_ps = _place_case(name, swap)
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert isinstance(ann, Unknown) and ann.reason is UnknownReason.UNREADABLE, ann
+        ins = pdfacts.inspect(doc)
+        assert isinstance(ins.objects, Unknown), ins.objects
+        assert isinstance(pdfacts.fields(doc), tuple)
+        dw = list(doc.warnings)
+        assert _has_dup_warning(dw, key, OBJ_DUP_SENTENCE), dw
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        for fn in (lambda: q.field_tree(), lambda: q.annotations(0)):
+            try:
+                fn()
+            except Exception:
+                pass
+        assert q.misread() is True and q.lost_a_value() is True
+        assert q.parsed_streams(0) is None and q.structure().misread is True
+    finally:
+        q.close()
+
+
 _INS_UNREAD = (
     "QPDF warned that it mis-read an object of the file, so what it reads of the "
     "objects is not known; its warnings are in the inspection's warnings"
@@ -693,13 +726,14 @@ def test_object_dup_key_with_ref_values_keeps_main_answers(name: str, swap: bool
 
 
 def test_relaxed_warnings_stay_in_document_warnings_including_non_default_last_key():
-    # A key with #xx spelling whose decoded name contains a space: QPDF prints decoded /Key.
-    data = _page_pdf(b"0 0 m 1 0 l S", page_extra=b" /Foo#20Bar 1 /Foo#20Bar 2")
+    # Plain name key in the allowlist with non-default value 2 last: relaxed, and
+    # its duplicate warning stays in Document.warnings. (#xx keys are refused now.)
+    data = _page_pdf(b"0 0 m 1 0 l S", page_extra=b" /FooBar 1 /FooBar 2")
     with pdfacts.open(data) as doc:
         ins = pdfacts.inspect(doc)
         assert not isinstance(ins.objects, Unknown), ins.objects
         dw = list(doc.warnings)
-    rx = re.compile(OBJ_DUP_SENTENCE.format(key="/Foo Bar"))
+    rx = re.compile(OBJ_DUP_SENTENCE.format(key="/FooBar"))
     assert any(rx.fullmatch(w) for w in dw), dw
 
 
@@ -1226,7 +1260,9 @@ def test_pdfium_blind_inline_field_dict_existing_fields_unchanged(swap: bool):
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
         _ = q.field_tree()
-        assert q.lost_a_value() is False, q.warnings()
+        # /T values are literal strings (outside allowlist): main keeps the loss
+        # flag while PDFium's blind field entries above are unchanged (main e488974).
+        assert q.lost_a_value() is True and q.misread() is True, q.warnings()
     finally:
         q.close()
 
@@ -1554,7 +1590,8 @@ def _pack_encrypt(data_body: bytes, placement: str) -> bytes:
 
 
 # Keys where both engines take the last value and agree on (opens, page count, text).
-_RELAXED_ENC_KEYS = ["/R", "/O", "/U", "/P", "/Length", "/Filter"]
+# /O and /U are hex strings: outside the task-165 allowlist (tested below in r4 tests).
+_RELAXED_ENC_KEYS = ["/R", "/P", "/Length", "/Filter"]
 
 
 def _assert_encrypted_pages_known(data: bytes):
@@ -1990,11 +2027,11 @@ def test_review_1_2_unprovable_duplicates_keep_main_answers(entries: bytes):
 
 @pytest.mark.parametrize(
     "entries",
-    [b"/K 1 /K 2", b"/K [1 (a)] /K [2 (b)]"],
+    [b"/K 1 /K 2", b"/K [1 /A] /K [2 /B]"],
     ids=["direct-ints", "direct-arrays"],
 )
 def test_review_1_2_plain_identical_keys_with_valid_values_still_relax(entries: bytes):
-    # Narrow rule kept: identical plain key in the bytes, values direct or existing refs.
+    # Narrowed allowlist: identical plain key, values integers/names within the allowlist.
     data = _page_pdf(
         b"BT /F1 12 Tf (Hi) Tj ET",
         page_extra=b" " + entries,
@@ -2127,18 +2164,21 @@ def test_review_4_joined_dup_warning_drained_on_text_unread_early_return():
 
 
 @pytest.mark.parametrize("escape", [b"#0A", b"#0a", b"#0D"], ids=["LF", "lf-lower", "CR"])
-def test_review_5_decoded_lf_or_cr_in_key_does_not_lose_text(escape: bytes):
+def test_review_5_decoded_lf_or_cr_in_key_regex_whole_but_value_keeps_main_refusal(escape: bytes):
     data = _page_pdf(
         b"BT /F1 12 Tf (Hi) Tj ET",
         page_extra=b" /X" + escape + b" 1 /X" + escape + b" 2",
         resources=b"<< /Font << /F1 6 0 R >> >>",
         objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
     )
+    # Whole-sentence DOTALL matching is tested directly on strings above; with the
+    # narrowed task-165 name rule `#` escapes in a duplicated key refuse relaxation,
+    # giving main's refusal (verified on main e488974: V2 unreadable, misread True).
     for rules in (TextRules.V2, TextRules.V3):
         with pdfacts.open(data) as doc:
             g = pdfacts.glyphs(doc, 0, rules=rules)
-            assert not isinstance(g, Unknown), (rules, g, doc.warnings)
-            assert [x.text for x in g] == ["H", "i"]
+            assert g == _LOST_V2, (rules, g, doc.warnings)
+            assert doc._qpdf.misread() is True
             assert any("dictionary has duplicated key /X" in w for w in doc.warnings)
 
 
@@ -2168,8 +2208,10 @@ def test_review_5_key_containing_suffix_text_still_matches_whole_sentence(at_end
     )
     with pdfacts.open(data) as doc:
         g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert not isinstance(g, Unknown), (g, doc.warnings)
-        assert [x.text for x in g] == ["H", "i"]
+        # Raw key holds #20 escapes -> outside task-165 allowlist (main e488974 V2 _LOST_V2),
+        # while the whole-sentence regex still matches the warning sentence itself.
+        assert g == _LOST_V2, (g, doc.warnings)
+        assert any(qpdf_backend._DUP_KEY_OBJECT.fullmatch(w) for w in doc.warnings)
 
 
 # --- Item 6: behaviour behind the corrected docs ---------------------------------
@@ -2372,9 +2414,9 @@ def test_r2_1_values_containing_any_ref_any_depth_not_relaxed(entries: bytes):
 
 
 def test_r2_1_direct_values_without_any_ref_at_depth_still_relax():
-    # Paired positive control: direct dict values with only direct values inside
-    # (numbers, arrays of numbers, strings, nested dicts without refs) still relax.
-    entries = b" /K << /A 1 /B [2 3] /C << /D (x) >> >> /K << /A 9 /B [8] /C << /D (y) >> >>"
+    # Paired positive control: direct dict values with only allowlist values inside
+    # (numbers, arrays of numbers, names, nested dicts without refs or strings) relax.
+    entries = b" /K << /A 1 /B [2 3] /C << /D /X >> >> /K << /A 9 /B [8] /C << /D /Y >> >>"
     data = _page_pdf(
         b"BT /F1 12 Tf (Hi) Tj ET",
         page_extra=entries,
@@ -2436,11 +2478,7 @@ _LOST_V2 = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an obj
     ids=["+6-gen", "gen+0", "gen-0", "unsigned-ref"],
 )
 def test_r3_1_signed_or_unsigned_ref_tokens_not_relaxed(body: bytes):
-    data = (
-        _page_pdf(body and body, page_extra=body, objects={6: b"<< /Test true >>"})
-        if False
-        else _page_pdf(b"q Q", page_extra=body, objects={6: b"<< /Test true >>"})
-    )
+    data = _page_pdf(b"q Q", page_extra=body, objects={6: b"<< /Test true >>"})
     with pdfacts.open(data) as doc:
         g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
         assert g2 == _LOST_V2, (body, g2)
@@ -2509,16 +2547,15 @@ def _r3_check_font_pdf(k: bytes, use: bytes, n: bytes) -> bytes:
 @pytest.mark.parametrize(
     ("k", "use", "n", "provably_same", "expected_v1"),
     [
-        # Reviewer's four checks verbatim. Cases over PDFium's buffer (256 raw bytes
-        # after `/` for a name; 257 bytes for a number) keep main's answers
-        # (measured on origin/main e488974: V1 'A'/'A', V2/V3 unreadable, LimitUncheckedError).
-        # Boundary cases within PDFium's buffer (255 raw bytes after `/`; 256 bytes
-        # for a number) are provably read the same by both engines (both take last
-        # /Font with key of 85 F's and Differences 65 -> /C -> glyph text 'C').
+        # Reviewer's four checks: task-165 narrowed rule refuses all four (overlong
+        # `#` name 256 raw > 127 and `#` present; 85-byte plain key selected by an
+        # escaped Tf operand where font keys allow at most 84 raw bytes; 257- and
+        # 256-digit numbers exceed 7 digits). Expected values measured on main
+        # e488974 from construction (V2/V3 unreadable, misread True, limit unchecked).
         (b"/" + b"#46" * 85 + b"F", b"/" + b"F" * 86, b"65", False, "A"),
-        (b"/" + b"#46" * 85, b"/" + b"F" * 85, b"65", True, "C"),
+        (b"/" + b"#46" * 85, b"/" + b"F" * 85, b"65", False, "C"),
         (b"/F", b"/F", b"0" * 255 + b"65", False, "A"),
-        (b"/F", b"/F", b"0" * 254 + b"65", True, "C"),
+        (b"/F", b"/F", b"0" * 254 + b"65", False, "C"),
     ],
     ids=["name-256-raw", "name-255-raw", "num-257", "num-256"],
 )
@@ -2864,12 +2901,14 @@ def test_r4_integers_over_7_digits_refused(extra: bytes):
 
 
 @pytest.mark.parametrize("key", [b"/O", b"/U"])
-def test_r4_encrypt_O_and_U_hex_strings_not_relaxed(key: bytes):
+@pytest.mark.parametrize("placement", ["indirect", "objstm"])
+def test_r4_encrypt_O_and_U_hex_strings_not_relaxed(key: bytes, placement: str):
     # Construction: /O and /U in /Encrypt are 32-byte hex strings -> outside allowlist.
-    # Verified on main e488974: right last keeps misread and lost_a_value True.
-    right_last = _pack_encrypt(_encrypt_body_for(key, "wrong_then_right"), "indirect")
+    # Verified on main e488974 (both placements): right last keeps misread and lost_a_value True.
+    right_last = _pack_encrypt(_encrypt_body_for(key, "wrong_then_right"), placement)
     q = qpdf_backend.QpdfDocument.open(right_last, _ENC_USER_PW)
     try:
+        q.page_count()
         _ = q.structure()
         assert q.misread() is True, q.warnings()
         assert q.lost_a_value() is True, q.warnings()

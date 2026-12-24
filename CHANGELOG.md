@@ -30,37 +30,41 @@ may break callers.
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
-  - **Duplicate dictionary keys** (#195, scope a, narrowed in its review):
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews):
     QPDF's whole-sentence `dictionary has duplicated key /K; last occurrence
     overrides earlier ones` warning in the `(object N G, offset O)` and
     `object stream S (object N G, offset O)` forms no longer counts as an
     object mis-read (`misread`, `lost_a_value`, `annotations()`, `widgets()`,
     `fields()`, `max_forms_per_page`/`parsed_streams`, `page_uses_pattern`,
     `inspect()` `structure`/`active_content`, `decrypt()`'s mis-read check and
-    `V2`/`V3` mis-read text) **only where both engines provably take the last
-    value**: in the written bytes of the dictionary the key occurs at least
-    twice with the same raw spelling in regular name characters (valid `#xx`
-    escapes allowed; no white-space byte QPDF or PDFium reads — `0x80` and
-    `0xFF` included — and no delimiter, and the containing dictionary itself
-    is scannable from `<<` to `>>` into well-formed name/value pairs) and every
-    value is a direct object with NO indirect reference at any depth (preferring
-    refusal over verifying, as for #169: references inside values are never
-    resolved or verified to relax them). Names spelled differently in bytes
-    (`/X#80` against `/X` + literal `0x80`, `/X#41` against `/XA`), names of over 255 raw bytes after `/` (keys or nested names, PDFium `chromium/8216`
-    `cpdf_syntax_parser` `word_buffer_` limit), unsigned numbers of 257+ bytes, scalar
-    tokens other than `true`/`false`/`null`/short unsigned integers (such as signed
-    `+6`, `+0`, `-0` and standalone `R`), values that are or contain any indirect
-    reference, and duplicates in unparseable dictionaries keep counting as before. Whole-sentence
-    matching is end-to-end with DOTALL, so a key containing decoded LF (`#0A`)
-    or CR (`#0D`) or the suffix text itself still matches; content-form
-    warnings must start with QPDF's exact prefix `content stream objects
-    stream N G (content, offset O): `. Relaxed warnings no longer make
-    `V2`/`V3` text unreadable or pattern-page colours unknown while reading
-    content. On `/Encrypt`'s object only `/R`, `/O`, `/U`, `/P`, `/Length` and
-    `/Filter` relax (measured with both engines giving identical results in
-    all orders; outer `/Length` is masked by inner `/CF /StdCF /Length` where
-    written, so it is relaxed on identical results, not on "takes last");
-    `/V`, `/StmF`, `/StrF`, `/CFM` and other keys there keep counting.
+    `V2`/`V3` mis-read text) **only where an allowlist of tokens holds for the
+    key and both values recursively**: the duplicated key has one identical
+    raw spelling of at most 127 raw bytes after `/` (bytes `0x21..0x7E` only,
+    no `#`), the containing dictionary is scannable from `<<` to `>>` into
+    well-formed name/value pairs, and both values consist solely of integers
+    with an optional `-` of at most 7 digits (no `+`, no real, no `N G R` ref
+    at any depth), names of at most 127 raw bytes in `0x21..0x7E` without `#`,
+    `true`/`false`/`null`, and arrays/dictionaries of these with keys of the
+    same rule. A duplicated key of 85..127 raw bytes naming `/Type /Font`
+    dictionaries also keeps counting (85 bytes written as `#xx` escapes in a
+    `Tf` operand take 255 raw bytes, over PDFium's 254-byte `Tf` operand
+    buffer, so the engines can select different fonts). Strings of any kind
+    (literal or hex), reals, numbers of 8+ digits, any `#` escape in a key,
+    overlong names, references at any depth, signed references (`+6 0 R`),
+    standalone `R`, differently spelled keys and unparseable dictionaries
+    keep main's answer and `LimitUncheckedError` under `max_forms_per_page`
+    (measured counterexamples behind the refusal: literal raw CR kept by
+    PDFium vs LF by QPDF, `/Rotate 4294967400` turning by 90 in PDFium and 0
+    in QPDF, `/Rect` edge `16777217` read as `16777216` in PDFium). Whole-sentence
+    matching is end-to-end with DOTALL; content-form warnings must start with
+    QPDF's exact prefix `content stream objects stream N G (content, offset
+    O): `. Relaxed warnings no longer make `V2`/`V3` text unreadable or
+    pattern-page colours unknown while reading content. On `/Encrypt`'s object
+    only `/R`, `/P`, `/Length` and `/Filter` relax (measured identical results
+    in all orders and values inside the allowlist; outer `/Length` is masked by
+    inner `/CF /StdCF /Length` where written, so it is relaxed on identical
+    results, not on "takes last"); `/O` and `/U` (hex strings) no longer relax,
+    and `/V`, `/StmF`, `/StrF`, `/CFM` and other keys there keep counting.
     `QPDFFakeN`, wrong/null last `/Length`'s other warnings (`expected
     endstream`, `stream dictionary lacks /Length key`), trailer warnings and
     any extra text stay as before. `recover()` still fails on any warning on

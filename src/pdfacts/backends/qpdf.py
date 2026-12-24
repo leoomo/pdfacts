@@ -2462,15 +2462,25 @@ def _literal_end(data: bytes, i: int, end: int) -> int | None:
 
 # PDFium 161.0.8216.0 token buffer (branch chromium/8216, read-only, BSD-3-Clause):
 # core/fpdfapi/parser/cpdf_syntax_parser.h:131 has word_buffer_ of 257 bytes and
-# GetNextWordInternal in cpdf_syntax_parser.cpp stores bytes only while
-# `word_size_ < sizeof(word_buffer_) - 1` (< 256, lines 202 and 231).
-# - For a name, slot 0 holds `/` (line 190), so at most 255 raw bytes after `/` are
-#   kept before PDF_NameDecode (line 599); the 256th raw byte after `/` is dropped.
-# - For a non-delimiter word (number/keyword), at most 256 bytes are kept (line 231);
-#   a 257-byte token loses its last byte (measured by reviewer task 159: a 257-byte
-#   code `0`*255 + `65` became 6 in PDFium while QPDF read 65).
-_PDFIUM_NAME_RAW_MAX = 255
-_PDFIUM_NUMBER_RAW_MAX = 256
+# Narrowed duplicated-key allowlist (#195 task-165 review): relax a duplicated
+# key only where both duplicated values, recursively, are made of tokens both
+# engines represent identically in every role, never merely tokens that fit a
+# parser buffer. Measured disagreements outside this allowlist (task 165):
+# - literal or hex strings: PDFium preserves a raw CR (or CRLF) in a literal
+#   string while QPDF gives LF; strings of every kind are refused;
+# - numbers beyond 7 digits: `/Rotate 4294967400` (a multiple of 360) is turned
+#   by 90 in PDFium and by 0 in QPDF, and `/Rect` edge 16777217 is 16777216 in
+#   PDFium (plus signs, reals and references are also refused);
+# - names longer than 127 raw bytes, or containing `#` (or a byte outside
+#   0x21..0x7E), for values, inner keys and the duplicated key itself. In
+#   addition, a duplicated key of 85..127 raw bytes whose values are font
+#   dictionaries is refused: PDFium's content Tf operand keeps at most 254 raw
+#   bytes after `/`, and 85 bytes written as `#xx` escapes in a Tf operand take
+#   255 raw bytes, so PDFium and QPDF can select different fonts. At 84 bytes
+#   3*84 = 252 <= 254, so even a fully escaped Tf operand fits (task 165).
+_DUP_VALUE_NAME_RAW_MAX = 127
+_DUP_VALUE_FONT_NAME_RAW_MAX = 84
+_DUP_VALUE_INT_DIGITS_MAX = 7
 _INT_TOKEN_RE = re.compile(rb"[+-]?[0-9]+")
 
 
@@ -2494,16 +2504,25 @@ def _decode_raw_name(raw: bytes) -> bytes | None:
     return bytes(decoded)
 
 
+def _safe_dup_name(body: bytes) -> bool:
+    """Name body (after `/`) within the allowlist: at most 127 raw bytes, each
+    byte in 0x21..0x7E and none `#` (so raw bytes are the decoded name bytes)."""
+    return len(body) <= _DUP_VALUE_NAME_RAW_MAX and all(
+        0x21 <= b <= 0x7E and b != 0x23 for b in body
+    )
+
+
 def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool] | None:
     """After skipping white space, `(end, safe_direct)` of one PDF value at `i`.
 
-    `safe_direct` is True only for a direct object whose every token both
-    engines provably read the same way (task-159 refuse-first rule): no
-    indirect reference at any depth (and no signed-ref spelling such as
-    `+6 0 R` or bare `R`), names of at most 255 raw bytes after `/` with valid
-    #xx escapes, and scalars limited to true/false/null and unsigned decimal
-    integers of at most 256 bytes without a leading `+` (and not an `N G R`
-    reference). None where no well-formed value fits."""
+    `safe_direct` is True only for a direct object made solely of allowlist
+    tokens (task-165 rule): integers with an optional `-` and at most 7 digits
+    (no `+`, no real, not an `N G R` reference at any depth), names of at most
+    127 raw bytes in 0x21..0x7E without `#`, `true`/`false`/`null`, and arrays
+    and dictionaries made only of these whose keys follow the same name rule.
+    Strings (literal or hex), references and any other token give False (the
+    span is still scanned whole so enclosing dictionaries stay aligned);
+    None where no well-formed value span ends before `end`."""
     i = _skip_raw_ws(data, i, end)
     if i >= end or depth > 128:
         return None
@@ -2512,12 +2531,10 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
         j = i + 1
         while j < end and data[j] not in _RAW_NAME_STOP:
             j += 1
-        body = data[i + 1 : j]
-        ok = len(body) <= _PDFIUM_NAME_RAW_MAX and _decode_raw_name(body) is not None
-        return (j, ok)
-    if b == 0x28:  # ( string
+        return (j, _safe_dup_name(data[i + 1 : j]))
+    if b == 0x28:  # ( literal string: never in the allowlist
         e = _literal_end(data, i, end)
-        return None if e is None else (e, True)
+        return None if e is None else (e, False)
     if b == 0x3C:  # < hex string or << dictionary
         if i + 1 < end and data[i + 1] == 0x3C:
             pos = i + 2
@@ -2533,19 +2550,14 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
                 ke = pos + 1
                 while ke < end and data[ke] not in _RAW_NAME_STOP:
                     ke += 1
-                raw_inner_key = data[pos + 1 : ke]
-                if (
-                    len(raw_inner_key) > _PDFIUM_NAME_RAW_MAX
-                    or _decode_raw_name(raw_inner_key) is None
-                ):
-                    return None
+                simple = simple and _safe_dup_name(data[pos + 1 : ke])
                 res = _value_at(data, ke, end, depth + 1)
                 if res is None:
                     return None
                 pos = res[0]
                 simple = simple and res[1]
         e = data.find(b">", i + 1, end)
-        return None if e == -1 else (e + 1, True)
+        return None if e == -1 else (e + 1, False)  # hex string: refused
     if b == 0x5B:  # [ array
         pos = i + 1
         simple = True
@@ -2569,8 +2581,8 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
         return None
     tok = data[i:j]
     if _INT_TOKEN_RE.fullmatch(tok):
-        # PDF integer token (optional sign and digits), as QPDF reads integers:
-        # N G R with ANY integer spelling is an indirect reference -> never relaxed.
+        # PDF integer token (optional sign and digits): N G R with any integer
+        # spelling is an indirect reference -> never relaxed.
         p2 = _skip_raw_ws(data, j, end)
         j2 = p2
         while j2 < end and data[j2] not in _RAW_NAME_STOP:
@@ -2584,21 +2596,24 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
                 and (p3 + 1 == end or data[p3 + 1] in _RAW_NAME_STOP)
             ):
                 return (p3 + 1, False)  # indirect reference (signed or not): refused
-        if tok.startswith(b"+") or len(tok) > _PDFIUM_NUMBER_RAW_MAX:
-            return (j, False)  # '+' spelling or 257+ byte token: refused
-        return (j, True)
+        digits = tok[1:] if tok.startswith(b"-") else tok
+        ok = not tok.startswith(b"+") and len(digits) <= _DUP_VALUE_INT_DIGITS_MAX
+        return (j, ok)
     if tok in (b"true", b"false", b"null"):
         return (j, True)
-    # Unrecognised scalar token (decimal point, standalone R, etc.): refuse.
+    # Unrecognised scalar token (decimal point/real, standalone R, etc.): refuse.
     return (j, False)
 
 
-def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes, bool]] | None:
-    """Top-level `(raw key bytes without '/', decoded key, safe_direct)` of the
-    dictionary entries in `[s, e)` (inside `<<` and `>>`), None on malformed input.
-    Keys must have at most 255 regular raw bytes and valid #xx escapes."""
+def _dict_pairs(
+    data: bytes, s: int, e: int
+) -> list[tuple[bytes, bytes | None, bool, int, int]] | None:
+    """Top-level `(raw key body, decoded key, safe_direct, value start, value end)`
+    of the dictionary entries in `[s, e)` (inside `<<` and `>>`), None where the
+    dictionary's pairs cannot be scanned structurally. Per-pair allowlist checks
+    are made in `_pairs_ok` so unrelated keys never misalign the scan."""
     pos = _skip_raw_ws(data, s, e)
-    pairs: list[tuple[bytes, bytes, bool]] = []
+    pairs: list[tuple[bytes, bytes | None, bool, int, int]] = []
     while pos < e:
         if data[pos] != 0x2F:
             return None
@@ -2607,18 +2622,42 @@ def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes, bool]] 
         while ke < e and data[ke] not in _RAW_NAME_STOP:
             ke += 1
         raw_key = data[ks:ke]
-        if len(raw_key) > _PDFIUM_NAME_RAW_MAX:
-            return None
         decoded = _decode_raw_name(raw_key)
-        if decoded is None:
-            return None
         res = _value_at(data, ke, e, 0)
         if res is None:
             return None
         v_end, simple = res
-        pairs.append((raw_key, decoded, simple))
+        pairs.append((raw_key, decoded, simple, _skip_raw_ws(data, ke, e), v_end))
         pos = _skip_raw_ws(data, v_end, e)
     return pairs
+
+
+def _is_font_dict_value(data: bytes, vs: int, ve: int) -> bool:
+    """Whether value `data[vs:ve]` is a dictionary with a `/Type` entry `/Font`
+    (top-level entries only, pure bytes, no recursion into `_dict_pairs`)."""
+    if ve - vs < 4 or data[vs : vs + 2] != b"<<" or data[ve - 2 : ve] != b">>":
+        return False
+    pos = vs + 2
+    end = ve - 2
+    while pos < end:
+        pos = _skip_raw_ws(data, pos, end)
+        if pos >= end:
+            break
+        if data[pos] != 0x2F:
+            return False
+        ke = pos + 1
+        while ke < end and data[ke] not in _RAW_NAME_STOP:
+            ke += 1
+        res = _value_at(data, ke, end)
+        if res is None:
+            return False
+        if _decode_raw_name(data[pos + 1 : ke]) == b"Type":
+            vstart = _skip_raw_ws(data, ke, res[0])
+            vbody = data[vstart : res[0]]
+            if vbody.startswith(b"/") and _decode_raw_name(vbody[1:]) == b"Font":
+                return True
+        pos = _skip_raw_ws(data, res[0], end)
+    return False
 
 
 def _dict_end_at(data: bytes, i: int, end: int) -> int | None:
@@ -2870,7 +2909,7 @@ class _DupKeyRules:
         pairs = _dict_pairs(raw, dstart + 2, dend - 2)
         if pairs is None:
             return False
-        return self._pairs_ok(pairs, key_text)
+        return self._pairs_ok(pairs, key_text, raw)
 
     def _content_ok(self, mc: re.Match[str], content_pdf: pikepdf.Pdf) -> bool:
         s_num, s_gen, o = int(mc.group(1)), int(mc.group(2)), int(mc.group(3))
@@ -2893,18 +2932,19 @@ class _DupKeyRules:
         pairs = _dict_pairs(content, dstart + 2, dend - 2)
         if pairs is None:
             return False
-        return self._pairs_ok(pairs, key_text)
+        return self._pairs_ok(pairs, key_text, content)
 
     def _pairs_ok(
         self,
-        pairs: list[tuple[bytes, bytes, bool]],
+        pairs: list[tuple[bytes, bytes | None, bool, int, int]],
         key_text: str,
+        data: bytes,
     ) -> bool:
-        """Condition 3 (task-146 review, #169's rule): refuse over verifying.
-
-        Only direct values with NO indirect reference at any depth relax;
-        references are never resolved or verified inside duplicated values.
-        """
+        """Condition 3 narrowed by task 165: both duplicated values recursively
+        use only allowlist tokens, and the duplicated key itself follows the
+        allowlist name rule (at most 127 raw bytes in 0x21..0x7E, no `#`).
+        Duplicated font-dictionary keys of 85..127 bytes are also refused
+        because an escaped Tf operand can exceed PDFium's 254-byte Tf buffer."""
         if "\ufffd" in key_text:
             # QPDF's string replaced non-UTF-8 name bytes; cannot match bytes exactly.
             return False
@@ -2912,13 +2952,17 @@ class _DupKeyRules:
             want = key_text.encode("utf-8")
         except UnicodeEncodeError:
             return False
-        matching = [(raw_k, simple) for raw_k, dec, simple in pairs if dec == want]
+        matching = [(raw_k, simple, vs, ve) for raw_k, dec, simple, vs, ve in pairs if dec == want]
         if len(matching) < 2:
             return False
         first_raw = matching[0][0]
-        if len(first_raw) > _PDFIUM_NAME_RAW_MAX:
+        if not _safe_dup_name(first_raw):
             return False
-        for raw_k, simple in matching:
+        if len(first_raw) > _DUP_VALUE_FONT_NAME_RAW_MAX and any(
+            _is_font_dict_value(data, vs, ve) for _rk, _s, vs, ve in matching
+        ):
+            return False
+        for raw_k, simple, _vs, _ve in matching:
             if raw_k != first_raw or not simple:
                 return False
         return True

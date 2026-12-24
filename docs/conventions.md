@@ -1571,59 +1571,61 @@ only as far as the engines were measured to read alike:
      anything before the prefix or after the suffix (another warning
      included) makes it not relaxed.
   2. In the written bytes of that dictionary, the key occurs at least twice
-     with one identical raw spelling made only of regular name characters of
-     at most 255 raw bytes (after `/`, before decoding):
-     no byte QPDF or PDFium takes for white space (`0x00`, `0x09`, `0x0A`,
-     `0x0B`, `0x0C`, `0x0D`, `0x20`, or PDFium's `0x80` and `0xFF`) and no
-     delimiter (`( ) < > [ ] { } / %`) is in it, and every `#` is a `#xx`
-     escape of two hex digits. A `#xx` escape written identically each time
-     satisfies this (so `/X#0A` twice is relaxed and its decoded LF does not
-     break the match); `/X#80` against `/X` followed by literal `0x80`, or
-     `/X#41` against `/XA` (same decoded name, different byte spellings), do
-     not, and keep counting. A key whose decoded bytes QPDF prints with the
-     U+FFFD replacement character keeps counting too (its raw spelling is
-     not matched by a lossy text). The containing dictionary's own bytes must
-     also be scannable from its opening `<<` to its closing `>>` into complete
-     name-value pairs with every value one well-formed object to this
-     scanner: a dictionary the scanner cannot parse cleanly is not relaxed at
-     all, so an otherwise plain `/K` duplicate beside malformed bytes (such
-     as `/Other /X` followed by a raw `0x80` byte) keeps counting.
+     with one identical raw spelling made only of plain name characters of
+     at most 127 raw bytes (after `/`, before decoding): every byte of that
+     spelling is in `0x21..0x7E` and none is `#` (`0x23`) — no `#xx` escape
+     at all, and so no white-space byte or delimiter. Since there is no `#`,
+     the raw spelling is the decoded key; any spelling with `#` (such as
+     `/X#0A`, `/X#41` against `/XA`, or `/X#20Bar` whose decoded key has a
+     space) keeps counting, as do different raw spellings and keys whose
+     decoded bytes QPDF prints with the U+FFFD replacement character. The
+     containing dictionary's own bytes must also be scannable from its
+     opening `<<` to its closing `>>` into complete name-value pairs with
+     every value one well-formed object to this scanner: a dictionary the
+     scanner cannot parse cleanly is not relaxed at all, so an otherwise
+     plain `/K` duplicate beside malformed bytes (such as `/Other /X`
+     followed by a raw `0x80` byte) keeps counting.
   3. Both duplicated values in those bytes (every duplicated occurrence's
-     value) are direct objects holding no indirect reference at any depth:
-     not an `N G R` reference itself, and none inside an array or dictionary
-     nested to any depth. References inside duplicated values are never
-     resolved or verified to decide relaxation — on review of #195 this
-     follows the same rule as #169, preferring refusal over verification.
-     Either value being a reference or holding one anywhere inside keeps the
-     duplicate counted as a mis-read (main's `Unknown`, and
-     `LimitUncheckedError` where the form-count check runs under
-     `max_forms_per_page`), even when that reference would resolve to an
-     existing object. Malformed values also keep counting.
+     value) recursively consist solely of these tokens:
+     - integers with an optional `-` sign and at most 7 ASCII digits
+       (`-1234567` allowed; no `+`, no leading-`+` spelling, no real number
+       such as `1.5`, and no `N G R` reference at any depth — `+6 0 R`,
+       `6 +0 R` and `6 -0 R` are recognised as references and refused, and
+       a standalone `R` is refused);
+     - names of at most 127 raw bytes after `/`, every byte in `0x21..0x7E`
+       and none `#`;
+     - `true`, `false` and `null`;
+     - arrays and dictionaries built only of the above, whose inner keys
+       follow the same name rule.
 
-  Every name token inside a value (and every nested key of a nested
-  dictionary), like the duplicated key itself, has at most 255 raw bytes
-  after `/` before `#xx` decoding and valid `#xx` escapes; a longer raw name
-  is refused before decoding. Every scalar token inside a value is one of
-  `true`, `false`, `null`, or a decimal integer token of at most 256 ASCII
-  digits without a leading `+` that is not part of an `N G R` reference
-  (negative integers like `/P`'s `-4` are included when not before another
-  integer and `R`): `+6 0 R`, `6 +0 R` and `6 -0 R` references, `+`-signed
-  integers, numbers of 257+ bytes, a standalone `R` and any other scalar
-  word are refused, at any depth (inside object streams too). These limits
-  are PDFium 161.0.8216.0's own token limits from source (branch
-  `chromium/8216`, BSD-3-Clause): `word_buffer_` is `std::array<uint8_t,
-  257>` in `core/fpdfapi/parser/cpdf_syntax_parser.h` (line 131) and
-  `CPDF_SyntaxParser::GetNextWordInternal` in
-  `core/fpdfapi/parser/cpdf_syntax_parser.cpp` keeps a byte only while
-  `word_size_ < sizeof(word_buffer_) - 1` (lines 202 and 231) — slot 0 holds
-  `/` for a name (line 190), leaving 255 raw name bytes and 256 bytes for
-  non-delimiter words. Names of 256+ raw bytes and number words of 257+
-  bytes lose bytes in PDFium's buffer; and QPDF reads `N G R` as a reference
-  even with signed integer spellings such as `+6 0 R`, `6 +0 R` and `6 -0
-  R`. For all of these refusals the duplicate is simply not relaxed: the
-  answer is main's answer (`Unknown` where QPDF's mis-read rule makes it
-  unknown, and `LimitUncheckedError` under `max_forms_per_page` where main
-  raises it).
+     Anything else keeps main's answer and `LimitUncheckedError` (where main
+     raises it under `max_forms_per_page`): strings of every kind (literal
+     `(...)` or hex `<...>`, valid or broken), reals, numbers of 8 or more
+     digits, references at any depth, and longer or `#`-escaped names, at any
+     depth and inside object streams too. References inside duplicated
+     values are never resolved or verified to decide relaxation (refusal
+     over verification, as for #169). Two further refusals bound what the
+     engines represent alike rather than what fits a parser buffer: raw CR
+     in a literal string is kept by PDFium while QPDF gives LF (hence no
+     strings at all); and 10-digit `/Rotate 4294967400` (a multiple of 360)
+     turns by 90 in PDFium and by 0 in QPDF while 8-digit `16777217` in
+     `/Rect` is 16777216 in PDFium (hence at most 7 digits, well inside exact
+     integer range). Every refusal simply leaves the duplicate counted as a
+     mis-read, giving main's answer.
+
+  A duplicated key whose values name font dictionaries (85-to-127-byte keys
+  among them) meets one further bound: where the duplicated key's raw body is
+  longer than 84 raw bytes and a duplicated value is a dictionary with a
+  `/Type /Font` entry, the duplicate is refused. PDFium's content `Tf` operand
+  keeps at most 254 raw bytes after `/`, while a name of `N` bytes written as
+  `#xx` escapes in a `Tf` operand has `3*N` raw bytes after `/`: at `N` of 85
+  (`3*85 = 255 > 254`) a plain object key can still be selected by a
+  `Tf` operand that PDFium reads as a different name from QPDF (measured on
+  #195 task 165: 85 escaped `#46` bytes gave `A` in V1 and `C` in V2/V3 when
+  relaxed, whereas 84 escaped bytes fit and all three gave `C`; at 84 plain
+  bytes with a plain operand they agree too). The 127-byte bound stays for
+  other names; the 84-byte bound applies only where duplicated values are
+  font dictionaries.
 
   Where those hold, the warning no longer counts as QPDF mis-reading an
   object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of
@@ -1652,27 +1654,28 @@ only as far as the engines were measured to read alike:
   `misread`-based rules).
   For a warning naming the `/Encrypt` encryption dictionary's own object
   (`object M G` in `(object M G, offset O)`, also where `/Encrypt` is named
-  from an object stream), only these duplicated keys are relaxed: `/R`,
-  `/O`, `/U`, `/P`, `/Length` and `/Filter` — and only when conditions 1 to 3
-  above also hold for them (their raw spellings `/R` and so on are plain
-  regular characters, so condition 2 holds for them when identical). These
-  six are relaxed because Step 1b of #195 measured both engines giving
-  identical results in all orders for them — whether the file opens with the
-  password, its page count and its extracted text, and for `/Filter` a wrong
-  last value that both engines refuse alike. For the outer `/Length` of
+  from an object stream), only four duplicated keys are relaxed: `/R`, `/P`,
+  `/Length` and `/Filter` — and only when conditions 1 to 3 above also hold
+  for them (their values are small integers, `-` signed integers of at most
+  7 digits such as `-1028`, or the plain name `/Standard`, all inside the
+  allowlist). Step 1b of #195 measured these giving identical results in
+  both engines in all orders — whether the file opens with the password,
+  its page count and its extracted text, and for `/Filter` a wrong last
+  value that both engines refuse alike. For the outer `/Length` of
   `/Encrypt` that measurement does not establish that both engines take the
   last value: where `/CF /StdCF /Length` is written it masks the outer
   `/Length` (inner `/CF /StdCF /Length` 16 with outer 40 last still decrypts
   exactly); `/Length` is relaxed here on both engines giving identical
-  results in all orders, not on "both take last". `/V` (4 against 2 under RC4
-  `/V 4`: QPDF refuses to open while PDFium opens and decrypts), `/StmF` and
-  `/StrF` (`/StdCF` against `/Identity`: QPDF opens while PDFium refuses to
-  open) and `/CFM` (whose wrong `/None` value pair differs between the
-  engines) keep counting on the encryption dictionary's object, and any key
-  outside the six relaxed names keeps counting there. Where a relaxed key's
-  wrong value is last and both engines then refuse the password (or the
-  security handler for `/Filter`), `open()` still raises what both engines'
-  refusal gives.
+  results in all orders, not on "both take last". `/O` and `/U` (32-byte hex
+  strings, whose values are outside the allowlist) are no longer relaxed,
+  and `/V` (4 against 2 under RC4 `/V 4`: QPDF refuses to open while PDFium
+  opens and decrypts), `/StmF` and `/StrF` (`/StdCF` against `/Identity`:
+  QPDF opens while PDFium refuses to open) and `/CFM` (whose wrong `/None`
+  value pair differs between the engines) keep counting on the encryption
+  dictionary's object, as does any key outside the four relaxed names.
+  Where a relaxed key's wrong value is last and both engines then refuse the
+  password (or the security handler for `/Filter`), `open()` still raises
+  what both engines' refusal gives.
   The places PDFium was blind to — `/Pages` inheritance for a page written
   directly inside `/Kids`, `/Subtype` of an indirect annotation, inline field
   dictionaries, and `/Size` in the trailer — already differ between the
@@ -1698,7 +1701,7 @@ only as far as the engines were measured to read alike:
   read first. Kept counting there are `QPDFFakeN` warnings, `expected
   endstream` and `stream dictionary lacks /Length key`, other non-relaxed
   warnings, duplicate-key warnings whose key or value fails conditions 2 or
-  3, and duplicate-key warnings on `/Encrypt` for keys outside the six
+  3, and duplicate-key warnings on `/Encrypt` for keys outside the four
   relaxed ones.
 - **Warnings still given.** A relaxed warning that QPDF gives in the
   document's main QPDF views is kept in `Document.warnings` (each distinct
