@@ -86,7 +86,7 @@ caller. pdfacts adds what they leave out:
   [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
   say so, for each fact. Some facts are the effective value an engine used,
   as US Letter for a page without a media box; an engine can put in such a
-  value, or pass over a malformed setting, without a warning (#276).
+  value, or pass over a malformed setting, without a warning ([#276](https://github.com/leoomo/pdfacts/issues/276)).
   `Document.warnings` holds the warnings pdfacts receives.
 
 ## Installation
@@ -143,7 +143,7 @@ print(pdfacts.engine_info())  # the versions the facts depend on
 ```
 
 `open()` leaves the input as it is and never rebuilds the file. The engines
-still read past some damage as they open it, and say so in
+still read past some damage as they open it, and may warn of it in
 `Document.warnings`. A damaged file is recovered in a step of its own, which
 writes new bytes:
 
