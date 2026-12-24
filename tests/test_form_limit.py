@@ -7,6 +7,8 @@ docs/conventions.md, "Limits".
 
 from __future__ import annotations
 
+import contextlib
+import time
 import warnings
 import zlib
 
@@ -15,6 +17,7 @@ import pytest
 import pdfacts
 from pdfacts import LimitExceededError, Limits, LimitUncheckedError, UnknownReason
 from pdfacts.backends import pdfium
+from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream, stream
 
@@ -1217,3 +1220,77 @@ def test_an_operand_that_can_make_pdfium_parse_nothing_is_counted(name):
         b"/A Do /A Do", b"<< /XObject << /A 20 0 R >> >>", {20: form(content, resources), **objects}
     )
     counted(data, 2)
+
+
+def many_states(states: int, names: int, *, decoy: bytes = b"/SMas") -> bytes:
+    """The review's file: `states` states without a mask, each set by gs, and
+    `names` names beginning with SMas in a comment of the content, or with
+    `decoy` in their place."""
+    gs = b" ".join(b"/G%d gs" % i for i in range(states))
+    written = b" ".join(decoy + b"%d" % i for i in range(names))
+    entries = b" ".join(b"/G%d << /LW 1 >>" % i for i in range(states))
+    return page_file(gs + b" % " + written + b"\n", b"<< /ExtGState << " + entries + b" >> >>")
+
+
+def test_more_than_32_names_taken_as_smask_leave_a_page_that_sets_a_state_unchecked():
+    """32 names other than /SMask are looked up in each state; 33 refuse the
+    page, as real files write none (the review of #271)."""
+    counted_data = many_states(3, 32)
+    with pdfacts.open(counted_data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+    unchecked(many_states(3, 33))
+    with pdfacts.open(many_states(0, 33), limits=Limits(max_forms_per_page=1)) as document:
+        assert document.pages[0].index == 0
+
+
+def test_each_state_is_looked_up_once_for_the_document(monkeypatch):
+    """Two pages that share their resources: each state's keys are looked up
+    for the first only, the one written in place by the object of its
+    /ExtGState and its key there."""
+    calls = []
+    real = qpdf_backend._masks
+
+    def masks(state, keys):
+        calls.append(state.objgen)
+        return real(state, keys)
+
+    monkeypatch.setattr(qpdf_backend, "_masks", masks)
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources 7 0 R /Contents 5 0 R >>"
+    )
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page,
+            4: page,
+            5: stream(b"/G1 gs /G2 gs"),
+            7: b"<< /ExtGState 10 0 R >>",
+            10: b"<< /G1 8 0 R /G2 << /LW 2 >> >>",
+            8: b"<< /LW 1 /SMasX 9 0 R >>",
+            9: b"<< /S /Luminosity >>",
+        },
+        1,
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        document.pages[1]
+    assert sorted(calls) == [(0, 0), (8, 0)]
+
+
+def test_the_cost_of_many_states_grows_with_the_states_alone():
+    """The review's timing: 800 states set on a page, and 800 or 32 names
+    beginning with SMas in a comment, against the same file with other names.
+    Each page paid states times names before (253 ms against 34 ms for 800);
+    the bound refuses 800 names, and 32 cost about what the control costs."""
+    for names in (800, 32):
+        times = []
+        for data in (many_states(800, names, decoy=b"/Othr"), many_states(800, names)):
+            with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+                start = time.process_time()
+                with contextlib.suppress(LimitUncheckedError):
+                    document.pages[0]
+                times.append(time.process_time() - start)
+        control, timed = times
+        assert timed < 3 * control + 0.05, (names, times)

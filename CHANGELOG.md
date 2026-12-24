@@ -37,7 +37,8 @@ may break callers.
   `LimitUncheckedError`; so is one where that name may be one PDFium cuts
   short, as it keeps 254 bytes of a name, and one whose `/ExtGState` holds a
   group under a key other than `/SMask` that begins with `SMas`, which PDFium
-  takes as `/SMask` (#271).
+  takes as `/SMask`. A page that sets a state is refused too where the file
+  writes more than 32 such names other than `/SMask` (#271).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

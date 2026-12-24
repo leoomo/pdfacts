@@ -6,7 +6,6 @@ The only module allowed to import pikepdf.
 from __future__ import annotations
 
 import io
-import itertools
 import json
 import math
 import re
@@ -367,7 +366,7 @@ class QpdfDocument:
         self._known_warnings: set[str] = set()
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
-        self._smas_found: frozenset[str] | None = None
+        self._mask_keys = _MaskKeys(self._written)
         # The fonts the text of the last page read used, whose dictionaries
         # are indirect objects, by those objects: the next page takes them
         # instead of reading them again. Replaced at the end of each page
@@ -1206,7 +1205,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed()).page(page, self._smas_keys)
+            found = _ParsedStreams(self._compressed()).page(page, self._mask_keys)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -1239,24 +1238,23 @@ class QpdfDocument:
             )
         return self._compressed_objects
 
-    def _smas_keys(self) -> frozenset[str]:
-        """The keys beginning with SMas that the file writes (_smas_keys), in
-        its bytes or in an object stream, which every key of the counted view
-        is written in.
+    def _written(self) -> Iterator[bytes]:
+        """What the file writes, where every key of the counted view is
+        written: its bytes, and the data of each object stream the
+        cross-reference names (_MaskKeys).
 
-        The object streams are those the cross-reference names; open() has
-        read each of them on this view already (_objects_as_written), and
-        a document whose object streams it could not read is not counted.
+        open() has read each of these object streams on this view already
+        (_objects_as_written), and a document whose object streams it could
+        not read is not counted.
         """
-        if self._smas_found is None:
-            with _translated():
-                table = self._unwalked.get_xref_table()
-                numbers = sorted(
-                    {entry.obj_stream_number for entry in table.values() if entry.type == 2}
-                )
-                streams = (self._unwalked.get_object(n, 0).read_bytes() for n in numbers)
-                self._smas_found = _smas_keys(itertools.chain([self._data], streams))
-        return self._smas_found
+        yield self._data
+        with _translated():
+            table = self._unwalked.get_xref_table()
+            numbers = sorted(
+                {entry.obj_stream_number for entry in table.values() if entry.type == 2}
+            )
+            for number in numbers:
+                yield self._unwalked.get_object(number, 0).read_bytes()
 
     def warnings(self) -> tuple[str, ...]:
         """The warnings QPDF gave so far, for example about a media box it added.
@@ -2443,24 +2441,78 @@ def _smas_keys(chunks: Iterable[bytes]) -> frozenset[str]:
     return frozenset(keys)
 
 
-def _masks(state, keys: frozenset[str]) -> list[tuple[str, object]]:
-    """The entries of `state` PDFium takes as /SMask whose value has a group.
+def _masks(state, keys: tuple[str, ...]) -> tuple[str, ...]:
+    """The keys of `state` PDFium takes as /SMask whose value has a group.
 
     `keys` are the names beginning with SMas that the file writes
-    (QpdfDocument._smas_keys); only those are looked up in `state`. Listing
+    (_MaskKeys); only those are looked up in `state`. Listing
     the keys of a dictionary makes QPDF resolve every value, to leave out
     the null ones, and so read an object the page does not otherwise read,
     whose warning would refuse every page (#62); so does unparse(). `in`
     and [] resolve the value of the one key (measured, QPDF 12.4.4).
     """
     found = []
-    for key in sorted(keys) if state is not None else ():
+    for key in keys:
         if key in state:
-            value = state[key]
-            mask = _dict_of(value)
+            mask = _dict_of(state[key])
             if mask is not None and mask.get("/G") is not None:
-                found.append((key, value))
-    return found
+                found.append(key)
+    return tuple(found)
+
+
+# More names beginning with SMas than a file is taken to write, other than
+# /SMask; real files write none. Each state is looked up for each of them.
+_MASK_NAMES = 32
+_SMAS_MANY = (
+    f"the file writes more than {_MASK_NAMES} names PDFium takes as /SMask, other than /SMask"
+)
+
+
+class _MaskKeys:
+    """The keys PDFium takes as /SMask whose value has a group, of each state
+    of graphics state a page sets, for the pages of one document.
+
+    The names beginning with SMas that the file writes are found once
+    (_smas_keys) and sorted once. A state is looked up once for the
+    document: by its object, or, written in place, by the object of the
+    /ExtGState dictionary and its key there; one in an /ExtGState dictionary
+    that is itself written in place is looked up for each page. Where the
+    file writes more than _MASK_NAMES such names other than /SMask, a page
+    that sets a state is not counted (the review of #271: each page paid
+    states times names).
+    """
+
+    __slots__ = ("_chunks", "_keys", "_found")
+
+    def __init__(self, chunks: Callable[[], Iterable[bytes]]) -> None:
+        self._chunks = chunks
+        self._keys: tuple[str, ...] | None = None
+        self._found: dict[tuple, tuple[str, ...]] = {}
+
+    def of(self, state: object, group: object, key: object) -> tuple[str, ...]:
+        """_masks of `state`, the value of `key` in the /ExtGState
+        dictionary `group`; () where it is no dictionary. `key` is the name
+        as a gs takes it, in bytes, or as items() gives it: one key so
+        written twice is looked up twice, which costs no more than a page."""
+        state = _dict_of(state)
+        if state is None:
+            return ()
+        if state.is_indirect:
+            where: tuple | None = ("obj", state.objgen)
+        elif isinstance(group, pikepdf.Object) and group.is_indirect:
+            where = ("in", group.objgen, key)
+        else:
+            where = None
+        if where is not None and where in self._found:
+            return self._found[where]
+        if self._keys is None:
+            self._keys = tuple(sorted(_smas_keys(self._chunks())))
+        if sum(key != "/SMask" for key in self._keys) > _MASK_NAMES:
+            raise _CannotCount(_SMAS_MANY)
+        found = _masks(state, self._keys)
+        if where is not None:
+            self._found[where] = found
+        return found
 
 
 class _Context:
@@ -2723,16 +2775,16 @@ class _ParsedStreams:
         # Patterns, soft mask groups and Type 3 fonts already counted, and
         # where each font was counted.
         self._once: set = set()
-        # The names beginning with SMas that the file writes, set by page().
-        self._mask_keys: Callable[[], frozenset[str]] = frozenset
+        # The keys taken as /SMask of the document's states, set by page().
+        self._masks = _MaskKeys(tuple)
 
-    def page(self, page: pikepdf.Dictionary, mask_keys: Callable[[], frozenset[str]]) -> int | None:
+    def page(self, page: pikepdf.Dictionary, masks: _MaskKeys) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
         as it decodes: PDFium draws the same part (measured, issue G1).
         """
-        self._mask_keys = mask_keys
+        self._masks = masks
         resources = _dict_of(_inherited(page, "/Resources"))
         top = _Context(resources, ("page",), resources, ("page",))
         try:
@@ -2786,9 +2838,10 @@ class _ParsedStreams:
                     _read_otherwise(drawn, self._compressed)
             elif operator == "gs":
                 state, _ = context.lookup("/ExtGState", name)
-                state = _dict_of(state)
-                if any(key != "/SMask" for key, _ in _masks(state, self._mask_keys())):
+                found = self._masks.of(state, context.group("/ExtGState"), bytes(name))
+                if any(key != "/SMask" for key in found):
                     raise _CannotCount(_SMAS)
+                state = _dict_of(state)
                 mask = state.get("/SMask") if state is not None else None
                 mask = _dict_of(mask)
                 group = mask.get("/G") if mask is not None else None
@@ -2893,9 +2946,10 @@ class _ParsedStreams:
             for value in _members(context.group("/XObject"))
         ):
             raise _CannotCount(_UNNAMED)
+        group = context.group("/ExtGState")
         if "gs" in operators and any(
-            _masks(_dict_of(state), self._mask_keys())
-            for state in _members(context.group("/ExtGState"))
+            self._masks.of(state, group, key)
+            for key, state in (group.items() if group is not None else ())
         ):
             raise _CannotCount(_UNNAMED)
 
