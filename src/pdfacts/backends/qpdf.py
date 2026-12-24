@@ -1352,7 +1352,7 @@ class QpdfDocument:
                 return None
             return found
 
-    def _written(self) -> Iterator[bytes]:
+    def _written(self) -> set[bytes]:
         """The names the file writes where a key of the counted view can be
         written (_file_names).
 
@@ -1361,11 +1361,14 @@ class QpdfDocument:
         not read is not counted.
         """
         with _translated():
-            yield from _file_names(
-                self._data,
-                self._unwalked.get_xref_table(),
-                lambda number: self._unwalked.get_object(number, 0).read_bytes(),
-            )
+            table = self._unwalked.get_xref_table()
+
+        def object_stream(number: int) -> bytes:
+            with _translated():
+                return self._unwalked.get_object(number, 0).read_bytes()
+
+        # Outside _translated, which would make _CannotCount a failure of QPDF.
+        return _file_names(self._data, table, object_stream)
 
     def _compressed(self) -> frozenset[int]:
         """The numbers of the objects the cross-reference holds in object streams.
@@ -2726,6 +2729,11 @@ class _ContentParser(pikepdf.StreamParser):
                     self._give_image(None, None)
                 if op == b"ID" and self._header is not None:
                     self._after_id = True
+                elif op == b"ID":
+                    # QPDF begins an image at any ID, PDFium only after BI's
+                    # header: where they end it is not known (the review of
+                    # #266, round 8b).
+                    self._give_image(None, None)
                 else:
                     self._header = [] if op == b"BI" else None
             if self._inline:
@@ -2763,7 +2771,9 @@ class _ContentParser(pikepdf.StreamParser):
                 if type(item) is pikepdf.Object and item._type_code == _INLINE_IMAGE:
                     self._give_image(offset, length)
             elif self._header is not None:
-                self._header.append(item)
+                # PDFium keeps the first bytes of a longer word only
+                # (_PDFIUM_WORD); None leaves the size uncertain.
+                self._header.append(item if length is None or length <= _PDFIUM_WORD else None)
         if self._inline:
             if (
                 self._inline == 2
@@ -2881,6 +2891,9 @@ _PDFIUM_WHITE = re.compile(rb"[\x80\xff]")
 _AS_SPACES = bytes.maketrans(b"\x80\xff", b"  ")
 # The bytes PDFium reads as white space (kPDFCharTypes, as above).
 _PDFIUM_SPACES = b"\x00\t\n\x0c\r \x80\xff"
+# How many bytes of a word PDFium's content parser keeps; it drops the rest
+# (CPDF_StreamParser, kMaxWordLength, chromium/8216; _whole_name).
+_PDFIUM_WORD = 255
 # The keys of an inline image's header PDFium reads abbreviated, by their full
 # names (kInlineKeyAbbr, core/fpdfapi/page/cpdf_streamcontentparser.cpp,
 # chromium/8216, lines 189-193), and the colour spaces PDFium takes by name
@@ -2924,9 +2937,11 @@ def _inline_size(header: list | None) -> int | None:
     header says; else the components of the colour space and /BPC; the rows
     of /Width rounded up to bytes, times /Height. A header that writes a key
     twice, a colour space taken from the resources or written as an array,
-    and a value that is not an integer from 0 leave the size uncertain.
+    a value that is not an integer from 0, and an entry written with more
+    bytes than PDFium keeps of a word (None, _PDFIUM_WORD) leave the size
+    uncertain.
     """
-    if header is None or len(header) % 2:
+    if header is None or len(header) % 2 or any(item is None for item in header):
         return None
     entries = {}
     for key, value in zip(header[::2], header[1::2], strict=True):
@@ -3019,7 +3034,7 @@ class _WrittenNames:
     which resolves the value of that key only (measured, QPDF 12.4.4).
     """
 
-    __slots__ = ("_names", "_white", "_font", "_mask", "_clean")
+    __slots__ = ("_names", "_white", "_font", "_mask", "_clean", "_failed")
 
     def __init__(self, names: Callable[[], Iterable[bytes]]) -> None:
         self._names = names
@@ -3027,12 +3042,21 @@ class _WrittenNames:
         self._font: tuple[str, ...] = ()
         self._mask: tuple[str, ...] = ()
         self._clean: set[tuple[int, int]] = set()
+        self._failed: str | None = None
 
     def _load(self) -> frozenset[str]:
-        """The keys holding 0x80 or 0xFF, the others found with them."""
+        """The keys holding 0x80 or 0xFF, the others found with them;
+        _CannotCount for every page where the names cannot be taken."""
+        if self._failed is not None:
+            raise _CannotCount(self._failed)
         if self._white is None:
             white, font, mask = set(), set(), set()
-            for written in self._names():
+            try:
+                names = self._names()
+            except _CannotCount as error:
+                self._failed = str(error)
+                raise
+            for written in names:
                 name = _qpdf_name(written) if b"#" in written else written
                 if _PDFIUM_WHITE.search(name) is not None:
                     white.add(_pikepdf_key(name))
@@ -3061,6 +3085,10 @@ class _WrittenNames:
     def refuse(self, value: object) -> None:
         """Refuse to count where `value`, a dictionary or a stream's, has a
         key that holds 0x80 or 0xFF, or a /Subtype or /Type that does."""
+        white = self._load()
+        if not white:
+            # No name the file writes, key or value, holds either byte.
+            return
         dictionary = _dict_of(value)
         if dictionary is None:
             return
@@ -3071,7 +3099,7 @@ class _WrittenNames:
             item = dictionary.get(name)
             if isinstance(item, pikepdf.Name) and _white_in(str(item)):
                 raise _CannotCount(_WHITE_NAME)
-        if any(key in dictionary for key in self._load()):
+        if any(key in dictionary for key in white):
             raise _CannotCount(_WHITE_NAME)
         if indirect:
             self._clean.add(dictionary.objgen)
@@ -3089,30 +3117,56 @@ def _pikepdf_key(name: bytes) -> str:
     return "/" + name.decode("utf-8", "surrogateescape")
 
 
+# How many times the bytes of a file the scan for written names may read, in
+# all; objects that do not close make it read on into the next (_file_names).
+_SCANS = 4
+_OVERLAPPING = (
+    f"the objects of the file overlap or do not close so that their names would be read"
+    f" more than {_SCANS} times"
+)
+
+
 def _file_names(
     data: bytes, table: Mapping[tuple[int, int], pikepdf.XrefEntry], object_stream
-) -> Iterator[bytes]:
+) -> set[bytes]:
     """The names a file writes where a key of a dictionary QPDF reads can be
     written, without the slash: in each object the cross-reference `table`
-    places in `data`, as far as it goes before the next (_object_names, which
-    reads no stream's data), and in each object stream it names, whose data
-    `object_stream(number)` gives. A key may be given more than once, and
-    names that are no key are among them."""
+    places in `data`, from its offset, which counts from the header as
+    QPDF's does, to where it closes (_object_names, which reads no stream's
+    data), and in each object stream it names, whose data
+    `object_stream(number)` gives. Names that are no key are among them.
+
+    An object is read to where it closes, not to the next offset, which may
+    lie inside it, in a string of a dictionary (the review of #266, round
+    8b). An object that does not close reads on; where the objects would
+    read more than _SCANS times the bytes of the file, _CannotCount, as the
+    names cannot be taken in time.
+    """
+    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
+    header = heading.start() if heading else 0
     offsets = sorted({entry.offset for entry in table.values() if entry.type == 1 and entry.offset})
-    ends = [*offsets[1:], len(data)]
-    for start, end in zip(offsets, ends, strict=True):
-        yield from _object_names(data, start, end)
+    budget = _SCANS * len(data)
+    found: set[bytes] = set()
+    for offset in offsets:
+        start = header + offset
+        names, stop = _object_names(data, start, min(len(data), start + budget))
+        budget -= stop - start
+        if budget <= 0 and stop < len(data):
+            raise _CannotCount(_OVERLAPPING)
+        found.update(names)
     numbers = sorted({entry.obj_stream_number for entry in table.values() if entry.type == 2})
     for number in numbers:
-        yield from _ANY_NAME.findall(object_stream(number))
+        found.update(_ANY_NAME.findall(object_stream(number)))
+    return found
 
 
-def _object_names(data: bytes, start: int, end: int) -> list[bytes]:
+def _object_names(data: bytes, start: int, end: int) -> tuple[list[bytes], int]:
     """The names, without the slash, that the object written at `start` in
     `data` writes before `end`: outside its strings and comments, up to where
     its dictionary or array closes, and so not in the data of a stream, whose
     bytes would give names no dictionary holds. An object that does not
     close before `end` gives every name up to it, which can only give more.
+    Also where the reading stopped.
 
     Strings nest their parentheses and a backslash escapes the next byte; a
     comment runs to the end of its line; a hex string ends at its >; as QPDF
@@ -3153,7 +3207,7 @@ def _object_names(data: bytes, start: int, end: int) -> list[bytes]:
                 break
         else:
             names.append(token[1:])
-    return names
+    return names, min(at, end)
 
 
 def _white_in(name: str) -> bool:

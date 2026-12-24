@@ -95,11 +95,16 @@ may break callers.
   where QPDF ends it and the resources hold something counted: an unfiltered
   image whose size is known must end where PDFium's size ends it, and the
   data of any other must not hold `EI`, nor the rest of the stream an `EI`
-  that ends no image (#266). And it refuses a page that looks an
+  that ends no image; the size is unknown where an entry of the header is
+  written with more than the 255 bytes PDFium keeps, and an `ID` with no `BI`
+  header before it counts as such an image (#266). And it refuses a page that looks an
   `/ExtGState` up where the file writes more than 32 names other than `/Font`
   whose first four bytes are `Font`, or other than `/SMask` whose first four
   bytes are `SMas`: each is looked up in each state, whose other entries are
-  not read (#266).
+  not read. The names a file writes are read in each object from its offset
+  after the header to where it closes; where objects that do not close
+  would have the file read more than four times, a page that needs them is
+  refused (#266).
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

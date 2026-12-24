@@ -1765,3 +1765,121 @@ def test_an_inline_image_of_uncertain_end_and_a_soft_mask_group(key, refused):
             document.pages[0]
             assert document._qpdf.parsed_streams(0) == 0
             assert document.warnings == ()
+
+
+# The review of #266, round 8b: names behind junk or an object placed in
+# another, an ID with no BI before it, an entry PDFium cuts short.
+FX_WHITE = FX.replace(b"Fx", b"Fx\xff")
+DRAW_WHITE = DRAW_TWICE.replace(b"Fx", b"Fx\xff")
+
+
+def repointed(data: bytes, number: int, marker: bytes) -> bytes:
+    """`data` with the cross-reference entry of object `number` pointing at
+    `marker`, counted from the header as an offset is."""
+    header = data.index(b"%PDF-")
+    table = data.rindex(b"xref\n0 ")
+    line = data.index(b"\n", table + 5) + 1 + 20 * number
+    return data[:line] + b"%010d" % (data.index(marker) - header) + data[line + 10 :]
+
+
+@pytest.mark.parametrize("junk", [20, 200, 900])
+def test_a_key_with_0xff_behind_junk_before_the_header_leaves_the_page_unchecked(junk):
+    """The cross-reference counts from %PDF-, not from the file's first byte."""
+    unchecked(b"x" * junk + page_file(DRAW_WHITE, FX_WHITE, BOX))
+
+
+@pytest.mark.parametrize("junk", [0, 20, 900])
+def test_a_key_pdfium_takes_as_font_behind_junk_counts(junk):
+    """/FontX behind junk is found like the names holding 0xFF."""
+    state = b"<< /FontX [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(b"x" * junk + data, limits=Limits(max_forms_per_page=ALL_CODES)) as d:
+        d.pages[0]
+        assert d._qpdf.parsed_streams(0) == ALL_CODES
+
+
+def test_a_key_with_0xff_after_an_object_placed_inside_a_string_leaves_the_page_unchecked():
+    """The cross-reference places object 12 inside a string of the page's
+    resources, before the key: the page's object is read to where it
+    closes, not to object 12."""
+    resources = b"<< /A (12 0 obj null endobj) " + FX_WHITE[3:]
+    data = page_file(DRAW_WHITE, resources, {**BOX, 12: b"null"})
+    data = repointed(data, 12, b"12 0 obj null endobj)")
+    with pdfacts.open(data) as document:
+        assert document._qpdf._unwalked.get_xref_table()[(12, 0)].offset == data.index(
+            b"12 0 obj null endobj)"
+        )
+    unchecked(data)
+
+
+@pytest.mark.parametrize("opened, refused", [(3, False), (40, True)])
+def test_objects_that_do_not_close_beyond_the_bound_leave_the_page_unchecked(opened, refused):
+    """Each object is read to where it closes. Objects the page does not use
+    that open an array and never close it each read on to the end of the
+    file: 3 read it fewer than 4 times, 40 more, and the page is refused,
+    though it counts 2 otherwise."""
+    unclosed = {20 + i: b"[ /N%d" % i for i in range(opened)}
+    data = page_file(DRAW_TWICE, FX, {**BOX, **unclosed, 60: b"(" + b"p" * 4000 + b")"})
+    if refused:
+        unchecked(data)
+    else:
+        counted(data, 2)
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"ID " + DRAW_TWICE + b" EI", b"BI /W 6 /H 1 q ID " + DRAW_TWICE + b" EI"],
+    ids=["no BI", "BI ended by q"],
+)
+def test_an_id_with_no_image_header_leaves_the_page_unchecked(content):
+    """QPDF begins an inline image at any ID, PDFium only after a BI's
+    header, and draws both forms the image's data hides from QPDF."""
+    unchecked(page_file(content, FX, BOX))
+
+
+def test_an_id_with_no_image_header_in_a_form_leaves_the_page_unchecked():
+    resources = b"<< /XObject << /Fy 11 0 R >> >>"
+    inner = form(b"ID " + DRAW_TWICE + b" EI", FX)
+    unchecked(page_file(b"/Fy Do", resources, {**BOX, 11: inner}))
+
+
+@pytest.mark.parametrize(
+    "written, refused", [(300 + 2, True), (256, True), (255, False), (2, False)]
+)
+def test_an_image_entry_longer_than_pdfium_keeps_leaves_the_page_unchecked(written, refused):
+    """/W written with `written` bytes, zeros before the size of the data.
+    PDFium keeps the first 255 bytes of a word: of 302, 0, so that it ends
+    the image at the first EI and draws the form; QPDF reads the whole
+    number and an image that ends at the last EI, as the bytes after the
+    forms are no content. Of 255 bytes or fewer, both read the same size."""
+    samples = b"EI /Fx Do /Fx Do \x01\x02\x03 "
+    width = b"%0*d" % (written, len(samples))
+    content = b"BI /W " + width + b" /H 1 /CS /G /BPC 8 ID " + samples + b"EI"
+    data = page_file(content, FX, BOX)
+    if refused:
+        unchecked(data)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_bytes_after_the_size_of_an_image_that_are_no_white_space_leave_the_page_unchecked():
+    """One gray sample of 8 bits, then EI and the form drawn twice: PDFium
+    ends the image at that EI and draws it; QPDF reads on to the last EI, as
+    the bytes after the forms are no content, and hides them."""
+    content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a EI /Fx Do /Fx Do \x01\x02\x03 EI"
+    unchecked(page_file(content, FX, BOX))
+
+
+@pytest.mark.parametrize("after", [b"\n", b" \n\x00", b"\x80\xff "])
+def test_white_space_after_the_size_of_an_image_is_counted(after):
+    """Only white space, as PDFium reads it, between the size and QPDF's EI."""
+    content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a" + after + b"EI " + DRAW_TWICE
+    counted(page_file(content, FX, BOX), 2)
