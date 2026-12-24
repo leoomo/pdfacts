@@ -1510,8 +1510,9 @@ state each drawing inherits unchanged, does not change the count (#266).
 A Type 3 font the page can reach counts 257 times its largest glyph
 procedure, once per page however often and wherever it is used (#266). The
 page reaches each Type 3 font in a `/Font` of the resources a counted stream
-uses or falls back on, and each one an array of any `/ExtGState` there refers
-to, whether or not it is selected; a font written in place is one font for the
+uses or falls back on, and each one the array of an `/ExtGState` there refers
+to under a key whose first four bytes are `Font`, which PDFium takes as
+`/Font`, whether or not it is selected; a font written in place is one font for the
 object that holds it and its place in that object. 257 is every code and one
 parse more, which PDFium was measured to make where it loads them all. Where a
 glyph procedure of such a font holds `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`
@@ -1546,7 +1547,11 @@ font, a soft mask group or a tiling pattern: an unfiltered image whose size
 PDFium takes from its header must end there, followed only by white space,
 and the data of any other image must not hold `EI`, nor the rest of the
 stream an `EI` that ends no image for QPDF (read in PDFium's source and
-measured, 2026-12-24). Where PDFium parses less, the count is an upper bound.
+measured, 2026-12-24). The other entries of an `/ExtGState` are not read: each
+state is looked up under the keys PDFium takes as `/Font` or `/SMask`, those
+whose first four bytes are `Font` or `SMas`, that the file writes, and where it
+writes more than 32 such names other than the key itself, the page that looks
+a state up is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
 PDFium parses only the appearance it selects.
 
 Where QPDF cannot count, because it cannot open the file, the check of object

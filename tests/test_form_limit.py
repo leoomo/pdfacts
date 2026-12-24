@@ -1744,3 +1744,25 @@ def test_more_than_32_names_pdfium_takes_as_font_leave_a_page_with_a_state_unche
     )
     with pdfacts.open(counted_data, limits=Limits(max_forms_per_page=1)) as d:
         assert d.pages[0].index == 0
+
+
+@pytest.mark.parametrize(
+    "key, refused",
+    [(b"/SMask", True), (b"/SMaskX", True), (b"/SM#61sk", True), (b"/SMa", False)],
+    ids=["/SMask", "a key PDFium takes as /SMask", "written with #61", "no /SMask"],
+)
+def test_an_inline_image_of_uncertain_end_and_a_soft_mask_group(key, refused):
+    """A soft mask group is something counted where its key's first four
+    bytes are SMas, which PDFium takes as /SMask; the state's other entries
+    are not resolved, so the one that names an object QPDF warns of gives no
+    warning."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID x EI % EI q Q"
+    state = b"<< /Foo 22 0 R " + key + b" << /S /Luminosity /G 64 0 R >> >>"
+    data = page_file(content, b"<< /ExtGState << /G1 " + state + b" >> >>", {22: b"]", 64: BOX[10]})
+    if refused:
+        unchecked(data)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == 0
+            assert document.warnings == ()
