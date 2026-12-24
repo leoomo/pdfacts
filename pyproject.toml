@@ -4,7 +4,7 @@ version = "0.4.0.dev0"
 description = "Structured, verifiable facts from PDF files: text, paths, images, annotations and forms with explicit geometry."
 readme = "README.md"
 requires-python = ">=3.13"
-license = "MIT"
+license = "MIT AND APAFML AND BSD-3-Clause"
 license-files = ["LICENSE", "THIRD_PARTY.md"]
 # Engine versions are pinned exactly: extracted facts depend on the engine
 # build, so an engine upgrade is a reviewed change, never a side effect.

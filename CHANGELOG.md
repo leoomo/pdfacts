@@ -30,6 +30,14 @@ may break callers.
 
 ### Fixed
 
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
+  data and BSD-3-Clause for the Adobe Glyph List bundled in
+  `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which
+  dependency versions pdfacts pins (`pypdfium2`, `pikepdf`) and which are only
+  `uv.lock` versions, and states what redistributors of those dependencies
+  must keep and do, including lxml's statically linked iconv (LGPL 2.1) and
+  pikepdf's MPL-2.0 binary duties (#259).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
