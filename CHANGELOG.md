@@ -23,7 +23,6 @@ may break callers.
 
 ### Fixed
 
-<<<<<<< HEAD
 - `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
   QPDF does once, as it first resolves the object, is unknown every time it is
   read, whichever pages and readers came before. Before, only the first read
@@ -31,7 +30,6 @@ may break callers.
   after another page, or after `paths()`, that resolved the object was known
   (#244). The text of pages is now read from a view of its own, and where a page
   heard a warning QPDF does not repeat, the next page is read from a new one.
-=======
 - `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the
   standard 14, and so words and lines, no longer depend on what the process read
   or rendered before, as far as a measurement of PDFium's two substitute fonts
@@ -41,7 +39,6 @@ may break callers.
   as far. A page is not read (`EngineError`) where the fonts cannot be set back.
   `render()` of a page whose pattern or annotation appearance draws text in such
   a font can still differ from one rendering to the next ("Fonts", #241).
->>>>>>> origin/main
 - `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
   warns while it reads the content" and "QPDF warns that it mis-read an object
   of the file", the one a page gives no longer depends on what was read before.
