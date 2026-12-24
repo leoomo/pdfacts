@@ -498,7 +498,7 @@ each glyph and is the same for all glyphs of a string.
 ## Damaged files: gate
 
 Run on 2026-12-24 with `bench/gates/run.py damage` on commit
-`22bf5ccf89401360250953d67a7a1b3f2618cfc1`, seed 1, with the engines of release
+`cb2b1baa3e7c4e50b7d80e8facfbe31bc4f59212`, seed 1, with the engines of release
 0.3.0. 600 files were made from 126 sources: the 51 corpus files of at most
 300 KB and twelve constructed ones, each as it is and with its streams written
 out. Each file is opened without limits and with small ones, and given to
@@ -519,7 +519,7 @@ in for no real document.
 | files opened | 295 of 600 |
 | the answers | 11,976 given; 6,468 `LimitExceededError`, 1,523 `DamagedFileError`, 452 `RecoveryFailedError`, 260 `NotEncryptedError`, 101 `DecryptionFailedError`, 55 `LimitUncheckedError`; 954 unknown `unreadable`, 484 `invalid-in-file`, 24 `not-read` |
 | the same counts on all three platforms | yes |
-| seconds | 70.3 macOS arm64, 56.5 Linux arm64, 147.9 Linux x86_64 |
+| seconds | 50.0 macOS arm64, 60.0 Linux arm64, 138.4 Linux x86_64 |
 
 | Compared on all three platforms | Sources identical |
 | --- | --- |
