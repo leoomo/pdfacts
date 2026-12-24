@@ -359,6 +359,13 @@ class FeatureAccess:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
 
+    @contextmanager
+    def colour_pairing(self) -> Iterator[None]:
+        """One fresh prepared view scope for paths()/images() pattern and
+        appearance checks; colour-by-colour reads open their own views."""
+        with self._qpdf_ready().colour_pairing():
+            yield
+
     def page_uses_pattern(self, index: int) -> bool | None:
         """Whether QPDF finds a pattern colour set in the page's content."""
         return _qpdf_call(lambda: self._qpdf_ready().page_uses_pattern(index))

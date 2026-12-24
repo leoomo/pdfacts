@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 import pikepdf
 
-from pdfacts.backends.closing import close_each
+from pdfacts.backends.closing import Closable, close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
 from pdfacts.backends.protocols import (
@@ -366,6 +366,11 @@ class QpdfDocument:
         self._warnings: list[str] = []
         # The same warnings as a set: a damaged file can give tens of thousands.
         self._known_warnings: set[str] = set()
+        # One fresh prepared view shared by a paths()/images() colour-pairing batch's
+        # pattern and appearance steps; its warnings list `said` holds every warning
+        # drained from that view, never warnings from another view (#243).
+        self._pairing_view: pikepdf.Pdf | None = None
+        self._pairing_said: list[str] | None = None
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -873,24 +878,53 @@ class QpdfDocument:
 
         () when /Annots is absent or not an array; annotation_count() tells
         the two apart. The appearance is selected as PDFium selects it
-        (_selected_appearance). Where QPDF's parser has warned that it
-        mis-read an object of the file (_misread), the selection is undecided
-        and uses_pattern unknown: QPDF's view of the annotation is not the
-        file's (measured, the review of the G2 draft, 2026-10-01).
+        (_selected_appearance). Where QPDF's parser warned that it mis-read an
+        object of the file during the selection pass in this fresh view (`said`,
+        which also holds the page's pattern-check warnings before it), every
+        appearance of the page is undecided and uses_pattern unknown: QPDF's
+        view of the annotations is not the file's. Warnings heard in a later
+        colour walk of one content or appearance are judged in that content's
+        or appearance's own view (page_painted, appearance_painted).
+
+        Read in a fresh prepared view (or this batch's fresh selection view,
+        never `_unwalked`), so what earlier readers or earlier calls decoded
+        cannot change the answer or spend a warning first (#243). All items of
+        `/Annots` and their selections are read before `misread` is judged once
+        for the pass, so `/Annots` order never decides which appearances are
+        undecided (task-173 review).
         """
         self._check_open()
         objgen = self._annotated_page(index)
-        with _translated():
-            page = self._unwalked.get_object(objgen)
+        with _translated(), self._steps_view() as (view, said):
+            page = view.get_object(objgen)
             annots = page.get("/Annots")
+            self._heard(said, view)
             if not isinstance(annots, pikepdf.Array):
                 return ()
+            items = [annots[pos] for pos in range(len(annots))]
+            self._heard(said, view)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
-            self.warnings()
-            out = []
-            for position, item in enumerate(annots):
+            rows = []
+            for position, item in enumerate(items):
                 entry = _annotation_entry(position, item)
+                if not entry.dictionary:
+                    rows.append((entry, None, None, None, None, None))
+                    continue
+                kept = _Kept()
+                rect = item.get("/Rect")
+                flags = item.get("/F")
+                selected = _selected_appearance(item)
+                self._heard(said, view)
+                appearance = None
+                if isinstance(selected, pikepdf.Stream):
+                    appearance = _appearance(selected, top, kept, self._compressed())
+                    # Reading it can warn of an object of its own (C1).
+                    self._heard(said, view)
+                rows.append((entry, rect, flags, selected, appearance, kept))
+            misread = any(not _countable(m) for m in said)
+            out = []
+            for entry, rect, flags, selected, appearance, kept in rows:
                 if not entry.dictionary:
                     # QPDF can drop a whole annotation it cannot read; PDFium
                     # still draws it (measured, 2026-10-01), so say why.
@@ -900,24 +934,10 @@ class QpdfDocument:
                             None,
                             None,
                             None,
-                            "QPDF warns that it misread an object of the file"
-                            if self._misread()
-                            else None,
+                            "QPDF warns that it misread an object of the file" if misread else None,
                         )
                     )
                     continue
-                kept = _Kept()
-                rect = item.get("/Rect")
-                flags = item.get("/F")
-                selected = _selected_appearance(item)
-                misread = self._misread()
-                if misread and not isinstance(selected, str):
-                    selected = "QPDF warns that it misread an object of the file"
-                appearance = None
-                if isinstance(selected, pikepdf.Stream):
-                    appearance = _appearance(selected, top, kept, self._compressed())
-                    # Reading it can warn of an object of its own (C1).
-                    misread = self._misread()
                 if misread and appearance is not None:
                     appearance = SelectedAppearance(
                         object_number=appearance.object_number,
@@ -927,13 +947,18 @@ class QpdfDocument:
                         matrix=appearance.matrix,
                         uses_pattern=None,
                     )
+                undecided = (
+                    selected
+                    if isinstance(selected, str)
+                    else ("QPDF warns that it misread an object of the file" if misread else None)
+                )
                 out.append(
                     AnnotationAppearance(
                         entry,
                         None if rect is None else _written(rect, 0, kept),
                         None if flags is None else _written(flags, 0, kept),
                         appearance,
-                        selected if isinstance(selected, str) else None,
+                        undecided,
                     )
                 )
             return tuple(out)
@@ -945,67 +970,164 @@ class QpdfDocument:
         colour for it that pdfacts can use (issue G2). None where QPDF cannot
         read the content, or a name an operator of it names has no bytes
         (_content_name).
+
+        Read in a fresh prepared view (this batch's fresh view in paths() and
+        images(), a fresh view of its own otherwise), never `_unwalked`.
         """
         self._check_open()
         objgen = self._annotated_page(index)
-        with _translated():
-            page = self._unwalked.get_object(objgen)
+        with _translated(), self._steps_view() as (view, said):
+            self._heard(said, view)
+            page = view.get_object(objgen)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
             # The joined content lives in the counter's scratch document, which
             # must outlive the parsing.
             counter = _ParsedStreams(self._compressed())
-            self.warnings()
-            # Where QPDF warns that it mis-read an object, what the content
-            # sets is as unreadable (issue #62's rule).
             found = _uses_pattern(lambda: counter._page_content(page), top, self._compressed())
-            return None if self._misread() else found
+            self._heard(said, view)
+            return None if any(not _countable(m) for m in said) else found
 
     def page_painted(self, index: int, cap: int) -> tuple[Painted, ...] | None:
         """For each path PDFium makes of the page's content, in its order,
         forms where they are drawn: the colour QPDF reads for its fill and its
         stroke (_painted). None where page_uses_pattern is None for the same
         reasons, and where QPDF reads more than `cap` paths.
+
+        Read in a fresh prepared view of its own (_fresh_colour_view), so a
+        warning QPDF gives once per view (for example while decoding an
+        object stream holding a pattern) is heard on this page's content read
+        whatever earlier readers or pages decoded in `_unwalked` (#243).
         """
         self._check_open()
         objgen = self._annotated_page(index)
-        with _translated():
-            page = self._unwalked.get_object(objgen)
+        said: list[str] = []
+        with _translated(), self._fresh_colour_view(said) as view:
+            page = view.get_object(objgen)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
             counter = _ParsedStreams(self._compressed())
-            self.warnings()
-            misread = self._misread()
+            self._heard(said, view)
             found = _painted(lambda: counter._page_content(page), top, cap)
             # A warning QPDF gives while it reads the content, about the
             # content or an object, means PDFium may read it otherwise (C1).
-            if self._heard() or counter._scratch.get_warnings():
+            heard = self._heard(said, view)
+            scratch = counter._scratch.get_warnings()
+            misread = any(not _countable(m) for m in said)
+            if heard or scratch:
                 return None
             return None if misread else found
 
     def appearance_painted(self, index: int, position: int, cap: int) -> tuple[Painted, ...] | None:
         """As page_painted(), for the normal appearance PDFium would draw for
         the entry at `position` of the page's /Annots, which starts from the
-        default state (measured, C1); None where QPDF selects none."""
+        default state (measured, C1); None where QPDF selects none.
+
+        Read in a fresh prepared view of its own for this appearance only
+        (_fresh_colour_view): warnings of the page's content or of another
+        appearance never make this appearance's colours unread (#243 review).
+        """
         self._check_open()
         objgen = self._annotated_page(index)
-        with _translated():
-            page = self._unwalked.get_object(objgen)
+        said: list[str] = []
+        with _translated(), self._fresh_colour_view(said) as view:
+            page = view.get_object(objgen)
             annots = page.get("/Annots")
             if not isinstance(annots, pikepdf.Array) or not 0 <= position < len(annots):
                 return None
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
-            self.warnings()
             item = annots[position]
             selected = _selected_appearance(item) if isinstance(item, pikepdf.Dictionary) else None
             if not isinstance(selected, pikepdf.Stream):
                 return None
-            misread = self._misread()
+            self._heard(said, view)
+            misread = any(not _countable(m) for m in said)
             found = _painted(lambda: selected, top.drawing(selected), cap)
-            if self._heard():
+            heard = self._heard(said, view)
+            if heard:
                 return None
             return None if misread else found
+
+    @contextmanager
+    def colour_pairing(self) -> Iterator[None]:
+        """One fresh prepared view shared by the pattern and appearance steps
+        of one paths()/images() colour-pairing read (#243).
+
+        Content (`page_uses_pattern`) runs first on it and `appearances` next,
+        always in that order on a brand-new prepared view, so `appearances` sees
+        this batch's page-content warnings in `self._pairing_said` without ever
+        depending on what an earlier reader or an earlier call decoded in
+        `_unwalked`. The colour-by-colour reads (`page_painted`,
+        `appearance_painted`) open further views of their own per content or
+        appearance, never this shared one.
+        """
+        if self._pairing_view is not None:
+            yield
+            return
+        sources: list[_Input] = []
+        view: pikepdf.Pdf | None = None
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            _prepared(view)
+            said: list[str] = []
+            self._heard(said, view)
+            self._pairing_view, self._pairing_said = view, said
+            yield
+        finally:
+            self._pairing_view, self._pairing_said = None, None
+            closables: list[Closable] = ([view] if view is not None else []) + list(sources)
+            if closables:
+                with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                    close_each(*closables)
+
+    @contextmanager
+    def _steps_view(self) -> Iterator[tuple[pikepdf.Pdf, list[str]]]:
+        """(view, warnings list `said`) for pattern and appearance steps."""
+        if self._pairing_view is not None and self._pairing_said is not None:
+            yield self._pairing_view, self._pairing_said
+            return
+        said: list[str] = []
+        with self._fresh_colour_view(said) as view:
+            yield view, said
+
+    @contextmanager
+    def _fresh_colour_view(self, said: list[str] | None = None) -> Iterator[pikepdf.Pdf]:
+        """One fresh prepared view for one QPDF colour reading of paths()/images().
+
+        Opened from the file's bytes with the password (as for the text view),
+        prepared with `_prepared`, and closed on leaving the block. Every reading
+        starts from the same unread object caches whatever earlier readers or
+        pages decoded in `_unwalked`, so QPDF's warnings given once per view
+        (such as an object stream's Flate warning) are heard on every call.
+        Warnings of `_prepared` are drained into `said` (when given) and into
+        the document's deduplicated warnings before the block runs. Nothing in `_unwalked`
+        is read or resolved here.
+        """
+        sources: list[_Input] = []
+        view: pikepdf.Pdf | None = None
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            _prepared(view)
+            self._heard(said, view)
+            yield view
+        finally:
+            closables: list[Closable] = ([view] if view is not None else []) + list(sources)
+            if closables:
+                with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                    close_each(*closables)
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText:
         """The codes the page's content shows, as pdfacts reads the content on
@@ -1322,6 +1444,8 @@ class QpdfDocument:
             self._colour_view.forget()
             self._annotation_view.forget()
             self._dup_rules_cache = None
+            self._pairing_view = None
+            self._pairing_said = None
             self._data = b""
             self._password = None
             # An interrupt can come before one was tried: a further call closes it.
