@@ -279,15 +279,14 @@ class TextMachine:
         if not font.two_bytes:
             after_space += state.word_spacing
         # Along a string the matrices change in their translation alone, so the rest
-        # of `rendering` is worked out once. What multiplies by 0 stays: where a
-        # matrix is not finite, neither is the place of the glyph.
+        # of `rendering` is worked out once.
         a, b, c, d, e, f = self._matrix
         rise = state.rise
         rendering = then(then((size * scale, 0.0, 0.0, size, 0.0, rise), self._matrix), state.ctm)[
             :4
         ]
         a2, b2, c2, d2, e2, f2 = state.ctm
-        rise_x, rise_y = 0.0 * a + rise * c, 0.0 * b + rise * d
+        rise_x, rise_y = rise * c, rise * d
         glyphs, cap = self.glyphs, self._cap
         for code in font.codes(data):
             width = font.width(code)
