@@ -589,6 +589,28 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Incremental save | not available; every save rewrites the file |
 | Minimum Python version | 3.11 for pikepdf 10.19.0 |
 
+### QPDF warnings and byte 0x0B: what makes text or colours unknown after #195
+
+By the maintainer's consent of 2026-12-23 (recorded in issue #195; rules in
+`docs/conventions.md` "Limits", "Glyphs, words and lines" and "Paths and
+images"), narrowed in the reviews of #195 to an allowlist of values both engines
+represent identically:
+
+| Fact | Relaxed (no longer makes it unknown by itself) | Still makes it unknown |
+| --- | --- | --- |
+| Text `glyphs()`, `words()`, `lines()` of `TextRules.V2` and `V3` | QPDF's whole-sentence object-form duplicate-key warnings `(object N G, offset O)` meeting the narrow general-48 shape on an **uncompressed (type-1) object of a file whose `%PDF-` header starts at byte 0**: exact `N G obj` at the xref offset (no search), warned dictionary inside the verified `_value_at` value span with nesting depth at most 32, one identical non-empty plain raw key spelling of 1 to 84 bytes after `/` (bytes `0x21..0x7E`, no `#`), and both duplicated values plain integers of at most 7 digits with an optional `-` (no `+`, no real, no `N G R` refs). On `/Encrypt`'s own uncompressed object at header byte 0 the key set is exactly `/R`, `/P`, `/Length` and `/Filter`, and the integer value rule means `/R`, `/P` and `/Length` relax while `/Filter` (name values) does not. | Other object mis-read warnings, including `expected endstream` and `stream dictionary lacks /Length key`; objects inside object streams (type-2 xref entries), any file with a prefix before its PDF header; any duplicate-key warning in a content stream (`BDC` property lists or inline dictionaries); values that are not plain small integers (names, booleans, null, strings of any kind, arrays, dictionaries, reals, 8+ digit numbers, `+` signs, references at any depth); empty (`/`) keys, any `#` escape or name over 84 bytes in the key, bracket nesting depth over 32, differently spelled keys, unparseable dictionaries, `/O`, `/U`, `/V`, `/StmF`, `/StrF`, `/CFM` or other keys outside the four-key set on `/Encrypt`, and `QPDFFakeN` warnings. The token's text and width rules themselves do not change (`0x0B` inside a string still has its existing per-glyph or width behaviour in text). |
+| Path colours (`paths()`, `images()`) | The relaxed duplicate-key warnings above no longer make colours unknown through the mis-read or object-warning checks; and a raw `0x0B` byte inside a string token's span (literal with nested parentheses/escapes or hex outside inline images, in page content, joined `/Contents` or a drawn form stream) no longer makes QPDF refuse its path-by-path colour reading. | `0x0B` outside a string token's span (also next to delimiters where engines read alike, inside `%` comments and inside inline image data or header strings); inline images themselves, including an unfinished `BI` without `ID`/`EI` where `0x0B` is present; pattern colours whose PDFium value QPDF cannot confirm; content-stream duplicate-key warnings (`BDC` property lists included), object-stream duplicate-key warnings, wrong/null `/Length` companion warnings and `QPDFFakeN` warnings. |
+
+A relaxed object-form warning given in the document's main QPDF views is kept in
+`Document.warnings` (each distinct message once) — warnings of quiet per-value
+views and `inspect()`'s warnings in `Inspection.warnings` are separate lists
+and stay there. Otherwise `Document.warnings` is collected as on main (joined
+scratch content warnings are not newly moved into it). `recover()` rejects any
+rebuilt file with warnings, relaxed ones included. The places PDFium was
+blind to (`/Pages` inheritance of a page written inline in `/Kids`, indirect
+annotation `/Subtype`, inline field dictionaries, trailer `/Size`) differ with
+one key already and keep their existing handling.
+
 ### Across platforms
 
 | Topic | Finding |
