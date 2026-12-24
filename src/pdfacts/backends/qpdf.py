@@ -1009,7 +1009,9 @@ class QpdfDocument:
             self.warnings()
             misread = self._misread()
             machine = TextMachine(cap)
-            fonts = _PageFonts(self._fonts, self._heard, self._unwalked)
+            # What QPDF warns of while this page is read.
+            said: list[str] = []
+            fonts = _PageFonts(self._fonts, lambda: self._heard(said), self._unwalked)
             states = _States(self._quiet_view, objgen)
             colours = _Colours(self._compressed())
             try:
@@ -1032,20 +1034,23 @@ class QpdfDocument:
                             False,
                             ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
                         )
-                heard = self._heard() or fonts.heard or bool(joined._scratch.get_warnings())
-                # QPDF warns once of an object it mis-read, as it first reads it:
-                # one taken while this page was read counts as one taken before,
-                # or the answer would depend on what was read first (#242).
-                if misread or self._misread():
-                    return ContentText(
-                        (),
-                        False,
-                        ("unreadable", "QPDF warns that it mis-read an object of the file"),
-                    )
-                if heard:
-                    return ContentText(
-                        (), False, ("unreadable", "QPDF warns while it reads the content")
-                    )
+                self._heard(said)
+                said += [str(message) for message in joined._scratch.get_warnings()]
+                # QPDF warns of the content each time it reads it, but once of an
+                # object it mis-read, as it first reads it. Which of the two the
+                # page says is decided by the kind of warning, not by whether this
+                # page or another was read first (#242).
+                content = (
+                    ("unreadable", "QPDF warns while it reads the content")
+                    if any(_countable(message) for message in said)
+                    else None
+                )
+                if content is None and (misread or self._misread()):
+                    content = ("unreadable", "QPDF warns that it mis-read an object of the file")
+                if content is None and (fonts.heard or said):
+                    content = ("unreadable", "QPDF warns while it reads the content")
+                if content is not None:
+                    return ContentText((), False, content)
                 return ContentText(
                     tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
                 )
@@ -1053,14 +1058,17 @@ class QpdfDocument:
                 # However the page ended, the document keeps the fonts it used.
                 self._fonts = fonts.kept
 
-    def _heard(self) -> bool:
+    def _heard(self, said: list[str] | None = None) -> bool:
         """Whether QPDF gave a warning since its queue was last drained, about
-        anything; the queue is drained into the collected warnings."""
+        anything; the queue is drained into the collected warnings, and into
+        `said` where it is given."""
         fresh = [str(message) for message in self._unwalked.get_warnings()]
         for message in fresh:
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
+        if said is not None:
+            said.extend(fresh)
         return bool(fresh)
 
     def _misread(self) -> bool:

@@ -653,11 +653,28 @@ def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_fir
     lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
     with pdfacts.open(data) as document:
         answers = [first(document, 0, rules=TextRules.V2)]
+        # The rules alternate, so that each read reads the page again.
         answers += [
-            read(document, 0, rules=TextRules.V2)
+            read(document, 0, rules=rules)
             for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V3, TextRules.V2)
         ]
-    assert answers == [lost] * 4
+    assert answers == [lost] * 7
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])
+def test_a_page_whose_content_warns_says_so_after_another_page_mis_read_an_object(order):
+    # Page 0 makes QPDF warn of its content each time it is read; page 1 has a
+    # duplicated /Length, which QPDF warns of once (#242, review).
+    data = pages([b"BT ET )", stream(b"q Q", b"/Length 3")])
+    expected = {
+        0: Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
+        1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
+    }
+    with pdfacts.open(data) as document:
+        for rules in (TextRules.V2, TextRules.V3, TextRules.V2):
+            for index in order:
+                assert pdfacts.words(document, index, rules=rules) == expected[index]
 
 
 def test_a_font_whose_read_warns_is_read_once_for_each_page_however_often_tf_names_it(font_reads):

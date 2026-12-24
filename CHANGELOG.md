@@ -23,10 +23,14 @@ may break callers.
 
 ### Fixed
 
-- `TextRules.V2` and `V3`: where QPDF warns of an object it mis-read while a page
-  is read, the page's text says so in its detail, as every later read of it
-  does; the first read said that QPDF warns while it reads the content, so the
-  answer depended on which reader came first (#242).
+- `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
+  warns while it reads the content" and "QPDF warns that it mis-read an object
+  of the file", the one a page gives no longer depends on what was read before.
+  A page whose read makes QPDF warn of its content says so every time; one that
+  makes it warn of nothing else says that QPDF mis-read an object wherever QPDF
+  has warned of one, also while this page was read. Before, the first read of
+  such a page said the first, every later one the second (#242). The reason, and
+  which pages are unknown, are unchanged.
 
 ## 0.3.0 (2026-12-24)
 
