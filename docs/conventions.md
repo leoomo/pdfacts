@@ -324,11 +324,6 @@ engines may read the content of the page, or of a form it draws, differently:
   space comes before it and no word of those bytes can be an operator, as in the
   empty `/FlateDecode` streams that writers put first.
 
-One case is not seen: a reference whose generation is not the object's, which
-QPDF reads as null and PDFium follows (#220). Where the resources of a form are
-given so, a name in it can stand for another form for each of them, and the
-colour can be that of the other.
-
 The colour spaces are read in another view of their own, with its own limit of 8.
 The alpha of the fill colour is PDFium's and leaves out the transparency groups,
 which the fill alpha has. An unknown colour leaves the text known. The colours are read only
@@ -568,9 +563,8 @@ cannot tell from a colour the file sets, and gives no colour space; QPDF reads
 the operators that set a colour, and PDFium's report confirms each colour QPDF
 reads (measured, 2026-10-06). Known gap: where QPDF and PDFium read the tokens
 or the objects of a file otherwise without either one warning — PDFium takes
-bytes 0x80 and 0xFF for white space, QPDF does not; PDFium takes `21 1 R` for
-object 21 written as `21 0 obj`, QPDF for null; an object listed twice in one
-cross-reference section ("Object identity") — an operator that sets a pattern
+bytes 0x80 and 0xFF for white space, QPDF does not; an object listed twice in
+one cross-reference section ("Object identity") — an operator that sets a pattern
 colour or a colour space, or a `Q` that restores one, can be hidden from QPDF.
 Where PDFium then reports the grey of 191 or white for a path, its colour is
 still unknown; any other colour PDFium reports there can be given as a known
@@ -690,8 +684,8 @@ streams does not see this; those of the encryption and of the page count see
 it only where the engines then read another revision of the security handler
 (`/R`), or another number of pages. Where it happens to a page, QPDF's values
 of the page can describe another object than PDFium's; no corpus file does it.
-`recover()` writes such a file, and a file the check of the object streams
-refuses, as QPDF reads it, without a note.
+`recover()` writes such a file, and a file the check of the object streams or
+rule A refuses, as QPDF reads it, without a note.
 
 Reason: a wrong object number is worse than none. A later change to the file
 would address the wrong object.
