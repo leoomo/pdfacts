@@ -1005,58 +1005,76 @@ class QpdfDocument:
             page = self._unwalked.get_object(objgen)
             resources = _inherited(page, "/Resources")
             top = _Context(resources, ("page",), resources, ("page",))
-            joined = _ParsedStreams(self._compressed())
             self.warnings()
             misread = self._misread()
-            machine = TextMachine(cap)
-            # What QPDF warns of while this page is read.
-            said: list[str] = []
-            fonts = _PageFonts(self._fonts, lambda: self._heard(said), self._unwalked)
-            states = _States(self._quiet_view, objgen)
-            colours = _Colours(self._compressed())
-            try:
-                # pikepdf repeats some of QPDF's warnings about the content as
-                # Python warnings; QPDF's queue, read below, holds them too.
-                # They are kept from the caller.
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    try:
-                        _read_text(
-                            joined._page_content(page), top, 0, machine, fonts, states, colours, ()
-                        )
-                    except TooMany:
-                        return ContentText(tuple(machine.glyphs[:cap]), True, None)
-                    except TextUnread as unread:
-                        return ContentText((), False, (unread.reason, unread.detail))
-                    except pikepdf.PdfError as error:
-                        return ContentText(
-                            (),
-                            False,
-                            ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
-                        )
-                self._heard(said)
-                said += [str(message) for message in joined._scratch.get_warnings()]
-                # QPDF warns of the content each time it reads it, but once of an
-                # object, as it first reads it. Which of the two the page says is
-                # decided by the kind of warning, not by whether this page or
-                # another was read first (#242).
-                content = (
-                    ("unreadable", "QPDF warns while it reads the content")
-                    if any(_OF_AN_OBJECT.search(message) is None for message in said)
-                    else None
-                )
-                if content is None and (misread or self._misread()):
-                    content = ("unreadable", "QPDF warns that it mis-read an object of the file")
-                if content is None and (fonts.heard or said):
-                    content = ("unreadable", "QPDF warns while it reads the content")
-                if content is not None:
-                    return ContentText((), False, content)
+            read = self._read_page_text(page, top, objgen, cap)
+            if isinstance(read, ContentText):
+                return read
+            machine, colours, said = read
+            lost = ContentText(
+                (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
+            )
+            if not said:
+                if misread or self._misread():
+                    return lost
                 return ContentText(
                     tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
                 )
-            finally:
-                # However the page ended, the document keeps the fonts it used.
-                self._fonts = fonts.kept
+            # QPDF warns of the content and of the streams it decodes each time it
+            # reads them, but of some objects once, as it first reads them: the
+            # page is read again, and what QPDF says again it says on every later
+            # read. Which detail the page gives does not depend on whether this
+            # page or another was read first (#242).
+            again = self._read_page_text(page, top, objgen, cap)
+            if isinstance(again, ContentText):
+                return again
+            if again[2]:
+                return ContentText(
+                    (), False, ("unreadable", "QPDF warns while it reads the content")
+                )
+            if misread or self._misread():
+                return lost
+            return ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
+
+    def _read_page_text(
+        self, page: pikepdf.Object, top: _Context, objgen: tuple[int, int], cap: int | None
+    ) -> ContentText | tuple[TextMachine, _Colours, list[str]]:
+        """One read of the page's text for page_content_text(): the answer where
+        the read ends early, or the machine, the colours and what QPDF warned of."""
+        joined = _ParsedStreams(self._compressed())
+        machine = TextMachine(cap)
+        said: list[str] = []
+        fonts = _PageFonts(self._fonts, lambda: self._heard(said), self._unwalked)
+        states = _States(self._quiet_view, objgen)
+        colours = _Colours(self._compressed())
+        try:
+            # pikepdf repeats some of QPDF's warnings about the content as
+            # Python warnings; QPDF's queue, read below, holds them too.
+            # They are kept from the caller.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    _read_text(
+                        joined._page_content(page), top, 0, machine, fonts, states, colours, ()
+                    )
+                except TooMany:
+                    return ContentText(tuple(machine.glyphs[:cap]), True, None)
+                except TextUnread as unread:
+                    return ContentText((), False, (unread.reason, unread.detail))
+                except pikepdf.PdfError as error:
+                    return ContentText(
+                        (),
+                        False,
+                        ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
+                    )
+            self._heard(said)
+            said += [str(message) for message in joined._scratch.get_warnings()]
+            if fonts.heard and not said:
+                said.append("a font was read while QPDF warned")
+            return machine, colours, said
+        finally:
+            # However the page ended, the document keeps the fonts it used.
+            self._fonts = fonts.kept
 
     def _heard(self, said: list[str] | None = None) -> bool:
         """Whether QPDF gave a warning since its queue was last drained, about
@@ -2196,11 +2214,6 @@ _KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$"
 
 def _countable(message: str) -> bool:
     return _MISREAD.search(message) is None
-
-
-# A warning QPDF gives of an object it resolves names the object, with or
-# without an offset, and comes once: when the object is first read.
-_OF_AN_OBJECT = re.compile(r"\(object \d+ \d+(?:, offset \d+)?\)")
 
 
 def _loses_a_value(message: str) -> bool:
