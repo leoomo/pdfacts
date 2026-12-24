@@ -1043,3 +1043,247 @@ def test_r3_main_receipt_labels_invocation_scope(tmp_path, monkeypatch):
     saved = json.loads(receipt.read_text(encoding="utf-8"))
     scope = saved.get("metadata_scope")
     assert isinstance(scope, str) and "latest invocation" in scope, scope
+
+
+# --- Round 4 (review task 140: git-free tests, thread build leak, machine bind) ---
+
+
+def test_r4_git_free_copy_suite_passes(tmp_path):
+    """test_time_libraries.py itself must pass where no .git directory is found."""
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[1]
+    dst_libs = tmp_path / "bench" / "libraries"
+    dst_tests = tmp_path / "tests"
+    shutil.copytree(
+        repo_root / "bench" / "libraries",
+        dst_libs,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    dst_tests.mkdir(parents=True)
+    shutil.copyfile(
+        repo_root / "tests" / "test_time_libraries.py",
+        dst_tests / "test_time_libraries.py",
+    )
+    # No .git anywhere under tmp_path and git must not walk above tmp_path.
+    env = dict(os.environ)
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(k, None)
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            str(dst_tests / "test_time_libraries.py"),
+            "-k",
+            "not git_free_copy",
+            "--tb=line",
+        ],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, (
+        f"git-free copy pytest exited {proc.returncode}:\n{proc.stdout[-3000:]}\n{proc.stderr[-1000:]}"
+    )
+
+
+def test_r4_git_commit_stays_strict_outside_git_repo(tmp_path):
+    """The real runner's git_commit must still fail loudly outside a git repo."""
+    code = (
+        "import sys, pathlib\n"
+        f"sys.path.insert(0, {str(LIBRARIES)!r})\n"
+        "import time_libraries as tl\n"
+        f"tl.ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "try:\n"
+        "    tl.git_commit()\n"
+        "except Exception as e:\n"
+        "    print(type(e).__name__)\n"
+        "else:\n"
+        "    raise SystemExit('git_commit returned a value outside a git repository')\n"
+    )
+    env = dict(os.environ)
+    for k in ("GIT_DIR", "GIT_WORK_TREE"):
+        env.pop(k, None)
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert out.returncode == 0 and "CalledProcessError" in out.stdout, (out.stdout, out.stderr)
+
+
+def test_r4_thread_constructor_interrupt_kills_child():
+    from unittest.mock import patch
+
+    held = []
+
+    def start(*a, **kw):
+        held.append(subprocess.Popen(*a, **kw))
+        return held[0]
+
+    try:
+        with patch.object(tl.threading, "Thread", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                tl.measure_once(
+                    [sys.executable, "-c", "import time; time.sleep(5)"],
+                    dict(os.environ),
+                    tl.Limits(),
+                    popen=start,
+                )
+        assert held and held[0].poll() is not None, (
+            "child still running after Thread() KeyboardInterrupt"
+        )
+        assert held[0].returncode is not None
+    finally:
+        for proc in held:
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_r4_thread_setup_line_sweep_no_child_leak():
+    """Interrupt on every line of measure_once's setup (spawn to reader.start) leaks no child."""
+    code = tl.measure_once.__code__
+    lines = sorted({e[2] for e in code.co_lines() if e[2] is not None})
+    # Identify source lines between `proc = spawn(` and `reader.start()` inclusive.
+    import inspect as _inspect
+
+    src_lines, start_ln = _inspect.getsourcelines(tl.measure_once)
+    setup_lines = set()
+    in_region = False
+    for i, text in enumerate(src_lines):
+        stripped = text.strip()
+        if stripped.startswith("proc = spawn("):
+            in_region = True
+        if in_region:
+            ln = start_ln + i
+            if ln in lines:
+                setup_lines.add(ln)
+            if stripped == "reader.start()" or stripped.startswith("reader.start()"):
+                break
+    setup_lines = sorted(setup_lines)
+    assert len(setup_lines) >= 3, f"expected >=3 setup lines, got {setup_lines}"
+
+    for target in setup_lines:
+        spawned = []
+        fired = []
+
+        def trace(fr, event, arg, _t=target, _f=fired):
+            if not _f and event == "line" and fr.f_code is code and fr.f_lineno == _t:
+                _f.append(1)
+                sys.settrace(None)
+                raise KeyboardInterrupt
+            return trace
+
+        def popen_spy(*a, **kw):
+            proc = subprocess.Popen(*a, **kw)
+            spawned.append(proc)
+            return proc
+
+        try:
+            sys.settrace(trace)
+            with contextlib.suppress(KeyboardInterrupt):
+                tl.measure_once(
+                    [sys.executable, "-c", "import time; time.sleep(5)"],
+                    dict(os.environ),
+                    tl.Limits(),
+                    popen=popen_spy,
+                )
+            sys.settrace(None)
+            leaked = [p for p in spawned if p.poll() is None]
+            assert not leaked, (
+                f"line {target}: {len(leaked)} child(ren) left running after interrupt"
+            )
+        finally:
+            sys.settrace(None)
+            for p in spawned:
+                if p.poll() is None:
+                    with contextlib.suppress(OSError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                    with contextlib.suppress(OSError):
+                        p.kill()
+                p.wait(timeout=5)
+
+
+def test_r4_resume_refuses_same_specs_different_machine(tmp_path):
+    """Reviewer repro: two Macs same OS/model/core count differing only in node identity."""
+    from unittest.mock import patch
+
+    fs = [dict(file="x.pdf", path="x.pdf", password="", sha256="0" * 64)]
+    for host, k in [("A", 1), ("B", 2)]:
+
+        def measure(*args, _k=k):
+            if _k == 1 and args[0][0] != str(tl.python_of("pdfacts")):
+                raise KeyboardInterrupt
+            return dict(time=float(_k), count=_k, rss_bytes=4)
+
+        with patch.object(tl.platform, "node", return_value=host):
+            if k == 1:
+                try:
+                    tl.run_suite(
+                        fs,
+                        tasks=("open-pages",),
+                        rounds=1,
+                        progress_path=tmp_path / "p",
+                        measure_fn=measure,
+                        uptime_fn=lambda: host,
+                        environment={"pdfacts": {"python": "3.13"}},
+                    )
+                except KeyboardInterrupt:
+                    pass
+            else:
+                b_calls = []
+
+                def measure_b(*args):
+                    b_calls.append(1)
+                    return measure(*args)
+
+                with pytest.raises(ValueError, match="host"):
+                    tl.run_suite(
+                        fs,
+                        tasks=("open-pages",),
+                        rounds=1,
+                        progress_path=tmp_path / "p",
+                        measure_fn=measure_b,
+                        uptime_fn=lambda: host,
+                        environment={"pdfacts": {"python": "3.13"}},
+                    )
+                assert b_calls == [], "host B measured cells into host A's progress before refusing"
+
+    # Same node name on two physical machines (different local random id) must also refuse.
+    p2 = tmp_path / "p2"
+    for local_id in ("a" * 32, "b" * 32):
+        if local_id.startswith("a"):
+            with (
+                patch.object(tl, "_machine_local_id", return_value=local_id, create=True),
+                patch.object(tl.platform, "node", return_value="same-node"),
+            ):
+                tl.run_suite(
+                    fs,
+                    tasks=("open-pages",),
+                    rounds=1,
+                    progress_path=p2,
+                    measure_fn=lambda *a: dict(time=1.0, count=1, rss_bytes=4),
+                    uptime_fn=lambda: "u",
+                    environment={"pdfacts": {"python": "3.13"}},
+                    commit_fn=lambda: "c" * 40,
+                )
+        else:
+            with patch.object(tl, "_machine_local_id", return_value=local_id, create=True):
+                with patch.object(tl.platform, "node", return_value="same-node"):
+                    with pytest.raises(ValueError, match="host"):
+                        tl.run_suite(
+                            fs,
+                            tasks=("open-pages",),
+                            rounds=1,
+                            progress_path=p2,
+                            measure_fn=lambda *a: dict(time=2.0, count=2, rss_bytes=4),
+                            uptime_fn=lambda: "u",
+                            environment={"pdfacts": {"python": "3.13"}},
+                            commit_fn=lambda: "c" * 40,
+                        )
