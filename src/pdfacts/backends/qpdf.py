@@ -437,7 +437,7 @@ class QpdfDocument:
         self._check_open()
         return len(self._pages)
 
-    def object_count(self) -> int | None:
+    def trailer_size(self) -> int | None:
         """The /Size of the trailer; None unless it is an integer greater than 0.
 
         Objects are not counted instead: that is a different number.

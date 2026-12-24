@@ -85,7 +85,7 @@ def test_a_character_is_a_glyph():
         0.0,
         10.0,
     )
-    assert glyph.box == Quad(Point(100, 98), Point(110, 98), Point(110, 108), Point(100, 108))
+    assert glyph.quad == Quad(Point(100, 98), Point(110, 98), Point(110, 108), Point(100, 108))
     assert (glyph.upright, glyph.render_mode, glyph.hyphen) == (True, 0, False)
 
 
@@ -101,7 +101,7 @@ def test_characters_at_one_origin_are_one_glyph():
         ],
     )
     assert texts(glyphs) == ["fi", "B"]
-    assert glyphs[0].box == Quad(Point(99, 98), Point(110, 98), Point(110, 108), Point(99, 108))
+    assert glyphs[0].quad == Quad(Point(99, 98), Point(110, 98), Point(110, 108), Point(99, 108))
     assert [g.ref.glyph_index for g in glyphs] == [0, 1]
 
 
@@ -116,11 +116,11 @@ def test_a_glyph_of_several_characters_takes_the_first_ones_values():
         ],
     )
     assert (glyph.render_mode, glyph.hyphen) == (3, True)
-    assert glyph.box == Quad(Point(100, 98), Point(110, 98), Point(110, 108), Point(100, 108))
+    assert glyph.quad == Quad(Point(100, 98), Point(110, 98), Point(110, 108), Point(100, 108))
     (unmapped,) = glyphs_of(0, 0, [char("f", 100), char("i", 100, map_error=True)])
     assert isinstance(unmapped.text, Unknown)
     (boxless,) = glyphs_of(0, 0, [char("f", 100), char("i", 100, loose=None)])
-    assert isinstance(boxless.box, Unknown)
+    assert isinstance(boxless.quad, Unknown)
 
 
 def test_a_space_at_the_next_origin_is_a_glyph_of_its_own():
@@ -167,7 +167,7 @@ def test_the_direction_from_the_matrix():
 def test_a_matrix_without_area_leaves_the_glyph_without_size_or_box():
     """PDFium gives (1, 0, 0, 0) for text under `1 0 0 0 0 0 cm`."""
     (glyph,) = glyphs_of(0, 0, [char("A", 100, matrix=(1.0, 0.0, 0.0, 0.0))])
-    for value in (glyph.direction, glyph.size, glyph.box, glyph.upright):
+    for value in (glyph.direction, glyph.size, glyph.quad, glyph.upright):
         assert isinstance(value, Unknown) and value.reason is UnknownReason.UNREADABLE
 
 
@@ -196,19 +196,19 @@ def test_the_box_at_the_glyphs_size():
     (glyph,) = glyphs_of(
         0, 0, [char("A", 100, matrix=(2.0, 0.0, 0.0, 3.0), loose=(100, 94, 120, 124))]
     )
-    assert glyph.box == Quad(Point(100, 94), Point(120, 94), Point(120, 124), Point(100, 124))
+    assert glyph.quad == Quad(Point(100, 94), Point(120, 94), Point(120, 124), Point(100, 124))
 
 
 def test_the_box_along_the_baseline_is_the_loose_box_across_the_ascent_and_descent():
     """The loose box begins before the origin, at the ink, and reaches above the ascent."""
     (glyph,) = glyphs_of(0, 0, [char("j", 100, loose=(99, 95, 106, 112))])
-    assert glyph.box == Quad(Point(99, 98), Point(106, 98), Point(106, 108), Point(99, 108))
+    assert glyph.quad == Quad(Point(99, 98), Point(106, 98), Point(106, 108), Point(99, 108))
 
 
 def test_the_box_begins_at_the_ink_where_the_loose_box_does():
     """PDFium gives some hyphens their ink box alone, beginning after the origin."""
     (glyph,) = glyphs_of(0, 0, [char("-", 100, loose=(102, 102, 108, 104))])
-    assert glyph.box == Quad(Point(102, 98), Point(108, 98), Point(108, 108), Point(102, 108))
+    assert glyph.quad == Quad(Point(102, 98), Point(108, 98), Point(108, 108), Point(102, 108))
 
 
 def test_the_box_of_a_turned_glyph_turns_with_it():
@@ -216,7 +216,7 @@ def test_the_box_of_a_turned_glyph_turns_with_it():
     (glyph,) = glyphs_of(
         0, 0, [char("A", 100, matrix=(0.0, 1.0, -1.0, 0.0), loose=(92, 100, 102, 110))]
     )
-    assert glyph.box == Quad(Point(102, 100), Point(102, 110), Point(92, 110), Point(92, 100))
+    assert glyph.quad == Quad(Point(102, 100), Point(102, 110), Point(92, 110), Point(92, 100))
 
 
 @pytest.mark.parametrize(
@@ -250,9 +250,9 @@ def test_what_pdfium_does_not_give_is_unknown():
     )
     first = glyphs[0]
     assert all(
-        isinstance(v, Unknown) for v in (first.direction, first.size, first.box, first.upright)
+        isinstance(v, Unknown) for v in (first.direction, first.size, first.quad, first.upright)
     )
-    assert isinstance(glyphs[1].box, Unknown) and isinstance(glyphs[2].box, Unknown)
+    assert isinstance(glyphs[1].quad, Unknown) and isinstance(glyphs[2].quad, Unknown)
     assert isinstance(glyphs[3].render_mode, Unknown) and isinstance(glyphs[3].hyphen, Unknown)
     assert glyphs[1].upright is True
 

@@ -29,10 +29,19 @@ may break callers.
   "Deprecated" and "Removed" headings of this changelog. README lists what is
   not covered, `pdfacts.backends` among it, and SECURITY.md which
   versions receive fixes: the newest release only (#273).
-- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
-  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+- `scripts()` takes its allowance by name only:
+  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
+- Four names say what they hold (#281). Callers rename them; there are no aliases:
+  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
+    apart from `Limits.max_bytes`, which bounds the input file.
+  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
+    as QPDF reads it, not a count of objects. In a well-formed file it is one more
+    than the highest object number.
+  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
+  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
+    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
 
 ### Fixed
 
