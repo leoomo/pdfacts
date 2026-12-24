@@ -163,38 +163,46 @@ def file_with_warning_in_appearance_resources() -> bytes:
 
 def test_issue_example_paths_agree_across_calls_and_read_orders():
     data = file_issue_243()
-    # Reference order: content read by QPDF (V2 glyphs) before paths().
+    # Construction: page content `q Q` draws nothing; the annotation's appearance
+    # facts are unknown because QPDF mis-reads content object 4 (/Length 3 twice),
+    # so paths() gives one placeholder Path (EXPECTED_UNKNOWN_PATH).
     with pdfacts.open(data) as doc:
         pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        reference_paths = pdfacts.paths(doc, 0)
+        after_glyphs = pdfacts.paths(doc, 0)
+        assert after_glyphs == (EXPECTED_UNKNOWN_PATH,)
         assert any("(object 4 0," in w and "/Length" in w for w in doc.warnings)
 
     with pdfacts.open(data) as doc:
         first = pdfacts.paths(doc, 0)
         second = pdfacts.paths(doc, 0)
         third = pdfacts.paths(doc, 0)
-        assert first == second == third
-        assert first == reference_paths
+        assert first == second == third == (EXPECTED_UNKNOWN_PATH,)
 
     with pdfacts.open(data) as doc:
         pdfacts.images(doc, 0)
         after_images = pdfacts.paths(doc, 0)
-    assert after_images == reference_paths
+    assert after_images == (EXPECTED_UNKNOWN_PATH,)
 
 
 def test_issue_example_images_agree_across_calls_and_read_orders():
     data = file_issue_243()
+    # Construction: one placeholder Image (EXPECTED_UNKNOWN_IMAGE) of the unknown
+    # appearance, whatever was read before.
     with pdfacts.open(data) as doc:
         pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        reference_images = pdfacts.images(doc, 0)
-        assert len(reference_images) == 1  # the placeholder image of the appearance
+        after_glyphs = pdfacts.images(doc, 0)
+        assert after_glyphs == (EXPECTED_UNKNOWN_IMAGE,)
 
     with pdfacts.open(data) as doc:
         first = pdfacts.images(doc, 0)
         second = pdfacts.images(doc, 0)
         third = pdfacts.images(doc, 0)
-        assert first == second == third
-        assert first == reference_images
+        assert first == second == third == (EXPECTED_UNKNOWN_IMAGE,)
+
+    with pdfacts.open(data) as doc:
+        pdfacts.paths(doc, 0)
+        after_paths = pdfacts.images(doc, 0)
+    assert after_paths == (EXPECTED_UNKNOWN_IMAGE,)
 
 
 # --- exact expected values from construction and conventions ------------------
@@ -265,10 +273,8 @@ def test_images_after_glyphs_are_the_same_on_every_call_and_order(kind, rules):
     with pdfacts.open(data) as doc:
         fresh_images = [pdfacts.images(doc, 0) for _ in range(2)]
 
-    assert after_first == after_second
-    assert after_first == fresh_images[0] == fresh_images[1]
-    if kind == "overflow":
-        assert after_first == (EXPECTED_UNKNOWN_IMAGE,)
+    assert after_first == after_second == (EXPECTED_UNKNOWN_IMAGE,)
+    assert fresh_images == [(EXPECTED_UNKNOWN_IMAGE,), (EXPECTED_UNKNOWN_IMAGE,)]
 
 
 @pytest.mark.parametrize("kind", ["length-dup", "overflow"])
@@ -283,10 +289,8 @@ def test_paths_after_words_are_the_same_on_every_call_and_order(kind, rules):
     with pdfacts.open(data) as doc:
         fresh_paths = [pdfacts.paths(doc, 0) for _ in range(2)]
 
-    assert after_first == after_second
-    assert after_first == fresh_paths[0] == fresh_paths[1]
-    if kind == "overflow":
-        assert after_first == (EXPECTED_UNKNOWN_PATH,)
+    assert after_first == after_second == (EXPECTED_UNKNOWN_PATH,)
+    assert fresh_paths == [(EXPECTED_UNKNOWN_PATH,), (EXPECTED_UNKNOWN_PATH,)]
 
 
 @pytest.mark.parametrize("first_reader", ["glyphs", "words", "annotations", "widgets"])
@@ -469,3 +473,192 @@ def test_task134_appearance_pattern_unknown_on_every_call_whatever_first():
                 assert path.fill_colour == _COLOUR_PAIR_UNKNOWN, (first_reader, path.fill_colour)
             assert found[0] == found[1] == found[2]
             assert pdfacts.images(d, 0) == ()
+
+
+# --- Task 161 (#243 review): ObjStm spent by earlier readers, independent red ----
+
+
+def _reviewer_shared_objstm_pdf() -> bytes:
+    # Reviewer task-161 verbatim construction: pattern 9 is `<< /PatternType 2 >>`
+    # inside truncated Flate object stream 7 (with `(abc)` object 10 that the
+    # annotation's /Contents also names). Page content sets `/P` (in ObjStm 7),
+    # while annotation 5's appearance 6 has its own clean, uncompressed pattern
+    # 11 (`/G`) and paints `1 0 0 rg` red after `Q` restores the graphics state.
+    import struct
+    import zlib
+
+    o = b"<< /PatternType 2 >>"
+    b = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R]"
+                b" /Contents 4 0 R /Resources << /Pattern << /P 9 0 R >> >> >>"
+            ),
+            11: o,
+            5: (
+                b"<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] /F 4"
+                b" /Contents 10 0 R /AP << /N 6 0 R >> >>"
+            ),
+            6: stream(
+                b"q /Pattern cs /G scn Q 1 0 0 rg 0 0 4 4 re f",
+                b"/Type /XObject /Subtype /Form /BBox [0 0 4 4]"
+                b" /Resources << /Pattern << /G 11 0 R >> >>",
+            ),
+            4: stream(b"q /Pattern cs /P scn Q 0 0 4 4 re f"),
+        },
+        [(9, o), (10, b"(abc)")],
+        {9: 0, 10: 1},
+        1,
+    )
+    cut = zlib.compress(b"9 0 10 21 " + o + b" (abc) ")[:-2]
+    h = (
+        b[: b.index(b"7 0 obj")]
+        + b"7 0 obj\n"
+        + stream(cut, b"/Type /ObjStm /N 2 /First 10 /Filter /FlateDecode")
+        + b"\nendobj\n"
+    )
+    i = b.index(b"8 0 obj")
+
+    def row(n: int) -> bytes:
+        return struct.pack(">BIH", 1, n, 0)
+
+    return h + b[i:].replace(row(i), row(len(h))).replace(
+        b"startxref\n%d" % i, b"startxref\n%d" % len(h)
+    )
+
+
+_RED_FILL = DisplayColour(255, 0, 0, 255)
+_AP_RED_REF = AnnotationRef(
+    page_index=0, annotation_index=0, kind="Square", object_number=5, generation=0
+)
+
+
+def _assert_page_unread_and_appearance_red(found):
+    # Expected from construction:
+    # - item 0 is the page's rectangle (`annotation is None`, drawing_index 0): page
+    #   content sets `/P` whose object 9 sits in the truncated ObjStm 7, and reading
+    #   the page's colours hears QPDF's warning -> fill unread with _COLOUR_PAIR_UNKNOWN;
+    # - item 1 is annotation 5's appearance rectangle (`/Rect` [20 20 60 60] mapped from
+    #   `/BBox` [0 0 4 4], `/F` 4, drawing_index 1): its stream 6 restores colour with
+    #   `Q`, sets `1 0 0 rg` red and fills -> fill_colour is red (its clean pattern /G
+    #   is uncompressed object 11 and independent of ObjStm 7).
+    assert isinstance(found, tuple) and len(found) == 2, found
+    page_path, ap_path = found
+    assert page_path.ref == GraphicRef(page_index=0, annotation=None, drawing_index=0)
+    assert page_path.annotation_flags is None
+    assert page_path.fill_colour == _COLOUR_PAIR_UNKNOWN, page_path.fill_colour
+    assert ap_path.ref == GraphicRef(page_index=0, annotation=_AP_RED_REF, drawing_index=1)
+    assert ap_path.annotation_flags == 4
+    assert ap_path.fill_colour == _RED_FILL, ap_path.fill_colour
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [None, "images", "annotations", "images_twice", "words"],
+    ids=["fresh", "images-first", "annotations-first", "images-twice", "words-first"],
+)
+def test_t161_shared_objstm_page_unknown_and_independent_appearance_red_all_orders(prior):
+    data = _reviewer_shared_objstm_pdf()
+    # Fresh documents with different first readers (verbatim reviewer repro).
+    with pdfacts.open(data) as doc:
+        w = doc.warnings
+        if prior == "images":
+            pdfacts.images(doc, 0)
+        elif prior == "annotations":
+            pdfacts.annotations(doc, 0)
+        elif prior == "images_twice":
+            pdfacts.images(doc, 0)
+            pdfacts.images(doc, 0)
+        elif prior == "words":
+            pdfacts.words(doc, 0)
+        p1 = pdfacts.paths(doc, 0)
+        i1 = pdfacts.images(doc, 0)
+        p2 = pdfacts.paths(doc, 0)
+        i2 = pdfacts.images(doc, 0)
+        assert i1 == i2 == (), (prior, i1, i2)
+        _assert_page_unread_and_appearance_red(p1)
+        assert p1 == p2, (prior, p1, p2)
+        assert doc.warnings == w, (prior, doc.warnings, w)
+        assert doc._qpdf.misread() is False
+
+    # One document read in many interleaved orders (no reopening between calls).
+    with pdfacts.open(data) as doc:
+        w = doc.warnings
+        _assert_page_unread_and_appearance_red(pdfacts.paths(doc, 0))
+        pdfacts.annotations(doc, 0)
+        _assert_page_unread_and_appearance_red(pdfacts.paths(doc, 0))
+        assert pdfacts.images(doc, 0) == ()
+        _assert_page_unread_and_appearance_red(pdfacts.paths(doc, 0))
+        assert doc.warnings == w
+
+
+def _two_pages_sharing_pattern_in_objstm() -> bytes:
+    # Reviewer's graphics-only cross-page variant of task 134's script:
+    # Kids [3 0 R 5 0 R], Count 2, object 3 copied as 5 (both use /P in ObjStm 7).
+    import struct
+    import zlib
+
+    o = b"<< /PatternType 2 >>"
+    page_body = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300]"
+        b" /Contents 4 0 R /Resources << /Pattern << /P 9 0 R >> >> >>"
+    )
+    b = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            3: page_body,
+            5: page_body,
+            4: stream(b"q /Pattern cs /P scn Q 0 0 4 4 re f"),
+        },
+        [(9, o)],
+        {9: 0},
+        1,
+    )
+    cut = zlib.compress(b"9 0 " + o + b" ")[:-2]
+    h = (
+        b[: b.index(b"7 0 obj")]
+        + b"7 0 obj\n"
+        + stream(cut, b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode")
+        + b"\nendobj\n"
+    )
+    i = b.index(b"8 0 obj")
+
+    def row(n: int) -> bytes:
+        return struct.pack(">BIH", 1, n, 0)
+
+    return h + b[i:].replace(row(i), row(len(h))).replace(
+        b"startxref\n%d" % i, b"startxref\n%d" % len(h)
+    )
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [None, "images1", "images0", "paths1", "images1_paths1_images0"],
+    ids=["fresh", "images-page1", "images-page0", "paths-page1", "interleaved"],
+)
+def test_t161_first_page_using_shared_pattern_not_depended_on_prior_pages(prior):
+    data = _two_pages_sharing_pattern_in_objstm()
+    with pdfacts.open(data) as d:
+        w = d.warnings
+        if prior == "images1":
+            assert pdfacts.images(d, 1) == ()
+        elif prior == "images0":
+            assert pdfacts.images(d, 0) == ()
+        elif prior == "paths1":
+            r = pdfacts.paths(d, 1)
+            assert isinstance(r, tuple) and len(r) == 1 and r[0].fill_colour == _COLOUR_PAIR_UNKNOWN
+        elif prior == "images1_paths1_images0":
+            pdfacts.images(d, 1)
+            pdfacts.paths(d, 1)
+            pdfacts.images(d, 0)
+        # Page 0 and page 1 both use pattern 9 in the same truncated ObjStm 7;
+        # every page's own colour read sees QPDF's warning on every call.
+        for _ in range(3):
+            r0 = pdfacts.paths(d, 0)
+            assert isinstance(r0, tuple) and len(r0) == 1, r0
+            assert r0[0].fill_colour == _COLOUR_PAIR_UNKNOWN, (prior, r0[0].fill_colour)
+            assert pdfacts.images(d, 0) == ()
+        assert d.warnings == w
