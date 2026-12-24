@@ -688,14 +688,15 @@ def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_fir
 def compressed_object_in_a_cut_stream() -> bytes:
     """A page drawing /X, object 9, kept in an object stream whose Flate data is cut:
     QPDF warns of the stream once, by its offset alone, as it first reads object 9.
-    The page's content has a duplicated /Length, which QPDF mis-reads."""
+    The page's content stream dictionary has a broken hex value <zz>, which QPDF
+    mis-reads once (a duplicate key no longer serves as mis-read since #195)."""
     data = build_with_object_stream(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
             4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R "
             b"/Resources << /XObject << /X 9 0 R >> >> >>",
-            5: stream(b"/X Do", b"/Length 5"),
+            5: b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream",
         },
         [(9, b"null")],
         {9: 0},
@@ -741,10 +742,12 @@ def offset_0_rule_a_unknown(number: int) -> Unknown:
 
 def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content():
     # Object 6 is listed at offset 0: rule A's uncertain span makes every value
-    # from QPDF unknown on open (#220, round 3), including all six text reads.
+    # from QPDF unknown on open (#220), including all six text reads. The content
+    # stream also carries main's broken hex value <zz> (#195).
     shown = b"/X Do"
+    content4 = b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream"
     data = at_offset_0(
-        page(shown, xobjects=b"/X 6 0 R", objects={4: stream(shown, b"/Length 5"), 6: b"null"}),
+        page(shown, xobjects=b"/X 6 0 R", objects={4: content4, 6: b"null"}),
         6,
     )
     refusal = offset_0_rule_a_unknown(6)
@@ -758,13 +761,30 @@ def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content(
     assert answers == [refusal] * 6
 
 
+def test_a_warning_of_an_object_given_once_real_offset():
+    # Same construction as main's #242/#195 test with object 6 at its real xref
+    # offset, where rule A finds a matching header and clean span: QPDF warns of
+    # it once, and the content stream's broken hex value <zz> mis-reads (#195).
+    shown = b"/X Do"
+    content4 = b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream"
+    data = page(shown, xobjects=b"/X 6 0 R", objects={4: content4, 6: b"null"})
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(data) as document:
+        answers = [
+            read(document, 0, rules=rules)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V2, TextRules.V3)
+        ]
+    assert answers == [lost] * 6
+
+
 CONTENT_WARNS = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
 
 
 def test_a_page_whose_read_warns_once_of_an_object_is_unknown_every_time():
     # Object 6 is listed at offset 0: rule A's uncertain span refuses on open.
     refusal = offset_0_rule_a_unknown(6)
-    with pdfacts.open(offset_0_file_drawn_by(1)) as document:
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
         answers = [
             read(document, 0, rules=rules)
             for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
@@ -777,14 +797,14 @@ def test_a_page_whose_read_warns_once_of_an_object_is_unknown_every_time():
 @pytest.mark.parametrize("order", [(0, 1, 0, 1), (1, 0, 1, 0)], ids=["first", "second"])
 def test_pages_that_resolve_an_object_warned_of_once_are_unknown_in_any_order(order):
     refusal = offset_0_rule_a_unknown(6)
-    with pdfacts.open(offset_0_file_drawn_by(2)) as document:
+    with pdfacts.open(object_at_offset_0_drawn_by(2)) as document:
         assert [pdfacts.glyphs(document, i, rules=TextRules.V2) for i in order] == [refusal] * 4
 
 
 @pytest.mark.parametrize("order", [(0, 1, 0), (1, 0, 0)], ids=["own-first", "other-first"])
 def test_a_page_that_warns_once_of_an_object_says_so_after_another_page_mis_read_one(order):
-    # Object 6 is listed at offset 0 (rule A uncertain on open); page 1 has a
-    # duplicated /Length. Rule A on open makes both pages' QPDF values unknown.
+    # Object 6 is listed at xref offset 0, where its header does not stand:
+    # rule A's uncertain span makes all QPDF values Unknown(engines-disagree).
     data = at_offset_0(
         pages(
             [b"/X Do", stream(b"q Q", b"/Length 3")],
@@ -799,8 +819,8 @@ def test_a_page_that_warns_once_of_an_object_says_so_after_another_page_mis_read
     assert answers == [refusal] * 3
 
 
-def offset_0_file_drawn_by(count: int) -> bytes:
-    """`count` pages, each drawing /X, object 6, which the file lists at offset 0."""
+def object_at_offset_0_drawn_by(count: int) -> bytes:
+    """`count` pages drawing /X, object 6, listed at xref offset 0 (#220 rule A)."""
     return at_offset_0(
         pages(
             [b"/X Do"] * count,
@@ -966,9 +986,11 @@ def test_another_reader_that_resolved_the_object_first_changes_no_answer():
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])
 def test_a_page_whose_content_warns_says_so_after_another_page_mis_read_an_object(order):
-    # Page 0 makes QPDF warn of its content each time it is read; page 1 has a
-    # duplicated /Length, which QPDF warns of once (#242, review).
-    data = pages([b"BT ET )", stream(b"q Q", b"/Length 3")])
+    # Page 0 makes QPDF warn of its content each time it is read; page 1's content
+    # stream dictionary has a broken hex value <zz>, which QPDF warns of once
+    # (#242, review; #195 relaxed duplicate keys, not broken hex strings).
+    p1_content = b"<< /Length 3 /Extra <zz> >>\nstream\nq Q\nendstream"
+    data = pages([b"BT ET )", p1_content])
     expected = {
         0: Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
         1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),

@@ -18,7 +18,7 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
-from pdfacts.core.geometry import DeviceColour
+from pdfacts.core.geometry import DeviceColour, Matrix, Rect
 from pdfacts.core.refs import AnnotationRef, ObjectRef
 from pdfacts.core.strings import decode_name, decode_text_string
 from pdfacts.core.values import Unknown, UnknownReason
@@ -38,6 +38,9 @@ def annotations(document: "Document", page_index: int) -> "tuple[Annotation, ...
     Each with its place and object, its rectangle and flags, and its
     /Contents, its /C colour and the appearance its /AP selects, as the file
     writes them. Or why they are unknown.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
@@ -180,21 +183,33 @@ def _colour(written: Written | None) -> DeviceColour | Unknown | None:
     return DeviceColour(tuple(numbers))
 
 
+def _box_and_matrix(
+    bbox: Written | str | None, matrix: Written | str | None
+) -> tuple[Rect | None | Unknown, Matrix | None | Unknown]:
+    """/BBox and /Matrix of an appearance stream, by AnnotationAppearance's rules."""
+    box = (
+        Unknown(_UNREADABLE, bbox)
+        if isinstance(bbox, str)
+        else rect_of(bbox, absent=None, detail="the /BBox of the appearance is not four numbers")
+    )
+    mat = (
+        Unknown(_UNREADABLE, matrix)
+        if isinstance(matrix, str)
+        else matrix_of(
+            matrix, absent=None, detail="the /Matrix of the appearance is not six numbers"
+        )
+    )
+    return box, mat
+
+
 def _appearance(selected: SelectedAppearance | str | None) -> AnnotationAppearance | Unknown | None:
     if selected is None or isinstance(selected, str):
         return None if selected is None else Unknown(_UNREADABLE, selected)
+    box, matrix = _box_and_matrix(selected.bbox, selected.matrix)
     return AnnotationAppearance(
         # A stream is always an indirect object: its object number and
         # generation are those of the stream.
         ref=ObjectRef(object_number=selected.object_number, generation=selected.generation),
-        bbox=rect_of(
-            selected.bbox,
-            absent=None,
-            detail="the /BBox of the appearance is not four numbers",
-        ),
-        matrix=matrix_of(
-            selected.matrix,
-            absent=None,
-            detail="the /Matrix of the appearance is not six numbers",
-        ),
+        bbox=box,
+        matrix=matrix,
     )

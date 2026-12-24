@@ -27,6 +27,9 @@ from pdfacts import (
     images,
     paths,
 )
+from pdfacts.core.refs import AnnotationRef, GraphicRef
+from pdfacts.graphics.images import Image
+from pdfacts.graphics.paths import Path
 from synthetic.builder import build, stream
 
 FORM = b"/Type /XObject /Subtype /Form /BBox [0 0 400 300]"
@@ -654,3 +657,97 @@ def test_a_document_of_pdfacts_and_a_page_it_has():
 def test_the_entry_points_and_the_capability():
     assert {"paths", "images"} <= set(pdfacts.__all__)
     assert capabilities()[Capability.GRAPHICS] is True
+
+
+# --- #254 item 3: /Annots [5 0 R 7 0 R] with clean square and later broken object -------
+
+
+_SQUARE_AP_6 = stream(b"0 0 10 10 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
+_SQUARE_5 = b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /F 4 /AP << /N 6 0 R >> >>"
+_LOST_AP_DETAIL = "QPDF warns that it misread an object of the file"
+
+
+def _expected_lost_ap_path() -> Path:
+    why = Unknown(UnknownReason.UNREADABLE, _LOST_AP_DETAIL)
+    aref = AnnotationRef(
+        page_index=0, annotation_index=0, kind="Square", object_number=5, generation=0
+    )
+    return Path(
+        ref=GraphicRef(page_index=0, annotation=aref, drawing_index=0),
+        subpaths=why,
+        fill=why,
+        stroke=why,
+        fill_colour=why,
+        stroke_colour=why,
+        line_width=why,
+        dash=why,
+        line_cap=why,
+        line_join=why,
+        annotation_flags=why,
+    )
+
+
+def _expected_lost_ap_image() -> Image:
+    why = Unknown(UnknownReason.UNREADABLE, _LOST_AP_DETAIL)
+    aref = AnnotationRef(
+        page_index=0, annotation_index=0, kind="Square", object_number=5, generation=0
+    )
+    return Image(
+        ref=GraphicRef(page_index=0, annotation=aref, drawing_index=1),
+        corners=why,
+        pixel_width=why,
+        pixel_height=why,
+        colour_space=why,
+        bits_per_pixel=why,
+        annotation_flags=why,
+    )
+
+
+def test_254_item3_later_broken_entry_makes_first_path_unknown_like_later_calls():
+    data = page_file(
+        b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"<zz>"}
+    )
+    with pdfacts.open(data) as d:
+        p1 = paths(d, 0)
+        p2 = paths(d, 0)
+    assert p1 == (_expected_lost_ap_path(),), p1
+    assert p2 == p1
+
+    with pdfacts.open(data) as d:
+        i1 = images(d, 0)
+    assert i1 == (_expected_lost_ap_image(),), i1
+
+
+def test_254_item3_paths_and_images_equal_called_twice_and_in_both_orders():
+    data = page_file(
+        b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"<zz>"}
+    )
+    with pdfacts.open(data) as d:
+        p1, i1, p2, i2 = paths(d, 0), images(d, 0), paths(d, 0), images(d, 0)
+    with pdfacts.open(data) as d:
+        i3, p3, i4 = images(d, 0), paths(d, 0), images(d, 0)
+    assert p1 == p2 == p3 == (_expected_lost_ap_path(),)
+    assert i1 == i2 == i3 == i4 == (_expected_lost_ap_image(),)
+
+
+def test_254_item3_green_controls_broken_only_and_clean_square():
+    # /Annots [6 0 R] with broken hex body 6 = `<zz>` (rule A clean): PDFium draws nothing (`()`).
+    broken_only = page_file(b"", annots=b"[6 0 R]", objects={6: b"<zz>"})
+    with pdfacts.open(broken_only) as d:
+        assert paths(d, 0) == ()
+        assert images(d, 0) == ()
+
+    # `/Annots 7 0 R` with 7 = `<zz>` (not an array, rule A clean): PDFium draws nothing (`()`).
+    non_array = page_file(b"", annots=b"7 0 R", objects={7: b"<zz>"})
+    with pdfacts.open(non_array) as d:
+        assert paths(d, 0) == ()
+        assert images(d, 0) == ()
+
+    # Clean square: one path with /F 4, no images.
+    clean = page_file(b"", annots=b"[5 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6})
+    with pdfacts.open(clean) as d:
+        p = paths(d, 0)
+        assert isinstance(p, tuple) and len(p) == 1
+        assert not isinstance(p[0].subpaths, Unknown)
+        assert p[0].annotation_flags == 4
+        assert images(d, 0) == ()

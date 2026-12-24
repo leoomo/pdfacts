@@ -112,7 +112,9 @@ def contents(
     index: int, number: int, form: ContentsForm, named: int = 0, array=None
 ) -> PageContents:
     """The page at `index`, object `number`, its /Contents at `named` of Inspection.contents."""
-    return PageContents(page_index=index, ref=ref(number), form=form, array=array, contents=named)
+    return PageContents(
+        page_index=index, ref=ref(number), form=form, array=array, contents_index=named
+    )
 
 
 def named(*streams: ContentsStream, others: int = 0) -> Contents:
@@ -131,7 +133,7 @@ def test_a_page_and_its_content_stream():
     )
     stream_4 = ContentsStream(ref=ref(4), length=len(BODY), length_indirect=False)
     assert found == Inspection(
-        size=6,
+        trailer_size=6,
         objects=counts(5, 1, 3),
         pages=(contents(0, 3, ContentsForm.STREAM),),
         contents=(named(stream_4),),
@@ -201,7 +203,7 @@ def test_two_pages_and_their_objects():
     )
     stream_4 = ContentsStream(ref=ref(4), length=len(BODY), length_indirect=False)
     assert found.contents == (named(stream_4), named())
-    assert (found.size, found.objects) == (6, counts(5, 1, 4, 0))
+    assert (found.trailer_size, found.objects) == (6, counts(5, 1, 4, 0))
 
 
 def test_what_pages_share_is_listed_once():
@@ -300,7 +302,7 @@ def test_more_objects_of_another_generation():
     found = inspected(data)
     content = found.active_content
     assert content.xfa == (ref(5, 2),)
-    assert content.embedded_files == (EmbeddedFile(specification=ref(6, 3), streams=0),)
+    assert content.embedded_files == (EmbeddedFile(specification=ref(6, 3), streams_index=0),)
     assert content.embedded_streams == ((ref(7, 4),),)
     assert found.pages[0].array == ref(8, 5)
 
@@ -767,7 +769,7 @@ def test_an_encryption_dictionary_qpdf_reads_as_null():
         "PDFium reads the file as encrypted, revision 4, QPDF as not encrypted",
     )
     assert inspected(data) == Inspection(
-        size=reason,
+        trailer_size=reason,
         objects=reason,
         pages=reason,
         contents=reason,
@@ -1078,7 +1080,7 @@ def test_a_misread_object():
     found = inspected(one_page(b" /OpenAction 6 0 R", b" /Contents 4 0 R", objects))
     misread = Unknown(UnknownReason.UNREADABLE, MISREAD)
     assert (found.objects, found.pages, found.active_content) == (misread, misread, misread)
-    assert (found.size, found.encryption) == (7, None)
+    assert (found.trailer_size, found.encryption) == (7, None)
     assert [message[message.index("(object") :].split(",")[0] for message in found.warnings] == [
         "(object 5 0"
     ]
@@ -1106,7 +1108,7 @@ def test_pages_qpdf_found_otherwise():
     )
     assert (content.actions, content.sequences, content.triggers) == (unknown,) * 3
     assert content.xfa == (ref(5),)
-    assert content.embedded_files == (EmbeddedFile(specification=ref(6), streams=0),)
+    assert content.embedded_files == (EmbeddedFile(specification=ref(6), streams_index=0),)
     assert content.embedded_streams == ((ref(7),),)
     assert isinstance(found.objects, ObjectCounts)
 
@@ -1126,7 +1128,7 @@ def test_where_every_value_of_qpdf_is_unknown():
     with pdfacts.open(data) as document:
         found = inspect(document)
     assert found == Inspection(
-        size=reason,
+        trailer_size=reason,
         objects=reason,
         pages=reason,
         contents=reason,
@@ -1155,10 +1157,10 @@ def test_the_active_content():
     latin = Name(raw=b"Caf\xe9", text="Caf\xe9", encoding=NameEncoding.LATIN1)
     assert found == ActiveContent(
         actions=(
-            Action(kind=name("JavaScript"), ref=ref(4), next=0),
-            Action(kind=name("URI"), ref=ref(5), next=None),
-            Action(kind=name("GoTo"), ref=ref(7), next=None),
-            Action(kind=latin, ref=ref(8), next=None),
+            Action(kind=name("JavaScript"), ref=ref(4), next_index=0),
+            Action(kind=name("URI"), ref=ref(5), next_index=None),
+            Action(kind=name("GoTo"), ref=ref(7), next_index=None),
+            Action(kind=latin, ref=ref(8), next_index=None),
         ),
         sequences=((1,),),
         triggers=(
@@ -1168,7 +1170,7 @@ def test_the_active_content():
                 page_index=None,
                 annotation_index=None,
                 event="OpenAction",
-                action=0,
+                action_index=0,
             ),
             ActionTrigger(
                 place=ActionPlace.ANNOTATION,
@@ -1176,11 +1178,11 @@ def test_the_active_content():
                 page_index=0,
                 annotation_index=1,
                 event="A",
-                action=2,
+                action_index=2,
             ),
         ),
         xfa=(ref(11),),
-        embedded_files=(EmbeddedFile(specification=ref(9), streams=0),),
+        embedded_files=(EmbeddedFile(specification=ref(9), streams_index=0),),
         embedded_streams=((ref(10),),),
     )
 
@@ -1273,7 +1275,7 @@ def test_the_entries_of_fields():
     ]
 
 
-def test_the_deadline_between_the_two_reads(monkeypatch):
+def test_the_deadline_between_the_two_reads(monkeypatch, clock):
     """Checked again before the active content is read, every object read a
     second time: here the clock passes it while the structure is read."""
     from pdfacts.core.document import FeatureAccess
@@ -1291,9 +1293,8 @@ def test_the_deadline_between_the_two_reads(monkeypatch):
 
     monkeypatch.setattr(FeatureAccess, "structure", structure)
     monkeypatch.setattr(FeatureAccess, "active_content", active_content)
-    with pdfacts.open(
-        one_page(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(one_page(), limits=Limits(deadline_seconds=5)) as document:
         with pytest.raises(LimitExceededError):
             inspect(document)
 
@@ -1312,7 +1313,7 @@ def test_no_second_read_where_qpdf_misread(monkeypatch):
     assert found.active_content == Unknown(UnknownReason.UNREADABLE, MISREAD)
 
 
-def test_the_deadline(monkeypatch):
+def test_the_deadline(monkeypatch, clock):
     """Checked when inspect() begins, as for the other features: before the
     structure is read."""
     from pdfacts.core.document import FeatureAccess
@@ -1321,9 +1322,8 @@ def test_the_deadline(monkeypatch):
         raise AssertionError("the structure read")
 
     now = [0.0]
-    with pdfacts.open(
-        one_page(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(one_page(), limits=Limits(deadline_seconds=5)) as document:
         monkeypatch.setattr(FeatureAccess, "structure", structure)
         now[0] = 6.0
         with pytest.raises(LimitExceededError) as raised:
@@ -1347,7 +1347,7 @@ def test_a_kind_that_is_no_name(written, kind):
     """/OpenAction's action, its /S a string, or absent: listed, its kind
     unknown, invalid, or none."""
     found = inspected(one_page(b" /OpenAction << " + written + b" >>")).active_content
-    assert found.actions == (Action(kind=kind, ref=ref(1), next=None),)
+    assert found.actions == (Action(kind=kind, ref=ref(1), next_index=None),)
 
 
 def test_the_indices_of_sequences_and_streams():
@@ -1365,7 +1365,7 @@ def test_the_indices_of_sequences_and_streams():
     }
     entries = b" /OpenAction 4 0 R /Names << /JavaScript << /Names [(b) 6 0 R] >> >>"
     found = inspected(one_page(entries, objects=objects)).active_content
-    assert [(one.ref, one.next) for one in found.actions] == [
+    assert [(one.ref, one.next_index) for one in found.actions] == [
         (ref(4), 0),
         (ref(5), None),
         (ref(6), 1),
@@ -1373,8 +1373,8 @@ def test_the_indices_of_sequences_and_streams():
     ]
     assert found.sequences == ((1,), (3,))
     assert found.embedded_files == (
-        EmbeddedFile(specification=ref(8), streams=0),
-        EmbeddedFile(specification=ref(10), streams=1),
+        EmbeddedFile(specification=ref(8), streams_index=0),
+        EmbeddedFile(specification=ref(10), streams_index=1),
     )
     assert found.embedded_streams == ((ref(9),), (ref(11),))
 
@@ -1430,7 +1430,7 @@ def test_a_page_event():
             page_index=0,
             annotation_index=None,
             event="O",
-            action=0,
+            action_index=0,
         ),
     )
 
@@ -1563,16 +1563,16 @@ def test_the_values_are_frozen():
     values += [found.encryption.permissions, found.encryption.crypt_filters[0], ref(1)]
     values += [
         NOTHING,
-        Action(kind=None, ref=ref(1), next=None),
+        Action(kind=None, ref=ref(1), next_index=None),
         ActionTrigger(
             place=ActionPlace.DOCUMENT,
             owner=ref(1),
             page_index=None,
             annotation_index=None,
             event="OpenAction",
-            action=0,
+            action_index=0,
         ),
-        EmbeddedFile(specification=ref(1), streams=0),
+        EmbeddedFile(specification=ref(1), streams_index=0),
     ]
     for value in values:
         field = dataclasses.fields(value)[0].name

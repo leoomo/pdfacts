@@ -850,25 +850,37 @@ def test_asking_for_the_warnings_changes_no_fact(read, asked):
 
 @pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
 def test_annots_that_are_no_array_in_an_object_qpdf_mis_read(read):
-    """/Annots is a dictionary that writes a key twice: the first page asked is
-    as unknown as the other."""
-    data = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 /Foo 4 >>")
-    with pdfacts.open(data) as document:
+    """/Annots is a dictionary, not an array. Where object 14 only writes a key
+    twice (#195 relaxed duplicate key), the answer is INVALID as for a sound
+    dictionary; where QPDF mis-reads object 14 (broken hex string <zz>), it is LOST
+    on both pages (#201)."""
+    relaxed_dup = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 /Foo 4 >>")
+    invalid_not_array = Unknown(UnknownReason.INVALID, "/Annots is not an array")
+    with pdfacts.open(relaxed_dup) as document:
+        assert read(document, 0) == invalid_not_array
+        # Page 1 has its own valid /Annots [5 0 R] (one non-widget Square, no Widget).
+        if read is pdfacts.annotations:
+            assert len(read(document, 1)) == 1
+        else:
+            assert read(document, 1) == ()
+    misread = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 /Bad <zz> >>")
+    with pdfacts.open(misread) as document:
         assert read(document, 0) == LOST
         assert read(document, 1) == LOST
     sound = two_pages(b"14 0 R", b"/Annots [5 0 R]", b"<< /Foo 3 >>")
     with pdfacts.open(sound) as document:
-        assert read(document, 0) == Unknown(UnknownReason.INVALID, "/Annots is not an array")
+        assert read(document, 0) == invalid_not_array
         assert not isinstance(read(document, 1), Unknown)
 
 
 @pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
 @pytest.mark.parametrize("rules", ["v1", "v2", "v3"])
 def test_a_warning_about_another_page_counts_from_then_on(read, rules):
-    """The content stream of page 1 writes /Length twice. V2 and V3 read it with
-    QPDF, which then warns; V1 does not."""
-    twice = b"<< /Length 1 /Length 1 >>\nstream\n \nendstream"
-    data = two_pages(b"[5 0 R 6 0 R]", b"/Contents 14 0 R", twice)
+    """The content stream of page 1 has a wrong /Length (one key, length 9 for a
+    1-byte stream, so QPDF warns expected endstream even under #195). V2 and V3
+    read it with QPDF, which then warns; V1 does not."""
+    wrong_length = b"<< /Length 9 >>\nstream\n \nendstream"
+    data = two_pages(b"[5 0 R 6 0 R]", b"/Contents 14 0 R", wrong_length)
     with pdfacts.open(data) as document:
         assert len(read(document, 0)) == 1
         pdfacts.glyphs(document, 1, rules=rules)

@@ -231,7 +231,7 @@ def test_action_model_accepts_and_refuses_fields_and_flags():
 
 
 def action_kwargs(kind):
-    return {"kind": kind, "ref": ref(4), "next": None}
+    return {"kind": kind, "ref": ref(4), "next_index": None}
 
 
 # --- scripts(document, max_script_bytes) -------------------------------------------------

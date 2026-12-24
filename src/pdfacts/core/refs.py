@@ -86,8 +86,10 @@ class AnnotationRef:
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
-        if type(self.kind) is not str:
+        if not isinstance(self.kind, str):
             raise TypeError(f"kind must be a str, not {type(self.kind).__name__}")
+        # A subclass, such as a StrEnum member, is kept as the plain text.
+        object.__setattr__(self, "kind", str.__str__(self.kind))
         if not self.kind:
             raise ValueError("kind is the /Subtype as text, not empty")
         _check_object(self, none=True, unknown=True)
@@ -122,8 +124,10 @@ class FieldRef:
             raise ValueError("path is not None for a field that has no object number")
         if isinstance(self.path, Unknown):
             return
-        if type(self.path) is not tuple or not all(_is_int(index) for index in self.path):
+        if not isinstance(self.path, tuple) or not all(_is_int(index) for index in self.path):
             raise TypeError("path must be a tuple of ints, None or Unknown")
+        # A subclass of tuple or of int is kept as a plain tuple of plain ints.
+        object.__setattr__(self, "path", tuple(int.__index__(index) for index in self.path))
         if not self.path or min(self.path) < 0:
             raise ValueError("path holds at least one index, and each starts at 0")
 
