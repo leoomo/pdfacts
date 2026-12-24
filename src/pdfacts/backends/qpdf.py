@@ -1970,6 +1970,35 @@ def _key_bytes(key: str) -> bytes | None:
     return key.encode("utf-8", "surrogateescape")[1:]
 
 
+# Why a page is not counted where a name that may select a Type 3 font is not
+# spelled plainly (_plain).
+_UNPLAIN = "a name that may select a Type 3 font, which PDFium may read otherwise"
+# PDFium's content parser keeps no more than 254 bytes of a name after its
+# slash (kMaxWordLength, core/fpdfapi/page/cpdf_streamparser.h, line 51) and
+# ends one at 0x80 or 0xFF, which it takes as white space (kPDFCharTypes,
+# core/fpdfapi/parser/fpdf_parser_utility.cpp, lines 69-77); QPDF reads on.
+# Every byte above 0x7E is refused, and a name of 254 bytes, which can only
+# refuse more.
+_NAME_LIMIT = 254
+# A run of bytes that reads as a name, and a #xx in one.
+_NAME_TOKEN = re.compile(rb"/[^\x00\t\n\x0c\r ()<>\[\]{}/%]*")
+_HEX_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+
+
+def _plain(raw: bytes | None, *, seen: bool) -> bool:
+    """Whether the engines read a name of these bytes alike: each byte from
+    0x21 to 0x7E, and fewer than 254 of them.
+
+    With `seen`, the caller has looked at how the name is written, for a #
+    (_ParsedStreams._escaped). Without it, as for a key QPDF has resolved,
+    the name must be short enough that no way of writing it, at three bytes
+    for each of its own, reaches 254.
+    """
+    if raw is None or any(byte < 0x21 or byte > 0x7E for byte in raw):
+        return False
+    return len(raw) < (_NAME_LIMIT if seen else -(-_NAME_LIMIT // 3))
+
+
 def _field_entry(dictionary: pikepdf.Dictionary, kept: _Kept) -> FieldEntry:
     """A field dictionary's own entries; an indirect one is converted once."""
     if dictionary.is_indirect and dictionary.objgen in kept.fields:
@@ -2426,13 +2455,13 @@ class _Context:
     def lookup_bytes(self, kind: str, raw: bytes) -> tuple[object, tuple | None]:
         """lookup for a name given by its bytes, as an /ExtGState's /Font may
         give one."""
-        group = self._group(kind)
+        group = self.group(kind)
         for key in group.keys() if group is not None else ():
             if _key_bytes(key) == raw:
                 return self.lookup(kind, pikepdf.Name(key))
         return None, None
 
-    def _group(self, kind: str) -> pikepdf.Dictionary | None:
+    def group(self, kind: str) -> pikepdf.Dictionary | None:
         """The group of names of `kind` that lookup looks in."""
         resources = _dict_of(self.resources)
         dictionary = _dict_of(resources.get(kind) if resources is not None else None)
@@ -2842,6 +2871,7 @@ class _ParsedStreams:
         PDFium load a glyph."""
         total = 0
         reading = self._read(owner, key)
+        self._check_spellings(owner, key, reading, context, fonts)
         if (
             (fonts and reading.fonts)
             or any(self._type3(context.lookup("/Font", name)) for name in reading.fonts.values())
@@ -3024,6 +3054,70 @@ class _ParsedStreams:
             self._followed[cache_key] = (found, selects)
         return found, selects
 
+    def _check_spellings(
+        self, owner, key, reading: _Reading, context: _Context, fonts: frozenset
+    ) -> None:
+        """Refuse to count where `owner` may select a Type 3 font by a name
+        PDFium may read otherwise than QPDF (the review of #266).
+
+        Only where a Type 3 font can be selected or be the font: `fonts`, or
+        one among the fonts `context` looks names up in. Then each name a Tf
+        or a gs takes, each key of those fonts, and what each such gs's
+        /ExtGState holds of a font must be spelled plainly (_plain); the
+        /ExtGState must have no key but /Font whose first four bytes are
+        Font, which PDFium takes as /Font (CPDF_AllStates::ProcessExtGS,
+        core/fpdfapi/page/cpdf_allstates.cpp, lines 46 and 81-90), and its
+        /Font must begin with a name written in it: PDFium takes a number or
+        a boolean as a name, and a reference to anything but a font as what it
+        refers to (CPDF_Array::GetByteStringAt, core/fpdfapi/parser/cpdf_array.cpp,
+        lines 125-130).
+        """
+        states = [name for (operator, _), (name, _) in reading.found.items() if operator == "gs"]
+        names = [*reading.fonts.values(), *states]
+        if not names:
+            return
+        group = context.group("/Font")
+        if not fonts and not (
+            group is not None and any(self._type3((value, None)) for value in group.values())
+        ):
+            return
+        spelled = {_name_bytes(name) for name in names}
+        if not all(_plain(raw, seen=True) for raw in spelled) or spelled & self._escaped(owner):
+            raise _CannotCount(_UNPLAIN)
+        for font in group.keys() if group is not None else ():
+            if not _plain(_key_bytes(font), seen=False):
+                raise _CannotCount(_UNPLAIN)
+        for name in states:
+            state = _dict_of(context.lookup("/ExtGState", name)[0])
+            if state is None:
+                continue
+            for entry in state.keys():
+                raw = _key_bytes(entry)
+                if raw is None or (raw[:4] == b"Font" and raw != b"Font"):
+                    raise _CannotCount(_UNPLAIN)
+            value = state.get("/Font")
+            if isinstance(value, pikepdf.Array):
+                first = value[0] if len(value) else None
+                if (
+                    not isinstance(first, pikepdf.Name)
+                    or first.is_indirect
+                    or not _plain(_name_bytes(first), seen=False)
+                ):
+                    raise _CannotCount(_UNPLAIN)
+
+    @staticmethod
+    def _escaped(owner) -> set[bytes]:
+        """The names `owner` writes with a #, #xx resolved, as QPDF reads them.
+
+        Each name-like run of its bytes is looked at, also one in a string or
+        a comment, which can only refuse more.
+        """
+        return {
+            _HEX_ESCAPE.sub(lambda match: bytes((int(match[1], 16),)), token[1:])
+            for token in _NAME_TOKEN.findall(owner.read_bytes())
+            if b"#" in token
+        }
+
     @staticmethod
     def _type3(looked_up) -> bool:
         """Whether what a name stands for is a Type 3 font."""
@@ -3081,12 +3175,11 @@ class _ParsedStreams:
         if not select:
             return True
         first = value[0] if len(value) else None
-        if isinstance(first, pikepdf.Name):
-            raw = _name_bytes(_content_name(first))
-        elif isinstance(first, pikepdf.String):
-            raw = bytes(first)
-        else:
-            raw = b""
+        if not isinstance(first, pikepdf.Name):
+            # Where no Type 3 font can be selected or be the font
+            # (_check_spellings refuses the others): none is.
+            return frozenset()
+        raw = _name_bytes(_content_name(first))
         return self._select(context.lookup_bytes("/Font", raw), raw, context)
 
     def _procedures(self, record: _Type3Font, glyphs: _Context) -> int:

@@ -1148,11 +1148,6 @@ def selections() -> dict[str, tuple[bytes, bytes, int]]:
             3,
         ),
         "a gs whose /Font names the font": (b"/Named gs BT (b) Tj ET", box, 3),
-        "a gs whose /Font refers to the font: PDFium takes no name": (
-            b"/Referred gs BT (b) Tj ET",
-            box,
-            0,
-        ),
         "an empty /FontBBox: every code, and one more": (
             b"BT /T3 12 Tf ET",
             b"/FontBBox [0 0 0 0]",
@@ -1171,7 +1166,7 @@ def test_a_type3_font_counts_the_codes_pdfium_may_load_where_it_is_the_font(name
     data = page_file(
         content + b" /Fx Do /Fx Do",
         b"<< /Font << /T3 63 0 R /TT 64 0 R >> /XObject << /Fx 10 0 R >>"
-        b" /ExtGState << /Named << /Font [/T3 12] >> /Referred << /Font [63 0 R 12] >> >> >>",
+        b" /ExtGState << /Named << /Font [/T3 12] >> >> >>",
         {
             63: type3_font(box=box),
             64: b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>",
@@ -1179,6 +1174,72 @@ def test_a_type3_font_counts_the_codes_pdfium_may_load_where_it_is_the_font(name
         },
     )
     counted(data, 2 + codes * LARGEST)
+
+
+LONG = b"X" * 254
+
+
+def spellings() -> dict[str, tuple[bytes, bytes, bytes]]:
+    """Name: the page's content, its /Font and its /ExtGState, each selecting
+    the Type 3 font T3 by a spelling that PDFium may read otherwise than QPDF
+    (the review of #266, measured with PDFium 161.0.8216.0)."""
+    t3 = b"/T3 63 0 R"
+    return {
+        # PDFium takes any key whose first four bytes are Font as /Font.
+        "a gs key that begins with Font": (b"/S gs", t3, b"/S << /FontExtra [/T3 12] >>"),
+        # PDFium takes the number or boolean as the name /12 or /true.
+        "a number in a gs /Font": (b"/S gs", b"/12 63 0 R", b"/S << /Font [12 12] >>"),
+        "a boolean in a gs /Font": (b"/S gs", b"/true 63 0 R", b"/S << /Font [true 12] >>"),
+        "a reference in a gs /Font": (b"/S gs", t3, b"/S << /Font [63 0 R 12] >>"),
+        "a string in a gs /Font": (b"/S gs", t3, b"/S << /Font [(T3) 12] >>"),
+        "an empty gs /Font": (b"/S gs", b"/ 63 0 R", b"/S << /Font [] >>"),
+        # PDFium's name ends before a byte above 0x7E, and after 254 bytes.
+        "a Tf name with a byte above 0x7E": (b"/T3\x80 12 Tf", t3, b""),
+        "a Tf name of 255 bytes": (b"/" + LONG + b"X 12 Tf", b"/" + LONG + b" 63 0 R", b""),
+        "a Tf name with a #": (b"/T#33 12 Tf", t3, b""),
+        "a gs name with a byte above 0x7E": (b"/S\x80 gs", t3, b"/S << /Font [/T3 12] >>"),
+        "a font key with a byte above 0x7E": (b"/T3 12 Tf", t3 + b" /T3#80 63 0 R", b""),
+        "a font key of 85 bytes, which a # may write in 255": (
+            b"/T3 12 Tf",
+            t3 + b" /" + b"X" * 85 + b" 63 0 R",
+            b"",
+        ),
+        "a gs /Font name with a byte above 0x7E": (
+            b"/S gs",
+            t3,
+            b"/S << /Font [/T3#80 12] >>",
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(spellings()))
+def test_a_type3_font_selected_by_a_spelling_the_engines_may_read_otherwise_is_unchecked(name):
+    """The page selects the font, shows ab and draws a form twice. Where the
+    resources hold a Type 3 font, a spelling PDFium may read otherwise leaves
+    the page unchecked; with a TrueType font in its place the page counts the
+    two forms."""
+    content, fonts, states = spellings()[name]
+    drawing = b"BT " + content + b" 10 10 Td (ab) Tj ET /Fx Do /Fx Do"
+    resources = b"<< /Font << %s >> /ExtGState << %s >> /XObject << /Fx 10 0 R >> >>"
+    unchecked(page_file(drawing, resources % (fonts, states), {63: type3_font(), **GLYPHS}))
+    truetype = b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"
+    counted(page_file(drawing, resources % (fonts, states), {63: truetype, **GLYPHS}), 2)
+
+
+def test_a_form_that_inherits_a_type3_font_is_unchecked_where_it_selects_by_such_a_spelling():
+    """Form F inherits T3 from the page and selects a TrueType font by a name
+    with a byte above 0x7E; its own resources hold no Type 3 font."""
+    data = page_file(
+        b"BT /T3 12 Tf ET /F Do",
+        b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
+        {
+            20: form(b"BT /TT\x80 12 Tf (b) Tj ET", b"<< /Font << /TT 64 0 R >> >>"),
+            63: type3_font(),
+            64: b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>",
+            **GLYPHS,
+        },
+    )
+    unchecked(data)
 
 
 @pytest.mark.parametrize("before", [True, False], ids=["selected before", "selected after"])

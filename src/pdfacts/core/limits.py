@@ -48,11 +48,12 @@ class Limits:
       /Annots is read whole for it. Counted by QPDF before PDFium loads the
       page, since the parsing is one engine call that cannot be stopped. The
       count is an estimate from QPDF's reading: where the engines read a file
-      differently it can differ from what PDFium parses. It does not depend
-      on the order of the drawing, and it counts more than PDFium parses
-      where an exact count is not simple, as for the glyph procedures of a
-      Type 3 font (#266). When QPDF cannot count them, the page is refused
-      with LimitUncheckedError.
+      differently it can differ from what PDFium parses. Drawings in another
+      order, each inheriting the same state, count the same, and it counts
+      more than PDFium parses where an exact count is not simple, as for the
+      glyph procedures of a Type 3 font (#266). When QPDF cannot count them,
+      as where a Type 3 font may be selected by a name PDFium may read
+      otherwise, the page is refused with LimitUncheckedError.
     """
 
     max_bytes: int | None = None
