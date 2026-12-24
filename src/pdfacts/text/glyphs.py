@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from pdfacts.backends.protocols import ContentGlyph, TextCharacter
 from pdfacts.core.geometry import Point, Quad, _finite_float
-from pdfacts.core.made import finite_point, made, maker, point, quad
+from pdfacts.core.made import finite_point, made, maker, quad
 from pdfacts.core.refs import GlyphRef, _is_int
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
@@ -276,17 +276,17 @@ def _box(
         for x in (c.loose_box[0], c.loose_box[2])  # type: ignore[index]
         for y in (c.loose_box[1], c.loose_box[3])  # type: ignore[index]
     ]
-    if not all(math.isfinite(z) for corner in corners for z in corner):
-        return _BEYOND
     projected = [(x - origin.x) * ux + (y - origin.y) * uy for x, y in corners]
     start, end = min(projected), max(projected)
     low, high = descent * size, ascent * size
     vx, vy = -uy, ux
-
-    def at(u: float, v: float) -> Point:
-        return point(origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
-
-    return quad(at(start, low), at(end, low), at(end, high), at(start, high))
+    places = [
+        (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
+        for u, v in ((start, low), (end, low), (end, high), (start, high))
+    ]
+    if not all(math.isfinite(z) for place in (*corners, *places) for z in place):
+        return _BEYOND
+    return quad(*(finite_point(x, y) for x, y in places))
 
 
 # --- TextRules.V2 ---------------------------------------------------------------------
