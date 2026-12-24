@@ -9,7 +9,9 @@ from __future__ import annotations
 import dataclasses
 import io
 import pickle
+import tracemalloc
 from enum import StrEnum
+from unittest.mock import patch
 
 import pikepdf
 import pytest
@@ -17,9 +19,10 @@ import pytest
 import pdfacts
 from pdfacts import Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
-from pdfacts.backends.protocols import WalkedPath
+from pdfacts.backends.protocols import DrawnPath, WalkedPath
 from pdfacts.core.geometry import Rect
 from pdfacts.graphics.paths import Segment, SegmentKind, ShapeKind, Subpath, SubpathSource
+from pdfacts.graphics.reader import _subpaths
 from synthetic.builder import PageSpec, build, document, stream
 
 R = SubpathSource.RECTANGLE
@@ -917,3 +920,331 @@ def test_walk_results_are_not_kept_for_later_calls_or_after_close():
         w2 = d.warnings
     assert first == second
     assert w1 == w2
+
+
+# Review of #169 (27ae640): six blocking findings and the unpainted subpath list bound
+
+_R3_R = b"0 0 5 5 re f"
+_R3_MR = b"0 0 m 5 0 l 5 5 l 0 5 l h f"
+_R3_L = b"0 0 m 8 8 l f"
+_R3_F = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+
+
+def _sources_of(found) -> list:
+    assert isinstance(found, tuple)
+    out = []
+    for p in found:
+        assert isinstance(p.subpaths, tuple)
+        out.extend(s.written_as for s in p.subpaths)
+    return out
+
+
+def _assert_all_unknown_unreadable(sources) -> None:
+    assert sources
+    for item in sources:
+        assert isinstance(item, Unknown)
+        assert item.reason is UnknownReason.UNREADABLE
+
+
+def test_r3_1_part_decoding_to_nothing_refuses_written_as():
+    # Part 6 starts with '>', so ASCIIHex decodes it to b""; PDFium falls back
+    # to its raw bytes, in which `0 0 m 8 8 l` draws the line (0,0)-(8,8) after
+    # `n` ends `0 0 5 5 re`. QPDF's join has no part 6 and reads `re f`.
+    data = _review3_file(
+        b"[5 0 R 6 0 R 7 0 R]",
+        {
+            5: stream(_R3_R[:-2]),
+            6: stream(b"> n " + _R3_L[:-2], b"/Filter /ASCIIHexDecode"),
+            7: stream(b"f"),
+        },
+    )
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    segs = [(seg.kind, [(p.x, p.y) for p in seg.points]) for seg in found[0].subpaths[0].segments]
+    assert segs == [(SegmentKind.MOVE, [(0.0, 0.0)]), (SegmentKind.LINE, [(8.0, 8.0)])]
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+
+def _form_do_file(resources_ref: bytes, obj6: bytes, page_x: bytes) -> bytes:
+    return page_file(
+        b"/M Do",
+        b"/XObject << /M 8 0 R /X 7 0 R >>",
+        {
+            6: stream(obj6, _R3_F),
+            7: stream(page_x, _R3_F),
+            8: stream(b"/X Do", _R3_F + b" /Resources " + resources_ref),
+            9: b"<< /XObject << /X 6 0 R >> >>",
+        },
+    )
+
+
+def test_r3_2_wrong_generation_form_resources_refuses_written_as():
+    # Form 8 asks for /Resources 9 1 R; object 9 is generation 0. PDFium draws
+    # 6 (the line 0 0 m 8 8 l) through 9, while QPDF substitutes a placeholder
+    # and _Context falls back to the page's /X (7, a rectangle).
+    data = _form_do_file(b"9 1 R", _R3_L, _R3_R)
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    segs = [(seg.kind, [(p.x, p.y) for p in seg.points]) for seg in found[0].subpaths[0].segments]
+    assert segs == [(SegmentKind.MOVE, [(0.0, 0.0)]), (SegmentKind.LINE, [(8.0, 8.0)])]
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+
+def test_r3_2_both_rectangles_wrong_generation_resources_refuses():
+    # Both XObjects are rectangles in shape, so the re edge check alone cannot
+    # tell them apart; only resource identity separates re (7) from m (6).
+    data = _form_do_file(b"9 1 R", _R3_MR, _R3_R)
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    assert found[0].subpaths[0].shape is ShapeKind.RECTANGLE
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+
+@pytest.mark.parametrize(
+    ("resources_ref", "obj6", "page_x", "expected"),
+    [
+        (b"9 0 R", _R3_L, _R3_R, S),  # form's own resources: line from 6
+        (b"9 0 R", _R3_MR, _R3_R, S),  # m rectangle from 6, not re from page
+        (b"9 0 R", _R3_R, _R3_MR, R),  # re rectangle from 6, not m from page
+        (b"<< /XObject << /X 6 0 R >> >>", _R3_L, _R3_R, S),  # inline /Resources
+        (b"<< /XObject << /X 6 0 R >> >>", _R3_R, _R3_L, R),
+    ],
+    ids=["9-0-line", "9-0-m-rect", "9-0-re-rect", "inline-line", "inline-re-rect"],
+)
+def test_r3_2_resource_identity_controls(resources_ref, obj6, page_x, expected):
+    data = _form_do_file(resources_ref, obj6, page_x)
+    assert written(data) == [(expected,)]
+
+
+@pytest.mark.parametrize("between", ["none", "images"], ids=["paths-paths", "paths-images-paths"])
+def test_r3_3_warned_object_is_read_fresh_on_next_call(between):
+    data = page_file(_R3_R, extra={5: stream(_R3_R, b"/Length 12")})
+    with pdfacts.open(data) as d:
+        first = _sources_of(pdfacts.paths(d, 0))
+        if between == "images":
+            assert pdfacts.images(d, 0) == ()
+        second = _sources_of(pdfacts.paths(d, 0))
+    _assert_all_unknown_unreadable(first)
+    _assert_all_unknown_unreadable(second)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b" BI",
+        b" BI /W 1 /H 1",
+        b" BI /W 1 /H 1 ID",
+        b" BI /W 1 /H 1 ID x",
+    ],
+    ids=["after-bi", "in-header", "after-id", "in-image-data"],
+)
+def test_r3_4_unfinished_inline_image_at_eof_refuses(tail):
+    found = _paths(page_file(_R3_R + tail))
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+
+def test_r3_5_images_never_runs_written_walk():
+    appearance = stream(_R3_R, b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+    image = stream(
+        b"\x00",
+        b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray"
+        b" /BitsPerComponent 8",
+    )
+    files = [
+        (page_file(_R3_R), 0),
+        (
+            page_file(
+                b"",
+                extra={
+                    8: (
+                        b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20]"
+                        b" /AP << /N 9 0 R >> >>"
+                    ),
+                    9: appearance,
+                },
+                annots=b"[8 0 R]",
+            ),
+            0,
+        ),
+        (page_file(b"/Im Do", b"/XObject << /Im 6 0 R >>", {6: image}), 1),
+    ]
+    for data, image_count in files:
+        with pdfacts.open(data) as d:
+            with patch.object(
+                qpdf_backend, "_opened", side_effect=pikepdf.PdfError("written view failed")
+            ) as opened:
+                found = pdfacts.images(d, 0)
+            assert isinstance(found, tuple) and len(found) == image_count
+            assert opened.call_count == 0
+            if image_count:
+                assert (found[0].pixel_width, found[0].pixel_height) == (1, 1)
+
+
+def test_r3_5_qpdf_failure_in_paths_is_contained_to_written_as():
+    data = page_file(_R3_R)
+    clean = _paths(data)
+    assert isinstance(clean, tuple) and len(clean) == 1
+    for target in ("_opened", "_page_subpaths_walk"):
+        with pdfacts.open(data) as d:
+            with patch.object(
+                qpdf_backend, target, side_effect=pikepdf.PdfError("qpdf view/walk failed")
+            ):
+                found = pdfacts.paths(d, 0)
+        assert isinstance(found, tuple) and len(found) == 1
+        assert _strip(found) == _strip(clean)
+        _assert_all_unknown_unreadable(_sources_of(found))
+
+
+@pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
+def test_r3_5_interrupts_from_walk_still_propagate(error):
+    data = page_file(_R3_R)
+    with pdfacts.open(data) as d:
+        with patch.object(qpdf_backend, "_page_subpaths_walk", side_effect=error):
+            with pytest.raises(error):
+                pdfacts.paths(d, 0)
+
+
+def test_r3_6_close_retry_still_closes_written_view():
+    d = pdfacts.open(page_file(_R3_R))
+    pdfacts.paths(d, 0)
+    v = d._qpdf._written_view
+    assert v is not None
+    real_close_each = qpdf_backend.close_each
+    raised = []
+
+    def flaky(*closables):
+        if not raised and any(x is d._qpdf._walked for x in closables):
+            raised.append(True)
+            raise KeyboardInterrupt
+        return real_close_each(*closables)
+
+    with patch.object(qpdf_backend, "close_each", side_effect=flaky) as spy:
+        with pytest.raises(KeyboardInterrupt):
+            d.close()
+        assert raised
+        retry_start = len(spy.call_args_list)
+        d.close()
+    retry_args = [x for c in spy.call_args_list[retry_start:] for x in c.args]
+    assert any(x is v for x in retry_args)
+    d.close()
+
+
+def test_r3_minor_unpainted_subpath_list_is_bounded():
+    content = b"0 0 1 1 re " * 100000 + b"n " + _R3_R
+    data = page_file(content)
+    with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=1)) as d:
+        tracemalloc.start()
+        found = pdfacts.paths(d, 0)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    assert isinstance(found, tuple) and len(found) == 1
+    assert peak < 5 * 1024 * 1024, f"tracemalloc peak {peak} bytes"
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+
+def _drawn(segments: tuple[tuple[int, float, float, bool], ...]) -> DrawnPath:
+    return DrawnPath(
+        matrix=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        segments=segments,
+        fill_mode=2,
+        stroke=False,
+        fill_colour=None,
+        stroke_colour=None,
+        width=None,
+        dash=None,
+        dash_phase=None,
+        cap=None,
+        join=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("segments", "kind", "expected"),
+    [
+        (
+            ((2, 0.0, 0.0, False), (0, 8.0, 8.0, False)),
+            "re",
+            None,
+        ),
+        (
+            (
+                (2, 0.0, 0.0, False),
+                (0, 5.0, 0.0, False),
+                (0, 5.0, 5.0, False),
+                (0, 0.0, 5.0, False),
+                (0, 0.0, 0.0, False),
+            ),
+            "re",
+            None,
+        ),
+        (
+            (
+                (2, 0.0, 0.0, False),
+                (1, 2.0, 0.0, False),
+                (1, 4.0, 1.0, False),
+                (1, 5.0, 0.0, False),
+                (0, 0.0, 5.0, False),
+                (0, 0.0, 0.0, True),
+            ),
+            "re",
+            None,
+        ),
+        (
+            (
+                (2, 0.0, 0.0, False),
+                (0, 5.0, 0.0, False),
+                (0, 5.0, 5.0, False),
+                (0, 0.0, 5.0, False),
+                (0, 0.0, 0.0, True),
+            ),
+            "re",
+            R,
+        ),
+        (
+            ((2, 0.0, 0.0, False), (0, 8.0, 8.0, False)),
+            "m",
+            S,
+        ),
+    ],
+    ids=[
+        "line-labelled-re",
+        "open-lines-labelled-re",
+        "curve-labelled-re",
+        "re-control",
+        "m-control",
+    ],
+)
+def test_r3_2_re_origin_requires_four_closed_line_edges(segments, kind, expected):
+    walk = WalkedPath(2, False, (0.0, 0.0), ((0.0, 0.0, kind),))
+    (subpath,) = _subpaths(_drawn(segments), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), walk)
+    if kind == "re" and expected is not R:
+        assert isinstance(subpath.written_as, Unknown)
+        assert subpath.written_as.reason is UnknownReason.ENGINES_DISAGREE
+    else:
+        assert subpath.written_as is expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            b"<< /BBox [.5 0 +1 -2.5 1e-3] /N#41 6 0 R /A /X >>",
+            {b"/BBox": qpdf_backend._RAW_OTHER, b"/NA": (6, 0), b"/A": b"/X"},
+        ),
+        (
+            b"<< /A (a\\)b (% x) [ ] << >>) /B <257B> /C null /D /Name% c\n >>",
+            {b"/C": None, b"/D": b"/Name"},
+        ),
+        (b"<< /X [1 2 R 3 /S [4 5] << /Y (>>) >>] /Z 6 0 R >>", {b"/Z": (6, 0)}),
+    ],
+    ids=["decimals-and-escapes", "strings-hex-comments", "nested-refs"],
+)
+def test_r3_raw_dictionary_reader_handles_tokens(raw, expected):
+    value, end = qpdf_backend._rawvalue(raw, 0, 0)
+    assert isinstance(value, dict)
+    for key, expected_value in expected.items():
+        if expected_value is qpdf_backend._RAW_OTHER:
+            assert value[key] is qpdf_backend._RAW_OTHER
+        else:
+            assert value[key] == expected_value
+    assert qpdf_backend._rawskip(raw, end) == len(raw)

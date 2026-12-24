@@ -370,6 +370,12 @@ class FeatureAccess:
         """QPDF's paths and subpath origins for written_as, None where refused."""
         return _qpdf_call(lambda: self._qpdf_ready().page_path_walk(index, cap))
 
+    @contextmanager
+    def written_walk_session(self) -> Iterator[None]:
+        """One fresh QPDF view for the `written_as` walks of one reader pass."""
+        with self._qpdf_ready().written_walk_session():
+            yield
+
     def appearance_path_walk(
         self, index: int, position: int, cap: int
     ) -> tuple[WalkedPath, ...] | None:

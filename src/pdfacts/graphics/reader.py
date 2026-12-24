@@ -83,18 +83,18 @@ for _code in (0x7F, 0x9F, 0xAD):
 
 def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     """The paths the page draws, in drawing order; or why they are unknown."""
-    read = _read(document, page_index)
+    read = _read(document, page_index, want_walk=True)
     return read if isinstance(read, Unknown) else read[0]
 
 
 def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
     """The images the page places, in drawing order; or why they are unknown."""
-    read = _read(document, page_index)
+    read = _read(document, page_index, want_walk=False)
     return read if isinstance(read, Unknown) else read[1]
 
 
 def _read(
-    document: Document, page_index: int
+    document: Document, page_index: int, want_walk: bool = True
 ) -> tuple[tuple[Path, ...], tuple[Image, ...]] | Unknown:
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
@@ -144,22 +144,27 @@ def _read(
             and not drawing.drawing.too_deep
         }
         # `written_as` walks come after every colour and pattern question, in a
-        # QPDF view of their own, so nothing they read changes a colour or a warning.
+        # QPDF view opened for this read, so nothing they read changes a colour
+        # or a warning, and the next read opens its own view. Only paths() asks
+        # for them; images() never enters a session or runs the walk.
         n_paths = _paths_in(content.objects)
-        walk = (
-            access.page_path_walk(page_index, n_paths) if n_paths and not content.too_deep else None
-        )
-        walk_appearances = {
-            entry.annotation.index: access.appearance_path_walk(
-                page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
-            )
-            for entry in appearances
-            if entry.appearance is not None
-            and entry.annotation.index < len(drawings)
-            and (drawing := drawings[entry.annotation.index]) is not None
-            and not drawing.drawing.too_deep
-            and _paths_in(drawing.drawing.objects) > 0
-        }
+        walk = None
+        walk_appearances: dict[int, tuple[WalkedPath, ...] | None] = {}
+        if want_walk and not content.too_deep:
+            with access.written_walk_session():
+                if n_paths:
+                    walk = access.page_path_walk(page_index, n_paths)
+                walk_appearances = {
+                    entry.annotation.index: access.appearance_path_walk(
+                        page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
+                    )
+                    for entry in appearances
+                    if entry.appearance is not None
+                    and entry.annotation.index < len(drawings)
+                    and (drawing := drawings[entry.annotation.index]) is not None
+                    and not drawing.drawing.too_deep
+                    and _paths_in(drawing.drawing.objects) > 0
+                }
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
@@ -577,7 +582,7 @@ def _subpaths(
                 return Unknown(_UNREADABLE, "PDFium gives a segment pdfacts cannot read")
     except ValueError:
         return Unknown(_INVALID, "a point of the path is not finite in user space")
-    sources = _walk_sources(walk, len(groups), raw_firsts)
+    sources = _walk_sources(walk, groups, raw_firsts)
     return tuple(
         Subpath(tuple(group), written_as=source)
         for group, source in zip(groups, sources, strict=True)
@@ -585,24 +590,45 @@ def _subpaths(
 
 
 def _walk_sources(
-    walk: WalkedPath | Unknown | None, count: int, raw_firsts: list[tuple[float, float]]
+    walk: WalkedPath | Unknown | None,
+    groups: list[list[Segment]],
+    raw_firsts: list[tuple[float, float]],
 ) -> list[SubpathSource | Unknown]:
     """`written_as` of each subpath of one PDFium path: the walk's kinds where
-    subpath count and first points agree, else Unknown with a reason."""
+    subpath count and first points agree and an `re` origin is matched by four
+    closed line edges in PDFium's segments, else Unknown with a reason."""
+    count = len(groups)
     if isinstance(walk, WalkedPath):
         same = len(walk.subpaths) == count and all(
             _near(wx, rx) and _near(wy, ry)
             for (wx, wy, _), (rx, ry) in zip(walk.subpaths, raw_firsts, strict=True)
         )
         if same:
-            return [
-                SubpathSource.RECTANGLE if kind == "re" else SubpathSource.SEGMENTS
-                for _, _, kind in walk.subpaths
-            ]
+            return [_re_source(groups[i], kind) for i, (_, _, kind) in enumerate(walk.subpaths)]
         return [_SUBPATH_DISAGREE] * count
     if isinstance(walk, Unknown):
         return [walk] * count
     return [_WALK_UNREAD] * count
+
+
+def _re_source(group: list[Segment], kind: str) -> SubpathSource | Unknown:
+    if kind != "re":
+        return SubpathSource.SEGMENTS
+    return SubpathSource.RECTANGLE if _four_closed_edges(group) else _SUBPATH_DISAGREE
+
+
+def _four_closed_edges(group: list[Segment]) -> bool:
+    """Whether PDFium's subpath is a move and four straight segments, only
+    the last marked closed, returning to the move's point."""
+    if len(group) != 5 or group[0].kind is not SegmentKind.MOVE or group[0].closes:
+        return False
+    if any(seg.kind is not SegmentKind.LINE or seg.closes for seg in group[1:-1]):
+        return False
+    last = group[-1]
+    if last.kind is not SegmentKind.LINE or not last.closes:
+        return False
+    start, end = group[0].end, last.end
+    return _near(start.x, end.x) and _near(start.y, end.y)
 
 
 def _scale(matrix: Transform) -> float | None:

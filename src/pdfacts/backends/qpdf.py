@@ -383,11 +383,13 @@ class QpdfDocument:
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
         # For `written_as` walks alone: its QPDF warnings and misread state stay
-        # in it, never in the views colours, text or warnings() read. Opened at
-        # the first walk, closed with the document; walks themselves are never
-        # kept on the document.
+        # in it, never in the views colours, text or warnings() read. Opened anew
+        # for each walk (QPDF resolves an object and warns of it once per view)
+        # and closed with the next walk or with the document; walks themselves
+        # are never kept on the document.
         self._written_view: pikepdf.Pdf | None = None
         self._written_sources: list[_Input] = []
+        self._written_session = 0
         self._closed = False
 
     @classmethod
@@ -997,12 +999,21 @@ class QpdfDocument:
 
     def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
         """QPDF's subpath origins for `written_as` from one walk of the page on
-        its own view; None where that walk refuses the content."""
+        a QPDF view opened for this call alone; None where it refuses.
+
+        A failure of the optional walk is only a walk that refuses, never an
+        EngineError of `paths()`. MemoryError and KeyboardInterrupt still go up.
+        """
         self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
-            view = self._written_pdf()
-            return _page_subpaths_walk(view, objgen, self._compressed(), cap)
+            try:
+                view = self._walk_view()
+                return _page_subpaths_walk(view, objgen, self._compressed(), cap, self._data)
+            except (MemoryError, KeyboardInterrupt):
+                raise
+            except Exception:
+                return None
 
     def appearance_path_walk(
         self, index: int, position: int, cap: int
@@ -1011,29 +1022,81 @@ class QpdfDocument:
         self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
-            view = self._written_pdf()
-            return _appearance_subpaths_walk(view, objgen, position, cap)
-
-    def _written_pdf(self) -> pikepdf.Pdf:
-        """The isolated QPDF view of `written_as` walks, opened on first use."""
-        if self._written_view is None:
-            sources: list[_Input] = []
             try:
-                with _translated():
-                    view = _opened(
-                        self._data,
-                        self._password,
-                        sources,
-                        attempt_recovery=False,
-                        inherit_page_attributes=False,
-                    )
-            except BaseException:
-                for source in sources:
-                    source.close()
+                view = self._walk_view()
+                return _appearance_subpaths_walk(
+                    view,
+                    objgen,
+                    position,
+                    cap,
+                    self._data,
+                    compressed=self._compressed(),
+                )
+            except (MemoryError, KeyboardInterrupt):
                 raise
-            self._written_sources.extend(sources)
-            self._written_view = view
-        return self._written_view
+            except Exception:
+                return None
+
+    @contextmanager
+    def written_walk_session(self) -> Iterator[None]:
+        """One fresh QPDF view shared by the `written_as` walks of one paths().
+
+        At the outermost entry the previous walk's view and sources are
+        closed, and only after close_each returns are the references dropped.
+        Each walk inside the session still checks and drains this view's
+        warnings, and `images()` never enters a session. On exit the view
+        stays named on `self` so close() closes it (and a retried close after
+        an interrupt still passes it to close_each)."""
+        self._check_open()
+        outer = self._written_session == 0
+        if outer:
+            with _translated():
+                previous = [self._written_view] if self._written_view is not None else []
+                if previous or self._written_sources:
+                    close_each(*previous, *self._written_sources)
+                self._written_view = None
+                self._written_sources = []
+        self._written_session += 1
+        try:
+            yield
+        finally:
+            self._written_session -= 1
+
+    def _walk_view(self) -> pikepdf.Pdf:
+        if self._written_session > 0 and self._written_view is not None:
+            return self._written_view
+        return self._fresh_written_view()
+
+    def _fresh_written_view(self) -> pikepdf.Pdf:
+        """A QPDF view for one `written_as` walk that no earlier walk has read.
+
+        QPDF resolves an object once per view and gives each warning once, so
+        a view that already resolved a misread object would hand it back on
+        the next call with no warning. The view of the walk before is closed
+        first (its sources too), then a new one is opened; it stays in
+        `_written_view` until the next walk or until close() closes it, and
+        close() drops it only once close_each has finished.
+        """
+        previous = [self._written_view] if self._written_view is not None else []
+        if previous or self._written_sources:
+            close_each(*previous, *self._written_sources)
+            self._written_view = None
+            self._written_sources = []
+        sources: list[_Input] = []
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+        except BaseException:
+            close_each(*sources)
+            raise
+        self._written_sources = list(sources)
+        self._written_view = view
+        return view
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText:
         """The codes the page's content shows, as pdfacts reads the content on
@@ -1201,8 +1264,10 @@ class QpdfDocument:
                     *([self._written_view] if self._written_view is not None else []),
                     *self._written_sources,
                 )
-        finally:
+            # Only once close_each has finished: an interrupted close() leaves
+            # the view named here for the next close() to pass to close_each.
             self._written_view = None
+        finally:
             self._fonts.clear()
             self._quiet_view.forget()
             self._colour_view.forget()
@@ -2499,12 +2564,21 @@ class _ContentParser(pikepdf.StreamParser):
 
 
 def _parse_content(
-    owner, read, ops_map=None, *, strict: bool = False, inline: list | None = None
+    owner,
+    read,
+    ops_map=None,
+    *,
+    strict: bool = False,
+    inline: list | None = None,
+    end_state: list[int] | None = None,
 ) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
     raised, if it did; a failure of the reading itself comes before it. Gives
     the parser's `fault`. With `inline` given, each inline image is also added
-    to it as (offset of its BI token, offset of its data, length of data)."""
+    to it as (offset of its BI token, offset of its data, length of data).
+    With `end_state` given, the parser's inline-image state at EOF (0 outside
+    one; 1 to 3 inside its header, after ID, after its data) is appended to
+    it, which a reader that must refuse an unfinished BI checks itself."""
     parser = _ContentParser(read, ops_map, strict=strict, inline=inline)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
@@ -2513,6 +2587,8 @@ def _parse_content(
     raised = None
     try:
         pikepdf.Object._parse_stream(owner, parser)
+        if end_state is not None:
+            end_state.append(parser._inline)
         raised = parser.raised
         if raised is not None:
             raise raised
@@ -4386,8 +4462,30 @@ def _paint(
         raise _CannotCount(fault)
 
 
+# How many subpaths of one path (painted or discarded) the walk's temporary
+# list holds before the walk refuses; `out` is held to `cap` as before.
+_MAX_WALK_SUBPATHS = 20_000
+
+
+def _once(factory: Callable[[], object]) -> Callable[[], _RawCtx]:
+    """Memoize `factory` for one stream's walk: the first `Do` computes the
+    raw resource context once, and a stream with no `Do` never computes it."""
+    box: list = []
+
+    def get() -> _RawCtx:
+        if not box:
+            box.append(factory())
+        return box[0]
+
+    return get
+
+
 def _walk_subpaths(
-    owner: Callable[[], pikepdf.Stream], context: _Context, cap: int
+    owner: Callable[[], pikepdf.Stream],
+    context: _Context,
+    cap: int,
+    raw_objs: _RawObjects | None = None,
+    rctx: _RawCtx | Callable[[], _RawCtx] | None = None,
 ) -> tuple[WalkedPath, ...] | None:
     """What one walk of `owner()` gives for `written_as` alone, on its own view:
     each path's painting, first point and subpath origins, or None where the
@@ -4396,7 +4494,7 @@ def _walk_subpaths(
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             out: list[WalkedPath] = []
-            _paint_subpaths(owner(), context, 0, out, {}, cap)
+            _paint_subpaths(owner(), context, 0, out, {}, cap, raw_objs=raw_objs, rctx=rctx)
         if caught:
             return None
     except MemoryError:
@@ -4416,6 +4514,465 @@ def _outside_strings_outside_images(raw: bytes, images: list[tuple[int, int, int
     return _outside_strings(raw[at:], 0x0B)
 
 
+# Resource identity from the file's raw bytes (#169 review): QPDF resolves a
+# reference to a missing generation inside its dictionaries to a placeholder
+# (an empty non-indirect dict for /Resources, a dropped entry for an XObject
+# name) and _Context then falls back to the page's names. PDFium follows the
+# reference by object number. So along each `Do` the walk checks that every
+# reference from a context's /Resources through /XObject to the entry itself
+# resolved to the very (number, generation) the file writes, read here from
+# raw file bytes that QPDF's object model never resolved or rewrote.
+
+_RAW_WS = frozenset(b"\x00\t\n\x0c\r ")
+_RAW_DELIMS = frozenset(b"()<>[]{}/%")
+_RAW_OTHER = object()
+# One regex for white space and comments together: skips a run of either in
+# C, with no per-byte Python loop.
+_RAW_SKIP_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)*")
+_RAW_TOKEN_RE = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
+_RAW_NAME_RE = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
+_RAW_HASH_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_RAW_DIGITS_RE = re.compile(rb"\d+")
+
+
+def _raw_boundary(byte: int) -> bool:
+    return byte in _RAW_WS or byte in _RAW_DELIMS
+
+
+def _rawskip(buf: bytes, pos: int) -> int:
+    return _RAW_SKIP_RE.match(buf, pos).end()
+
+
+def _rawname(buf: bytes, pos: int) -> tuple[bytes, int]:
+    """A PDF name with its leading slash, '#XX' decoded to the byte it spells
+    (so it equals bytes(pikepdf.Name) for the same name)."""
+    m = _RAW_NAME_RE.match(buf, pos + 1)
+    body = m.group() if m is not None else b""
+    end = m.end() if m is not None else pos + 1
+    if b"#" in body:
+        # Only well-formed '#XX' pairs decode (PDF 1.7 7.2.2); a stray '#' stays.
+        out = bytearray()
+        last = 0
+        for hm in _RAW_HASH_RE.finditer(body):
+            start = hm.start()
+            if start < last:
+                continue
+            out += body[last:start]
+            out.append(int(hm.group(1), 16))
+            last = hm.end()
+        out += body[last:]
+        body = bytes(out)
+    return b"/" + body, end
+
+
+def _rawint_token(buf: bytes, pos: int) -> tuple[int | None, int]:
+    """An unsigned decimal integer token (object numbers, generations and
+    object-stream offsets are unsigned); (None, pos) where none starts here."""
+    m = _RAW_DIGITS_RE.match(buf, pos)
+    if m is None or m.end() - pos > 40:
+        return None, pos
+    return int(m.group()), m.end()
+
+
+def _rawnum_end(buf: bytes, pos: int) -> int:
+    """The end of one token starting at `pos`: always past `pos` (the caller
+    checked `pos` is neither white space nor a delimiter)."""
+    m = _RAW_TOKEN_RE.match(buf, pos)
+    return m.end() if m is not None else pos + 1
+
+
+def _uint_text(text: bytes) -> bool:
+    return 0 < len(text) <= 40 and text.isdigit()
+
+
+def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
+    """One value from raw PDF syntax and the position after it. Values come
+    back in a small alphabet: a reference as (number, generation), a name as
+    bytes with its slash, a dictionary as a dict keyed by those name bytes,
+    null as None, and every other value (strings, arrays, numbers that are not
+    a reference, booleans) as _RAW_OTHER. Bounded in depth and entries."""
+    if depth > 64:
+        raise _CannotCount("a resource dictionary nests more than 64 deep")
+    pos = _rawskip(buf, pos)
+    n = len(buf)
+    if pos >= n:
+        raise _CannotCount("raw dictionary bytes end inside a value")
+    byte = buf[pos]
+    if byte == 0x2F:  # '/'
+        name, end = _rawname(buf, pos)
+        return name, end
+    if byte == 0x3C:  # '<' or '<<'
+        if buf[pos : pos + 2] == b"<<":
+            out: dict[bytes, object] = {}
+            p = pos + 2
+            while True:
+                p = _rawskip(buf, p)
+                if p + 1 < n and buf[p] == 0x3E and buf[p + 1] == 0x3E:
+                    return out, p + 2
+                if p >= n or buf[p] != 0x2F:
+                    raise _CannotCount("raw dictionary entry does not start with a name")
+                key, p = _rawname(buf, p)
+                value, p = _rawvalue(buf, p, depth + 1)
+                out[key] = value
+                if len(out) > 4096:
+                    raise _CannotCount("raw dictionary has more than 4096 entries")
+        end = buf.find(b">", pos + 1)
+        if end < 0:
+            raise _CannotCount("unclosed hex string in raw dictionary")
+        return _RAW_OTHER, end + 1
+    if byte == 0x28:  # literal string '('
+        level = 1
+        p = pos + 1
+        while p < n and level:
+            c = buf[p]
+            if c == 0x5C:  # '\' escapes the byte after it
+                p += 2
+                continue
+            if c == 0x28:
+                level += 1
+            elif c == 0x29:
+                level -= 1
+            p += 1
+        if level:
+            raise _CannotCount("unclosed literal string in raw dictionary")
+        return _RAW_OTHER, p
+    if byte == 0x5B:  # array '['
+        p = pos + 1
+        while True:
+            p = _rawskip(buf, p)
+            if p >= n:
+                raise _CannotCount("unclosed array in raw dictionary")
+            b = buf[p]
+            if b == 0x5D:  # ']'
+                return _RAW_OTHER, p + 1
+            if b in (0x28, 0x3C, 0x5B):  # '(' '<' '[' nest another value
+                _, p = _rawvalue(buf, p, depth + 1)
+            elif b == 0x2F:  # '/' a name
+                _, p = _rawname(buf, p)
+            elif b in (0x29, 0x3E, 0x7B, 0x7D):  # unmatched delimiters
+                raise _CannotCount("unexpected delimiter in raw array")
+            else:
+                p = _rawnum_end(buf, p)
+    if byte in (0x2B, 0x2D, 0x2E) or 0x30 <= byte <= 0x39:
+        end1 = _rawnum_end(buf, pos)
+        text1 = buf[pos:end1]
+        if _uint_text(text1):
+            first = int(text1)
+            q = _rawskip(buf, end1)
+            if q < n and 0x30 <= buf[q] <= 0x39:
+                end2 = _rawnum_end(buf, q)
+                text2 = buf[q:end2]
+                if _uint_text(text2):
+                    r = _rawskip(buf, end2)
+                    if (
+                        r < n
+                        and buf[r] == 0x52  # 'R'
+                        and (r + 1 == n or _raw_boundary(buf[r + 1]))
+                    ):
+                        return (first, int(text2)), r + 1
+        return _RAW_OTHER, end1
+    p = pos
+    while p < n and not _raw_boundary(buf[p]):
+        p += 1
+    if p == pos:
+        raise _CannotCount("an unexpected delimiter in raw dictionary bytes")
+    return (None if buf[pos:p] == b"null" else _RAW_OTHER), p
+
+
+def _raw_object_after_header(buf: bytes, offset: int, num: int, gen: int) -> tuple[object, int]:
+    p = _rawskip(buf, offset)
+    onum, p = _rawint_token(buf, p)
+    p = _rawskip(buf, p)
+    ogen, p = _rawint_token(buf, p)
+    p = _rawskip(buf, p)
+    n = len(buf)
+    if (
+        onum != num
+        or ogen != gen
+        or buf[p : p + 3] != b"obj"
+        or (p + 3 < n and not _raw_boundary(buf[p + 3]))
+    ):
+        raise _CannotCount("xref offset does not begin the object the reference names")
+    return _rawvalue(buf, p + 3, 0)
+
+
+class _RawObjects:
+    """Raw unparsed dictionaries of the objects of a `written_as` walk.
+
+    Local to one top-level walk: holds the file's bytes, the xref table of the
+    walk's own view on first need, the parsed raw dict of each object read (at
+    most 4096) and one object stream's decompressed bytes at a time. Nothing
+    is kept on QpdfDocument and QPDF's resolved objects are never unparse()'d
+    to learn what the file wrote.
+    """
+
+    __slots__ = ("view", "data", "compressed", "_table", "_dicts", "_objstm")
+
+    def __init__(self, view: pikepdf.Pdf, data: bytes, compressed: frozenset[int]) -> None:
+        self.view = view
+        self.data = data
+        self.compressed = compressed
+        self._table: dict | None = None
+        self._dicts: dict[tuple[int, int], dict] = {}
+        # (object stream number, decompressed bytes, /First, numbers, offsets)
+        self._objstm: tuple[int, bytes, int, list[int], list[int]] | None = None
+
+    def dict_at(self, objgen: tuple[int, int]) -> dict:
+        if objgen in self._dicts:
+            return self._dicts[objgen]
+        if self._table is None:
+            self._table = self.view.get_xref_table()
+        entry = self._table.get(objgen)
+        if entry is None or objgen[0] == 0:
+            raise _CannotCount(
+                f"reference {objgen[0]} {objgen[1]} R names no object in the xref table"
+            )
+        num, gen = objgen
+        if entry.type == 1 and entry.offset is not None:
+            value, _ = _raw_object_after_header(self.data, entry.offset, num, gen)
+        elif entry.type == 2:
+            value = self._from_objstm(entry, num)
+        else:
+            raise _CannotCount("reference names an object the xref does not hold directly")
+        if not isinstance(value, dict):
+            raise _CannotCount(
+                "a resource or page reference does not hold a dictionary in raw bytes"
+            )
+        if len(self._dicts) < 4096:
+            self._dicts[objgen] = value
+        return value
+
+    def _from_objstm(self, entry, num: int) -> object:
+        stm_num = entry.obj_stream_number
+        index = entry.obj_stream_index
+        if not isinstance(stm_num, int) or not isinstance(index, int):
+            raise _CannotCount("an xref entry in an object stream lacks its stream or index")
+        if self._objstm is None or self._objstm[0] != stm_num:
+            stm = self.view.get_object((stm_num, 0))
+            if not isinstance(stm, pikepdf.Stream):
+                raise _CannotCount("an object stream's xref entry names a non-stream")
+            n = _integer(stm.get("/N"))
+            first = _integer(stm.get("/First"))
+            if n is None or first is None or not (0 <= n <= 1_000_000) or first < 0:
+                raise _CannotCount("an object stream with an unreadable /N or /First")
+            body = stm.read_bytes()
+            if first > len(body):
+                raise _CannotCount("an object stream whose /First is past its data")
+            nums: list[int] = []
+            rels: list[int] = []
+            pos = 0
+            for _i in range(n):
+                pos = _rawskip(body, pos)
+                onum, pos = _rawint_token(body, pos)
+                pos = _rawskip(body, pos)
+                rel, pos = _rawint_token(body, pos)
+                if onum is None or rel is None or onum < 0 or rel < 0:
+                    raise _CannotCount("an object stream's header holds a non-integer")
+                nums.append(onum)
+                rels.append(rel)
+            self._objstm = (stm_num, body, first, nums, rels)
+        _, body, first, nums, rels = self._objstm
+        if not (0 <= index < len(nums)) or nums[index] != num:
+            raise _CannotCount("object stream slot does not hold the object number written")
+        offset = first + rels[index]
+        if not (0 <= offset < len(body)):
+            raise _CannotCount("an object stream entry's offset is outside its data")
+        value, end = _rawvalue(body, offset, 0)
+        if isinstance(value, dict):
+            # As _read_otherwise: an object stream holds no stream objects.
+            after = _rawskip(body, end)
+            if body[after : after + 6] == b"stream":
+                raise _CannotCount("an object stream slot holds a stream keyword")
+        return value
+
+
+class _RawCtx:
+    """The raw /Resources of a _Context's `resources` and of its `fallback`."""
+
+    __slots__ = ("raw_res", "raw_fb")
+
+    def __init__(self, raw_res: object, raw_fb: object) -> None:
+        self.raw_res = raw_res
+        self.raw_fb = raw_fb
+
+
+def _unwrap_dict(raw_val: object, got: object, raw_objs: _RawObjects) -> object:
+    """The raw dict a written /Resources value holds, after checking that QPDF
+    resolved it to the same object (for an indirect reference)."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, tuple):
+        ref = (raw_val[0], raw_val[1])
+        if (
+            ref[0] == 0
+            or not isinstance(got, (pikepdf.Dictionary, pikepdf.Stream))
+            or not got.is_indirect
+            or got.objgen != ref
+        ):
+            raise _CannotCount(f"QPDF resolved /Resources {ref[0]} {ref[1]} R to another object")
+        return raw_objs.dict_at(ref)
+    if isinstance(raw_val, dict):
+        if _dict_of(got) is None:
+            raise _CannotCount("QPDF does not read a written inline /Resources as a dictionary")
+        return raw_val
+    return _RAW_OTHER
+
+
+def _raw_top(page: pikepdf.Dictionary, resources: object, raw_objs: _RawObjects) -> _RawCtx:
+    """Raw /Resources of `_inherited(page, "/Resources")` along the same chain."""
+    node: object = page
+    seen: set[tuple[int, int]] = set()
+    while isinstance(node, pikepdf.Dictionary):
+        if not node.is_indirect:
+            raise _CannotCount("a page tree node that is not an indirect object")
+        written = raw_objs.dict_at(node.objgen)
+        raw_val = written.get(b"/Resources")
+        got = node.get("/Resources")
+        if got is not None:
+            raw_res = _unwrap_dict(raw_val, got, raw_objs)
+            if raw_res is None:
+                raise _CannotCount("a /Resources QPDF read is not in the written dictionary")
+            return _RawCtx(raw_res, raw_res)
+        if raw_val is not None and not (isinstance(raw_val, tuple) and raw_val[0] == 0):
+            raise _CannotCount("a written /Resources QPDF read as nothing")
+        if node.objgen in seen:
+            break
+        seen.add(node.objgen)
+        raw_par = written.get(b"/Parent")
+        nxt = node.get("/Parent")
+        if isinstance(nxt, pikepdf.Dictionary):
+            if not (
+                isinstance(raw_par, tuple)
+                and raw_par[0] != 0
+                and nxt.is_indirect
+                and nxt.objgen == raw_par
+            ):
+                raise _CannotCount("a /Parent link does not resolve to the generation written")
+        elif nxt is not None:
+            raise _CannotCount("a /Parent that is not a dictionary")
+        elif isinstance(raw_par, tuple) and raw_par[0] != 0:
+            raise _CannotCount("a written /Parent QPDF read as nothing")
+        node = nxt
+    if resources is not None:
+        raise _CannotCount("inherited /Resources QPDF found is not in the written chain")
+    return _RawCtx(None, None)
+
+
+def _raw_drawing(
+    ctx: _Context,
+    rctx: _RawCtx,
+    drawn: pikepdf.Stream,
+    inner: _Context,
+    raw_objs: _RawObjects,
+) -> _RawCtx:
+    """The raw context for `inner = ctx.drawing(drawn)` after checking its
+    own /Resources identity (context.drawing falls back to `ctx` when `drawn`
+    has none usable, which QPDF's placeholder or non-dict /Resources does)."""
+    if not drawn.is_indirect:
+        raise _CannotCount("a form stream that is not an indirect object")
+    written = raw_objs.dict_at(drawn.objgen)
+    raw_own = written.get(b"/Resources")
+    got = drawn.get("/Resources")
+    own = _dict_of(got)
+    if own is None:
+        if inner is not ctx:
+            raise _CannotCount("context.drawing did not keep the context it promised")
+        if isinstance(raw_own, tuple) and raw_own[0] != 0 or isinstance(raw_own, dict):
+            raise _CannotCount("a written /Resources of a form QPDF read as no dictionary")
+        return rctx
+    raw_res = _unwrap_dict(raw_own, got, raw_objs)
+    if not isinstance(raw_res, dict) or inner.fallback is not ctx.fallback:
+        raise _CannotCount("a form's /Resources QPDF and the written bytes disagree on")
+    return _RawCtx(raw_res, rctx.raw_fb)
+
+
+def _raw_group(raw_res: object, resources: object, raw_objs: _RawObjects) -> tuple[object, object]:
+    """The raw /XObject value of `raw_res` and QPDF's group object beside it,
+    after checking a reference to it resolved to the generation written."""
+    r_dict = raw_res if isinstance(raw_res, dict) else None
+    raw_g = r_dict.get(b"/XObject") if r_dict is not None else None
+    rd = _dict_of(resources)
+    group_obj = rd.get("/XObject") if rd is not None else None
+    if raw_g is None or (isinstance(raw_g, tuple) and raw_g[0] == 0):
+        if group_obj is not None:
+            raise _CannotCount("QPDF reads an /XObject group the written /Resources lack")
+        return None, None
+    if isinstance(raw_g, tuple):
+        ref = (raw_g[0], raw_g[1])
+        if (
+            not isinstance(group_obj, (pikepdf.Dictionary, pikepdf.Stream))
+            or not group_obj.is_indirect
+            or group_obj.objgen != ref
+        ):
+            raise _CannotCount("an /XObject reference QPDF resolved to another object")
+        if _dict_of(group_obj) is None:
+            raise _CannotCount("an /XObject dictionary QPDF does not read as a dictionary")
+        return raw_objs.dict_at(ref), group_obj
+    if isinstance(raw_g, dict):
+        if _dict_of(group_obj) is None:
+            raise _CannotCount("an inline /XObject QPDF does not read as a dictionary")
+        return raw_g, group_obj
+    return _RAW_OTHER, group_obj
+
+
+def _check_xobject_entry(
+    raw_xobj: dict,
+    name_bytes: bytes,
+    expected_key: tuple,
+    drawn: object,
+    holder: tuple | None,
+    raw_objs: _RawObjects,
+) -> None:
+    if holder != expected_key:
+        raise _CannotCount("QPDF took an XObject from another resource group than written")
+    raw_entry = raw_xobj.get(name_bytes)
+    if raw_entry is None or (isinstance(raw_entry, tuple) and raw_entry[0] == 0):
+        if drawn is not None:
+            raise _CannotCount("QPDF found an XObject the written group does not hold")
+        return
+    if isinstance(raw_entry, tuple):
+        ref = (raw_entry[0], raw_entry[1])
+        if not (
+            isinstance(drawn, (pikepdf.Dictionary, pikepdf.Stream))
+            and drawn.is_indirect
+            and drawn.objgen == ref
+        ):
+            raise _CannotCount("QPDF resolved an XObject name to another object than written")
+        _read_otherwise(drawn, raw_objs.compressed)
+        return
+    if isinstance(drawn, pikepdf.Stream):
+        raise _CannotCount("QPDF reads a stream XObject the file writes as a direct value")
+
+
+def _check_written_lookup(
+    ctx: _Context,
+    rctx: _RawCtx,
+    name: pikepdf.Name,
+    drawn: object,
+    holder: tuple | None,
+    raw_objs: _RawObjects,
+) -> None:
+    """`_Context.lookup("/XObject", name)` (`drawn`, `holder`) against the raw
+    entries at the same place in the resource lookup, refusing any step at
+    which QPDF's lookup and the file's references diverge."""
+    name_bytes = bytes(name)
+    raw_g, group_obj = _raw_group(rctx.raw_res, ctx.resources, raw_objs)
+    if isinstance(raw_g, dict):
+        _check_xobject_entry(raw_g, name_bytes, ctx.key, drawn, holder, raw_objs)
+        return
+    if _dict_of(group_obj) is not None:
+        raise _CannotCount("QPDF reads an /XObject group dictionary the file's bytes lack")
+    if ctx.fallback is not None and ctx.fallback_key != ctx.key:
+        raw_fb_g, fb_obj = _raw_group(rctx.raw_fb, ctx.fallback, raw_objs)
+        if isinstance(raw_fb_g, dict):
+            _check_xobject_entry(raw_fb_g, name_bytes, ctx.fallback_key, drawn, holder, raw_objs)
+            return
+        if _dict_of(fb_obj) is not None:
+            raise _CannotCount("QPDF reads a fallback /XObject group the file's bytes lack")
+    if drawn is not None or holder is not None:
+        raise _CannotCount("QPDF found an XObject where the written resources name none")
+
+
 def _paint_subpaths(
     owner: pikepdf.Stream,
     context: _Context,
@@ -4423,6 +4980,10 @@ def _paint_subpaths(
     out: list[WalkedPath],
     forms: dict[tuple, tuple[WalkedPath, ...]],
     cap: int,
+    *,
+    raw_objs: _RawObjects | None = None,
+    rctx: _RawCtx | Callable[[], _RawCtx] | None = None,
+    max_subs: int = _MAX_WALK_SUBPATHS,
 ) -> None:
     """Add the paths of `owner` and their subpath origins to `out` for
     `written_as`: painting kind and first point of each path, and the first
@@ -4431,8 +4992,13 @@ def _paint_subpaths(
     Raises _CannotCount where the subpaths cannot be read as PDFium reads them:
     the refusals of _paint that are not only about colours, and an inline image
     the two engines do not end alike (_ends_alike). `forms` is local to one
-    top-level walk and holds one form's result per context and depth."""
+    top-level walk and holds one form's result per context and depth. `subs`
+    of one path never grows past `max_subs` even while paths are discarded."""
     raw = owner.read_bytes()
+    if not raw and isinstance(owner, pikepdf.Stream):
+        raw_stored = owner.read_raw_bytes()
+        if raw_stored and not _NO_OPERATOR.fullmatch(raw_stored):
+            raise _CannotCount("a stream that decodes to nothing while its raw bytes hold words")
     images: list[tuple[int, int, int]] = []
     point: tuple[float, float] | None = None
     first: tuple[float, float] | None = None
@@ -4440,6 +5006,11 @@ def _paint_subpaths(
     open_start: tuple[float, float] | None = None
     open_seg = False
     close_start: tuple[float, float] | None = None
+
+    def add_sub(sub: tuple[float, float, str]) -> None:
+        if len(subs) >= max_subs:
+            raise _CannotCount("a path holds more subpaths than the walk keeps")
+        subs.append(sub)
 
     def read(op: str | None, operands: list, count: int) -> None:
         nonlocal point, first, subs, open_start, open_seg, close_start
@@ -4460,14 +5031,14 @@ def _paint_subpaths(
             if open_start is not None and not open_seg and subs:
                 subs[-1] = (point[0], point[1], "m")
             else:
-                subs.append((point[0], point[1], "m"))
+                add_sub((point[0], point[1], "m"))
             open_start, open_seg = point, False
         elif op == "re":
             point = (float(operands[0]), float(operands[1]))
             first = first or point
             if open_start is not None and not open_seg and subs:
                 subs.pop()
-            subs.append((point[0], point[1], "re"))
+            add_sub((point[0], point[1], "re"))
             open_start = None
             close_start = point
         elif op in _SEGMENTS:
@@ -4475,7 +5046,7 @@ def _paint_subpaths(
             if open_start is not None:
                 open_seg = True
             elif close_start is not None:
-                subs.append((close_start[0], close_start[1], "h"))
+                add_sub((close_start[0], close_start[1], "h"))
                 open_start, open_seg = close_start, True
         elif op == "h":
             if open_start is not None:
@@ -4501,54 +5072,128 @@ def _paint_subpaths(
             if name is not None:
                 _whole_name(name)  # length and bytes only; looks up no colour space
         elif op == "Do":
-            drawn, _ = context.lookup("/XObject", _whole_name(operands[0]))
+            name = _whole_name(operands[0])
+            drawn, holder = context.lookup("/XObject", name)
+            resolved_rctx = (
+                (rctx() if callable(rctx) else rctx)
+                if raw_objs is not None and rctx is not None
+                else None
+            )
+            if resolved_rctx is not None and raw_objs is not None:
+                _check_written_lookup(context, resolved_rctx, name, drawn, holder, raw_objs)
             if isinstance(drawn, pikepdf.Stream) and _drawn_form(drawn) and depth < _FORM_DEPTH:
                 inner = context.drawing(drawn)
+                inner_rctx = (
+                    _once(
+                        lambda parent_rctx=resolved_rctx, fctx=context, ap=drawn, ic=inner: (
+                            _raw_drawing(fctx, parent_rctx, ap, ic, raw_objs)
+                        )
+                    )
+                    if resolved_rctx is not None and raw_objs is not None
+                    else None
+                )
                 key = (drawn.objgen, depth + 1, inner.key, inner.fallback_key)
                 if key not in forms:
                     part_w: list[WalkedPath] = []
-                    _paint_subpaths(drawn, inner, depth + 1, part_w, forms, cap)
+                    _paint_subpaths(
+                        drawn,
+                        inner,
+                        depth + 1,
+                        part_w,
+                        forms,
+                        cap,
+                        raw_objs=raw_objs,
+                        rctx=inner_rctx,
+                        max_subs=max_subs,
+                    )
                     forms[key] = tuple(part_w)
                 out.extend(forms[key])
                 if len(out) > cap:
                     raise _CannotCount("QPDF reads more paths than PDFium makes")
 
-    if fault := _parse_content(owner, read, inline=images):
+    end_state: list[int] = []
+    if fault := _parse_content(owner, read, inline=images, end_state=end_state):
         raise _CannotCount(fault)
+    if end_state != [0]:
+        raise _CannotCount("an inline image left unfinished at the end of a stream")
     if b"\x0b" in raw and _outside_strings_outside_images(raw, images):
         raise _CannotCount("a byte 0x0B outside a string, which QPDF reads otherwise")
 
 
-def _page_contents_streams_alike_for_walk(page: pikepdf.Dictionary) -> bool:
-    """Whether every part of the page's /Contents is a stream to QPDF (#169 review)."""
+def _page_content_for_walk(
+    page: pikepdf.Dictionary,
+    compressed: frozenset[int],
+    scratch: pikepdf.Pdf,
+) -> pikepdf.Stream | None:
+    """The page's content as one stream for `written_as` (a lone stream itself,
+    an array's parts joined with one space as _page_content joins them), or
+    None where the walk refuses it: a part that is no stream to QPDF (non-
+    stream or not in the array), or a part that decodes to nothing while its
+    raw bytes hold words PDFium would read as operators (`_read_alike`'s rule,
+    measured). Each part is decoded once here and reused in the join."""
     contents = page.get("/Contents")
-    if contents is None or isinstance(contents, pikepdf.Stream):
-        return True
-    if isinstance(contents, pikepdf.Array):
-        return all(isinstance(part, pikepdf.Stream) for part in contents)
-    return False
+    if isinstance(contents, pikepdf.Stream):
+        # Decoded once by _paint_subpaths, which checks its raw bytes if empty.
+        return contents
+    if contents is not None and not isinstance(contents, pikepdf.Array):
+        return None
+    _read_otherwise(contents, compressed)
+    parts: list[bytes] = []
+    begun = False
+    for one in contents if isinstance(contents, pikepdf.Array) else ():
+        _read_otherwise(one, compressed)
+        if not isinstance(one, pikepdf.Stream):
+            return None
+        part = one.read_bytes()
+        raw = b"" if part else one.read_raw_bytes()
+        if raw and (begun or not _NO_OPERATOR.fullmatch(raw)):
+            return None
+        begun = begun or bool(part.strip(b"\x00\t\n\x0c\r "))
+        parts.append(part)
+    return pikepdf.Stream(scratch, b" ".join(parts))
 
 
 def _page_subpaths_walk(
-    view: pikepdf.Pdf, objgen: tuple[int, int], compressed: frozenset[int], cap: int
+    view: pikepdf.Pdf,
+    objgen: tuple[int, int],
+    compressed: frozenset[int],
+    cap: int,
+    data: bytes = b"",
 ) -> tuple[WalkedPath, ...] | None:
-    view.get_warnings()  # drain anything left from an earlier call
+    view.get_warnings()  # drain anything left from opening the view
     try:
         page = view.get_object(objgen)
-        if not _page_contents_streams_alike_for_walk(page):
+        counter = _ParsedStreams(compressed)
+        owner = _page_content_for_walk(page, compressed, counter._scratch)
+        if owner is None:
             return None
         resources = _inherited(page, "/Resources")
         top = _Context(resources, ("page",), resources, ("page",))
-        counter = _ParsedStreams(compressed)
-        found = _walk_subpaths(lambda: counter._page_content(page), top, cap)
+        raw_objs = _RawObjects(view, data, compressed)
+        found = _walk_subpaths(
+            lambda: owner,
+            top,
+            cap,
+            raw_objs=raw_objs,
+            rctx=_once(lambda: _raw_top(page, resources, raw_objs)),
+        )
         warned = bool(view.get_warnings()) or bool(counter._scratch.get_warnings())
         return None if warned else found
+    except MemoryError:
+        raise
+    except Exception:
+        return None
     finally:
         view.get_warnings()
 
 
 def _appearance_subpaths_walk(
-    view: pikepdf.Pdf, objgen: tuple[int, int], position: int, cap: int
+    view: pikepdf.Pdf,
+    objgen: tuple[int, int],
+    position: int,
+    cap: int,
+    data: bytes = b"",
+    compressed: frozenset[int] = frozenset(),
 ) -> tuple[WalkedPath, ...] | None:
     view.get_warnings()
     try:
@@ -4562,9 +5207,22 @@ def _appearance_subpaths_walk(
         selected = _selected_appearance(item) if isinstance(item, pikepdf.Dictionary) else None
         if not isinstance(selected, pikepdf.Stream):
             return None
-        found = _walk_subpaths(lambda: selected, top.drawing(selected), cap)
+        context = top.drawing(selected)
+        raw_objs = _RawObjects(view, data, compressed)
+
+        def appearance_raw() -> _RawCtx:
+            top_rctx = _raw_top(page, resources, raw_objs)
+            return _raw_drawing(top, top_rctx, selected, context, raw_objs)
+
+        found = _walk_subpaths(
+            lambda: selected, context, cap, raw_objs=raw_objs, rctx=_once(appearance_raw)
+        )
         warned = bool(view.get_warnings())
         return None if warned else found
+    except MemoryError:
+        raise
+    except Exception:
+        return None
     finally:
         view.get_warnings()
 

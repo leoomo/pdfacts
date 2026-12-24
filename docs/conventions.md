@@ -517,17 +517,22 @@ without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
 that subpath began, as its move is placed above. A subpath a caller builds
 without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
 it. QPDF reads it in its own walk of the content, separate from the walks of
-colours and of the pattern check and on a QPDF view of its own: nothing that
-walk reads or any warning QPDF gives it changes a colour, a glyph, or a
-warning. Colours and the pattern check are asked as stated below, in the order
-they are asked without `written_as`. The walk is made for page content and for
-each appearance alike, forms where they are drawn, where PDFium gives a path,
-and is kept for that one call only. PDFium's paths and QPDF's are taken one for
-one in drawing order: painting, number of paths and the first point of each,
-and number of subpaths of a path and the first point of each, must agree
-within the tolerance the colours use. Where they do not, or the walk refuses
-the content or QPDF warns on it, `written_as` is unknown with the reason in
-the table and no other fact changes.
+colours and of the pattern check and on a QPDF view opened for that call
+alone: nothing that walk reads or any warning QPDF gives it changes a colour,
+a glyph, or a warning, `images()` runs no `written_as` walk at all, and no
+object QPDF resolved or warning it spent on one call's view is reused by the
+next call (a call's view serves that call's page and appearance walks and is
+closed when the next call opens its view or when the document is closed). Colours and the pattern check are asked as stated below, in the
+order they are asked without `written_as`. The walk is made for page content
+and for each appearance alike, forms where they are drawn, where PDFium gives
+a path, and its results are kept for that one call only. PDFium's paths and
+QPDF's are taken one for one in drawing order: painting, number of paths and
+the first point of each, and number of subpaths of a path and the first point
+of each, must agree within the tolerance the colours use, and an `re` origin
+must have in PDFium's segments a move and four straight line segments with
+only the last closing back to the move's point. Where they do not, or the walk
+refuses the content or QPDF warns on it, `written_as` is unknown with the
+reason in the table and no other fact changes.
 For `written_as` the walk looks up no pattern colour (colours keep every rule
 stated below, among them that any `0x0B` and an inline image refuse them); a
 byte `0x0B` refuses the walk only outside a string (literal with nested
@@ -535,11 +540,28 @@ parentheses and escapes, or hex; a `%` comment runs to CR or LF, opens no
 string by a parenthesis in it and hides no `0x0B`, so a `0x0B` in a comment is
 outside a string). An inline image refuses the walk unless both engines end it
 at the same byte (the inline image rule of "Glyphs, words and lines", measured
-from the offset of the image's own `BI` token), and a `BI`, `ID` or `EI` outside
-it refuses too. Where a part of a page's `/Contents` is no stream to QPDF, the
-walk refuses the content. Neither a Pattern colour space with a base nor a
-pattern whose colour QPDF does not read as PDFium reports refuses the walk. A
-move alone still refuses it.
+from the offset of the image's own `BI` token), a `BI`, `ID` or `EI` outside it
+refuses too, and an inline image left unfinished at the end of a stream (still
+in its header, after `ID`, or after its data before `EI`) refuses it too. Where
+a part of a page's `/Contents` is no stream to QPDF, the walk refuses the
+content. So does a content stream, or any part of a page's `/Contents` array,
+that decodes to nothing while its raw bytes hold words PDFium would read as
+operators (the rule `_read_alike` states: no such raw bytes, or raw bytes with
+no operator word and nothing before them). And so does a `Do` name whose lookup
+in QPDF does not follow the file's written references: every reference along
+the lookup — from `/Resources` where it is inherited (the page and its
+ancestors) through a form's own `/Resources` and `/XObject` to the name's
+entry, and each `/Parent` step of that inheritance — must resolve to the very
+object number and generation the file writes (checked against the file's raw
+bytes at its xref offsets, not against QPDF's resolved values, which turn a
+reference to a missing generation into a placeholder), QPDF must have found
+the name in the resource dictionary the file names rather than a fallback,
+and an entry naming a non-dictionary is never a drawn stream. A form drawn
+with such a resource mismatch refuses its walk whatever shape PDFium draws.
+Neither a Pattern colour space with a base nor a pattern whose colour QPDF
+does not read as PDFium reports refuses the walk. A move alone still refuses
+it. A path whose construction would hold more than 20,000 subpaths in the
+walk's temporary list of one path's subpaths also refuses the walk.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.
