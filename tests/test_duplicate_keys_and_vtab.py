@@ -1842,3 +1842,330 @@ def test_wrong_last_Length_on_font_stream_keeps_V2_unknown_via_expected_endstrea
         assert isinstance(g3, Unknown) and g3.reason is UnknownReason.UNREADABLE, g3
         dw = list(doc.warnings)
         assert any(w.endswith("): expected endstream") for w in dw), dw
+
+
+# --- Review of #195 (at c85e5db): six findings and the Also items ---------------
+
+_REVIEW_FORM = (
+    b"/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 8 0 R >> >>"
+)
+
+
+def _review_two_form_pdf(xobject_entries: bytes) -> bytes:
+    return _page_pdf(
+        b"/X Do /X Do",
+        resources=b"<< /XObject << " + xobject_entries + b" >> >>",
+        objects={
+            6: stream(b"", _REVIEW_FORM),
+            7: stream(b"0 0 2 2 re f BT /F1 12 Tf (B) Tj ET", _REVIEW_FORM),
+            8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+    )
+
+
+# Cases outside the consent (review items 1-2): all of these keep main's answers.
+_NOT_RELAXABLE_XOBJECTS = [
+    b"/X 6 0 R /X 7 1 R",  # last value is a ref to generation 1 that does not exist
+    b"/X#80 6 0 R /X\x80 7 0 R",  # #80 against literal 0x80: PDFium splits on raw 0x80
+    b"/X#41 6 0 R /XA 7 0 R",  # same decoded name, different byte spellings
+    b"/K 99 0 R /K 99 0 R",  # value references an absent object 99
+]
+
+
+@pytest.mark.parametrize(
+    "entries",
+    _NOT_RELAXABLE_XOBJECTS,
+    ids=["bad-gen-ref", "hash80-vs-raw80", "hash41-vs-A", "absent-ref"],
+)
+def test_review_1_2_unprovable_duplicates_keep_main_answers(entries: bytes):
+    data = _review_two_form_pdf(entries)
+    # With the form limit, main refuses the page with LimitUncheckedError.
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc_p:
+            pdfacts.paths(doc, 0)
+        assert exc_p.value.limit == "max_forms_per_page" and exc_p.value.allowed == 1
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc_g:
+            pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert exc_g.value.limit == "max_forms_per_page" and exc_g.value.allowed == 1
+
+    # Without a limit, V2 text is unknown and the stream count is unknown (main).
+    with pdfacts.open(data) as doc:
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert isinstance(g2, Unknown) and g2.reason is UnknownReason.UNREADABLE, g2
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.parsed_streams(0) is None
+        assert q.misread() is True
+        assert q.lost_a_value() is True
+    finally:
+        q.close()
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [b"/K 6 0 R /K 7 0 R", b"/K 1 /K 2", b"/K [1 (a)] /K [2 (b)]"],
+    ids=["existing-refs", "direct-ints", "direct-arrays"],
+)
+def test_review_1_2_plain_identical_keys_with_valid_values_still_relax(entries: bytes):
+    # Narrow rule kept: identical plain key in the bytes, values direct or existing refs.
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=b" " + entries,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={
+            6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            7: stream(b"", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]"),
+        },
+    )
+    # 6 and 7 exist above; for direct values 6/7 exist too so xref is unaffected.
+    with pdfacts.open(data) as doc:
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g2, Unknown), g2
+        assert [x.text for x in g2] == ["H", "i"]
+
+
+def test_review_1_2_objstm_plain_duplicate_still_relaxes():
+    # Object-stream form inside the consent: identical plain key in an ObjStm
+    # font dictionary (a non-stream compressed object).
+    inner = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /K 1 /K 2 >>"
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]"
+            b" /Resources << /Font << /F1 12 0 R >> >> /Contents 4 0 R >>",
+            4: stream(b"BT /F1 12 Tf (Hi) Tj ET"),
+        },
+        [(12, inner)],
+        {12: 0},
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown), (g, doc.warnings)
+        assert [x.text for x in g] == ["H", "i"]
+        assert any("duplicated key /K" in w for w in doc.warnings), doc.warnings
+        assert doc._qpdf.misread() is False
+
+
+# --- Item 3: unfinished inline image and header strings -------------------------
+
+
+def test_review_3_unfinished_bi_keeps_colours_unknown():
+    # Main's answer: pattern colour set by _PC and inline image refuses pairing.
+    data = _pattern_page_with_content(_PC + b"BI /W 1 /H 1 /Foo (x\x0b) /CS /G")
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        assert isinstance(found, tuple) and len(found) == 2
+        assert found[1].fill_colour == UNPAIRED_FILL_UNKNOWN, found[1].fill_colour
+        assert found[1].stroke_colour == UNPAIRED_FILL_UNKNOWN
+
+
+def test_review_3_unfinished_bi_without_0x0b_matches_main():
+    # Main gives the second rectangle's own red fill where no 0x0B is involved.
+    data = _pattern_page_with_content(_PC + b"BI /W 1 /H 1 /CS /G")
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        assert isinstance(found, tuple) and len(found) == 2
+        assert found[1].fill_colour == RED, found[1].fill_colour
+
+
+def test_review_3_inline_image_header_string_vtab_not_relaxed():
+    # A 0x0B in a complete inline image's header string never relaxes; image refuses anyway.
+    data = _pattern_page_with_content(_PC + b"BI /W 1 /H 1 /Foo (x\x0b) ID \x00 EI")
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        assert isinstance(found, tuple)
+        for path in found:
+            if path.ref.annotation is None:
+                assert isinstance(path.fill_colour, Unknown)
+
+
+# --- Item 4: joined-content duplicate warnings on every path --------------------
+
+
+def _has_bdc_dup_warning(warnings) -> bool:
+    return any(
+        "dictionary has duplicated key /K; last occurrence overrides earlier ones" in w
+        and "(content, offset " in w
+        for w in warnings
+    )
+
+
+@pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
+def test_review_4_joined_dup_warning_in_document_warnings_after_paths_and_early_limit(parts: int):
+    with pdfacts.open(
+        _bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts), limits=Limits(max_items_per_page=1)
+    ) as doc:
+        pdfacts.paths(doc, 0)
+        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
+        with pytest.raises(pdfacts.LimitExceededError):
+            pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
+
+
+@pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
+def test_review_4_joined_dup_warning_collected_by_stream_counting(parts: int):
+    q = qpdf_backend.QpdfDocument.open(_bdc_text_pdf(b"<< /K 1 /K 2 >>", parts=parts), None)
+    try:
+        _ = q.parsed_streams(0)
+        assert _has_bdc_dup_warning(q.warnings()), q.warnings()
+    finally:
+        q.close()
+
+
+def test_review_4_joined_dup_warning_drained_on_text_unread_early_return():
+    # `5 q` has an operand q does not take: V2 raises TextUnread inside _read_text_of
+    # (invalid-in-file), an early return path; the joined BDC duplicate warning is still drained.
+    content = b"5 q /OC << /K 1 /K 2 >> BDC (Hi) Tj EMC ET"
+    half = len(content) // 2
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+            b" /Resources << /Font << /F1 6 0 R >> >> /Contents [20 0 R 21 0 R] >>",
+            20: stream(content[:half]),
+            21: stream(content[half:]),
+            6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert isinstance(g, Unknown) and g.reason is UnknownReason.INVALID, g
+        assert _has_bdc_dup_warning(doc.warnings), doc.warnings
+
+
+# --- Item 5: #0A in key, tight content prefix, doubled suffix -------------------
+
+
+@pytest.mark.parametrize("escape", [b"#0A", b"#0a", b"#0D"], ids=["LF", "lf-lower", "CR"])
+def test_review_5_decoded_lf_or_cr_in_key_does_not_lose_text(escape: bytes):
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=b" /X" + escape + b" 1 /X" + escape + b" 2",
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    for rules in (TextRules.V2, TextRules.V3):
+        with pdfacts.open(data) as doc:
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert not isinstance(g, Unknown), (rules, g, doc.warnings)
+            assert [x.text for x in g] == ["H", "i"]
+            assert any("dictionary has duplicated key /X" in w for w in doc.warnings)
+
+
+def test_review_5_content_prefix_regex_rejects_arbitrary_text():
+    fake = (
+        "content stream unrelated text(content, offset 9): "
+        "dictionary has duplicated key /K; last occurrence overrides earlier ones"
+    )
+    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(fake) is None
+    real = (
+        "content stream objects stream 4 0 (content, offset 19): "
+        "dictionary has duplicated key /K; last occurrence overrides earlier ones"
+    )
+    assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(real) is not None
+
+
+@pytest.mark.parametrize("at_end", [False, True], ids=["suffix-mid-key", "suffix-end-of-key"])
+def test_review_5_key_containing_suffix_text_still_matches_whole_sentence(at_end: bool):
+    suffix = b"; last occurrence overrides earlier ones"
+    key_text = (b"K" + suffix) if at_end else (b"K" + suffix + b"Z")
+    raw_key = b"/" + key_text.replace(b" ", b"#20")
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=b" " + raw_key + b" 1 " + raw_key + b" 2",
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown), (g, doc.warnings)
+        assert [x.text for x in g] == ["H", "i"]
+
+
+# --- Item 6: behaviour behind the corrected docs ---------------------------------
+
+
+def test_review_6_recover_gives_same_outcome_with_and_without_relaxed_dup_key():
+    # recover() has no mis-read check: it rejects a rebuilt file that gives warnings.
+    # A file and its twin that differ only by a relaxed /K duplicate behave alike.
+    def outcome(data: bytes):
+        try:
+            doc = pdfacts.recover(data)
+        except Exception as e:
+            return (type(e).__name__, getattr(e, "reason", None))
+        return ("ok", doc.page_count)
+
+    clean = _page_pdf()
+    dup = _page_pdf(page_extra=b" /K 1 /K 2")
+    assert outcome(clean) == outcome(dup)
+
+
+def test_review_6_encrypt_outer_Length_masked_claim_pinned_by_identical_results():
+    # Already covered in detail by test_encrypt_dup_key_wrong_last_both_take_wrong:
+    # outer /Length 40 last decrypts exactly like the right one because inner
+    # /CF /StdCF /Length masks it. Pin identical page count and text in both orders.
+    right = _pack_encrypt(_encrypt_body_for(b"/Length", "wrong_then_right"), "indirect")
+    left = _pack_encrypt(_encrypt_body_for(b"/Length", "right_then_wrong"), "indirect")
+    out = []
+    for data in (right, left):
+        with pdfacts.open(data, password=_ENC_USER_PW) as doc:
+            out.append(
+                (
+                    doc.page_count,
+                    [pdfacts.glyphs(doc, i, rules=TextRules.V2) for i in range(doc.page_count)],
+                )
+            )
+            assert _has_dup_warning(list(doc.warnings), b"/Length", OBJ_DUP_SENTENCE)
+    assert out[0][0] == out[1][0]
+    assert [[x.text for x in g] for g in out[0][1]] == [[x.text for x in g] for g in out[1][1]]
+
+
+# --- Also items: O(1) string-span memory, and #244 at_offset_0 repro --------------
+
+
+def test_vtab_string_scan_memory_stays_small_for_many_strings():
+    import tracemalloc
+
+    # 100k strings each holding a raw 0x0B inside the string token (~0.6 MB of stream).
+    chunk = b"(a\x0b) 0 0 m 1 0 l S "
+    content = _PC + chunk * 100_000
+    data = _pattern_page_with_content(content)
+    with pdfacts.open(data) as doc:
+        # Warm nothing that allocates spans in the measured window beyond the call itself.
+        tracemalloc.start()
+        found = pdfacts.paths(doc, 0)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    assert isinstance(found, tuple)
+    assert peak < 4_000_000, f"peak traced memory {peak} bytes for {len(content)} input bytes"
+
+
+def test_244_reviewer_at_offset_0_repro_one_answer_in_every_order():
+    from test_inspection import at_offset_0
+
+    data = at_offset_0(
+        _page_pdf(
+            b"/X Do",
+            resources=b"<< /XObject << /X 6 0 R >> >>",
+            objects={6: b"null", 3: stream(b"/X Do", b"/Length 5")},
+        ),
+        6,
+    )
+    # Only warning is the once-only offset-0 warning of object 6 (no object misread):
+    # V2 and V3 text say QPDF warns while it reads the content, every time.
+    expected = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
+    sequences = [
+        (TextRules.V2, TextRules.V3, TextRules.V2),
+        (TextRules.V3, TextRules.V2, TextRules.V3),
+        (TextRules.V2, TextRules.V2, TextRules.V3),
+        (TextRules.V3, TextRules.V3, TextRules.V2),
+    ]
+    for seq in sequences:
+        with pdfacts.open(data) as doc:
+            found = [pdfacts.glyphs(doc, 0, rules=r) for r in seq]
+        assert found == [expected] * 3, (seq, found)
