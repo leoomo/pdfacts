@@ -621,10 +621,11 @@ class QpdfDocument:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm.
 
         Built once in a view of its own and kept. Any warning QPDF gives while
-        building it (after open's own warnings are drained and recorded, apart
-        from its kept stray-# name warning which keeps its own convention) sets
-        `unreadable` on the tree; every warning of that view is drained into
-        the document's warnings before the view closes, on every exit path.
+        that view opens or while the tree is built sets `unreadable` on the
+        tree, apart from its kept stray-# name warning, which keeps its own
+        convention, and, while the view opens, a warning of a count it repairs;
+        every warning of that view is drained into the document's warnings
+        before the view closes, on every exit path.
         """
         self._check_open()
         if self._kept.tree_walked:
@@ -640,9 +641,14 @@ class QpdfDocument:
                     attempt_recovery=False,
                     inherit_page_attributes=False,
                 )
-                # Open warnings are recorded, never dropped, and are not build warnings.
-                self._heard(None, view)
-                warned = False
+                # Opening resolves the catalog and the object stream it is in;
+                # QPDF warns of an object once, so damage met here would be a
+                # silent null when the tree reads it (#251 review 206). The
+                # message does not say which value was lost: any mis-read
+                # while the view opens counts as one of the tree.
+                opened: list[str] = []
+                self._heard(opened, view)
+                warned = any(map(_loses_a_value, opened))
 
                 def drain() -> None:
                     nonlocal warned

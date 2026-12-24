@@ -553,3 +553,53 @@ def test_251_stray_hash_does_not_mask_other_build_warning():
     assert r1 == _TREE_UNREAD, r1
     assert any("name with stray #" in w for w in dw), dw
     assert any("treating unexpected array close token as null" in w for w in dw), dw
+
+
+# --- Review 206: damage QPDF meets while the fresh view opens -------------------
+# Opening resolves the catalog, and with it the object stream it is in. QPDF
+# warns of an object once, so the later read of the tree meets a silent null.
+
+_CATALOG = b"<< /Type /Catalog /Pages 2 0 R /AcroForm %s >>"
+_PAGE = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [5 0 R] >>"
+_FIELD = b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /Tx /V %s >>"
+
+
+def _opened_damage_direct(acroform: bytes, value: bytes = b"(v)") -> bytes:
+    return build({1: _CATALOG % acroform, 2: PAGES, 3: _PAGE, 5: _FIELD % value}, 1)
+
+
+def _opened_damage_in_stream(acroform: bytes, field_in_stream: bool) -> bytes:
+    objects = {2: PAGES, 3: _PAGE}
+    slots = [(1, _CATALOG % acroform), (6, b"]")]
+    field = _FIELD % b"6 0 R"
+    if field_in_stream:
+        slots.append((5, field))
+    else:
+        objects[5] = field
+    return build_with_object_stream(objects, slots, {n: i for i, (n, _) in enumerate(slots)}, 1)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _opened_damage_direct(b"]"),
+        _opened_damage_direct(b"<< /Fields [5 0 R << /T (y) /FT /Tx /V ] >>] >>"),
+        _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=True),
+        _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=False),
+        _opened_damage_in_stream(b"6 0 R", field_in_stream=False),
+        _opened_damage_direct(b"<< /Fields ] >>"),
+    ],
+    ids=[
+        "acroform in the catalog",
+        "value of a direct field",
+        "catalog field and value in one object stream",
+        "catalog and value in one object stream",
+        "acroform in the catalog's object stream",
+        "fields in a direct acroform",
+    ],
+)
+def test_review206_damage_heard_while_the_view_opens_gives_whole_unknown(data):
+    _assert_whole_unknown_in_all_orders(data)
+    with pdfacts.open(data) as doc:
+        pdfacts.fields(doc)
+        assert any("unexpected array close" in text for text in doc.warnings)
