@@ -4763,7 +4763,7 @@ def _ap_kind_value(view: pikepdf.Pdf, holder: _Holder) -> tuple | None:
 
 
 def _states_entries(named: dict, found: dict | None) -> tuple:
-    """Kind-independent entries from _state_names (and _sound where run)."""
+    """Kind-independent entries from _names_in (and _sound where run)."""
     out = []
     for key in sorted(named):
         if not isinstance(key, bytes):
@@ -4802,13 +4802,13 @@ def _states_plan(
     cache_key: object,
     states_holder: _Holder,
 ) -> _ApStates:
-    """The kind-independent states plan: _state_names, then _sound when QPDF
+    """The kind-independent states plan: _names_in, then _sound when QPDF
     warned. Only values of silent steps (or _sound's per-object verdicts) are kept."""
     if cache_key in cache:
         return cache[cache_key]
     names = quiet.read(
         ("ap_names", cache_key),
-        lambda view, h=states_holder: _state_names(view, h),
+        lambda view, h=states_holder: _names_in(view, h),
         warned_apart=True,
     )
     if names is _SPENT:

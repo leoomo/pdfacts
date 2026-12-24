@@ -945,13 +945,13 @@ def test_states_dict_warning_kind_unreadable_shared_and_not(monkeypatch):
     child_bad = b"<< /Length 4 /BBox [0 0 5 5] /BBox [0 0 8 8] >>\nstream\nabcd\nendstream"
     shared_states = b"<< /A 50 0 R /B 51 0 R >>"
     calls = []
-    real_names = qpdf_backend._state_names
+    real_names = qpdf_backend._names_in
 
     def spy(*args, **kwargs):
         calls.append(1)
         return real_names(*args, **kwargs)
 
-    monkeypatch.setattr(qpdf_backend, "_state_names", spy)
+    monkeypatch.setattr(qpdf_backend, "_names_in", spy)
     objects2 = {
         **objects,
         40: shared_states,
