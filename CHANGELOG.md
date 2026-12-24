@@ -28,6 +28,9 @@ may break callers.
   `recover(b"%PDF-1.7\n")` raised `RecoveryFailedError` from an `EngineFailure`
   raised from pikepdf's `PdfError`, so a caller could reach an engine's type
   through `__cause__`. The engine's message stays in `detail` (#272).
+- `glyphs()`, `words()` and `lines()` take `rules` by name only:
+  `glyphs(document, page_index, rules=TextRules.V2)`. Given by position, it
+  raises `TypeError`, as every other option of the interface does (#272).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
   Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of

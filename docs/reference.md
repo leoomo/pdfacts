@@ -375,6 +375,7 @@ How a name's bytes became its text.
 glyphs(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Glyph, ...] | Unknown
 ```
@@ -388,6 +389,7 @@ they are unknown.
 words(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Word, ...] | Unknown
 ```
@@ -401,6 +403,7 @@ they are unknown.
 lines(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Line, ...] | Unknown
 ```

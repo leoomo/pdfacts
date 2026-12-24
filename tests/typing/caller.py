@@ -30,10 +30,10 @@ def read(data: bytes) -> None:
         assert_type(page.geometry, pdfacts.PageGeometry)
         assert_type(page.render(1.0), pdfacts.Bitmap)
         rules = pdfacts.TextRules.V2
-        glyphs = pdfacts.glyphs(document, 0, rules)
+        glyphs = pdfacts.glyphs(document, 0, rules=rules)
         assert_type(glyphs, tuple[pdfacts.Glyph, ...] | Unknown)
-        assert_type(pdfacts.words(document, 0, rules), tuple[pdfacts.Word, ...] | Unknown)
-        assert_type(pdfacts.lines(document, 0, rules), tuple[pdfacts.Line, ...] | Unknown)
+        assert_type(pdfacts.words(document, 0, rules=rules), tuple[pdfacts.Word, ...] | Unknown)
+        assert_type(pdfacts.lines(document, 0, rules=rules), tuple[pdfacts.Line, ...] | Unknown)
         assert_type(pdfacts.paths(document, 0), tuple[pdfacts.Path, ...] | Unknown)
         assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
