@@ -148,6 +148,11 @@ may break callers.
 
 ### Fixed
 
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

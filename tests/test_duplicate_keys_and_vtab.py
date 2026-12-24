@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import re
 import struct
+import time
 import zlib
 from functools import lru_cache
 
@@ -3409,3 +3410,32 @@ def test_r9_relaxed_requires_exact_stream_prefix_live():
             assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(bad) is None, bad
     finally:
         q.close()
+
+
+def _many_duplicated_keys(count: int) -> bytes:
+    entries = b" ".join(b"/K%d 1 /K%d 2" % (i, i) for i in range(count))
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [5 0 R] >>",
+            5: b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /Tx " + entries + b" >>",
+        },
+        1,
+    )
+
+
+def test_many_duplicated_keys_in_one_object_take_linear_time():
+    # Each of the keys written twice gives its own warning; judging them
+    # parsed the object again for each, so 1600 keys took about 20 s (#295).
+    # Every duplicate is a relaxed integer pair, so the field is known.
+    for count in (800, 1600):
+        data = _many_duplicated_keys(count)
+        with pdfacts.open(data) as doc:
+            started = time.process_time()
+            found = pdfacts.fields(doc)
+            pdfacts.annotations(doc, 0)
+            spent = time.process_time() - started
+            assert isinstance(found, tuple) and len(found) == 1, found
+            assert sum("duplicated key /K" in text for text in doc.warnings) == count
+        assert spent < 1.0, (count, spent)
