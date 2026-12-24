@@ -48,6 +48,8 @@ class FontEntries:
 
     subtype: bytes | None
     base_font: bytes | None
+    # What Font.name is.
+    name: bytes | tuple[str, str] | None = None
     # /Encoding: a name, or a dictionary with /BaseEncoding and /Differences
     # (code, glyph name).
     encoding: bytes | None = None
@@ -98,6 +100,9 @@ class Font:
     # The detail where the font's heights are invalid: its descriptor gives no
     # ascent above the baseline (INVALID_HEIGHTS).
     heights_invalid: str | None = None
+    # /BaseFont as the font dictionary writes it, without the slash; None where
+    # there is none, the (reason, detail) of the Unknown where it is no name.
+    name: bytes | tuple[str, str] | None = None
 
     def codes(self, data: bytes) -> list[int]:
         """The codes a string shows: one byte each, or two for a font of
@@ -343,6 +348,7 @@ def _simple(entries: FontEntries, to_unicode) -> Font:
         ascent=ascent / 1000 if ascent is not None else None,
         descent=descent / 1000 if descent is not None else None,
         heights_invalid=invalid,
+        name=entries.name,
     )
 
 
@@ -373,6 +379,7 @@ def _type3(entries: FontEntries, to_unicode) -> Font:
         text=_texts(to_unicode, tuple(names), False),
         ascent=ascent,
         descent=descent,
+        name=entries.name,
     )
 
 
@@ -413,6 +420,7 @@ def _composite(entries: FontEntries, to_unicode) -> Font:
         ascent=ascent / 1000 if ascent is not None else None,
         descent=descent / 1000 if descent is not None else None,
         heights_invalid=invalid,
+        name=entries.name,
     )
 
 

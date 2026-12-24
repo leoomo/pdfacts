@@ -1772,7 +1772,7 @@ def interrupted_closes(monkeypatch):
 
 
 @pytest.mark.parametrize("first_closed", [False, True])
-@pytest.mark.parametrize("call", [1, 2], ids=["the document", "the quiet view"])
+@pytest.mark.parametrize("call", [1, 2, 3], ids=["the document", "the quiet view", "the colours"])
 def test_a_close_finishes_what_an_interrupt_between_two_closes_left(
     interrupted_closes, call, first_closed
 ):
@@ -1784,12 +1784,12 @@ def test_a_close_finishes_what_an_interrupt_between_two_closes_left(
     )
     document = pdfacts.open(data)
     pdfacts.glyphs(document, 0, rules=TextRules.V2)
-    assert len(sources) == 3
+    assert len(sources) == 4
     arm(call, first_closed)
     with pytest.raises(KeyboardInterrupt):
         document.close()
     document.close()
-    assert [source.closed for source in sources] == [True] * 3
+    assert [source.closed for source in sources] == [True] * 4
 
 
 @pytest.mark.parametrize("first_closed", [False, True])

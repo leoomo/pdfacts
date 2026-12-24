@@ -86,8 +86,14 @@ from m4a import INVISIBLE, _objects, commit_argument, digest_page  # noqa: E402
 from digest import Digest  # noqa: E402
 
 # The values of a glyph this gate digests: the M4a gate's, and the alphas of
-# the text state (issue #165).
-GLYPH_VALUES = (*_M4A_GLYPH_VALUES, "fill_alpha", "stroke_alpha")
+# the text state, the font's name and the fill colour (issues #165, #166).
+GLYPH_VALUES = (
+    *_M4A_GLYPH_VALUES,
+    "fill_alpha",
+    "stroke_alpha",
+    "font_name",
+    "fill_colour",
+)
 
 # Pixels per point of the rendering, and the opacity, of 255, from which a pixel is ink.
 SCALE = 4

@@ -135,6 +135,8 @@ class TextMachine:
 
     def __init__(self, cap: int | None) -> None:
         self.glyphs: list[ContentGlyph] = []
+        # Where each operator that shows a string begins (ContentText.shows).
+        self.shows: list[tuple[int, float, float]] = []
         self._cap = cap
         self._state = _State()
         self._saved: list[_State] = []
@@ -256,10 +258,19 @@ class TextMachine:
 
     # Showing text.
 
-    def show(self, data: bytes) -> None:
-        """Tj: each code of `data`, advanced by its width and the spacing."""
-        if not data:
-            return
+    def show(self, *items: bytes | float) -> None:
+        """Tj with its string, TJ with the strings and numbers of its array."""
+        begun = False
+        for item in items:
+            if not isinstance(item, bytes):
+                self._adjust(item)
+            elif item:
+                self._show(item, begun)
+                begun = True
+
+    def _show(self, data: bytes, begun: bool) -> None:
+        """Each code of `data`, advanced by its width and the spacing. The
+        operator's first string where not `begun`."""
         state = self._state
         font = state.font
         if font is None:
@@ -273,6 +284,9 @@ class TextMachine:
             self._matrix_fonts[-1]()
             self._matrix_fonts.pop()
         size, scale = state.size, state.scale
+        if not begun:
+            start = then(then((1.0, 0.0, 0.0, 1.0, 0.0, state.rise), self._matrix), state.ctm)
+            self.shows.append((len(self.glyphs), start[4], start[5]))
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
         spacing = after_space = state.char_spacing
@@ -307,6 +321,7 @@ class TextMachine:
                     descent=font.descent,
                     heights_invalid=font.heights_invalid,
                     render_mode=state.render_mode,
+                    font_name=font.name,
                     fill_alpha=fill,
                     stroke_alpha=stroke,
                 )
@@ -318,7 +333,7 @@ class TextMachine:
             f += advance * b
         self._matrix = (a, b, c, d, e, f)
 
-    def adjust(self, amount: float) -> None:
+    def _adjust(self, amount: float) -> None:
         """A number of TJ: thousandths of a unit of text space, against the
         writing direction. The unit is the size, which a gs may have left
         unknown with the font: then so is the place of the text after it. The
