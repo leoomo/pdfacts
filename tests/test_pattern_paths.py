@@ -642,10 +642,11 @@ def test_an_appearance_starts_from_the_default_state():
 
 def test_a_misread_in_an_appearance_s_resources_leaves_its_colours_unknown():
     """QPDF warns that it misread the resources of the appearance (a key with
-    #00, issue G1's measurement) when it reads them. Heard before appearances
-    and colours are decided (#243), it leaves the appearance undecided (its
-    facts unknown, as on later calls before the fix) and the page's colour
-    unknown ("Paths and images"), the same on the first call and the next."""
+    #00, issue G1's measurement) when it reads them. Each content and each
+    appearance is read in its own fresh prepared view (#243 scope rule): the
+    appearance is undecided (its facts unknown, the same on first and later
+    calls), while the page's own content warned not and keeps its blue fill
+    from construction (`0 0 1 rg`)."""
     extra = {
         8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 130] /AP << /N 9 0 R >> >>",
         9: stream(b"1 0 0 rg 0 0 10 10 re f", FORM + b" /Resources 11 0 R"),
@@ -663,8 +664,7 @@ def test_a_misread_in_an_appearance_s_resources_leaves_its_colours_unknown():
     assert len(first) == 2
     page_path, appearance_path = first
     assert not isinstance(page_path.subpaths, Unknown)
-    assert isinstance(page_path.fill_colour, Unknown)
-    assert page_path.fill_colour.detail.startswith("QPDF cannot read the content, or warns")
+    assert page_path.fill_colour == DisplayColour(0, 0, 255, 255), page_path.fill_colour
     assert isinstance(appearance_path.subpaths, Unknown)
     assert appearance_path.fill_colour == appearance_path.subpaths
     assert appearance_path.subpaths.detail == "QPDF warns that it misread an object of the file"

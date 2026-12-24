@@ -11,14 +11,12 @@ used.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from collections.abc import Sequence
 
 from pdfacts.backends.protocols import (
     AnnotationAppearance,
     AppearanceDrawing,
     Components,
-    Drawing,
     DrawnImage,
     DrawnPath,
     Painted,
@@ -26,7 +24,7 @@ from pdfacts.backends.protocols import (
     Transform,
     Written,
 )
-from pdfacts.core.document import Document, FeatureAccess
+from pdfacts.core.document import Document
 from pdfacts.core.errors import LimitExceededError
 from pdfacts.core.geometry import Matrix, Point, Quad
 from pdfacts.core.refs import AnnotationRef, GraphicRef
@@ -124,49 +122,31 @@ def _read(
         drawings = access.appearance_drawings(page_index, left)
         if any(d is not None and d.drawing.stopped for d in drawings):
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
-        # QPDF warns of an object once, as it first reads it (and of some stream
-        # decodes once per view). The page's content is read before the
-        # appearances are asked for, so a warning of the content or of a form it
-        # draws is heard before an appearance is decided. Warnings are compared
-        # by COUNT with collections.Counter (every event drained, not the
-        # deduplicated Document.warnings, where a warning already present from
-        # open() would hide a second hearing, task-134 review):
-        # - where QPDF's mis-read rule began to hold, read once more and use it;
-        # - where colours were not read because QPDF warned, read once more. If
-        #   QPDF did not repeat every warning (`not first - Counter(again)`),
-        #   the warning is one it gives only once for a view's decode: the
-        #   colours it made unknown stay unknown, and this page's QPDF colour
-        #   reads are marked unknown so every later call also gives unknown
-        #   (as #244 replaces its text view so the warning is heard again).
-        #   Warnings gathered from other pages/readers still count (#62).
-        misread_before = access.misread()
-        access.begin_warning_record()
-        try:
-            appearances, pattern, painted, painted_appearances = _qpdf_read(
-                access, page_index, content, drawings
+        # Read QPDF's facts in fresh prepared views made for this call (#243):
+        # the pattern check and the appearance selection share one fresh view in
+        # that fixed order (content first), while each content's and each
+        # appearance's colours are read in a view of their own. Nothing is read
+        # from QPDF's unwalked view, so no earlier call can have spent a warning.
+        with access.colour_pairing():
+            pattern = access.page_uses_pattern(page_index)
+            appearances = access.appearances(page_index)
+            painted = (
+                access.page_painted(page_index, _paths_in(content.objects))
+                if pattern and not content.too_deep
+                else None
             )
-        finally:
-            first = Counter(access.end_warning_record())
-        colours_unread = (bool(pattern) and not content.too_deep and painted is None) or any(
-            value is None for value in painted_appearances.values()
-        )
-        if access.misread() != misread_before:
-            appearances, pattern, painted, painted_appearances = _qpdf_read(
-                access, page_index, content, drawings
-            )
-        elif colours_unread and first:
-            access.begin_warning_record()
-            try:
-                appearances, pattern, painted, painted_appearances = _qpdf_read(
-                    access, page_index, content, drawings
+            # The colours QPDF reads for the appearances that set a pattern colour.
+            painted_appearances = {
+                entry.annotation.index: access.appearance_painted(
+                    page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
                 )
-            finally:
-                again = Counter(access.end_warning_record())
-            if first - again:
-                access.mark_colours_unread(page_index)
-                appearances, pattern, painted, painted_appearances = _qpdf_read(
-                    access, page_index, content, drawings
-                )
+                for entry in appearances
+                if entry.appearance is not None
+                and entry.appearance.uses_pattern
+                and entry.annotation.index < len(drawings)
+                and (drawing := drawings[entry.annotation.index]) is not None
+                and not drawing.drawing.too_deep
+            }
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
@@ -184,40 +164,6 @@ def _read(
         if page_unknown is not None:
             return page_unknown
     return tuple(out.paths), tuple(out.images)
-
-
-def _qpdf_read(
-    access: FeatureAccess,
-    page_index: int,
-    content: Drawing,
-    drawings: tuple[AppearanceDrawing | None, ...],
-) -> tuple[
-    tuple[AnnotationAppearance, ...],
-    bool | None,
-    tuple[Painted, ...] | None,
-    dict[int, tuple[Painted, ...] | None],
-]:
-    """One reading of the page's QPDF facts, content first."""
-    pattern = access.page_uses_pattern(page_index)
-    appearances = access.appearances(page_index)
-    painted = (
-        access.page_painted(page_index, _paths_in(content.objects))
-        if pattern and not content.too_deep
-        else None
-    )
-    # The colours QPDF reads for the appearances that set a pattern colour.
-    painted_appearances = {
-        entry.annotation.index: access.appearance_painted(
-            page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
-        )
-        for entry in appearances
-        if entry.appearance is not None
-        and entry.appearance.uses_pattern
-        and entry.annotation.index < len(drawings)
-        and (drawing := drawings[entry.annotation.index]) is not None
-        and not drawing.drawing.too_deep
-    }
-    return appearances, pattern, painted, painted_appearances
 
 
 class _Out:

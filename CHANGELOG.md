@@ -38,19 +38,19 @@ may break callers.
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
   `pickle`. After each release the version becomes the next minor's `.dev0`
   (#253).
-- `paths()` and `images()`: on a page with an annotation appearance where
-  reading the page's content or the appearance makes QPDF warn, a first call
-  used to decide the appearance before QPDF's warning of the content was
-  heard, giving known appearance facts the first time and unknown ones later.
-  Also, a warning QPDF gave again in the same words as one already in
-  `Document.warnings` (for example from a truncated Flate object stream
-  holding a pattern) was missed because `Document.warnings` keeps each
-  distinct message once, giving unknown colours on the first call and known
-  black ones later. QPDF now reads the page's content before it is asked for
-  the appearances and compares warning counts with `collections.Counter`;
-  where a colour warning is not given again on the second reading, QPDF's
-  colour reads for that page stay unknown on every call (closes #243;
-  refers to #254 item 3).
+- `paths()` and `images()`: QPDF colours of a page's content and of an
+  appearance were read from a view shared with earlier readers and earlier
+  calls, where QPDF gives some warnings (such as a truncated Flate object
+  stream holding a pattern) only once per view: a warning already spent by an
+  earlier `annotations()` or `images()` call could give known colours (black)
+  where a fresh read gives unknown ones, and comparing with `Document.warnings`
+  missed warnings already listed there. The pattern and appearance checks now
+  run in a fresh prepared view of the call, and each content's and each
+  appearance's colours are read in fresh prepared views of their own, so the
+  answer does not depend on what was read before. Only the colours of the
+  content or appearance the warning belongs to are left unknown; an
+  independent clean appearance colour is kept (closes #243; refers to #254
+  item 3).
 - `paths()` and `images()` decide a page's appearances after the page's
   content and appearances have been read and their warnings heard: where
   QPDF mis-read an entry such as a later broken entry of `/Annots`

@@ -272,18 +272,6 @@ class FeatureAccess:
         # apart, which it keeps."""
         return _qpdf_call(self._qpdf_ready().lost_a_value)
 
-    def begin_warning_record(self) -> None:
-        """Start recording QPDF warning events with multiplicity for graphics."""
-        _qpdf_call(lambda: self._qpdf_ready().begin_warning_record())
-
-    def end_warning_record(self) -> list[str]:
-        """Stop recording and return the recorded warning events."""
-        return _qpdf_call(lambda: self._qpdf_ready().end_warning_record())
-
-    def mark_colours_unread(self, index: int) -> None:
-        """Keep QPDF colour reads for page `index` unknown from now on."""
-        _qpdf_call(lambda: self._qpdf_ready().mark_colours_unread(index))
-
     def encryption_entries(self) -> EncryptionEntries:
         """The encryption dictionary as QPDF reads it, where it reads one."""
         return _qpdf_call(self._qpdf_ready().encryption_entries)
@@ -370,6 +358,13 @@ class FeatureAccess:
     def appearances(self, index: int) -> tuple[AnnotationAppearance, ...]:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
+
+    @contextmanager
+    def colour_pairing(self) -> Iterator[None]:
+        """One fresh prepared view scope for paths()/images() pattern and
+        appearance checks; colour-by-colour reads open their own views."""
+        with self._qpdf_ready().colour_pairing():
+            yield
 
     def page_uses_pattern(self, index: int) -> bool | None:
         """Whether QPDF finds a pattern colour set in the page's content."""
