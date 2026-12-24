@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import csv
 import ctypes
+import dataclasses
 import hashlib
 import json
 import platform
@@ -52,7 +53,7 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 from digest import Digest  # noqa: E402
 
-GLYPH_VALUES = ("text", "origin", "direction", "size", "box", "upright", "render_mode", "hyphen")
+GLYPH_VALUES = ("text", "origin", "direction", "size", "quad", "upright", "render_mode", "hyphen")
 # Render modes that paint nothing.
 INVISIBLE = (3, 7)
 # What the receipt counts of each file, every key in every entry.
@@ -266,7 +267,7 @@ def breaks(found: tuple[Glyph, ...], owner: dict[int, int]) -> Counter[str]:
     before: Glyph | None = None
     pen = (0.0, 0.0)
     for glyph in found:
-        if glyph.upright is not True or isinstance(glyph.box, Unknown):
+        if glyph.upright is not True or isinstance(glyph.quad, Unknown):
             continue
         assert not isinstance(glyph.origin, Unknown)
         assert not isinstance(glyph.direction, Unknown) and not isinstance(glyph.size, Unknown)
@@ -281,7 +282,7 @@ def breaks(found: tuple[Glyph, ...], owner: dict[int, int]) -> Counter[str]:
                 counts[f"{after} {'forward' if along > 0 else 'back'}"] += 1
         end = max(
             (p.x - glyph.origin.x) * ux + (p.y - glyph.origin.y) * uy
-            for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+            for p in (glyph.quad.p1, glyph.quad.p2, glyph.quad.p3, glyph.quad.p4)
         )
         pen = (glyph.origin.x + end * ux, glyph.origin.y + end * uy)
         before = glyph
@@ -436,7 +437,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "environment": {
             "commit": arguments.commit,
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
-            "engine_info": engine_info().as_dict(),
+            "engine_info": dataclasses.asdict(engine_info()),
             "machine": platform.machine(),
             "platform": platform.platform(),
             "python": platform.python_version(),

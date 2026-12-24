@@ -83,7 +83,7 @@ def test_close_lets_go_of_the_input_bytes_and_the_password(rendered):
     document.close()  # a further close does nothing
     for member in (
         lambda: document.page_count,
-        lambda: document.object_count,
+        lambda: document.trailer_size,
         lambda: document.pages,
         lambda: document.warnings,
     ):

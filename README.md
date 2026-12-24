@@ -14,7 +14,10 @@ three rule sets, paths with the colours the file sets, form fields with
 their values as written, annotations with the appearance their `/AP`
 selects, encryption and active content as a report — are either read from
 the file or refused with a reason. What cannot be determined is `Unknown`
-with a reason, never a default that looks like a real value.
+with a reason; pdfacts itself makes up no default that looks like a real
+value. Some facts report the effective value an engine used, and an engine
+can put in a value or pass over a malformed setting without a warning
+([#276](https://github.com/leoomo/pdfacts/issues/276)).
 
 It does not render pages or rasterize fonts itself, and leaves most of the
 parsing of the file to the engines it stands on. Some parts it reads
@@ -81,7 +84,10 @@ caller. pdfacts adds what they leave out:
   a rule set leaves something out, as `TextRules.V1` does with text drawn
   twice, the
   [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
-  say so, for each fact. Nothing else is guessed or defaulted.
+  say so, for each fact. Some facts are the effective value an engine used,
+  as US Letter for a page without a media box; an engine can put in such a
+  value, or pass over a malformed setting, without a warning ([#276](https://github.com/leoomo/pdfacts/issues/276)).
+  `Document.warnings` holds the warnings pdfacts receives.
 
 ## Installation
 
@@ -136,8 +142,10 @@ with pdfacts.open(data) as document:
 print(pdfacts.engine_info())  # the versions the facts depend on
 ```
 
-`open()` repairs nothing. A damaged file is recovered in a step of its own,
-which writes new bytes:
+`open()` leaves the input as it is and never rebuilds the file. The engines
+still read past some damage as they open it, and may warn of it in
+`Document.warnings`. A damaged file is recovered in a step of its own, which
+writes new bytes:
 
 ```python
 try:
@@ -251,7 +259,7 @@ under a byte bound you give — a script is untrusted text, never executed:
 
 ```python
 with pdfacts.open(data) as document:
-    scripts = pdfacts.scripts(document, max_bytes=100_000)
+    scripts = pdfacts.scripts(document, max_script_bytes=100_000)
     if isinstance(scripts, pdfacts.Unknown):
         print(scripts.reason)
     else:
@@ -317,8 +325,10 @@ Every value pdfacts returns is one of three answers:
 3. **An error.** For a file that cannot be opened, a value that cannot be
    used, a limit that was set and reached.
 
-Never a default that looks like a real value, never an empty result in
-place of a failure, never mock or placeholder data. The `detail` of an
+Never a default of pdfacts' own that looks like a real value, never an empty
+result in place of a failure, never mock or placeholder data. Some facts are
+the effective value an engine used, which it may have put in without a
+warning (#276). The `detail` of an
 `Unknown` is written for people, not to be parsed; its `reason` is a
 stable enum value.
 
@@ -411,11 +421,19 @@ may correct a fact or change it with a newer engine, and may need a newer
 Python or system; the changelog says where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
 has the whole list.
 
+What `import pdfacts` exports is the interface; nothing else is. Not covered
+are, among others, the modules under `pdfacts`, `pdfacts.backends` among them,
+which holds the engines and is internal; names that begin with an underscore,
+except `__version__`; the texts of
+messages, warnings and an `Unknown`'s detail; `repr()`; and the cause, context and
+traceback of an error.
+
 ## Documentation
 
 - [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
 - [Reference](https://github.com/leoomo/pdfacts/blob/main/docs/reference.md): every exported name, its fields and its errors
 - [Questions](https://github.com/leoomo/pdfacts/blob/main/docs/questions.md): what callers meet, most answers with code that runs
+- [Comparison with other libraries](https://github.com/leoomo/pdfacts/blob/main/docs/comparison.md): measured facts on constructed cases and time and memory on the corpus files
 - [Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
 - [Capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
 - [Provenance](https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied

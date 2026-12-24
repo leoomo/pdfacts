@@ -136,7 +136,7 @@ def words_and_lines(
     pen: tuple[float, float] | None = None
     turned = rules is TextRules.V3
     for glyph in glyphs:
-        box = glyph.box
+        box = glyph.quad
         if (not turned and glyph.upright is not True) or isinstance(box, Unknown):
             continue
         origin, size, direction = glyph.origin, glyph.size, glyph.direction
@@ -203,7 +203,7 @@ def _word(page_index: int, glyphs: list[Glyph], marker: bool) -> Word:
     unknown = next((g.text for g in glyphs if isinstance(g.text, Unknown)), None)
     texts = (g.text for g in glyphs if isinstance(g.text, str))
     text = "".join(t.replace("\x02", "-") for t in texts) if marker else "".join(texts)
-    corners = [p for g in glyphs for p in (g.box.p1, g.box.p2, g.box.p3, g.box.p4)]  # type: ignore[union-attr]
+    corners = [p for g in glyphs for p in (g.quad.p1, g.quad.p2, g.quad.p3, g.quad.p4)]  # type: ignore[union-attr]
     return made(
         Word,
         page_index=page_index,

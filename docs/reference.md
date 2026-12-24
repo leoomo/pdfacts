@@ -71,10 +71,10 @@ Document.pages -> Pages
 
 The pages, each read when it is first asked for.
 
-#### Document.object_count
+#### Document.trailer_size
 
 ```python
-Document.object_count -> int | Unknown
+Document.trailer_size -> int | Unknown
 ```
 
 The /Size of the trailer, as QPDF reads it.
@@ -161,7 +161,7 @@ Page.render(
     scale: float = 1.0,
     *,
     region: Rect | None = None,
-    colour: Colour | str = Colour.GREY,
+    pixel_format: PixelFormat | str = PixelFormat.GREY,
 ) -> Bitmap
 ```
 
@@ -198,7 +198,9 @@ Where a page is visible, how it is turned, and the transforms to show it.
 
 - `index`: The page's index, from 0.
 - `visible_box`: The media box intersected with the crop box, in user
-  space.
+  space. With no `/MediaBox` on the page or inherited, PDFium takes
+  612 by 792, US Letter, before cropping; where QPDF reads that page, it
+  warns of the substitution in `Document.warnings`.
 - `rotation`: Clockwise: 0, 90, 180 or 270.
 - `user_unit`: The file's `/UserUnit`, the size of a user space unit in
   1/72 inch; 1.0 where the file does not state it. It does not scale
@@ -264,7 +266,7 @@ class Bitmap:
     height: int
     row_length: int
     channels: int
-    colour: Colour
+    pixel_format: PixelFormat
     data: bytes
     scale: float
     display_region: Rect
@@ -280,7 +282,7 @@ a copy; the bitmap holds no memory of the engine.
 - `width`, `height`: Columns and rows of pixels.
 - `row_length`: Bytes per row; may be more than `width * channels`.
 - `channels`: Bytes per pixel, 1 for GREY and 3 for RGB.
-- `colour`: What the bytes of a pixel are, a `Colour`.
+- `pixel_format`: What the bytes of a pixel are, a `PixelFormat`.
 - `data`: `row_length * height` bytes; row 0 is the top.
 - `scale`: Pixels per user space unit, as asked for.
 - `display_region`: The rendered region in display space, cut to the page;
@@ -288,10 +290,10 @@ a copy; the bitmap holds no memory of the engine.
 - `display_to_pixel`: The `Matrix` from display space to pixel
   coordinates.
 
-### Colour
+### PixelFormat
 
 ```python
-class Colour(StrEnum):
+class PixelFormat(StrEnum):
     GREY = "grey"
     RGB = "rgb"
 ```
@@ -317,7 +319,8 @@ It has no truth value: `if value:` raises TypeError. Test it with
 `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
 detail are.
 
-- `reason`: An `UnknownReason`, for programs.
+- `reason`: An `UnknownReason`, for programs. It may be given as the
+  member's value, `Unknown("unreadable")`, and is read as the member.
 - `detail`: What happened, for people; not to be parsed, and empty where
   there is no more to say.
 
@@ -375,6 +378,7 @@ How a name's bytes became its text.
 glyphs(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Glyph, ...] | Unknown
 ```
@@ -382,12 +386,17 @@ glyphs(
 The page's glyphs in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### words
 
 ```python
 words(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Word, ...] | Unknown
 ```
@@ -395,18 +404,27 @@ words(
 The page's words in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### lines
 
 ```python
 lines(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Line, ...] | Unknown
 ```
 
 The page's lines in content order, by the rule set `rules`; or why
 they are unknown.
+
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
 
 ### TextRules
 
@@ -437,7 +455,7 @@ class Glyph:
     origin: Point | Unknown
     direction: float | Unknown
     size: float | Unknown
-    box: Quad | Unknown
+    quad: Quad | Unknown
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
@@ -467,7 +485,7 @@ content, or several it gives at one origin, a ligature it expanded.
 - `direction`: The angle of the baseline, in degrees counterclockwise from
   the x axis, from 0 up to 360.
 - `size`: The font size across the baseline, in user space.
-- `box`: The advance box, its corners in the order: the start of the
+- `quad`: The advance box, a quadrilateral, its corners in the order: the start of the
   baseline at the descent, its end at the descent, its end at the ascent,
   its start at the ascent; known only where the origin, the direction and
   the size are.
@@ -561,6 +579,9 @@ widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 The widgets of one page, their facts checked against what PDFium reads.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### fields
 
 ```python
@@ -568,6 +589,9 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 ```
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
+
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
 
 ### Widget
 
@@ -753,6 +777,9 @@ Each with its place and object, its rectangle and flags, and its
 /Contents, its /C colour and the appearance its /AP selects, as the file
 writes them. Or why they are unknown.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### Annotation
 
 ```python
@@ -837,6 +864,9 @@ paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown
 
 The paths the page draws, in drawing order; or why they are unknown.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### images
 
 ```python
@@ -844,6 +874,9 @@ images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown
 ```
 
 The images the page places, in drawing order; or why they are unknown.
+
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
 
 ### Path
 
@@ -1123,19 +1156,25 @@ The file's objects, each page's /Contents, its encryption and its active
 content, read through QPDF, every object read (docs/conventions.md,
 "Inspection").
 
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
+
 ### scripts
 
 ```python
-scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown
+scripts(document: Document, *, max_script_bytes: int) -> tuple[Script, ...] | Unknown
 ```
 
 The script of each action of kind `JavaScript`, in the order of
 `inspect(document).active_content.actions`; unknown where that is.
 
-All scripts together take no more than `max_bytes` bytes, as they stand
+All scripts together take no more than `max_script_bytes` bytes, as they stand
 in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
+
+Raises TypeError, ValueError for a negative max_bytes, and the errors of
+inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
 
@@ -1153,7 +1192,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+- `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages
@@ -2147,14 +2186,6 @@ The versions a fact depends on, and the font policy.
   it.
 - `font_policy`: The active `FontPolicy`, which changes the facts; None until
   the runtime has started.
-
-#### EngineInfo.as_dict
-
-```python
-EngineInfo.as_dict() -> dict[str, object]
-```
-
-The fields by name, for a receipt written as JSON.
 
 ### capabilities
 

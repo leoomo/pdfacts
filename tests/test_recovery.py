@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
 import re
 import threading
 import time
@@ -265,14 +266,15 @@ def test_more_objects_than_allowed_are_refused():
 
 
 @pytest.mark.parametrize("checked", [1, 2], ids=["once rebuilt", "once checked"])
-def test_the_deadline_counts_from_the_start_of_recover(checked):
-    # The clock reads 0 at the start, then 10 at the check that counts.
-    readings = iter([0] * checked + [10])
+def test_the_deadline_counts_from_the_start_of_recover(checked, clock):
+    # The clock reads 0 at the start, then 10 from the check that counts on;
+    # the open() that checks the result reads it once at its start.
+    readings = itertools.chain([0] * checked, itertools.repeat(10))
+    clock(lambda: next(readings))
     with pytest.raises(LimitExceededError) as raised:
         pdfacts.recover(
             cases.cut_before_xref_table().data,
             limits=Limits(deadline_seconds=5),
-            _clock=lambda: next(readings),
         )
     assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
         "deadline_seconds",
@@ -393,7 +395,7 @@ def test_the_verification_catches_other_pages_than_the_rebuilt_document_had(monk
 
 
 def test_the_verification_catches_a_result_without_a_usable_size(monkeypatch):
-    monkeypatch.setattr(qpdf_backend.QpdfDocument, "object_count", lambda self: None)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "trailer_size", lambda self: None)
     with pytest.raises(RecoveryFailedError, match="/Size"):
         pdfacts.recover(cases.cut_before_xref_table().data)
 
@@ -503,7 +505,7 @@ def test_open_with_a_password_the_file_does_not_need_raises_no_python_warning():
         warnings.simplefilter("error")
         with pdfacts.open(data, password="x") as document:
             assert document.warnings == ()
-            assert not isinstance(document.object_count, Unknown)
+            assert not isinstance(document.trailer_size, Unknown)
 
 
 def one_page_with(extra: bytes) -> bytes:

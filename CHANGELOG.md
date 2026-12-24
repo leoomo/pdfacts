@@ -20,13 +20,46 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
+  accepted a member's value; `reason` is still read as an `UnknownReason`
+  (#272).
+- `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
+  memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
+  and PyMuPDF on the forms and general corpora beside part 1's constructed-
+  fact table, with pinned versions and adapters (#200).
 
 ### Changed
 
-- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
-  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+- When pdfacts translates an engine failure, it no longer chains that failure
+  or its underlying engine exception to the public error. The detail of
+  `RecoveryFailedError` still includes QPDF's message (#272).
+- `glyphs()`, `words()` and `lines()` take `rules` by name only:
+  `glyphs(document, page_index, rules=TextRules.V2)`. Passing rules by
+  position raises `TypeError` (#272).
+- `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
+  `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
+  reads `time.monotonic` as before (#272).
+- `EngineInfo.as_dict()` is removed: `dataclasses.asdict(engine_info())` gives
+  the same dictionary, and a method would become permanent at 1.0 (#272).
+- The versioning rule says what 1.0 promises in more places: which error a
+  function raises for which condition, type annotations, the exclusion of
+  the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
+  "Deprecated" and "Removed" headings of this changelog. README lists what is
+  not covered, `pdfacts.backends` among it, and SECURITY.md which
+  versions receive fixes: the newest release only (#273).
+- `scripts()` takes its allowance by name only:
+  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
+- Four names say what they hold (#281). Callers rename them; there are no aliases:
+  - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
+    apart from `Limits.max_bytes`, which bounds the input file.
+  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
+    as QPDF reads it, not a count of objects. In a well-formed file it is one more
+    than the highest object number.
+  - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
+  - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
+    `Page.render(colour=)` becomes `Page.render(pixel_format=)`.
 
 ### Fixed
 
@@ -62,10 +95,19 @@ may break callers.
   where QPDF ends it and the resources hold something counted: an unfiltered
   image whose size is known must end where PDFium's size ends it, and the
   data of any other must not hold `EI`, nor the rest of the stream an `EI`
-  that ends no image (#266). And it refuses a page that reaches an
-  `/ExtGState` where the file writes more than 32 names other than `/Font`
+  that ends no image (#266). And it refuses a page that looks an
+  `/ExtGState` up where the file writes more than 32 names other than `/Font`
   whose first four bytes are `Font`, or other than `/SMask` whose first four
-  bytes are `SMas`: each is looked up in each state (#266).
+  bytes are `SMas`: each is looked up in each state, whose other entries are
+  not read (#266).
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
+  data and BSD-3-Clause for the Adobe Glyph List bundled in
+  `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which
+  dependency versions pdfacts pins (`pypdfium2`, `pikepdf`) and which are only
+  `uv.lock` versions, and states what redistributors of those dependencies
+  must keep and do, including lxml's statically linked iconv (LGPL 2.1) and
+  pikepdf's MPL-2.0 binary duties (#259).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
@@ -74,6 +116,27 @@ may break callers.
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
   `pickle`. After each release the version becomes the next minor's `.dev0`
   (#253).
+- `paths()` and `images()`: QPDF colours of a page's content and of an
+  appearance were read from a view shared with earlier readers and earlier
+  calls, where QPDF gives some warnings (such as a truncated Flate object
+  stream holding a pattern) only once per view, and appearances were selected
+  one by one as earlier warnings were heard. The page's pattern check and
+  appearance selection now share one fresh prepared view per call in that
+  fixed order. Where QPDF warns in that shared selection view, while
+  preparing it, during the pattern check or while selecting appearances, that
+  it mis-read an object, every appearance of the page is undecided (its facts
+  unknown), in any `/Annots` order. Each content's
+  and each appearance's colours are read in fresh prepared views of their
+  own, so warnings given once per view are heard on every call whatever was
+  read first, and a warning heard in a content's or an appearance's own
+  colour walk leaves only that content's or appearance's colours unread
+  (closes #243; refers to #254 item 3).
+- `paths()` and `images()` decide a page's appearances after the page's
+  content and appearances have been read and their warnings heard: where
+  QPDF mis-read an entry such as a later broken entry of `/Annots`
+  (`/Annots [5 0 R 7 0 R]`), an appearance was known on the first call and
+  unknown on later ones; they now give the same unknown appearance on every
+  call (refers to #254 item 3).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and
