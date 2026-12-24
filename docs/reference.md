@@ -317,7 +317,8 @@ It has no truth value: `if value:` raises TypeError. Test it with
 `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
 detail are.
 
-- `reason`: An `UnknownReason`, for programs.
+- `reason`: An `UnknownReason`, for programs. It may be given as the
+  member's value, `Unknown("unreadable")`, and is read as the member.
 - `detail`: What happened, for people; not to be parsed, and empty where
   there is no more to say.
 

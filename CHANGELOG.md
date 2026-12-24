@@ -20,6 +20,9 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
+  accepted a member's value; `reason` is still read as an `UnknownReason`
+  (#272).
 
 ### Changed
 

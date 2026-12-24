@@ -55,3 +55,11 @@ def read(data: bytes) -> None:
         pdfacts.open(b"")
     except pdfacts.PdfactsError as error:
         assert_type(error, pdfacts.PdfactsError)
+
+
+def unknown() -> None:
+    # A reason is given as a member or as its value (#272).
+    by_value = Unknown(reason="unreadable", detail="why")
+    assert_type(by_value, Unknown)
+    assert_type(by_value.reason, pdfacts.UnknownReason)
+    assert_type(Unknown(pdfacts.UnknownReason.NOT_READ).detail, str)
