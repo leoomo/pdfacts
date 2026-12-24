@@ -75,6 +75,8 @@ MEMORY = 2 << 30
 TOO_LARGE = 77
 # What a child may write as one line, in bytes.
 LONGEST_ANSWER = 1 << 20
+# How often the memory of a child is looked at, in seconds.
+LOOK = 0.25
 
 KEYS = (
     b"AP AS Annots BBox BaseFont BitsPerComponent C CA CF Catalog CharProcs ColorSpace Colors"
@@ -241,6 +243,8 @@ class Reading:
 
     def __init__(self) -> None:
         self.opened = 0
+        # Whether the first page could be read, without a deadline.
+        self.first_page = False
         self.tally: collections.Counter[str] = collections.Counter()
         self.failed: list[str] = []
         self._digest = hashlib.sha256()
@@ -339,6 +343,8 @@ def read_document(reading: Reading, label: str, data: bytes, limits: pdfacts.Lim
         page = call("page", lambda i=index: document.pages[i])
         if page is None:
             continue
+        if not label and index == 0:
+            reading.first_page = True
         call("geometry", lambda p=page: (p.ref, p.geometry))
         for name, function in of_page(document, index):
             call(name, function)
@@ -364,6 +370,8 @@ def read_late(reading: Reading, data: bytes) -> None:
             page = None
             if loaded:
                 page = reading.call("deadline, page", lambda d=document: d.pages[0])
+                if (page is not None) != reading.first_page:
+                    reading.failed.append("deadline, page: not as without a deadline")
             now[0] = 2.0
             if not loaded:
                 reading.call("late, page", lambda d=document: d.pages[0], late=True)
@@ -443,6 +451,8 @@ class Child:
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
         self._read = b""
+        # When its memory is looked at next.
+        self._look = time.monotonic() + LOOK
 
     def begin(self, number: int) -> None:
         """Ask for a variant, and wait until the child begins with it."""
@@ -460,7 +470,7 @@ class Child:
             answer = json.loads(self._line())
         except ValueError:
             answer = None
-        if not is_answer(answer, number, name):
+        if self._read or not is_answer(answer, number, name):
             self._end("answered something else")
         return answer
 
@@ -488,36 +498,45 @@ class Child:
         raise Ended(reason)
 
     def _line(self) -> bytes:
-        """The next whole line, within SECONDS, of a child that keeps to MEMORY."""
+        """The next line, whole and within SECONDS, of a child that keeps to MEMORY."""
         over = time.monotonic() + SECONDS
         out = self._process.stdout.fileno()
         while b"\n" not in self._read:
-            left = over - time.monotonic()
-            if left <= 0:
-                self._end(f"took longer than {SECONDS} s")
             if len(self._read) > LONGEST_ANSWER:
                 self._end("answered something else")
-            if not select.select([out], [], [], min(left, 0.25))[0]:
-                # The child looks at its memory itself, but not within a call
-                # that keeps Python's lock.
-                if resident(self._process.pid) > MEMORY:
-                    self._end(f"took more than {MEMORY} bytes")
-                continue
-            part = os.read(out, 1 << 16)
-            if not part:
-                self._wait(left)
-            self._read += part
+            if select.select([out], [], [], self._pause(over))[0]:
+                part = os.read(out, 1 << 16)
+                if not part:
+                    self._wait(over)
+                self._read += part
         line, _, self._read = self._read.partition(b"\n")
+        if len(line) > LONGEST_ANSWER:
+            self._end("answered something else")
         return line
 
-    def _wait(self, seconds: float) -> NoReturn:
-        """The end of a child that closed its output."""
-        try:
-            status = self._process.wait(seconds)
-        except subprocess.TimeoutExpired:
+    def _pause(self, over: float) -> float:
+        """How long to wait before the child is looked at again: not beyond the
+        time `over`. The child looks at its memory itself, but not within a call
+        that keeps Python's lock."""
+        now = time.monotonic()
+        if now >= over:
             self._end(f"took longer than {SECONDS} s")
+        if now >= self._look:
+            if resident(self._process.pid) > MEMORY:
+                self._end(f"took more than {MEMORY} bytes")
+            self._look = time.monotonic() + LOOK
+        return max(0.0, min(over, self._look) - time.monotonic())
+
+    def _wait(self, over: float) -> NoReturn:
+        """The end of a child that closed its output."""
+        while self._process.poll() is None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._process.wait(self._pause(over))
+        status = self._process.returncode
         if status == TOO_LARGE:
             self._end(f"took more than {MEMORY} bytes")
+        if self._read:
+            self._end("answered something else")
         self._end(f"ended: {status}")
 
 
@@ -530,10 +549,10 @@ def is_answer(answer: object, number: int, name: str) -> bool:
     return (
         {key: type(value) for key, value in answer.items()} == kinds
         and (answer["number"], answer["source"]) == (number, name)
-        and len(answer["made"]) == len(answer["facts"]) == 64
+        and all(re.fullmatch("[0-9a-f]{64}", answer[key]) for key in ("made", "facts"))
         and answer["opened"] in (0, 1)
         and bool(answer["calls"])
-        and all(type(count) is int for count in answer["calls"].values())
+        and all(type(count) is int and count > 0 for count in answer["calls"].values())
         and all(type(fault) is str for fault in answer["failed"])
     )
 

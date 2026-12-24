@@ -157,6 +157,19 @@ def test_a_page_loaded_after_the_deadline_is_a_fault(monkeypatch):
     assert "late, page: given after the deadline" in damage.read(cases.three_pages().data).failed
 
 
+def test_a_deadline_that_is_over_too_early_is_a_fault(monkeypatch):
+    def early(seconds, *given):
+        def check():
+            if seconds is not None:
+                raise pdfacts.LimitExceededError(limit="deadline_seconds", allowed=1, found=0)
+
+        return check
+
+    monkeypatch.setattr("pdfacts.core.document._deadline", early)
+    failed = damage.read(cases.three_pages().data).failed
+    assert failed == ["deadline, page: not as without a deadline"]
+
+
 def test_a_file_that_opens_only_without_a_deadline_is_a_fault(monkeypatch):
     real = pdfacts.open
 
@@ -232,6 +245,8 @@ def test_a_child_that_ends_is_a_fault_of_its_file(monkeypatch, tmp_path, body, r
 @pytest.mark.parametrize(
     ("end", "reason"),
     [
+        ("os.write(1, b'{')", "answered something else"),
+        ("time.sleep(2); os.close(1); time.sleep(2)", LATE),
         ("os.kill(os.getpid(), signal.SIGKILL)", f"ended: {-signal.SIGKILL}"),
         ("sys.exit(3)", "ended: 3"),
         ("time.sleep(60)", LATE),
@@ -259,6 +274,18 @@ def test_a_child_that_ends_between_two_files(monkeypatch, tmp_path, part, reason
     assert found == {0: [], 2: [f"after it the child {reason}"], 4: [], 6: []}
 
 
+def test_a_line_longer_than_an_answer_is_no_answer(monkeypatch, tmp_path):
+    monkeypatch.setattr(damage, "LONGEST_ANSWER", 2000)
+    found = run(monkeypatch, tmp_path, "answer = dict(answer, failed=['x' * 2000])")
+    assert found == {0: [], 2: [], 4: ["answered something else"], 6: []}
+
+
+def test_what_comes_with_an_answer_is_a_fault(monkeypatch, tmp_path):
+    body = "os.write(1, (json.dumps(answer) + '\\n5\\n').encode()); time.sleep(60)"
+    found = run(monkeypatch, tmp_path, body)
+    assert found == {0: [], 2: [], 4: ["answered something else"], 6: []}
+
+
 def test_a_child_that_cannot_begin(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="a new child ended: 1 before its first file"):
         run(monkeypatch, tmp_path, start="import nothing_of_this_name")
@@ -280,6 +307,29 @@ def test_no_child_is_left(monkeypatch, tmp_path):
         run(monkeypatch, tmp_path)
     assert {process.returncode for process in begun} == {-9}
     assert all(process.stdin.closed and process.stdout.closed for process in begun)
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"end": "os.close(1); held = bytearray(os.urandom(200 << 20)); time.sleep(60)"},
+        {
+            "after": "if number == 6:\n"
+            "        held = bytearray(os.urandom(200 << 20))\n"
+            "        while True: os.write(1, b' '); time.sleep(0.05)"
+        },
+    ],
+)
+def test_memory_is_looked_at_whatever_the_child_writes(monkeypatch, tmp_path, part):
+    monkeypatch.setattr(damage, "SECONDS", 20)
+    monkeypatch.setattr(damage, "MEMORY", 150 << 20)
+    found = run(monkeypatch, tmp_path, **part)
+    assert found == {
+        0: [],
+        2: [],
+        4: [],
+        6: [f"after it the child took more than {150 << 20} bytes"],
+    }
 
 
 def test_memory_that_is_held_in_one_call_is_seen_from_outside(monkeypatch, tmp_path):
