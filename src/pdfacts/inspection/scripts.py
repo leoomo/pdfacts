@@ -53,6 +53,9 @@ def scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unkno
     in the file after decoding. A script several actions share counts once.
     One that does not fit what the scripts before it left is unknown,
     `not-read`; the ones after it are still read where they fit.
+
+    Raises TypeError, ValueError for a negative max_bytes, and the errors of
+    inspect() (docs/conventions.md, "Errors").
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")

@@ -47,7 +47,12 @@ def glyphs(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Glyph, ...] | Unknown:
     """The page's glyphs in content order, by the rule set `rules`; or why
-    they are unknown."""
+    they are unknown.
+
+    Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+    LimitExceededError for deadline_seconds and max_items_per_page
+    (docs/conventions.md, "Errors").
+    """
     read = _read(document, page_index, rules, coloured=True)
     return read if isinstance(read, Unknown) else read[0]
 
@@ -56,7 +61,12 @@ def words(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Word, ...] | Unknown:
     """The page's words in content order, by the rule set `rules`; or why
-    they are unknown."""
+    they are unknown.
+
+    Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+    LimitExceededError for deadline_seconds and max_items_per_page
+    (docs/conventions.md, "Errors").
+    """
     read = _read(document, page_index, rules)
     return read if isinstance(read, Unknown) else read[1]
 
@@ -65,7 +75,12 @@ def lines(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Line, ...] | Unknown:
     """The page's lines in content order, by the rule set `rules`; or why
-    they are unknown."""
+    they are unknown.
+
+    Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+    LimitExceededError for deadline_seconds and max_items_per_page
+    (docs/conventions.md, "Errors").
+    """
     read = _read(document, page_index, rules)
     return read if isinstance(read, Unknown) else read[2]
 

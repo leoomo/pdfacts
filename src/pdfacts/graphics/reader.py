@@ -80,13 +80,21 @@ for _code in (0x7F, 0x9F, 0xAD):
 
 
 def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
-    """The paths the page draws, in drawing order; or why they are unknown."""
+    """The paths the page draws, in drawing order; or why they are unknown.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+    """
     read = _read(document, page_index)
     return read if isinstance(read, Unknown) else read[0]
 
 
 def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
-    """The images the page places, in drawing order; or why they are unknown."""
+    """The images the page places, in drawing order; or why they are unknown.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+    """
     read = _read(document, page_index)
     return read if isinstance(read, Unknown) else read[1]
 

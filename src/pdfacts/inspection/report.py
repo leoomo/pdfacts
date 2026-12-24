@@ -434,7 +434,11 @@ class Inspection:
 def inspect(document: Document) -> Inspection:
     """The file's objects, each page's /Contents, its encryption and its active
     content, read through QPDF, every object read (docs/conventions.md,
-    "Inspection")."""
+    "Inspection").
+
+    Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+    and EngineError (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     size = document.object_count
