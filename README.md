@@ -15,9 +15,9 @@ their values as written, annotations with the appearance their `/AP`
 selects, encryption and active content as a report — are either read from
 the file or refused with a reason. What cannot be determined is `Unknown`
 with a reason; pdfacts itself makes up no default that looks like a real
-value. Where an engine puts in a value of its own for one the file leaves
-out or damages, the fact is that effective value, and the conventions say
-where.
+value. Some facts report the effective value an engine used, and an engine
+can put in a value or pass over a malformed setting without a warning
+([#276](https://github.com/leoomo/pdfacts/issues/276)).
 
 It does not render pages or rasterize fonts itself, and leaves most of the
 parsing of the file to the engines it stands on. Some parts it reads
@@ -84,9 +84,10 @@ caller. pdfacts adds what they leave out:
   a rule set leaves something out, as `TextRules.V1` does with text drawn
   twice, the
   [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
-  say so, for each fact. Where the engines put in a value of their own, as US
-  Letter for a page without a usable media box, the fact is that value and
-  `Document.warnings` says so. pdfacts guesses nothing beyond that.
+  say so, for each fact. Some facts are the effective value an engine used,
+  as US Letter for a page without a media box; an engine can put in such a
+  value, or pass over a malformed setting, without a warning (#276).
+  `Document.warnings` holds the warnings pdfacts receives.
 
 ## Installation
 
@@ -325,9 +326,9 @@ Every value pdfacts returns is one of three answers:
    used, a limit that was set and reached.
 
 Never a default of pdfacts' own that looks like a real value, never an empty
-result in place of a failure, never mock or placeholder data. A value an
-engine puts in for one the file leaves out is reported as the engine's, with
-its warning, where the conventions say so. The `detail` of an
+result in place of a failure, never mock or placeholder data. Some facts are
+the effective value an engine used, which it may have put in without a
+warning (#276). The `detail` of an
 `Unknown` is written for people, not to be parsed; its `reason` is a
 stable enum value.
 
