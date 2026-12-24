@@ -826,6 +826,15 @@ def test_a_stream_whose_data_is_in_another_file_is_not_read():
     )
 
 
+# Started through a small Python process, not from pytest: on Linux a child's
+# peak can include the memory of its parent's address space before exec, and a
+# large floor would hide the growth this test looks for (#255).
+SMALL_PARENT = (
+    "import subprocess, sys; "
+    "sys.exit(subprocess.run([sys.executable, '-c', sys.argv[1]], timeout=120).returncode)"
+)
+
+
 INFLATING = """
 import resource, sys
 import pdfacts
@@ -847,7 +856,9 @@ def test_scripts_that_inflate_past_the_bound_take_no_memory_for_it():
         [b"/S /JavaScript /JS %d 0 R" % (20 + n) for n in range(8)],
         {20 + n: zeros for n in range(8)},
     )
-    child = subprocess.run([sys.executable, "-c", INFLATING], input=data, capture_output=True)
+    child = subprocess.run(
+        [sys.executable, "-c", SMALL_PARENT, INFLATING], input=data, capture_output=True
+    )
     assert child.returncode == 0, child.stderr
     reason, count, grown = child.stdout.split()
     assert (reason, count) == (b"not-read", b"8")
