@@ -1121,8 +1121,8 @@ def test_a_header_is_checked_once_however_many_objects_it_holds(monkeypatch):
 
     read = qpdf._object_stream_parts
 
-    def counted(pdf, number):
-        parts = read(pdf, number)
+    def counted(pdf, number, **kwargs):
+        parts = read(pdf, number, **kwargs)
         if parts is None:
             return None
         body, numbers, bounds = parts

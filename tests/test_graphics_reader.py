@@ -436,7 +436,8 @@ def test_a_placement_that_is_not_finite_is_invalid():
         },
     )
     detail = (
-        f"the file writes a number of {len(huge)} bytes in its raw bytes, of which PDFium reads 256"
+        f"the file holds a run of {len(huge)} number characters, "
+        "more than 256, which PDFium may read cut short"
     )
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:
@@ -548,8 +549,8 @@ def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
     )
     if len(number) > 256:
         detail = (
-            f"the file writes a number of {len(number)} bytes in its raw bytes, "
-            "of which PDFium reads 256"
+            f"the file holds a run of {len(number)} number characters, "
+            "more than 256, which PDFium may read cut short"
         )
         expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
         with pdfacts.open(data) as document:

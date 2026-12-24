@@ -256,7 +256,8 @@ def test_an_ascent_above_zero_that_is_not_above_the_descent_leaves_the_box_unkno
         b"BT /F2 10 Tf 0 0 Td (A) Tj ET",
     )
     detail = (
-        f"the file writes a number of {len(tiny)} bytes in its raw bytes, of which PDFium reads 256"
+        f"the file holds a run of {len(tiny)} number characters, "
+        "more than 256, which PDFium may read cut short"
     )
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:

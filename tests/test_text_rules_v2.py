@@ -202,8 +202,8 @@ def test_a_box_beyond_what_a_float_holds_at_a_known_origin():
         b" /Widths [" + w_num + b"] /FontDescriptor 9 0 R >>"
     )
     detail = (
-        f"the file writes a number of {len(w_num)} bytes in its raw bytes, "
-        "of which PDFium reads 256"
+        f"the file holds a run of {len(w_num)} number characters, "
+        "more than 256, which PDFium may read cut short"
     )
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(

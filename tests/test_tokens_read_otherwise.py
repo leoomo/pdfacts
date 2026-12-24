@@ -654,9 +654,9 @@ def test_220r2_objstm_bodies_do_not_accumulate_across_streams_or_opens(monkeypat
     class PartsBox(list):
         pass
 
-    def spy_parts(pdf, number):
+    def spy_parts(pdf, number, **kwargs):
         nonlocal live, peak
-        parts = orig_parts(pdf, number)
+        parts = orig_parts(pdf, number, **kwargs)
         if parts is None:
             return None
         box = PartsBox(parts)
@@ -697,7 +697,8 @@ def test_220r2_recover_refuses_when_long_number_survives_rewrite():
     assert "the recovered file gives warnings:" in detail
     # Byte length and limit from construction; rewritten object number may be renumbered by QPDF.
     pattern = (
-        rf"the file writes a number of {len(num)} bytes in its raw bytes, of which PDFium reads 256"
+        rf"the file holds a run of {len(num)} number characters, "
+        "more than 256, which PDFium may read cut short"
     )
     assert re.search(pattern, detail), detail
 
@@ -710,7 +711,8 @@ def test_220r2_empty_edit_session_refuses_same_way():
     with pytest.raises(pdfacts.RecoveryFailedError) as raised:
         session.apply()
     pattern = (
-        rf"the file writes a number of {len(num)} bytes in its raw bytes, of which PDFium reads 256"
+        rf"the file holds a run of {len(num)} number characters, "
+        "more than 256, which PDFium may read cut short"
     )
     assert re.search(pattern, raised.value.detail), raised.value.detail
 
@@ -1410,7 +1412,10 @@ def test_220r8_unlisted_cross_reference_stream_root_257_byte_number_is_unknown()
 
 
 def raw_long_detail(nbytes: int) -> str:
-    return f"the file writes a number of {nbytes} bytes in its raw bytes, of which PDFium reads 256"
+    return (
+        f"the file holds a run of {nbytes} number characters, "
+        "more than 256, which PDFium may read cut short"
+    )
 
 
 def _r9_root_objects() -> dict[int, bytes]:
@@ -1682,7 +1687,7 @@ def test_220r9_short_and_256_byte_runs_stay_known(placement):
         assert type(d.pages[0].ref.object_number) is int
 
 
-@pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data", "in-hex-string"])
+@pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data", "in-wrapped-hex"])
 def test_220r9_long_runs_in_non_hex_places_refused(place):
     tok = b"3" * 300
     assert len(tok) == 300
@@ -1691,6 +1696,9 @@ def test_220r9_long_runs_in_non_hex_places_refused(place):
         objs[30] = b"(" + tok + b")"
     elif place == "in-comment":
         objs[30] = b"<< /A 1 % " + tok + b"\n >>"
+    elif place == "in-wrapped-hex":
+        # Genuine hex string wrapped onto a second line (CR/LF inside span): refused.
+        objs[30] = b"<" + b"ab" * 150 + b"\n" + tok + b">"
     else:
         objs[30] = stream(b"q " + tok + b" Q")
     data = build(objs, 1)
@@ -1863,7 +1871,7 @@ def test_220r11_objstm_header_300_digit_offset_refused_engines_disagree():
     with pdfacts.open(data) as d:
         assert d.trailer_size == expected
         assert d.pages[0].ref.object_number == expected
-        assert d.pages[0].visible_box == pdfacts.Rect(0, 0, 11, 11)
+        assert d.pages[0].geometry.visible_box == pdfacts.Rect(0, 0, 11, 11)
         assert expected_detail in d.warnings
 
     # Control: identical construction with the short offset token is clean.
@@ -1927,3 +1935,25 @@ def test_220r11_merged_run_and_span_stream_handles_adjacent_and_partial_cases():
     assert _first_unexcused_long_run(all_inside) is None
     adjacent = b"<" + b"0" * 300 + b">" + b"1" * 257 + b"<" + b"2" * 300 + b">"
     assert _first_unexcused_long_run(adjacent) == 257
+
+
+@pytest.mark.parametrize(
+    ("stream_bytes", "run_len"),
+    [
+        (bytes.fromhex("333333") * 90, 270),  # unfiltered RGB #333333 area: 270 ASCII '3' bytes
+        (b"." * 300, 300),  # dot leader of 300 dots
+        (b"-" * 300, 300),  # 300 dashes in a comment/XMP run
+        (b"0" * 512, 512),  # 512 zeros of a Type 1 font line
+    ],
+    ids=["rgb-333333", "dot-leader", "dashes", "type1-512-zeros"],
+)
+def test_220r11_stated_over_refusals_have_honest_run_detail(stream_bytes, run_len):
+    # Stated boundary: ordinary long number-character runs outside single-line
+    # hex strings are over-refused with Unknown and the run's byte length.
+    objs = _standard_objects()
+    if stream_bytes.startswith(b"-"):
+        objs[30] = b"<< /A 1 % " + stream_bytes + b"\n >>"
+    else:
+        objs[30] = stream(stream_bytes)
+    with pdfacts.open(build(objs, 1)) as d:
+        assert d.trailer_size == Unknown(DISAGREE, raw_long_detail(run_len))

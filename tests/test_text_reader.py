@@ -425,8 +425,8 @@ def test_a_size_beyond_float_with_long_content_numbers_is_rule_a_unknown(rules):
     # The first matrix number has a glued `-` sign, so its number run is len(num) + 1 bytes.
     expected = Unknown(
         UnknownReason.ENGINES_DISAGREE,
-        f"the file writes a number of {len(num) + 1} bytes in its raw bytes, "
-        "of which PDFium reads 256",
+        f"the file holds a run of {len(num) + 1} number characters, "
+        "more than 256, which PDFium may read cut short",
     )
     with pdfacts.open(data) as document:
         assert glyphs(document, 0, rules=rules) == expected
@@ -451,8 +451,8 @@ def test_a_step_beyond_a_float_begins_a_line(rules):
     with pdfacts.open(data) as document:
         found = glyphs(document, 0, rules=rules)
         assert isinstance(found, Unknown) and found.reason is UnknownReason.ENGINES_DISAGREE
-        prefix = "the file writes a number of "
-        suffix = " bytes in its raw bytes, of which PDFium reads 256"
+        prefix = "the file holds a run of "
+        suffix = " number characters, more than 256, which PDFium may read cut short"
         assert found.detail.startswith(prefix) and found.detail.endswith(suffix)
         digits_part = found.detail[len(prefix) : len(found.detail) - len(suffix)]
         assert digits_part.isdigit() and int(digits_part) > 256

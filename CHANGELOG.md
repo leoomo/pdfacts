@@ -48,9 +48,11 @@ may break callers.
   the file is exempt. A linear scan of the raw file bytes first refuses
   any run of PDF number characters (`0`-`9`, `+`, `-`, `.`) longer than 256
   bytes anywhere — comments, literal strings and stream data included
-  (deliberate over-refusal) — except a run lying wholly inside a single-line
-  hex string (`<` not preceded by `<`, hex digits and space/tab/form feed/NUL
-  only, no CR/LF, then `>`). Object numbers inside decoded object streams are still
+  (a stated over-refusal boundary, e.g. dark grey `#333333` image areas, dot
+  leaders and wrapped hex strings; detail reports the run's length) — except a
+  run lying wholly inside a single-line hex string (`<` not preceded by `<`,
+  hex digits and space/tab/form feed/NUL only, no CR/LF, then `>`). Object
+  streams' header tokens over 256 bytes and numbers inside decoded object streams are still
   checked per slot. Uncompressed objects' references and spans are checked
   inside cross-reference spans up to `stream` or `endobj` in linear total
   work; superseded objects and earlier revisions are not span-checked. The facts read through PDFium (the visible box,

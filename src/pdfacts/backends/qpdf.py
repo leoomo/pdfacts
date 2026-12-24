@@ -2100,7 +2100,9 @@ def _objects_as_written(
     return True
 
 
-def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
+def _object_stream_parts(
+    pdf: pikepdf.Pdf, number: int, long_header_token: list[int] | None = None
+) -> _ObjStmParts | None:
     """One decoded object stream's body, its header's object numbers, and the
     byte span (start, end) of each header slot in the body; None where unread.
 
@@ -2136,6 +2138,13 @@ def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
         return None
     head = body[:first]
     tokens = re.split(rb"[\x00\t\n\x0c\r ]+", head.strip(b"\x00\t\n\x0c\r "))
+    if long_header_token is not None:
+        long_tok = next((len(t) for t in tokens if len(t) > 256), None)
+        if long_tok is not None:
+            # PDFium reads at most 256 bytes of a number token (#220 round 11);
+            # rule A reports engines-disagree, not row 703's invalid-in-file.
+            long_header_token.append(long_tok)
+            return None
     if len(tokens) != 2 * count:
         return None
     try:
@@ -2194,7 +2203,8 @@ _SY_ANY_OBJ_HEADER_RE = re.compile(
 )
 # Raw number-run scan (#220 round 9): a single linear C pass for any run of
 # PDF number characters ('0'-'9', '+', '-', '.') longer than PDFium's 256 bytes.
-_RAW_LONG_RUN_RE = re.compile(rb"[0-9+\-.]{257,}")
+# Lookbehind (#220 round 11) anchors each match at the run's first character.
+_RAW_LONG_RUN_RE = re.compile(rb"(?<![0-9+\-.])[0-9+\-.]{257,}")
 
 # Single-line hex strings excused from the raw run scan (#220 round 10): a `<`
 # not preceded by `<`, then only hex digits, space, tab, form feed or NUL (no CR
@@ -2205,20 +2215,17 @@ _HEX_LINE_SPAN_RE = re.compile(rb"(?<!<)<[0-9A-Fa-f \t\f\x00]*+>")
 
 def _first_unexcused_long_run(data: bytes) -> int | None:
     """Byte length of the first >256-byte number-character run not wholly inside
-    a single-line hex span, or None. One merged two-pointer pass over two sorted,
-    non-overlapping streams (`finditer` spans and `finditer` runs): the span
-    cursor only advances forward and no span is ever rescanned per run."""
-    spans = list(_HEX_LINE_SPAN_RE.finditer(data))
-    if not spans:
-        run = _RAW_LONG_RUN_RE.search(data)
-        return None if run is None else run.end() - run.start()
-    si = 0
-    n_spans = len(spans)
+    a single-line hex span, or None. One merged two-pointer pass stepping through
+    the two `finditer` iterators directly (no `list()` of spans, constant extra
+    memory): the span cursor only advances forward and no span is ever rescanned
+    per run."""
+    spans = _HEX_LINE_SPAN_RE.finditer(data)
+    span = next(spans, None)
     for run in _RAW_LONG_RUN_RE.finditer(data):
         rs, re_ = run.start(), run.end()
-        while si < n_spans and spans[si].end() <= rs:
-            si += 1
-        if si < n_spans and spans[si].start() <= rs and re_ <= spans[si].end():
+        while span is not None and span.end() <= rs:
+            span = next(spans, None)
+        if span is not None and span.start() <= rs and re_ <= span.end():
             continue
         return re_ - rs
     return None
@@ -2519,11 +2526,12 @@ def _tokens_read_otherwise(
     bad_pdf_header: bool = False,
 ) -> str | None:
     """Rule A (#220, lazy): refuse the document (`engines-disagree` detail) if
-    either its raw bytes hold a numeric run of more than 256 bytes outside a
-    single-line hex string (digits, `+`, `-` or `.`, in comments, literal
-    strings and stream data included; single-line hex spans matched in one
-    linear pass and merged with run matches in one linear pass — over-refusal
-    outside hex strings accepted, never a wrong known value), or an object
+    either its raw bytes hold a run of number characters of more than 256 bytes
+    outside a single-line hex string (`0`-`9`, `+`, `-` or `.`, in comments,
+    literal strings and stream data included; single-line hex spans stepped
+    through one `finditer` iterator and merged with run matches in one forward
+    pass without materializing spans — over-refusal outside hex strings
+    accepted, never a wrong known value), or an object
     the latest cross-reference names as in use
     writes a reference `n g R` whose number the cross-reference holds at
     another generation and not `g`, or an object or compressed-object span is
@@ -2539,10 +2547,15 @@ def _tokens_read_otherwise(
     entry (PDF comments count as white space) and is tokenized only up to its
     `stream` or `endobj` keyword — stream data and trailer bytes are never
     entered and spans never pass their end, so the total work is linear in the
-    file size. Superseded objects of earlier revisions are not in `table` and
-    are not scanned. Compressed objects are scanned one object stream at a
-    time, using its decoded header offsets, only where it decodes cleanly (an
-    unread container gives an uncertain span), each body released before the
+    file size; its header regex is matched once per distinct cross-reference
+    offset (entries sharing an offset never rescan its preceding comment once
+    per entry), so 8,000 entries at one offset take linear total work.
+    Superseded objects of earlier revisions are not in `table` and are not
+    scanned. Compressed objects are scanned one object stream at a time: a
+    header token of more than 256 bytes refuses with its own engines-disagree
+    detail (PDFium reads at most 256 bytes); the rest uses the stream's decoded
+    header offsets, only where it decodes cleanly (an unread container gives
+    an uncertain span), each body released before the
     next is decoded. Strings, hex strings, names and comments are skipped by
     the tokenizer. Free cross-reference entries (type 0) are not held objects
     (both engines read a reference to them as null)."""
@@ -2550,8 +2563,8 @@ def _tokens_read_otherwise(
     if raw_run_len is not None:
         run_len = raw_run_len
         return (
-            f"the file writes a number of {run_len} bytes in its raw bytes, "
-            "of which PDFium reads 256"
+            f"the file holds a run of {run_len} number characters, "
+            "more than 256, which PDFium may read cut short"
         )
     # Origin start checked at <= 1023 separately from the version spelling
     # (full _HEADER match over data, no endpos cut); rejected when QPDF warns.
@@ -2607,40 +2620,56 @@ def _tokens_read_otherwise(
         nonlocal best
         best = _keep_earlier(best, key, detail)
 
+    # Group entries by start so the header regex is matched once per distinct
+    # offset (#220 round 11: thousands of entries at one offset never rescan
+    # the whitespace/comments before the header once per entry). Only the entry
+    # whose object number and generation equal the header's can match, so at
+    # most one syntax-span tokenization runs per distinct offset as well.
+    by_start: dict[int, list[tuple[int, int]]] = {}
     for onum, ogen, start in uncompressed:
-        if start < 0 or start >= n_file:
-            note(
-                (onum, ogen),
-                _uncertain_detail(
-                    onum, ogen, "no matching n g obj header at its cross-reference offset"
-                ),
-            )
-            continue
+        by_start.setdefault(start, []).append((onum, ogen))
+    header_at_start: dict[int, tuple[re.Match[bytes] | None, int | None, int | None]] = {}
+    for start in sorted(by_start):
         span_end = min(next_start[start], n_file)
-        m = _SY_OBJ_HEADER_RE.match(data, start, span_end)
-        if (
-            m is None
-            or len(m.group(1)) > 20
-            or len(m.group(2)) > 20
-            or int(m.group(1)) != onum
-            or int(m.group(2)) != ogen
-        ):
-            note(
-                (onum, ogen),
-                _uncertain_detail(
-                    onum, ogen, "no matching n g obj header at its cross-reference offset"
-                ),
+        m = _SY_OBJ_HEADER_RE.match(data, start, span_end) if 0 <= start < n_file else None
+        hn: int | None = None
+        hg: int | None = None
+        if m is not None and len(m.group(1)) <= 20 and len(m.group(2)) <= 20:
+            hn, hg = int(m.group(1)), int(m.group(2))
+        else:
+            m = None
+        header_at_start[start] = (m, hn, hg)
+
+    for start in sorted(by_start):
+        span_end = min(next_start[start], n_file)
+        m, hn, hg = header_at_start[start]
+        for onum, ogen in by_start[start]:
+            if m is None or hn != onum or hg != ogen:
+                note(
+                    (onum, ogen),
+                    _uncertain_detail(
+                        onum, ogen, "no matching n g obj header at its cross-reference offset"
+                    ),
+                )
+                continue
+            detail = _check_syntax_span(
+                data, m.end(), span_end, onum, ogen, gens_by_num, stop_at_keyword=True
             )
-            continue
-        detail = _check_syntax_span(
-            data, m.end(), span_end, onum, ogen, gens_by_num, stop_at_keyword=True
-        )
-        if detail is not None:
-            note((onum, ogen), detail)
+            if detail is not None:
+                note((onum, ogen), detail)
 
     for stm_num in sorted(by_stm):
         slots = sorted(by_stm[stm_num])
-        parts = _object_stream_parts(pdf, stm_num)
+        long_toks: list[int] = []
+        parts = _object_stream_parts(pdf, stm_num, long_header_token=long_toks)
+        if long_toks:
+            onum, ogen, _ = slots[0]
+            note(
+                (onum, ogen),
+                f"object stream {stm_num} 0 header token of {long_toks[0]} bytes "
+                "is longer than 256 bytes, of which PDFium reads 256",
+            )
+            continue
         if parts is None:
             onum, ogen, _ = slots[0]
             note(
