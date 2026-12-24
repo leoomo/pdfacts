@@ -1793,3 +1793,137 @@ def test_220r10_non_excused_shapes_stay_refused(body):
     with pdfacts.open(data) as d:
         assert d.trailer_size == expected, (body[:20], d.trailer_size)
         assert detail in d.warnings
+
+
+def objstm_header_long_detail(stm_num: int, nbytes: int) -> str:
+    return (
+        f"object stream {stm_num} 0 header token of {nbytes} bytes is longer "
+        "than 256 bytes, of which PDFium reads 256"
+    )
+
+
+def _r11_objstm_header_pdf(off_token: bytes, body11: bytes, body10: bytes) -> bytes:
+    import zlib
+
+    header = b"11 0 10 " + off_token + b" "
+    off_val = int(off_token)
+    body = body11 + b" " + body10
+    assert off_val == len(body11) + 1
+    # Slot offset is relative to the body start (/First).
+    assert (body)[off_val : off_val + 2] == body10[:2]
+    first = len(header)
+    comp = zlib.compress(header + body)
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [10 0 R] /Count 1 >>",
+        7: stream(
+            comp,
+            b"/Type /ObjStm /N 2 /First %d /Filter /FlateDecode" % first,
+        ),
+    }
+    raw = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for n in sorted(objs):
+        offsets[n] = len(raw)
+        raw += b"%d 0 obj\n%s\nendobj\n" % (n, objs[n])
+    xref_pos = len(raw)
+    rows = bytearray(struct.pack(">BIH", 0, 0, 65535))
+    rows += struct.pack(">BIH", 1, offsets[1], 0)
+    rows += struct.pack(">BIH", 1, offsets[2], 0)
+    rows += struct.pack(">BIH", 0, 0, 0) * 4
+    rows += struct.pack(">BIH", 1, offsets[7], 0)
+    rows += struct.pack(">BIH", 0, 0, 0) * 2
+    rows += struct.pack(">BIH", 2, 7, 1)  # object 10 is slot index 1 (header 11 then 10)
+    rows += struct.pack(">BIH", 2, 7, 0)  # object 11 is slot index 0
+    assert len(rows) == 12 * 7
+    raw += (
+        b"8 0 obj\n<< /Type /XRef /Size 12 /Root 1 0 R /W [1 4 2] /Length %d >>\nstream\n"
+        % len(rows)
+        + bytes(rows)
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_pos
+    )
+    return bytes(raw)
+
+
+def test_220r11_objstm_header_300_digit_offset_refused_engines_disagree():
+    # Review 216: ObjStm header `11 0 10 <offset of 10 in 300 digits>`; page tree
+    # lists 10. The 300-digit token is `0` * 298 + decimal offset of body10, so
+    # PDFium reading 256 bytes gets offset 0 (object 11's page body) while QPDF
+    # reads the full integer and takes object 10.
+    body11 = b"<< /Type /Page /MediaBox [0 0 11 11] >>"
+    body10 = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 5 0 R /Resources << >> >>"
+    )
+    off_val = len(body11) + 1
+    off_token = str(off_val).encode().rjust(300, b"0")
+    assert len(off_token) == 300 and off_token[:256] == b"0" * 256
+    data = _r11_objstm_header_pdf(off_token, body11, body10)
+    expected_detail = objstm_header_long_detail(7, 300)
+    expected = Unknown(DISAGREE, expected_detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.pages[0].ref.object_number == expected
+        assert d.pages[0].visible_box == pdfacts.Rect(0, 0, 11, 11)
+        assert expected_detail in d.warnings
+
+    # Control: identical construction with the short offset token is clean.
+    short_data = _r11_objstm_header_pdf(str(off_val).encode(), body11, body10)
+    with pdfacts.open(short_data) as d:
+        assert isinstance(d.trailer_size, int)
+        assert d.pages[0].ref.object_number == 10
+
+
+def test_220r11_8000_entries_share_one_offset_linear_and_fast():
+    import time
+
+    # 8000 in-use classic xref entries all pointing to one offset preceded by a
+    # ~200 KB comment: header regex must be matched once per distinct offset.
+    prefix_objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        6: b"<< >>",
+    }
+    raw2 = bytearray(b"%PDF-1.7\n")
+    off2 = {}
+    for n in sorted(prefix_objs):
+        off2[n] = len(raw2)
+        raw2 += b"%d 0 obj\n%s\nendobj\n" % (n, prefix_objs[n])
+    shared_off = len(raw2)
+    body_at_shared = b"%" + b"y" * 200_000 + b"\n6 0 obj\n<< >>\nendobj\n"
+    raw2 += body_at_shared
+    table = len(raw2)
+    size = 8100
+    raw2 += b"xref\n0 %d\n" % size
+    raw2 += b"0000000000 65535 f \n"
+    shared_row = b"%010d 00000 n \n" % shared_off
+    for num in range(1, size):
+        if num in off2:
+            raw2 += b"%010d 00000 n \n" % off2[num]
+        elif num == 6 or 100 <= num < 8098:
+            raw2 += shared_row
+        else:
+            raw2 += b"0000000000 00000 f \n"
+    raw2 += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (size, table)
+    data = bytes(raw2)
+
+    with pdfacts.open(data) as d:
+        t0 = time.perf_counter()
+        _ = d.trailer_size
+        dt = time.perf_counter() - t0
+    assert dt < 1.0, f"8000 shared-offset entries took {dt:.3f}s"
+
+
+def test_220r11_merged_run_and_span_stream_handles_adjacent_and_partial_cases():
+    from pdfacts.backends.qpdf import _first_unexcused_long_run
+
+    # Long run inside one hex span, then a long run outside: iterator stepping
+    # across spans must keep moving forward without rescanning or missing runs.
+    inside = b"<" + b"0" * 300 + b">"
+    outside = b" " + b"7" * 301 + b" "
+    data = b"q " + inside + b" <" + b"1" * 300 + b"> " + outside + b" <" + b"2" * 400 + b">"
+    assert _first_unexcused_long_run(data) == 301
+    all_inside = b"<" + b"0" * 300 + b"ff  " + b"9" * 350 + b"> <" + b"a" * 500 + b">"
+    assert _first_unexcused_long_run(all_inside) is None
+    adjacent = b"<" + b"0" * 300 + b">" + b"1" * 257 + b"<" + b"2" * 300 + b">"
+    assert _first_unexcused_long_run(adjacent) == 257
