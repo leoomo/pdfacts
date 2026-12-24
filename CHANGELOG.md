@@ -26,31 +26,58 @@ may break callers.
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
-  - **Duplicate dictionary keys** (#195, scope a): QPDF's whole-sentence
-    `dictionary has duplicated key /K; last occurrence overrides earlier ones`
-    warning in the `(object N G, offset O)` and `object stream S (object N G,
-    offset O)` forms no longer counts as an object mis-read (`misread`,
-    `lost_a_value`, `annotations()`, `widgets()`, `fields()`,
-    `max_forms_per_page`/`parsed_streams`, `page_uses_pattern`, `inspect()`
-    `structure`/`active_content` and `V2`/`V3` mis-read text). On `/Encrypt`'s
-    object only `/R`, `/O`, `/U`, `/P`, `/Length` and `/Filter` relax
-    (measured agreeing on last value); `/V`, `/StmF`, `/StrF` and `/CFM` and
-    other keys there keep counting. The whole-sentence `(content, offset O)`
-    duplicate-key warnings (both the `(content, offset O)` form of inline
-    `BDC` lists and the relaxed object-form ones above, so first-call results
-    do not depend on read order) no longer make `V2`/`V3` text unreadable or
-    pattern-page colours unknown while reading content; `QPDFFakeN`,
-    wrong/null last `/Length`'s other warnings (`expected endstream`,
-    `stream dictionary lacks /Length key`), trailer warnings and any extra
-    text stay as before. PDFium-blind places keep their existing handling.
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its review):
+    QPDF's whole-sentence `dictionary has duplicated key /K; last occurrence
+    overrides earlier ones` warning in the `(object N G, offset O)` and
+    `object stream S (object N G, offset O)` forms no longer counts as an
+    object mis-read (`misread`, `lost_a_value`, `annotations()`, `widgets()`,
+    `fields()`, `max_forms_per_page`/`parsed_streams`, `page_uses_pattern`,
+    `inspect()` `structure`/`active_content`, `decrypt()`'s mis-read check and
+    `V2`/`V3` mis-read text) **only where both engines provably take the last
+    value**: in the written bytes of the dictionary the key occurs at least
+    twice with the same raw spelling in regular name characters (valid `#xx`
+    escapes allowed; no white-space byte QPDF or PDFium reads — `0x80` and
+    `0xFF` included — and no delimiter) and every value is a direct object or
+    a reference to an existing cross-reference object at that exact number
+    and generation. Names spelled differently in bytes (`/X#80` against
+    `/X` + literal `0x80`, `/X#41` against `/XA`) and references to absent
+    objects or wrong generations keep counting as before. Whole-sentence
+    matching is end-to-end with DOTALL, so a key containing decoded LF (`#0A`)
+    or CR (`#0D`) or the suffix text itself still matches; content-form
+    warnings must start with QPDF's exact prefix `content stream objects
+    stream N G (content, offset O): `. Relaxed warnings no longer make
+    `V2`/`V3` text unreadable or pattern-page colours unknown while reading
+    content. On `/Encrypt`'s object only `/R`, `/O`, `/U`, `/P`, `/Length` and
+    `/Filter` relax (measured with both engines giving identical results in
+    all orders; outer `/Length` is masked by inner `/CF /StdCF /Length` where
+    written, so it is relaxed on identical results, not on "takes last");
+    `/V`, `/StmF`, `/StrF`, `/CFM` and other keys there keep counting.
+    `QPDFFakeN`, wrong/null last `/Length`'s other warnings (`expected
+    endstream`, `stream dictionary lacks /Length key`), trailer warnings and
+    any extra text stay as before. `recover()` still fails on any warning on
+    its rebuilt file (it has no mis-read check). PDFium-blind places keep their
+    existing handling.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
-    span (literal or hex, by `StreamParser` spans on each decoded stream) no
-    longer makes `_paint` refuse path colours, per stream in page joined
-    content and in forms as drawn. `0x0B` outside a string token keeps the
-    rule, also next to delimiters where engines agree; inline image data is
-    outside strings and inline images still make colours unknown. Text
+    span (literal with nested parentheses/escapes or hex outside inline
+    images, scanned token by token on each decoded stream with constant
+    memory) no longer makes `_paint` refuse path colours, per stream in page
+    joined content and in forms as drawn. `0x0B` outside a string token keeps
+    the rule, also next to delimiters where engines agree and inside `%`
+    comments; inline image header strings never relax a `0x0B`; an unfinished
+    `BI` without `ID`/`EI` with a `0x0B` and inline image data keep colours
+    unknown, and inline images themselves still make colours unknown. Text
     readers do not change.
-  - Every relaxed warning still appears in `Document.warnings`.
+  - **Relaxed warnings and `Document.warnings`**: a relaxed warning given in
+    the document's main QPDF views is kept in `Document.warnings` (each
+    distinct message once). On main, duplicate-key warnings of joined
+    `/Contents` (the `content stream objects stream ... (content, offset O)`
+    form) did not appear in `Document.warnings`; they are now **newly
+    collected** there on every path that reads the page's content for
+    pattern/colour checks, stream counting or text — early returns (text
+    `TooMany`/`TextUnread` and limit errors after reading) included — while
+    staying relaxed for text and colour decisions. Quiet per-value views keep
+    their warnings out of `Document.warnings`, and `inspect()`'s separate
+    warnings stay in `Inspection.warnings`.
 
 ### Fixed
 

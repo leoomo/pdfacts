@@ -51,7 +51,7 @@ OBJ_DUP_SENTENCE = (
     r"dictionary has duplicated key {key}; last occurrence overrides earlier ones"
 )
 CONTENT_DUP_SENTENCE = (
-    r"content stream [^\n()]*\(content, offset \d+\): "
+    r"content stream objects stream \d+ \d+ \(content, offset \d+\): "
     r"dictionary has duplicated key {key}; last occurrence overrides earlier ones"
 )
 
@@ -840,11 +840,12 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
         "stream <input> (object 6 0, offset 10): dictionary has duplicated key /Foo Bar; "
         "last occurrence overrides earlier ones"
     )
+    # Sentence shape (fullmatch) is separate from the raw-bytes key/value check
+    # _DupKeyRules applies per object in a real file.
     for good in (ok_plain, ok_objstm, ok_key_space):
-        assert qpdf_backend._countable(good) is True
-        assert qpdf_backend._loses_a_value(good) is False
+        assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(good) is not None
 
-    kept_misread = [
+    not_dup_sentence = [
         "note: " + ok_plain,
         ok_plain + " and another warning",
         ok_plain + ", expected endstream",
@@ -853,13 +854,19 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
         "stream <input> (object 6 0, offset 233): stream dictionary lacks /Length key",
         "stream <input> (object 5 0, offset 20): name with stray # will not work with PDF >= 1.2",
     ]
-    for msg in kept_misread:
-        assert qpdf_backend._countable(msg) is False, msg
-    # Stray # keeps its existing special rule in _loses_a_value, not in _countable.
-    stray_name = kept_misread[-1]
-    assert qpdf_backend._loses_a_value(stray_name) is False
+    for msg in not_dup_sentence:
+        assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(msg) is None, msg
 
-    # Content-form and trailer-form warnings never matched _MISREAD in _countable (unchanged).
+    # DOTALL: a key containing decoded LF (#0A) still matches whole, greedy key
+    # group splitting at the last fixed suffix.
+    lf_msg = (
+        "stream <input> (object 6 0, offset 10): dictionary has duplicated key /X\n; "
+        "last occurrence overrides earlier ones"
+    )
+    m = qpdf_backend._DUP_KEY_OBJECT.fullmatch(lf_msg)
+    assert m is not None and m.group(4) == "X\n"
+
+    # Content-form and trailer-form warnings never matched _MISREAD (unchanged).
     content_msg = (
         "content stream objects stream 4 0 (content, offset 6): dictionary has duplicated key /K;"
         " last occurrence overrides earlier ones"
@@ -868,14 +875,21 @@ def test_dup_key_warning_regex_matches_whole_sentence_only():
         "stream <input> (trailer, offset 408): dictionary has duplicated key /Size;"
         " last occurrence overrides earlier ones"
     )
-    assert qpdf_backend._countable(content_msg) is True
-    assert qpdf_backend._countable(trailer_msg) is True
-    # Content-form relaxed form is exactly the whole content sentence too.
+    assert qpdf_backend._MISREAD.search(content_msg) is None
+    assert qpdf_backend._MISREAD.search(trailer_msg) is None
+    # Content-form relaxed sentence and prefix are exactly as QPDF writes them.
     assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg) is not None
     assert qpdf_backend._DUP_KEY_CONTENT.fullmatch(content_msg + " extra") is None
     assert (
         qpdf_backend._DUP_KEY_CONTENT.fullmatch(
             content_msg.replace("dictionary has duplicated", "expected dictionary key")
+        )
+        is None
+    )
+    assert (
+        qpdf_backend._DUP_KEY_CONTENT.fullmatch(
+            "content stream unrelated text(content, offset 9): dictionary has duplicated key"
+            " /K; last occurrence overrides earlier ones"
         )
         is None
     )
@@ -1959,7 +1973,7 @@ def test_review_3_unfinished_bi_keeps_colours_unknown():
         found = pdfacts.paths(doc, 0)
         assert isinstance(found, tuple) and len(found) == 2
         assert found[1].fill_colour == UNPAIRED_FILL_UNKNOWN, found[1].fill_colour
-        assert found[1].stroke_colour == UNPAIRED_FILL_UNKNOWN
+        assert found[1].stroke_colour is None  # filled only, not stroked (from f)
 
 
 def test_review_3_unfinished_bi_without_0x0b_matches_main():
