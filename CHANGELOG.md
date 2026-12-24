@@ -21,6 +21,13 @@ may break callers.
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
 
+### Changed
+
+- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
+  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+  page reader's call, but it reads the whole file, here with an allowance of
+  zero bytes (#254).
+
 ### Fixed
 
 - A build from the repository between releases has a version of its own,
