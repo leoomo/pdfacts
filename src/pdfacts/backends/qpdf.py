@@ -3006,9 +3006,10 @@ class _DupKeyRules:
     def _keys_of(
         self, dstart: int, vend: int
     ) -> dict[bytes | None, list[tuple[bytes, bool]]] | None:
-        """The pairs of the dictionary at `dstart`, by decoded key, each as
-        (raw key, plain integer value); None where it does not close inside
-        `vend` or does not parse."""
+        """The pairs of the keys the dictionary at `dstart` writes more than
+        once, by decoded key, each as (raw key, plain integer value); None
+        where it does not close inside `vend` or does not parse. A key written
+        once is never relaxed (_pairs_ok), so it is not kept."""
         raw = self._data
         dend = _dict_end_at(raw, dstart, len(raw))
         if dend is None or dend > vend:
@@ -3019,7 +3020,7 @@ class _DupKeyRules:
         keys: dict[bytes | None, list[tuple[bytes, bool]]] = {}
         for raw_k, dec, simple in pairs:
             keys.setdefault(dec, []).append((raw_k, simple))
-        return keys
+        return {dec: found for dec, found in keys.items() if len(found) > 1}
 
     def _pairs_ok(
         self,
