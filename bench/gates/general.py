@@ -87,6 +87,8 @@ DEFAULT_MEMORY_MIB = 2048
 TEXT_FUNCTIONS = tuple(f"{k}-{r.value}" for r in RULES for k in ("glyphs", "words", "lines"))
 PAGE_FUNCTIONS = ("geometry", *TEXT_FUNCTIONS, "widgets", "annotations", "paths", "images")
 ALL_FUNCTIONS = (*PAGE_FUNCTIONS, "fields", "inspect")
+# What a child names as it goes; nothing else it writes is kept.
+STEPS = frozenset(("open", *ALL_FUNCTIONS))
 
 # --- the digest -----------------------------------------------------------
 
@@ -214,7 +216,8 @@ def read_document(data: bytes, password: str | None, step) -> dict:
         "open_seconds": round(time.perf_counter() - t0, 3),
     }
     with document:
-        entry["warnings"] = len(document.warnings)
+        # The warnings of opening, and, below, those of every reader as well.
+        entry["warnings_at_open"] = len(document.warnings)
         functions = {}
         for name in ALL_FUNCTIONS:
             step(name)
@@ -224,6 +227,7 @@ def read_document(data: bytes, password: str | None, step) -> dict:
             facts["seconds"] = round(time.perf_counter() - t0, 3)
             functions[name] = facts
         entry["functions"] = functions
+        entry["warnings"] = len(document.warnings)
     return entry
 
 
@@ -246,18 +250,20 @@ def child_main(argv: list[str]) -> int:
         sys.stderr.write(f"STEP {name}\n")
         sys.stderr.flush()
 
+    runtime.start()
+    started = time.perf_counter()
     try:
-        runtime.start()
         report = {"entry": read_document(data, arguments.password or None, step), "sha256": sha}
     except MemoryError:
         raise
-    except pdfacts.PdfactsError as error:
-        report = {"error": type(error).__name__, "pdfacts": True, "sha256": sha}
-    except Exception as error:  # noqa: BLE001 - recorded as no PdfactsError
-        import traceback
-
-        traceback.print_exc()
-        report = {"error": type(error).__name__, "pdfacts": False, "sha256": sha}
+    except Exception as error:  # noqa: BLE001 - recorded, as a PdfactsError or not
+        # Only the name of the exception is kept: its text can quote the file.
+        report = {
+            "error": type(error).__name__,
+            "pdfacts": isinstance(error, pdfacts.PdfactsError),
+            "seconds": round(time.perf_counter() - started, 3),
+            "sha256": sha,
+        }
     arguments.out.write_text(json.dumps(report), encoding="utf-8")
     return 0
 
@@ -274,7 +280,8 @@ def _valid_report(report: object) -> bool:
         return False
     if "error" in report:
         return (
-            set(report) == {"error", "pdfacts", "sha256"}
+            set(report) == {"error", "pdfacts", "seconds", "sha256"}
+            and isinstance(report["seconds"], (int, float))
             and isinstance(report["error"], str)
             and bool(report["error"])
             and isinstance(report["pdfacts"], bool)
@@ -282,9 +289,11 @@ def _valid_report(report: object) -> bool:
     if set(report) != {"entry", "sha256"} or not isinstance(report["entry"], dict):
         return False
     entry = report["entry"]
-    if not {"page_count", "warnings", "functions", "open_seconds"} <= set(entry):
+    if not {"page_count", "warnings_at_open", "warnings", "functions", "open_seconds"} <= set(
+        entry
+    ):
         return False
-    if type(entry["page_count"]) is not int or type(entry["warnings"]) is not int:
+    if any(type(entry[k]) is not int for k in ("page_count", "warnings_at_open", "warnings")):
         return False
     functions = entry["functions"]
     if not isinstance(functions, dict) or set(functions) != set(ALL_FUNCTIONS):
@@ -342,10 +351,13 @@ def run_child(row: dict, path: Path, work: Path, memory: int, limit_seconds: flo
     wall = time.monotonic() - started
     process.returncode = os.waitstatus_to_exitcode(status)
     peak_kib = usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
+    # Only the names of known steps are taken from what the child wrote; the
+    # rest, a traceback that can quote the file among it, stays out of the receipt.
     stderr_text = err_path.read_text(encoding="utf-8", errors="replace")
-    steps = [line[5:] for line in stderr_text.splitlines() if line.startswith("STEP ")]
-    tail = [
-        line for line in stderr_text.splitlines() if line.strip() and not line.startswith("STEP ")
+    steps = [
+        line[5:]
+        for line in stderr_text.splitlines()
+        if line.startswith("STEP ") and line[5:] in STEPS
     ]
     report = None
     if not killed_for_time and out.exists():
@@ -359,7 +371,6 @@ def run_child(row: dict, path: Path, work: Path, memory: int, limit_seconds: flo
         "peak_kib": peak_kib,
         "killed_for_time": killed_for_time,
         "last_step": steps[-1] if steps else "before the first step",
-        "tail": "; ".join(tail[-3:])[:300],
         "report": report,
     }
 
@@ -376,9 +387,7 @@ def judge(row: dict, result: dict, memory_mib: int, limit_seconds: float) -> tup
     if result["peak_kib"] > memory_kib:
         reasons.append(f"memory limit (peak {result['peak_kib']} KiB above {memory_kib} KiB)")
     if result["exit"] != 0 and not result["killed_for_time"]:
-        reasons.append(
-            f"crashed (exit {result['exit']}, last step {result['last_step']}): {result['tail']}"
-        )
+        reasons.append(f"crashed (exit {result['exit']}, last step {result['last_step']})")
     report = result["report"]
     if not reasons and not _valid_report(report):
         reasons.append(f"incomplete or malformed report (last step {result['last_step']})")
@@ -399,7 +408,11 @@ def judge(row: dict, result: dict, memory_mib: int, limit_seconds: float) -> tup
         elif kind != expect:
             reasons.append(f"error {kind} where {expect} is expected")
         if not reasons:
-            return "file", {"error": kind}
+            return "file", {
+                "error": kind,
+                "open_seconds": report["seconds"],
+                "peak_kib": result["peak_kib"],
+            }
     else:
         if expect:
             reasons.append(f"the file opened where {expect} is expected")
@@ -411,7 +424,7 @@ def judge(row: dict, result: dict, memory_mib: int, limit_seconds: float) -> tup
                 reasons.append(f"EngineError in {name}, first at {units[0]}")
     if reasons:
         return "finding", "; ".join(reasons)
-    return "file", report["entry"]
+    return "file", {**report["entry"], "peak_kib": result["peak_kib"]}
 
 
 def exit_status(receipt: dict) -> int:
@@ -440,8 +453,12 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
 
     manifest = arguments.manifest if arguments.manifest is not None else MANIFEST
-    with manifest.open(encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+    try:
+        with manifest.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        print(f"{manifest}: cannot be read: {error}", file=sys.stderr)
+        return 2
     if arguments.only:
         known = {row["id"] for row in rows}
         unknown = [given for given in dict.fromkeys(arguments.only) if given not in known]

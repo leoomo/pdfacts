@@ -76,12 +76,25 @@ def table_from_manifest(rows: list[dict[str, str]]) -> str:
 
 
 def table_from_receipts(receipts: list[dict], rows: list[dict[str, str]]) -> str:
-    """The tables over one or more agreeing receipts. Refuses (ValueError)
-    receipts that have findings, are partial, or disagree on facts."""
+    """The tables over one or more agreeing receipts of every file of the
+    manifest. Refuses (ValueError) receipts that have findings, are partial,
+    hold an incomplete entry, name other files than the manifest, or differ
+    from each other in commit, engines, limits or facts."""
     for r in receipts:
         if r.get("partial") is not False or r.get("errors") or r.get("findings"):
             raise ValueError("receipts must be complete and carry no findings")
+        if not all(general_compare._valid_file_entry(e) for e in r["files"].values()):
+            raise ValueError("a receipt holds an incomplete entry")
+        if set(r["files"]) != {row["file"] for row in rows}:
+            raise ValueError("a receipt names other files than the manifest")
+    disagreeing = general_compare.disagreement(
+        [f"receipt {n + 1}" for n in range(len(receipts))], receipts
+    )
+    if disagreeing is not None:
+        raise ValueError(": ".join(disagreeing))
     for other in receipts[1:]:
+        if other["limits"] != receipts[0]["limits"]:
+            raise ValueError("the receipts differ in their limits")
         if general_compare.comparable(other["files"]) != general_compare.comparable(
             receipts[0]["files"]
         ):

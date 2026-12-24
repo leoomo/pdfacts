@@ -35,8 +35,8 @@ from synthetic.builder import build, stream  # noqa: E402
 from synthetic.cases import TEXT_DESCRIPTOR, TEXT_FONT  # noqa: E402
 from synthetic.encryption import encrypt  # noqa: E402
 
-# One page of 400 x 300 with the codes "(SECRET-PHRASE-42)": 17 codes, one
-# word of 17 characters, one line.
+# One page of 400 x 300 with the codes "(SECRET-PHRASE-42)": 16 codes, one
+# word of 16 characters, one line.
 CONTENT_TEXT = "SECRET-PHRASE-42"
 CODES = len(CONTENT_TEXT)
 
@@ -258,7 +258,8 @@ def test_2_a_constructed_file_is_read_with_every_function_and_no_text(tmp_path, 
     assert receipt["gate"] == "general" and receipt["partial"] is False
     assert receipt["errors"] == {} and receipt["findings"] == {}
     entry = receipt["files"]["a.pdf"]
-    assert entry["page_count"] == 1 and entry["warnings"] == 0
+    assert entry["page_count"] == 1 and entry["warnings_at_open"] == entry["warnings"] == 0
+    assert isinstance(entry["peak_kib"], int) and entry["peak_kib"] > 0
     fns = entry["functions"]
     assert fns["glyphs-v2"]["count"] == CODES
     assert fns["words-v2"]["count"] == 1
@@ -267,6 +268,19 @@ def test_2_a_constructed_file_is_read_with_every_function_and_no_text(tmp_path, 
     assert fns["fields"]["count"] == 0
     assert fns["glyphs-v2"]["unknown"] == {}
     assert fns["glyphs-v2"]["errors"] == {}
+
+
+def test_2d_the_warnings_of_the_readers_are_counted_apart_from_those_of_opening(
+    tmp_path, monkeypatch
+):
+    # QPDF warns of the stray ")" when the text of TextRules.V2 reads the content,
+    # not when the file is opened (review of #194).
+    folder = corpus(tmp_path, monkeypatch, [Spec("w.pdf", page_file(b"BT ET )"), pages=1)])
+    out = tmp_path / "receipt.json"
+    assert run(folder, out) == 0
+    entry = receipt_of(out)["files"]["w.pdf"]
+    assert entry["warnings_at_open"] == 0
+    assert entry["warnings"] == 1
 
 
 def test_2b_the_page_loop_gives_facts_unknown_and_error_in_one_function():
@@ -322,8 +336,14 @@ def test_3_expected_errors_pass_and_unexpected_errors_are_findings(tmp_path, mon
     out = tmp_path / "receipt.json"
     assert run(folder, out) == 1
     receipt = receipt_of(out)
-    assert receipt["files"]["damaged-expected.pdf"] == {"error": "DamagedFileError"}
-    assert receipt["files"]["locked-expected.pdf"] == {"error": "PasswordRequiredError"}
+    for name, kind in (
+        ("damaged-expected.pdf", "DamagedFileError"),
+        ("locked-expected.pdf", "PasswordRequiredError"),
+    ):
+        entry = receipt["files"][name]
+        assert set(entry) == {"error", "open_seconds", "peak_kib"} and entry["error"] == kind
+        # The time and the memory of the child are kept for an expected error too.
+        assert entry["open_seconds"] >= 0 and entry["peak_kib"] > 0
     for name in (
         "intact-but-expected-error.pdf",
         "wrong-error-expected.pdf",
@@ -377,6 +397,9 @@ def opt(name):
 target = os.path.basename(opt("--file"))
 if target == "crash.pdf":
     sys.stderr.write("STEP widgets\n")
+    # What a child writes besides the names of its steps can quote the file.
+    sys.stderr.write("STEP paths SECRET-PHRASE-42\n")
+    sys.stderr.write("Traceback: SECRET-PHRASE-42\n")
     sys.stderr.flush()
     os._exit(9)
 if target == "hang.pdf":
@@ -450,6 +473,7 @@ def test_6_a_child_that_crashes(tmp_path, monkeypatch):
     receipt = receipt_of(out)
     message = receipt["errors"]["crash.pdf"]
     assert "crashed" in message and "widgets" in message  # the last step it named
+    assert CONTENT_TEXT not in out.read_text(encoding="utf-8")
 
 
 def test_7_a_child_that_runs_too_long(tmp_path, monkeypatch):
@@ -536,14 +560,19 @@ def judged(*, wall: float = 0.1, errors: dict | None = None) -> tuple[str, objec
     }
     functions["lines-v1"]["errors"] = errors or {}
     sha = hashlib.sha256(PLAIN).hexdigest()
-    entry = {"page_count": 1, "warnings": 0, "open_seconds": 0.1, "functions": functions}
+    entry = {
+        "page_count": 1,
+        "warnings_at_open": 0,
+        "warnings": 0,
+        "open_seconds": 0.1,
+        "functions": functions,
+    }
     result = {
         "exit": 0,
         "wall": wall,
         "peak_kib": 10,
         "killed_for_time": False,
         "last_step": "inspect",
-        "tail": "",
         "report": {"entry": entry, "sha256": sha},
     }
     return general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)

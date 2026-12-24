@@ -70,16 +70,22 @@ def _is_number(value: object) -> bool:
 
 
 def _valid_file_entry(entry: object) -> bool:
-    if not isinstance(entry, dict):
+    """A complete entry: an expected error, or every function; with the peak
+    memory of the child that read it."""
+    if not isinstance(entry, dict) or type(entry.get("peak_kib")) is not int:
         return False
     if "error" in entry:
-        return set(entry) == {"error"} and isinstance(entry["error"], str) and bool(entry["error"])
-    if not {"page_count", "warnings", "functions"} <= set(entry):
+        return (
+            set(entry) == {"error", "open_seconds", "peak_kib"}
+            and isinstance(entry["error"], str)
+            and bool(entry["error"])
+        )
+    if not {"page_count", "warnings_at_open", "warnings", "functions"} <= set(entry):
         return False
-    if type(entry["page_count"]) is not int or type(entry["warnings"]) is not int:
+    if any(type(entry[k]) is not int for k in ("page_count", "warnings_at_open", "warnings")):
         return False
     functions = entry["functions"]
-    if not isinstance(functions, dict) or not functions:
+    if not isinstance(functions, dict) or set(functions) != set(FUNCTIONS):
         return False
     for facts in functions.values():
         if not isinstance(facts, dict):
@@ -190,7 +196,9 @@ def compare_dicts(receipts: list[dict]) -> int:
                     if "error" in entry:
                         values.append(comparable(entry))
                     elif label == "page count / warnings":
-                        values.append((entry["page_count"], entry["warnings"]))
+                        values.append(
+                            (entry["page_count"], entry["warnings_at_open"], entry["warnings"])
+                        )
                     else:
                         values.append(comparable(entry["functions"].get(label)))
             cells.append("identical" if all(v == values[0] for v in values) else "differs")
@@ -220,10 +228,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if receipt is None:
             return status
         receipts.append(receipt)
+    disagreeing = disagreement(paths, receipts)
+    if disagreeing is not None:
+        return refuse(*disagreeing)
+    return compare_dicts(receipts)
+
+
+def disagreement(paths: Sequence[str], receipts: list[dict]) -> tuple[str, str] | None:
+    """(path, reason) of the first receipt that names another commit, other
+    engines or another set of files than the first; None where all agree."""
     first = receipts[0]
+    named = set(first["files"]) | set(first["errors"])
     for path, receipt in zip(paths, receipts, strict=True):
         if receipt["environment"]["commit"] != first["environment"]["commit"]:
-            return refuse(path, "names another commit than " + paths[0])
+            return path, "names another commit than " + paths[0]
         if receipt["environment"]["engine_info"] != first["environment"]["engine_info"]:
             differing = sorted(
                 k
@@ -232,8 +250,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if receipt["environment"]["engine_info"].get(k)
                 != first["environment"]["engine_info"].get(k)
             )
-            return refuse(path, "engine_info differs in " + ", ".join(differing))
-    return compare_dicts(receipts)
+            return path, "engine_info differs in " + ", ".join(differing)
+        if set(receipt["files"]) | set(receipt["errors"]) != named:
+            return path, "names other files than " + paths[0]
+    return None
 
 
 if __name__ == "__main__":

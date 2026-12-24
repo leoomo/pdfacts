@@ -334,12 +334,17 @@ the child starts.
 Each child is started with `Popen` and waited for with `os.wait4` in a short
 loop to the deadline, then killed and reaped with `os.wait4`. Its peak
 resident size comes from `wait4`'s `ru_maxrss` for every child, however fast
-(bytes on macOS, KiB on Linux; recorded in KiB). Linux children also set
+(bytes on macOS, KiB on Linux; recorded in KiB as `peak_kib` for every file,
+one that gave its expected error too, whose `open_seconds` is kept as well).
+Linux children also set
 `RLIMIT_AS`; on macOS nothing stops a child before its end or its deadline,
 so a peak above the memory limit is a finding even after a normal end, and
 so is ending after the deadline. Before each step the child writes
-`STEP <name>` to stderr, and the last such line names what a stopped or
-crashed child was in.
+`STEP <name>` to stderr, and the last such line whose name is one of the
+gate's steps names what a stopped or crashed child was in. Nothing else the
+child writes reaches the receipt: a traceback can quote the file. The count
+of warnings is taken twice, `warnings_at_open` after `open()` and `warnings`
+after every function has read the file.
 
 The child writes one complete entry or one error and the SHA-256 of the
 bytes it read; anything else, a missing key among them, is a finding. A
@@ -370,9 +375,12 @@ uv run python bench/gates/general_table.py --write docs/capabilities.md bench/ou
 
 `general_compare.py` compares everything except times, memory sizes and
 the environment (digests, counts, unknown pages with reasons, errors by
-page, warnings, page counts, expected errors and `limits`). A receipt
-with findings never passes. It refuses a partial receipt, another gate's
-receipt, or receipts with different commits or engines with status 2.
+page, both counts of warnings, page counts, expected errors and `limits`). A
+receipt with findings never passes. It refuses with status 2 a partial
+receipt, another gate's receipt, an entry without every function or without
+its peak memory, and receipts with different commits, engines or files.
+`general_table.py` refuses the same, and receipts whose files are not those
+of the manifest, whose limits differ, or that have findings.
 
 ## Comparison with other libraries
 
