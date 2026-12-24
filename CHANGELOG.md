@@ -64,16 +64,19 @@ may break callers.
 ### Fixed
 
 - `fields()` no longer reports a value QPDF failed to read as absent (#251).
-  The field tree is built once in a fresh QPDF view; if QPDF gives any warning
-  while building it (resolving `/AcroForm` or `/Fields`, walking nodes or
+  The field tree is built once in a fresh QPDF view; if QPDF warns that it
+  mis-read an object while that view opens, or gives any warning while
+  building the tree (resolving `/AcroForm` or `/Fields`, walking nodes or
   reading `/V`, `/DV`, `/Ff`, or converting any value of the tree), `fields()`
   returns `Unknown` with reason `unreadable` for the whole call instead of
   partial known values, `()` or `Field.value=None` for unread values. Clean
   `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
   unchanged. The answer does not depend on call order or on reuse of the
   cached field tree, and all warnings of that view are drained and recorded
-  before it closes. QPDF's stray-`#` name warning is recorded without setting
-  this whole-call flag, keeping main's `invalid-in-file` answer for such a name.
+  before it closes. Opening resolves the catalog and the object stream it is
+  in, so a mis-read there that has nothing to do with the form also makes the
+  call `Unknown`. QPDF's stray-`#` name warning is recorded without making the
+  call `Unknown`; such a name keeps its `invalid-in-file` answer.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in
