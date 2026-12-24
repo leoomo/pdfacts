@@ -744,8 +744,6 @@ def test_the_bound_holds_for_all_scripts_together():
         (b"/Filter []", "bad"),
         (b"/Filter null", "bad"),
         (b"/Filter [null]", None),
-        # An object of another generation than the reference names: null.
-        (b"/Filter [21 1 R]", None),
         (b"/Filter [[/FlateDecode]]", None),
         (b"/Filter (FlateDecode)", None),
     ],
@@ -763,6 +761,25 @@ def test_a_filter_written_otherwise(entries, script):
     assert first.script == (script or refused)
     # What is refused leaves the bound to the others.
     assert second.script == "ok"
+
+
+def test_a_filter_naming_another_generation_is_rule_a_unknown():
+    # `/Filter [21 1 R]` names generation 1 of object 21, which the file holds
+    # only as `21 0`: rule A (#220) makes every value from QPDF unknown, so
+    # scripts() is that Unknown rather than a stream filter refusal.
+    data = with_actions(
+        [b"/S /JavaScript /JS 20 0 R", b"/S /JavaScript /JS (ok)"],
+        {20: stream(b"bad", b"/Filter [21 1 R]"), 21: b"/FlateDecode"},
+    )
+    detail = (
+        "object 20 0 refers to 21 1 R, and the cross-reference gives object 21 "
+        "with generation 0: QPDF reads null, PDFium object 21"
+    )
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        found = pdfacts.scripts(document, max_bytes=10)
+    assert found == expected
 
 
 @pytest.mark.parametrize("bound", [sys.maxsize - 1, sys.maxsize, 2**128])

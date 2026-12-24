@@ -432,8 +432,11 @@ def test_a_placement_that_is_not_finite_is_invalid():
             ),
         },
     )
-    (path,), _ = read(data)
-    assert isinstance(path.subpaths, Unknown) and path.subpaths.reason is UnknownReason.INVALID
+    detail = f"object 7 0 writes a number of {len(huge)} bytes, of which PDFium reads 256"
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        assert paths(document, 0) == expected
 
 
 def test_an_empty_subtype_is_no_subtype():
@@ -519,7 +522,8 @@ def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
     """The two states hold the same bytes, so the text cannot tell which one
     PDFium draws, and their boxes place the rectangle differently: which one
     it draws depends on the build, on a written sign, and on the length of
-    the number, of which it reads 256 bytes. QPDF gives the value alone."""
+    the number, of which it reads 256 bytes. QPDF gives the value alone.
+    A number of 257 bytes now fails rule A on open (#220)."""
     entries = {
         "/AS": b"/AS " + number,
         "/V": b"/V " + number,
@@ -537,6 +541,14 @@ def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
             9: b"<< /V %s >>" % number,
         },
     )
+    if len(number) > 256:
+        obj = 9 if where == "/V of the /Parent" else 6
+        detail = f"object {obj} 0 writes a number of {len(number)} bytes, of which PDFium reads 256"
+        expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+        with pdfacts.open(data) as document:
+            assert document.warnings[0] == detail
+            assert paths(document, 0) == expected
+        return
     (path,), (image,) = read(data)
     for value in (path.subpaths, path.fill, image.corners):
         assert isinstance(value, Unknown) and value.reason is UnknownReason.UNREADABLE

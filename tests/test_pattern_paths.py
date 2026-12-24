@@ -593,9 +593,9 @@ def test_a_pattern_colour_space_whose_family_is_a_string(space, expected):
     ids=["a shading's white", "a tiling pattern's grey"],
 )
 def test_a_colour_pdfium_makes_up_is_unknown_where_qpdf_misses_the_pattern(shown, hidden):
-    """The part that sets the pattern is named with another generation:
-    PDFium reads it, QPDF reads null and does not warn (measured in review).
-    The colours PDFium makes up are not read where a pattern is set."""
+    """The part that sets the pattern is named with another generation
+    (`21 1 R` where only `21 0` exists): rule A (#220, "Object identity")
+    now makes every value from QPDF unknown on open before colours are read."""
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
         2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
@@ -610,7 +610,47 @@ def test_a_colour_pdfium_makes_up_is_unknown_where_qpdf_misses_the_pattern(shown
         21: stream(hidden),
         22: stream(RECT + b"f"),
     }
-    assert colours(build(objects, 1)) == [(FILL, None)]
+    detail = (
+        "object 4 0 refers to 21 1 R, and the cross-reference gives object 21 "
+        "with generation 0: QPDF reads null, PDFium object 21"
+    )
+    with pdfacts.open(build(objects, 1)) as document:
+        assert document.warnings[0] == detail
+        assert paths(document, 0) == Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+
+
+@pytest.mark.parametrize(
+    ("shown", "hidden"),
+    [
+        (b"/DeviceRGB cs /P0 scn 1 g", b"/Pattern cs /S scn"),
+        (SET + b"0.749 g", b"/Pattern cs /P0 scn"),
+    ],
+    ids=["a shading's white", "a tiling pattern's grey"],
+)
+def test_a_pattern_naming_another_generation_with_leading_spaces_is_rule_a_unknown(shown, hidden):
+    # Same construction as above, with 36 leading spaces before %PDF: rule A
+    # must not be defeated by leading bytes or xref offset bases.
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+        b" /Contents [20 0 R 21 1 R 22 0 R] /Resources " + RESOURCES + b" >>",
+        5: CELL,
+        6: UNCOLOURED,
+        7: stream(b"0 0 10 10 re f", FORM + b" /Resources " + RESOURCES),
+        10: IMAGE,
+        11: SHADING,
+        20: stream(shown),
+        21: stream(hidden),
+        22: stream(RECT + b"f"),
+    }
+    detail = (
+        "object 4 0 refers to 21 1 R, and the cross-reference gives object 21 "
+        "with generation 0: QPDF reads null, PDFium object 21"
+    )
+    with pdfacts.open(b" " * 36 + build(objects, 1)) as document:
+        assert document.warnings[0] == detail
+        assert paths(document, 0) == Unknown(UnknownReason.ENGINES_DISAGREE, detail)
 
 
 def test_a_colour_space_named_as_a_device_colour_space_is_not_looked_up():

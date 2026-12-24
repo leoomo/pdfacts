@@ -377,7 +377,7 @@ The text of the page is unknown as a whole:
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
 | `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
-| `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
+| `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels; a number of more than 255 bytes in the content or in a form it draws, of which PDFium reads 255 (#220) |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
 the first rule set, the steps and thresholds the same, with two differences.
@@ -661,6 +661,7 @@ checked at run time:
 | on open | both engines report the same number of pages |
 | on open, before the object streams | both engines read the file as encrypted, with the same revision of the security handler (`/R`), or both as not. QPDF takes `/Encrypt` from the newest trailer only, PDFium from the newest trailer that writes it, so an update whose trailer leaves it out hides the encryption from QPDF, which reads the file as not encrypted, or cannot open it where it needs an object stream to find the pages, while PDFium decrypts it (measured). Where this does not hold, every value from QPDF is unknown for the document; the facts read through PDFium are given as usual, though PDFium may be the engine that reads the encryption wrongly, where the cross-reference gives it another encryption dictionary than QPDF (the known gap below; measured). The check compares `/R` only. Where the newest trailer writes `/Encrypt null` or a reference to no object, neither engine decrypts the file: both read the encrypted bytes, `open()` gives the facts of those bytes with nothing to say so, and `recover()` refuses such a file (measured) |
 | on open | every object stream the cross-reference names can be read, and its header names every object once, never object 0, at the index the cross-reference gives. QPDF keeps the last of two objects with one number and finds an object by the number in the header; PDFium takes what sits at the index. Where this does not hold, every value from QPDF is unknown for the document |
+| on open, after the object streams | every object `n g obj` found in a linear token pass over the file from its first byte, and every compressed object in its object stream, writes no number of more than 256 bytes and no reference `n g R` (integer tokens, with signs and leading zeros read by value) whose number the cross-reference gives with another generation and not with `g`. Uncompressed objects are found by their `n g obj` headers, not by cross-reference byte offsets, so leading bytes or a header offset cannot hide one, and the whole pass is one linear scan of the file. Object streams are decoded one at a time for this scan, each body released before the next is read and only the earliest finding kept, so nothing accumulates across streams, calls or pages. Strings, hex strings, names, comments, stream data and the trailer are not looked at; free cross-reference entries are not held objects (both engines read a reference to them as null). PDFium keeps 256 bytes of a number and finds an object by its number alone; QPDF reads every byte, and reads such a reference as null, dropping a dictionary's entry, with no warning (measured, #220). Where this does not hold, every value from QPDF is unknown for the document, `engines-disagree`; the facts read through PDFium are given as usual |
 | before a value from QPDF is used for a page or an annotation | the object at the same position is the same in both engines. For a page, PDFium not exposing object numbers, that means the same visible box, within 0.001, and the same rotation. QPDF's visible box is its media box, US letter where it has none it can use, intersected with its crop box, corners in order; its rotation is taken modulo 360, and a value that is not a multiple of 90 counts as 0. For an annotation: PDFium reads a widget at the same index, and the widget's own dictionary agrees: rectangle, flags, /T, /AS, /Parent, /V, /DV, /TU, /FT; the page's annotation counts are equal |
 
 When a check fails, the values that depend on it are unknown and the reason is
@@ -676,6 +677,10 @@ No PDFium call gives an object number, so the check of the object streams is
 made on QPDF's side alone. Measured: all 104 corpus files pass it; 93 of them
 use object streams. All 104 pass the check of the encryption too; 14 of them
 are encrypted.
+
+Measured on both corpora (#220): none of the 168 corpus files that open
+writes a number of more than 256 bytes or a reference with another
+generation; the longest number is 16 bytes long, of 377437 references read.
 
 A known gap (measured): the cross-reference itself can make the engines
 resolve one object number to different objects. An object listed twice in one
@@ -1220,6 +1225,17 @@ for recovered bytes and opens those.
 Reason: recovery rewrites the file. Object numbers may change and the bytes and
 their hash do change. Facts read from recovered bytes describe the recovered
 file, so the caller has to hold those bytes.
+
+Where rule A made every value from QPDF unknown on open, `recover()`, `Rewrite`
+and an `EditSession.apply()` without a `Decrypt` write QPDF's reading as usual
+and verify the rewritten file as `open()` opens it (#220). When QPDF's rewrite
+removes what rule A refuses — for a reference whose generation the
+cross-reference does not give, QPDF reads null and writes null — the result
+passes verification and gives no separate warning about rule A on the input.
+When what rule A refuses survives the rewrite — a number of more than 256
+bytes is written again in the output — verification refuses it with
+`RecoveryFailedError`, because the recovered file gives warnings, for
+`recover()` and `EditSession.apply()` alike.
 
 A recovery can lose pages, or objects a page uses, and still succeed, and the
 library cannot tell: the engine that rebuilds the file has repaired its page

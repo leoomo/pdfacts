@@ -348,6 +348,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        tokens_read_otherwise: str | None = None,
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -358,6 +359,7 @@ class QpdfDocument:
         self._pages = pages
         self._pages_as_written = pages_as_written
         self._objects_as_written = objects_as_written
+        self._tokens_read_otherwise = tokens_read_otherwise
         self._cross_reference = cross_reference
         # Plain data kept so that shared objects convert once (issue #36).
         self._kept = _Kept()
@@ -411,6 +413,9 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
+                tokens_detail = (
+                    _tokens_read_otherwise(data, unwalked, table) if objects_as_written else None
+                )
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -430,6 +435,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            tokens_detail,
         )
 
     def page_count(self) -> int:
@@ -453,6 +459,12 @@ class QpdfDocument:
         """Whether each compressed object is named once in its object stream, at its index."""
         self._check_open()
         return self._objects_as_written
+
+    def tokens_read_otherwise(self) -> str | None:
+        """Rule A (#220): the first number of more than 256 bytes or reference
+        to another generation in an object's syntax, or None."""
+        self._check_open()
+        return self._tokens_read_otherwise
 
     def security_handler_revision(self) -> int | None:
         """/R of the security handler; None where QPDF reads the file as not
@@ -1728,6 +1740,9 @@ def _encryption_dictionary(obj: object) -> bool:
     )
 
 
+_ObjStmParts = tuple[bytes, list[int], list[tuple[int, int]]]
+
+
 def _prepared(
     view: pikepdf.Pdf,
 ) -> tuple[
@@ -1777,7 +1792,8 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
 
 
 def _objects_as_written(
-    pdf: pikepdf.Pdf, table: Mapping[tuple[int, int], pikepdf.XrefEntry]
+    pdf: pikepdf.Pdf,
+    table: Mapping[tuple[int, int], pikepdf.XrefEntry],
 ) -> bool:
     """Whether each compressed object is named once in its object stream, at its index.
 
@@ -1787,31 +1803,40 @@ def _objects_as_written(
     index. QPDF finds the object by the number in the stream's header and
     keeps the last of two with one number; PDFium takes what sits at the
     index. Both read the same only when the header names the object at that
-    index and names no number twice.
+    index and names no number twice. One object stream is decoded at a time
+    and only its header's number list is kept, so bodies never accumulate.
     """
     headers: dict[int, list[int]] = {}
     for (number, _), entry in table.items():
         if entry.type != 2:
             continue
-        header = headers.get(entry.obj_stream_number)
+        stream_number = entry.obj_stream_number
+        header = headers.get(stream_number)
         if header is None:
-            header = _object_stream_header(pdf, entry.obj_stream_number)
-            if header is None or 0 in header or len(set(header)) != len(header):
+            parts = _object_stream_parts(pdf, stream_number)
+            numbers = None if parts is None else parts[1]
+            parts = None  # release the decoded body reference immediately
+            if numbers is None or 0 in numbers or len(set(numbers)) != len(numbers):
                 return False
-            headers[entry.obj_stream_number] = header
+            header = numbers
+            headers[stream_number] = header
         index = entry.obj_stream_index
         if not 0 <= index < len(header) or header[index] != number:
             return False
     return True
 
 
-def _object_stream_header(pdf: pikepdf.Pdf, number: int) -> list[int] | None:
-    """The object numbers the header of object stream `number` names, in order.
+def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
+    """One decoded object stream's body, its header's object numbers, and the
+    byte span (start, end) of each header slot in the body; None where unread.
 
     None when the object `(number, 0)` is not a stream, its /N or /First is
-    not an integer from 0, reading its data raises, or the bytes before
-    /First are not exactly 2 * N tokens of ASCII digits separated by PDF
-    white space. The even tokens are the numbers.
+    not an integer from 0, /First lies past the end of the body, reading its
+    data raises, or the bytes before /First are not exactly 2 * N tokens of
+    ASCII digits separated by PDF white space, or an offset cannot be read
+    as an int. Spans run from /First plus each slot's offset to the next
+    higher header offset, or to the end of the body, never past it and never
+    into a neighbouring object.
     """
     try:
         stream = pdf.get_object(number, 0)
@@ -1828,18 +1853,355 @@ def _object_stream_header(pdf: pikepdf.Pdf, number: int) -> list[int] | None:
             or first < 0
         ):
             return None
-        head = stream.read_bytes()[:first]
+        body = stream.read_bytes()
     except (pikepdf.PdfError, ValueError):
         return None
+    if first > len(body):
+        return None
+    head = body[:first]
     tokens = re.split(rb"[\x00\t\n\x0c\r ]+", head.strip(b"\x00\t\n\x0c\r "))
     if len(tokens) != 2 * count:
         return None
-    numbers = []
-    for token in tokens:
-        if not token.isdigit():
-            return None
-        numbers.append(int(token))
-    return numbers[::2]
+    try:
+        values = [int(token) for token in tokens if token.isdigit()]
+    except ValueError:
+        return None
+    if len(values) != 2 * count:
+        return None
+    numbers = values[::2]
+    offsets = values[1::2]
+    ordered = sorted((off, i) for i, off in enumerate(offsets))
+    bounds: list[tuple[int, int]] = [(0, 0)] * count
+    size = len(body)
+    for pos_idx, (off, slot) in enumerate(ordered):
+        next_off = ordered[pos_idx + 1][0] if pos_idx + 1 < len(ordered) else size - first
+        start = max(first, min(first + off, size))
+        finish = max(start, min(first + next_off, size))
+        bounds[slot] = (start, finish)
+    return body, numbers, bounds
+
+
+# --- Numbers and references as PDFium reads them (#220, rule A) ----------------
+
+# Lexical conventions of ISO 32000-1, 7.2 (Table 1 and delimiter characters):
+# the six white-space bytes, comments from '%' to CR or LF, and the ten delimiter
+# characters. Written from the specification, not from any engine's source.
+_SY_WS_BYTES = rb"\x00\x09\x0a\x0c\x0d\x20"
+_SY_WS_COMMENT_RE = re.compile(rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*")
+_SY_WS_ONLY_RE = re.compile(rb"[\x00\x09\x0a\x0c\x0d\x20]*")
+_SY_NAME_RE = re.compile(rb"/[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]*")
+_SY_TOKEN_CHARS_RE = re.compile(rb"[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]+")
+_SY_NUM_RE = re.compile(rb"[0-9+\-.]+")
+_SY_INT_RE = re.compile(rb"[+-]?[0-9]+")
+_SY_STR_SPECIAL_RE = re.compile(rb"[()\\]")
+_SY_ENDSTREAM_EOL_RE = re.compile(rb"[\r\n]endstream(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)")
+_SY_WS_DELIM_SET = frozenset(b"\x00\x09\x0a\x0c\x0d\x20()<>[]{}/%")
+
+
+def _syntax_tokens(data: bytes, start: int, end: int):
+    """Yield (kind, s, e) tokens of PDF syntax in data[start:end].
+
+    kind 1 is a number token (made of digits and '+', '-', '.'), kind 2 is a
+    word or operator keyword, kind 0 is one non-word item (a name, a literal or
+    hex string, an array or dictionary delimiter, braces). White space and
+    comments yield nothing. A kind-0 token separates two numbers for the
+    caller, so `11 (x) 1 R` is never read as `11 1 R` while `11 1 R` is three
+    tokens. Nothing larger than a token position pair is kept; strings are
+    skipped in C with `find`/`search` and never decoded or copied.
+    """
+    pos = start
+    while pos < end:
+        pos = _SY_WS_COMMENT_RE.match(data, pos, end).end()
+        if pos >= end:
+            break
+        byte = data[pos]
+        if byte == 0x2F:  # '/' name: from '/' to white space or delimiter
+            m = _SY_NAME_RE.match(data, pos, end)
+            npos = m.end() if m is not None else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        if byte == 0x28:  # '(' literal string, nested parentheses and escapes
+            level = 1
+            p = pos + 1
+            while p < end and level > 0:
+                m = _SY_STR_SPECIAL_RE.search(data, p, end)
+                if m is None:
+                    p = end
+                    break
+                sp = m.start()
+                if data[sp] == 0x5C:  # '\\' escapes the byte after it
+                    p = sp + 2
+                    continue
+                level += 1 if data[sp] == 0x28 else -1
+                p = sp + 1
+            yield (0, pos, p)
+            pos = p
+            continue
+        if byte == 0x3C:  # '<' hex string or '<<' dict open
+            if pos + 1 < end and data[pos + 1] == 0x3C:
+                yield (0, pos, pos + 2)
+                pos += 2
+            else:
+                close = data.find(b">", pos + 1, end)
+                npos = end if close < 0 else close + 1
+                yield (0, pos, npos)
+                pos = npos
+            continue
+        if byte == 0x3E:  # '>' single or '>>'
+            npos = pos + 2 if (pos + 1 < end and data[pos + 1] == 0x3E) else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        m = _SY_TOKEN_CHARS_RE.match(data, pos, end)
+        if m is None:
+            # A delimiter other than '(' '<' '>' ('[', ']', '{', '}', ')').
+            yield (0, pos, pos + 1)
+            pos += 1
+            continue
+        npos = m.end()
+        kind = 1 if _SY_NUM_RE.fullmatch(data, pos, npos) is not None else 2
+        yield (kind, pos, npos)
+        pos = npos
+
+
+def _int_token_value(data: bytes, span: tuple) -> int | None:
+    """The integer value of a number token span `(kind, s, e)` if written as an
+    integer token (optional '+' or '-' and ASCII digits alone, <= 500 bytes);
+    None for reals or other spellings. Bounded before slicing so a huge token
+    never copies or converts."""
+    s, e = span[1], span[2]
+    if e - s > 500:
+        return None
+    text = data[s:e]
+    if _SY_INT_RE.fullmatch(text) is None:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _long_finding(onum: int, ogen: int, nbytes: int) -> str:
+    return f"object {onum} {ogen} writes a number of {nbytes} bytes, of which PDFium reads 256"
+
+
+def _ref_finding(
+    buf: bytes,
+    prev2: tuple | None,
+    prev1: tuple | None,
+    onum: int,
+    ogen: int,
+    gens_by_num: Mapping[int, set[int]],
+) -> str | None:
+    """Rule A reference detail when prev2, prev1, R are two integer tokens and
+    `R` (signs and leading zeros accepted by _int_token_value), and the
+    cross-reference holds `num` at other generations and not `gen`."""
+    if prev2 is None or prev1 is None or prev2[0] != 1 or prev1[0] != 1:
+        return None
+    num = _int_token_value(buf, prev2)
+    gen = _int_token_value(buf, prev1)
+    if num is None or gen is None:
+        return None
+    gens = gens_by_num.get(num)
+    if gens is None or gen in gens:
+        return None
+    gens_text = ", ".join(str(g) for g in sorted(gens))
+    return (
+        f"object {onum} {ogen} refers to {num} {gen} R, "
+        f"and the cross-reference gives "
+        f"object {num} with generation {gens_text}: "
+        f"QPDF reads null, PDFium object {num}"
+    )
+
+
+def _keep_earlier(
+    best: tuple[tuple[int, int], str] | None,
+    key: tuple[int, int],
+    detail: str,
+) -> tuple[tuple[int, int], str]:
+    """Keep only the single earliest finding by object (number, generation)."""
+    if best is None or key < best[0]:
+        return (key, detail)
+    return best
+
+
+def _stream_end_after(data: bytes, stream_kw_end: int) -> int | None:
+    """Byte position just after the `endstream` keyword that ends this stream,
+    found purely in `data` (no QPDF calls, so rule A's scan resolves no objects
+    and changes no QPDF state or warnings during open, and uses no xref byte
+    offsets). Matches `endstream` at an end-of-line in C without tokenizing
+    the stream's data bytes."""
+    if data[stream_kw_end : stream_kw_end + 2] == b"\r\n":
+        sdata = stream_kw_end + 2
+    elif data[stream_kw_end : stream_kw_end + 1] in (b"\r", b"\n"):
+        sdata = stream_kw_end + 1
+    else:
+        sdata = stream_kw_end
+    m = _SY_ENDSTREAM_EOL_RE.search(data, sdata)
+    return None if m is None else m.end()
+
+
+def _scan_linear_objects(
+    data: bytes,
+    gens_by_num: Mapping[int, set[int]],
+) -> tuple[tuple[int, int], str] | None:
+    """One linear token pass over the raw file from byte 0 — no xref byte
+    offsets used — checking object syntax (`n g obj` to `endobj`) while
+    skipping stream data without QPDF calls and leaving the trailer
+    out. Keeps O(1) state per step and one best finding overall (earliest by
+    `(number, generation)`), so work is O(file bytes) even if `endobj` is
+    missing and leading bytes or header offsets cannot shift the scan."""
+    n_data = len(data)
+    cur_obj: tuple[int, int] | None = None
+    cur_stream_done = False
+    in_trailer = False
+    prev2 = prev1 = None
+    best: tuple[tuple[int, int], str] | None = None
+    it = _syntax_tokens(data, 0, n_data)
+    while True:
+        tok = next(it, None)
+        if tok is None:
+            break
+        kind, s, e = tok
+        if kind == 2:
+            wlen = e - s
+            if wlen == 3 and data[s:e] == b"obj":
+                onum = (
+                    _int_token_value(data, prev2) if prev2 is not None and prev2[0] == 1 else None
+                )
+                ogen = (
+                    _int_token_value(data, prev1) if prev1 is not None and prev1[0] == 1 else None
+                )
+                if onum is not None and ogen is not None:
+                    cur_obj = (onum, ogen)
+                    cur_stream_done = False
+                    in_trailer = False
+                    if prev2[2] - prev2[1] > 256:
+                        best = _keep_earlier(
+                            best,
+                            cur_obj,
+                            _long_finding(onum, ogen, prev2[2] - prev2[1]),
+                        )
+                    elif prev1[2] - prev1[1] > 256:
+                        best = _keep_earlier(
+                            best,
+                            cur_obj,
+                            _long_finding(onum, ogen, prev1[2] - prev1[1]),
+                        )
+                prev2 = prev1 = None
+                continue
+            if wlen == 6 and data[s:e] == b"stream":
+                if cur_obj is not None and not cur_stream_done:
+                    resume = _stream_end_after(data, e)
+                    if resume is not None and resume > e:
+                        cur_stream_done = True
+                        prev2 = prev1 = None
+                        it = _syntax_tokens(data, resume, n_data)
+                        continue
+                prev2, prev1 = None, tok
+                continue
+            if wlen == 6 and data[s:e] == b"endobj":
+                cur_obj = None
+                in_trailer = False
+                prev2 = prev1 = None
+                continue
+            if cur_obj is None and wlen == 7 and data[s:e] == b"trailer":
+                in_trailer = True
+                prev2 = prev1 = None
+                continue
+            if wlen == 9 and data[s:e] == b"startxref":
+                in_trailer = False
+                prev2 = prev1 = None
+                continue
+        if cur_obj is not None and not in_trailer:
+            if kind == 1 and e - s > 256:
+                best = _keep_earlier(best, cur_obj, _long_finding(cur_obj[0], cur_obj[1], e - s))
+            elif (
+                kind == 2 and e - s == 1 and data[s] == 0x52  # 'R'
+            ):
+                detail = _ref_finding(data, prev2, prev1, cur_obj[0], cur_obj[1], gens_by_num)
+                if detail is not None:
+                    best = _keep_earlier(best, cur_obj, detail)
+        prev2, prev1 = prev1, tok
+    return best
+
+
+def _scan_slot_tokens(
+    buf: bytes,
+    start: int,
+    finish: int,
+    onum: int,
+    ogen: int,
+    gens_by_num: Mapping[int, set[int]],
+) -> str | None:
+    """First rule A finding in the bounded span [start, finish) of one
+    compressed object inside a decoded object stream (bounds, not slices)."""
+    prev2 = prev1 = None
+    for kind, s, e in _syntax_tokens(buf, start, finish):
+        if kind == 1 and e - s > 256:
+            return _long_finding(onum, ogen, e - s)
+        if kind == 2 and e - s == 1 and buf[s] == 0x52:
+            detail = _ref_finding(buf, prev2, prev1, onum, ogen, gens_by_num)
+            if detail is not None:
+                return detail
+        prev2, prev1 = prev1, (kind, s, e)
+    return None
+
+
+def _tokens_read_otherwise(
+    data: bytes,
+    pdf: pikepdf.Pdf,
+    table: Mapping[tuple[int, int], pikepdf.XrefEntry],
+) -> str | None:
+    """Rule A on open (#220): the earliest object (by `(number, generation)`)
+    writing a number of more than 256 bytes or a reference `n g R` (integer
+    tokens, any sign or leading zeros) whose number the cross-reference holds
+    at other generations and not `g`; None when none.
+
+    Object positions come from `n g obj` tokens in a single linear pass over
+    the file's bytes, never from xref byte offsets, so leading bytes or header
+    offsets cannot hide or misplace an object. Stream data and trailer are not
+    read; strings, hex strings, names and comments are skipped by the
+    tokenizer. Compressed objects are read from decoded object streams ONE
+    object stream at a time — each body is released before the next is
+    decoded, and only the earliest finding so far is kept in memory, so no
+    decoded object streams accumulate. Free xref entries (type 0) are not
+    held objects: both engines read a reference to them as null."""
+    gens_by_num: dict[int, set[int]] = {}
+    by_stm: dict[int, list[tuple[int, int, int]]] = {}
+    for (number, gen), entry in table.items():
+        if entry.type in (1, 2) and number != 0:
+            gens_by_num.setdefault(number, set()).add(gen)
+        if entry.type == 2:
+            stm_num = entry.obj_stream_number
+            idx = entry.obj_stream_index
+            if stm_num is not None and idx is not None:
+                by_stm.setdefault(stm_num, []).append((number, gen, idx))
+
+    best = _scan_linear_objects(data, gens_by_num)
+    for stm_num in sorted(by_stm):
+        slots = sorted(by_stm[stm_num])
+        if best is not None:
+            slots = [s for s in slots if (s[0], s[1]) < best[0]]
+        if not slots:
+            continue
+        parts = _object_stream_parts(pdf, stm_num)
+        if parts is None:
+            continue
+        body, _numbers, bounds = parts
+        for onum, ogen, idx in slots:
+            if not (0 <= idx < len(bounds)):
+                continue
+            start, finish = bounds[idx]
+            detail = _scan_slot_tokens(body, start, finish, onum, ogen, gens_by_num)
+            if detail is not None:
+                best = _keep_earlier(best, (onum, ogen), detail)
+                # Nothing later in slots (sorted by (number, gen)) is earlier.
+                break
+        parts = None
+        body = None
+    return None if best is None else best[1]
 
 
 # --- widgets and their fields, as written ---------------------------------------
@@ -2481,14 +2843,19 @@ class _ContentParser(pikepdf.StreamParser):
         "_broken",
         "_has_operands",
         "_inline",
+        "_syntax_bytes",
+        "long_number",
         "_stopped",
         "fault",
         "raised",
     )
 
-    def __init__(self, read, ops_map=None, *, strict: bool = False) -> None:
+    def __init__(
+        self, read, ops_map=None, *, strict: bool = False, syntax_bytes: bytes | None = None
+    ) -> None:
         super().__init__()
         self._read = read
+        self._syntax_bytes = syntax_bytes
         self._ops_map = ops_map
         self._strict = strict
         self._headers = ops_map is None or strict
@@ -2501,12 +2868,33 @@ class _ContentParser(pikepdf.StreamParser):
         # 0 outside an inline image; 1 in its header after BI; 2 after ID,
         # waiting for the image itself; 3 after the image, waiting for EI.
         self._inline = 0
+        self.long_number = False
         self._stopped = False
         self.fault: str | None = None
         self.raised: Exception | None = None
 
     def handle_object(self, item, offset, length) -> None:
         is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
+        # Numbers keep their whole byte count here (`length` is the token's
+        # length); inline image data items are pikepdf Objects, not int/Decimal.
+        if isinstance(item, (int, Decimal)) and not isinstance(item, bool) and length > 255:
+            self.long_number = True
+        elif (
+            self._syntax_bytes is not None
+            and not self.long_number
+            and not is_operator
+            and self._inline == 0
+            and isinstance(item, (pikepdf.Array, pikepdf.Dictionary))
+        ):
+            # Aggregate operands (e.g. a TJ array): QPDF hands one array to
+            # handle_object, so check number token spans in the original
+            # decoded stream bytes between `offset` and `offset + length`.
+            end_pos = offset + length
+            if 0 <= offset and end_pos <= len(self._syntax_bytes):
+                for t_kind, ts, te in _syntax_tokens(self._syntax_bytes, offset, end_pos):
+                    if t_kind == 1 and te - ts > 255:
+                        self.long_number = True
+                        break
         self._has_operands = not is_operator
         if self._stopped:
             return
@@ -2574,11 +2962,21 @@ class _ContentParser(pikepdf.StreamParser):
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
 
-def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
+def _parse_content(
+    owner, read, ops_map=None, *, strict: bool = False, long_flag: list[bool] | None = None
+) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
     raised, if it did; a failure of the reading itself comes before it. Gives
-    the parser's `fault`."""
-    parser = _ContentParser(read, ops_map, strict=strict)
+    the parser's `fault`. With `long_flag` given, appends whether a number of
+    more than 255 bytes was seen anywhere in the stream, inside aggregate
+    operands such as TJ arrays included (#220, rule B)."""
+    syntax_bytes = None
+    if long_flag is not None:
+        try:
+            syntax_bytes = owner.read_bytes()
+        except (pikepdf.PdfError, ValueError):
+            syntax_bytes = None
+    parser = _ContentParser(read, ops_map, strict=strict, syntax_bytes=syntax_bytes)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
@@ -2586,6 +2984,8 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
     raised = None
     try:
         pikepdf.Object._parse_stream(owner, parser)
+        if long_flag is not None:
+            long_flag.append(parser.long_number)
         raised = parser.raised
         if raised is not None:
             raise raised
@@ -2593,6 +2993,7 @@ def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | 
         # An exception holds the frames it went through, which would hold it in
         # turn, and all that was read, until Python looks for cycles.
         parser.raised = None
+        parser._syntax_bytes = None
         del raised
     return parser.fault
 
@@ -3334,8 +3735,14 @@ def _read_text(
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, states, colours, entered)
 
-    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
+    long_numbers: list[bool] = []
+    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True, long_flag=long_numbers):
         raise TextUnread("invalid-in-file", fault)
+    if long_numbers and long_numbers[0]:
+        raise TextUnread(
+            "unreadable",
+            "the content writes a number of more than 255 bytes, of which PDFium reads 255",
+        )
     colours.read_in(entered[-1] if entered else None, images)
 
 

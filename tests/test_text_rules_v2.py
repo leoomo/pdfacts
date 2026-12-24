@@ -195,15 +195,18 @@ def test_a_glyph_beyond_what_a_float_holds():
 
 
 def test_a_box_beyond_what_a_float_holds_at_a_known_origin():
-    # Width 1e300 / 1000 at size 1e100 reaches past what a float holds; the
-    # origin and the size stay known.
     huge = b"1" + b"0" * 100 + b".0"
+    w_num = b"1" + b"0" * 300 + b".0"
     font = (
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+X /FirstChar 65 /LastChar 65"
-        b" /Widths [1" + b"0" * 300 + b".0] /FontDescriptor 9 0 R >>"
+        b" /Widths [" + w_num + b"] /FontDescriptor 9 0 R >>"
     )
-    found = v2(page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font}))
-    assert (found[0].origin.x, found[0].box) == (0.0, BEYOND)
+    detail = f"object 10 0 writes a number of {len(w_num)} bytes, of which PDFium reads 256"
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(
+        page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font})
+    ) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
 
 
 def test_a_font_without_ascent_or_descent_and_one_whose_ascent_is_below():

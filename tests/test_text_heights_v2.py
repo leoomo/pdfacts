@@ -250,15 +250,15 @@ def test_a_standard_font_whose_descriptor_gives_no_ascent_above_zero_takes_none_
 
 
 def test_an_ascent_above_zero_that_is_not_above_the_descent_leaves_the_box_unknown():
-    # 5e-324 is above 0, so the heights are valid; its quotient with 1000 underflows to 0.0.
     tiny = b"0." + b"0" * 323 + b"5"
-    glyph = simple(b"/Ascent " + tiny + b" /Descent 0")
-    assert glyph.box == Unknown(UnknownReason.INVALID, NOT_ABOVE_DESCENT)
-    # What the font gives otherwise is read.
-    assert (glyph.text, glyph.origin.x, glyph.size) == ("A", 0.0, 10.0)
-
-
-# --- a Type 3 font --------------------------------------------------------------------
+    data = page(
+        {10: SIMPLE, 11: descriptor(b"/Ascent " + tiny + b" /Descent 0")},
+        b"BT /F2 10 Tf 0 0 Td (A) Tj ET",
+    )
+    detail = f"object 11 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
 
 
 def test_a_type3_font_takes_its_heights_from_its_font_box_whatever_a_descriptor_says():

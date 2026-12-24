@@ -841,6 +841,8 @@ def _open_qpdf(
             )
         if not _qpdf_call(qpdf.objects_as_written):
             return qpdf, Unknown(UnknownReason.INVALID, OBJECT_STREAMS)
+        if (detail := _qpdf_call(qpdf.tokens_read_otherwise)) is not None:
+            return qpdf, Unknown(UnknownReason.ENGINES_DISAGREE, detail)
         count = _qpdf_call(qpdf.page_count)
     except BaseException:
         # open() does not know of this document yet, so it would not close it.

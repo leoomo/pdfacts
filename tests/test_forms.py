@@ -280,13 +280,17 @@ def test_b8_a_widget_on_one_side_only():
     offset = base.index(b"\n7 0 obj\n") + 1
     data = base.replace(b"\n7 0 obj\n", b"\n7 1 obj\n")
     data = data.replace(b"%010d 00000 n \n" % offset, b"%010d 00001 n \n" % offset)
+    # Referring to 7 0 R while the cross-reference gives object 7 only at
+    # generation 1 (catalog /Fields also names 7 0 R, lowest object 1) now
+    # fails rule A on open (#220): every value from QPDF is unknown.
+    detail = (
+        "object 1 0 refers to 7 0 R, and the cross-reference gives object 7 "
+        "with generation 1: QPDF reads null, PDFium object 7"
+    )
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:
-        six, seven = pdfacts.widgets(document, 0)
-    assert six.field.name == "a"
-    assert isinstance(seven.field, Unknown)
-    assert seven.field.reason is UnknownReason.ENGINES_DISAGREE
-    assert "only PDFium sees a widget here" in seven.field.detail
-    assert seven.ref.kind == "Widget"
+        assert document.warnings[0] == detail
+        assert pdfacts.widgets(document, 0) == expected
 
 
 def test_b9_the_widget_listed_twice_in_the_cross_reference():
