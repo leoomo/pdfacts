@@ -342,15 +342,17 @@ Every change is checked on macOS arm64, Linux arm64 and Linux x86_64
 (`tools/checks.py --all`; there is no hosted continuous integration — the
 checks run on every change, and a pull request quotes its run). Beyond the
 suite, the repository keeps *gates*: corpus runs over 104 real documents
-whose every fact is digested and compared across the three platforms —
-geometry, glyphs, words, lines, paths, images, annotations, inspection,
-decryption, recovery — with per-file receipts recorded in
+that digest named facts — geometry, the glyphs, words and lines of each rule
+set, paths and widgets, annotations, inspection, decryption, recovery — and
+compare the digests across the three platforms, with per-file receipts
+recorded in
 [docs/capabilities.md](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md). Identical means identical:
-same counts, same digests, file by file. All 104 are.
+same counts, same digests, file by file. For each of these measures, all 104
+are, as last measured. The images are not among these measures.
 
 That is a measurement, not a promise for every file. One difference between
 macOS and Linux is known: `TextRules.V1` gives other boxes for glyphs of a
-font that the file declares as Type 1 and whose program is TrueType. A page
+font that PDFium reads as Type 1 and whose program is TrueType. A page
 rendered at a low resolution can differ in a few pixels.
 
 ## Supported platforms

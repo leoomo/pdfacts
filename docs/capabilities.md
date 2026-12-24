@@ -501,10 +501,15 @@ Run on 2026-12-24 with `bench/gates/run.py damage` on commit
 `22bf5ccf89401360250953d67a7a1b3f2618cfc1`, seed 1, with the engines of release
 0.3.0. 600 files were made from 126 sources: the 51 corpus files of at most
 300 KB and twelve constructed ones, each as it is and with its streams written
-out. Every public reader, `recover()`, `decrypt()` and an edit session ran on
-each, without limits and with small ones, and every reader again after its
-deadline: 22,297 calls on every platform. These files are synthetic test
-inputs, made by the gate; they stand in for no real document.
+out. Each file is opened without limits and with small ones, and given to
+`recover()`, `decrypt()` and an edit session. Where it opens, the document's
+readers run, and on each of its first two pages that loads, every reader of a
+page, each rule set of the text, and `render()`. After a deadline has passed,
+page access, the document's readers and those of the first page run again,
+without `render()`. 305 files did not open without limits, so on them only
+`open()`, `recover()`, `decrypt()` and the session ran: 22,297 calls on every
+platform. These files are synthetic test inputs, made by the gate; they stand
+in for no real document.
 
 | Check | Result |
 | --- | --- |
@@ -522,9 +527,10 @@ inputs, made by the gate; they stand in for no real document.
 | what was read | 125 of 126 |
 | the pixels rendered | 123 of 126 |
 
-What was read differs for one decompressed form, whose damage made a TrueType
-font declared as Type 1; the pixels rendered differ for that form and two
-others ("Across platforms" below). A pass says that these files found no fault,
+What was read differs for one decompressed form, whose damage replaced the
+`/Subtype /TrueType` of a font by `/Subtype [0]`; PDFium reads a font of a
+subtype it does not know as Type 1. The pixels rendered differ for that form
+and two others ("Across platforms" below). A pass says that these files found no fault,
 not that none exists.
 
 ## What the engines provide
@@ -592,7 +598,7 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Glyphs with host fonts ignored | identical for all 104 forms, compared at 0.001 pt |
 | Unrounded values, Linux arm64 against Linux x86_64 | glyph, path and widget digests identical for all 104 forms |
 | Unrounded values, macOS against Linux | paths and widgets identical for all 104 forms; glyphs, with host fonts ignored, identical for all 104 forms (M1 gate, 2026-09-29) |
-| A font declared Type 1 whose program is TrueType (2026-12-24) | `TextRules.V1` gives other boxes on macOS than on Linux. In a corpus form with `/Subtype /TrueType` written as `/Type1` or `/MMType1`, 60 of the 676 glyphs of page 1 differ, the left edge of a space by 0.001 em; the origins are the same, Linux arm64 and Linux x86_64 agree, `TextRules.V2` is not affected. The rendering of that page differs in 191 of 31,439 pixels, by up to 93 of 255. Found by the damage gate, where one damaged form has such a font |
+| A font declared Type 1 whose program is TrueType (2026-12-24) | `TextRules.V1` gives other boxes on macOS than on Linux. PDFium reads a font as Type 1 whatever its `/Subtype` is unless it is `/TrueType`, `/Type3` or `/Type0`. Measured on a corpus form with `/Subtype /TrueType` written as `/Type1` or `/MMType1`: 60 of the 676 glyphs of page 1 differ, the left edge of a space by 0.001 em; the origins are the same, Linux arm64 and Linux x86_64 agree, `TextRules.V2` is not affected. The rendering of that page differs in 191 of 31,439 pixels, by up to 93 of 255. Found by the damage gate, where the damage made the `/Subtype` of that form's font `[0]`; there `TextRules.V2` reads nothing of the page ("pdfacts does not read a font of subtype none") |
 | Rendering at a low resolution, Linux arm64 against Linux x86_64 (2026-12-24) | the pixels of two damaged forms of the damage gate differ, the facts do not: on page 1 of one, 20 of 31,439 pixels by at most 24 of 255 |
 
 ## Corpus

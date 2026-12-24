@@ -281,7 +281,8 @@ uv run python bench/gates/compare.py bench/out/m5b-darwin-arm64.json bench/out/m
 For the damage gate, `python3 bench/gates/run.py damage` writes
 `damage-darwin-arm64.json`, `damage-linux-arm64.json` and
 `damage-linux-amd64.json`: 600 files of seed 1. No damaged file is stored;
-`--variant N --write PATH` makes file N again. The gate exits 1 when a call
+`uv run --locked python bench/gates/damage.py --variant N --write PATH` makes
+file N again. The gate exits 1 when a call
 raises what is not a `PdfactsError`, when a reader answers after its deadline,
 and when a child ends before its answer, takes more than 120 seconds over a
 file or more than 2 GiB. A pass says that these files found no fault, not that
