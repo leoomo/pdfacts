@@ -41,10 +41,10 @@ may break callers.
   pages right after QPDF's walk of the page tree, so the answer does not
   depend on what was read first. A mis-read the walk heard, such as a damaged
   object in the page dictionary or its object stream, leaves the units unknown
-  too, except a duplicated key that #195 relaxes. QPDF's warning is then among the document's warnings from `open()`,
-  and like any mis-read it makes `annotations()` and `widgets()` unknown and
-  `max_forms_per_page` refuse on every page, not only once the damaged page
-  was read (#288).
+  too, except a duplicated key that #195 relaxes. QPDF's warning is then
+  among the document's warnings from `open()`, and like any mis-read it makes
+  `annotations()` and `widgets()` unknown and `max_forms_per_page` refuse on
+  every page, not only once the damaged page was read (#288).
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
   default may be added to one, and `PdfactsError` and `LimitError` may stop
