@@ -172,25 +172,23 @@ may break callers.
   the form of `/Fx\xff Do` and the pattern of `scn\x80`, which PDFium draws,
   were left out of the count (#266).
 - `max_forms_per_page` refuses a page with `LimitUncheckedError` where a key
-  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80
-  or 0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in
-  the name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a
-  form. It
-  refuses one too where an inline image may end elsewhere for PDFium than
+  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80 or
+  0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in the
+  name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a form.
+  It refuses one too where an inline image may end elsewhere for PDFium than
   where QPDF ends it and the resources hold something counted: an unfiltered
-  image whose size is known must end where PDFium's size ends it, and the
-  data of any other must not hold `EI`, nor the rest of the stream an `EI`
-  that ends no image; the size is unknown where an entry of the header is
-  written with more than the 255 bytes PDFium keeps, and an `ID` with no `BI`
-  header before it, or after a header of an odd number of items, counts as
-  such an image (#266). And it refuses a page that looks an
-  `/ExtGState` up where the file writes more than 32 names other than `/Font`
-  whose first four bytes are `Font`, or other than `/SMask` whose first four
-  bytes are `SMas`: each is looked up in each state, whose other entries are
-  not read. The names a file writes are read in each object from its offset
-  after the header to where it closes; where objects that do not close
-  would have the file read more than four times, a page that needs them is
-  refused (#266).
+  image whose size is known must end where PDFium's size ends it, and the data
+  of any other must not hold `EI`, nor the rest of the stream an `EI` that
+  ends no image; the size is unknown where an entry of the header is written
+  with more than the 255 bytes PDFium keeps, and an `ID` with no `BI` header
+  before it, or after a header of an odd number of items, counts as such an
+  image (#266). And it refuses a page that looks an `/ExtGState` up where the
+  file writes more than 32 names other than `/Font` whose first four bytes are
+  `Font`, or other than `/SMask` whose first four bytes are `SMas`: each is
+  looked up in each state, whose other entries are not read. The names a file
+  writes are read in each object from its offset after the header to where it
+  closes; where objects that do not close would have the file read more than
+  four times, a page that needs them is refused (#266).
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in
