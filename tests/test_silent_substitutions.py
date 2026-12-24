@@ -21,7 +21,7 @@ from __future__ import annotations
 import pytest
 
 import pdfacts
-from pdfacts import DisplayColour, Unknown, UnknownReason
+from pdfacts import DisplayColour, LineCap, LineJoin, Rect, Unknown, UnknownReason
 from synthetic.builder import PageSpec, build, document, stream
 
 _W_FAULT = Unknown(UnknownReason.INVALID, "w with operands ISO 32000-1 does not allow")
@@ -657,3 +657,171 @@ def test_string_operand_left_before_m_gives_unknown_paths(prefix: bytes):
     with pdfacts.open(_page_pdf(prefix + b"0 0 m 1 0 l S ")) as doc:
         got = pdfacts.paths(doc, 0)
     assert got == Unknown(UnknownReason.INVALID, "m with operands ISO 32000-1 does not allow"), got
+
+
+# --- Round 3 (review 221) -------------------------------------------------------
+
+
+def test_appearance_under_undecodable_filter_keeps_main_placeholder():
+    # Review 221 blocking 2: QPDF cannot decode the appearance stream, so main's
+    # convention already makes that annotation's facts unknown (one unknown
+    # path and one unknown image beside the page's facts). The scan's exception
+    # for that annotation must not take the whole page down with it.
+    data = _page_pdf(
+        b"1 0 0 rg 10 10 30 30 re f",
+        page_extra=b" /Annots [5 0 R]",
+        objects={
+            5: b"<< /Type /Annot /Subtype /Square /Rect [50 50 80 80] /AP << /N 6 0 R >> >>",
+            6: stream(b"0 0 5 5 re f", b"/Filter /Foo"),
+        },
+    )
+    why = Unknown(UnknownReason.UNREADABLE, "QPDF cannot decode the appearance stream")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+        pictures = pdfacts.images(doc, 0)
+    assert isinstance(got, tuple), got
+    assert len(got) == 2
+    page_path, annot_path = got
+    assert page_path.fill_colour == DisplayColour(255, 0, 0, 255)
+    assert page_path.subpaths[0].rect == Rect(10.0, 10.0, 40.0, 40.0)
+    assert page_path.ref.annotation is None
+    assert annot_path.ref.annotation is not None
+    assert annot_path.ref.annotation.annotation_index == 0
+    assert annot_path.ref.annotation.kind == "Square"
+    assert annot_path.subpaths == why, annot_path
+    assert annot_path.line_width == why
+    assert annot_path.fill == why
+    assert annot_path.fill_colour == why
+    assert isinstance(pictures, tuple) and len(pictures) == 1
+    assert pictures[0].corners == why
+
+
+def test_unclosed_dict_warning_boundary_for_issue_297():
+    # Boundary pin for issue #297 (review 221 blocking 3, decision of Lead:
+    # refused content warnings move to #297 because 8 of main's tests pin known
+    # answers there). `<<` is never closed: QPDF warns `parse error while
+    # reading object` and swallows the rest of the content, so the scan sees no
+    # operand fault and discards the warning. PDFium reads on and gives main's
+    # known rectangle with hairline width 0.0 and black fill and stroke.
+    data = _page_pdf(b"<< 1 n 5 w (3) w 10 10 30 30 re B")
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+        heard = list(doc.warnings)
+    assert isinstance(got, tuple), got
+    assert len(got) == 1
+    (path,) = got
+    assert path.subpaths[0].rect == Rect(10.0, 10.0, 40.0, 40.0)
+    assert path.stroke is True
+    assert path.line_width == 0.0
+    assert path.fill_colour == DisplayColour(0, 0, 0, 255)
+    assert path.stroke_colour == DisplayColour(0, 0, 0, 255)
+    assert any("parse error while reading object" in w for w in heard), heard
+
+
+@pytest.mark.parametrize(
+    ("content", "attr", "expected"),
+    [
+        pytest.param(b"1.0 J 10 50 m 90 50 l 10 w S", "line_cap", LineCap.ROUND, id="J-1.0"),
+        pytest.param(b"2.0 J 10 50 m 90 50 l 10 w S", "line_cap", LineCap.SQUARE, id="J-2.0"),
+        pytest.param(b"0.0 J 10 50 m 90 50 l 10 w S", "line_cap", LineCap.BUTT, id="J-0.0"),
+        pytest.param(
+            b"0.0 j 20 30 m 80 30 l 80 90 l 20 w S", "line_join", LineJoin.MITER, id="j-0.0"
+        ),
+        pytest.param(
+            b"1.0 j 20 30 m 80 30 l 80 90 l 20 w S", "line_join", LineJoin.ROUND, id="j-1.0"
+        ),
+        pytest.param(
+            b"2.0 j 20 30 m 80 30 l 80 90 l 20 w S", "line_join", LineJoin.BEVEL, id="j-2.0"
+        ),
+    ],
+)
+def test_J_and_j_accept_whole_valued_reals(content, attr, expected):
+    # Whole-valued reals: verified by rendering on PDFium 161.0.8216.0 that
+    # `0.0`/`1.0`/`2.0` render pixel-identically to `0`/`1`/`2` (nothing substituted).
+    with pdfacts.open(_page_pdf(content)) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple), got
+    assert getattr(got[0], attr) == expected, got
+
+
+def test_J_still_refuses_a_string_operand():
+    with pdfacts.open(_page_pdf(b"(1) J 10 50 m 90 50 l 10 w S")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.INVALID, "J with operands ISO 32000-1 does not allow"), got
+
+
+def test_non_pattern_scope_with_colour_fault_first_gives_that_colour_fault():
+    # On a page that sets no pattern colour a colour fault is not exempt: the
+    # first fault in scan order is `rg` here, before `(y) w`.
+    with pdfacts.open(_page_pdf(b"(x) rg (y) w 0 0 2 2 re S")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.INVALID, "rg with operands ISO 32000-1 does not allow"), got
+
+
+def test_scan_colour_operator_set_matches_reader_exemption_set():
+    from pdfacts.backends import qpdf as qpdf_backend
+    from pdfacts.graphics.reader import _PATH_COLOUR_OPS
+
+    assert qpdf_backend._PATH_COLOUR_OPS == _PATH_COLOUR_OPS
+
+
+_MEM_CHILD = r"""
+import json
+import resource
+import sys
+import warnings
+
+import pdfacts
+
+warnings.simplefilter("ignore")
+FACTOR = 1 if sys.platform == "darwin" else 1024
+data = sys.stdin.buffer.read()
+with pdfacts.open(
+    data, limits=pdfacts.Limits(max_forms_per_page=5000, max_items_per_page=50000)
+) as doc:
+    found = pdfacts.paths(doc, 0)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
+ok = isinstance(found, tuple)
+n = len(found) if ok else -1
+print(json.dumps({"ok": ok, "n": n, "peak": peak}))
+"""
+
+# Re-exec from a tiny parent so on Linux the child's ru_maxrss is not the
+# pytest process's pre-exec address space size (same idiom as #255 tests).
+_MEM_SMALL_PARENT = (
+    "import subprocess, sys; data = sys.stdin.buffer.read(); "
+    "r = subprocess.run([sys.executable, '-c', sys.argv[1]], input=data, timeout=120); "
+    "sys.exit(r.returncode)"
+)
+
+
+def test_form_with_pdfium_white_drawn_300_times_keeps_one_scratch_copy():
+    # One ~1 MiB form holding 0x80 and 0xFF (inside a comment line, so replacing
+    # them by spaces keeps tokens intact) drawn 300 times: one copy in the
+    # scan's scratch document, not 300. Bound is far below the ~300 MiB peak
+    # measured without the cache and above main's ~50 MiB peak (review 221).
+    import json
+    import subprocess
+    import sys
+
+    pad_len = 1024 * 1024 - 3
+    pad = b"%" + b"\x80\xff" * (pad_len // 2) + b"\n"
+    form = stream(
+        pad + b"0 0 1 1 re f",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 2 2]",
+    )
+    data = _page_pdf(
+        b" ".join([b"/X Do"] * 300),
+        resources=b"<< /XObject << /X 5 0 R >> >>",
+        objects={5: form},
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _MEM_SMALL_PARENT, _MEM_CHILD],
+        input=data,
+        capture_output=True,
+        timeout=180,
+        check=True,
+    )
+    info = json.loads(done.stdout.decode().strip().splitlines()[-1])
+    assert info["ok"] and info["n"] == 300, info
+    assert info["peak"] < 120 * 2**20, info
