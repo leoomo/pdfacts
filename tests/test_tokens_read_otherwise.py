@@ -1312,3 +1312,95 @@ def test_220r7_duplicate_key_names_do_not_fake_header_failure(key, decoded_name)
             assert isinstance(w, tuple) and len(w) == 1, w
             assert "dictionary has duplicated key" in w[0], w
             assert decoded_name in w[0] and f"object {page_obj} 0" in w[0], w
+
+
+# --- Review round 8: /Root in newest trailer and unlisted cross-reference streams
+
+
+def _r8_root_base_pdf() -> bytes:
+    def pg(c, par):
+        return (
+            b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 600 600]"
+            b" /Contents %d 0 R /Resources << >> >>" % (par, c)
+        )
+
+    def cat(n):
+        return b"<< /Type /Catalog /Pages %d 0 R >>" % n
+
+    def kids(n):
+        return b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % n
+
+    return build(
+        {
+            1: cat(2),
+            10: cat(20),
+            2: kids(4),
+            20: kids(40),
+            4: pg(7, 2),
+            40: pg(8, 20),
+            7: stream(b"0 0 5 5 re f"),
+            8: stream(b"0 0 m 7 0 l 7 9 l 0 9 l h f"),
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    ("tok", "drawn_x1", "ref_obj"),
+    [
+        (b"1", 5.0, 4),
+        (b"10", 7.0, 40),
+        (b"10".rjust(256, b"0"), 7.0, 40),
+    ],
+    ids=["root-1", "root-10", "root-10-padded-256"],
+)
+def test_220r8_root_known_rows_stay_known(tok, drawn_x1, ref_obj):
+    base = _r8_root_base_pdf()
+    data = base.replace(b"/Root 1 0 R", b"/Root " + tok + b" 0 R")
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == 41  # construction: /Size is max object number 40 + 1
+        assert d.pages[0].ref.object_number == ref_obj
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple)
+        assert p[0].subpaths[0].segments[1].end.x == pytest.approx(drawn_x1)
+        assert d.warnings == ()
+
+
+def test_220r8_root_257_byte_number_is_unknown():
+    base = _r8_root_base_pdf()
+    tok = b"10".rjust(257, b"0")
+    assert len(tok) == 257
+    data = base.replace(b"/Root 1 0 R", b"/Root " + tok + b" 0 R")
+    detail = f"trailer dictionary writes a number of {len(tok)} bytes, of which PDFium reads 256"
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.pages[0].ref.object_number == expected
+        assert pdfacts.paths(d, 0) == expected
+        assert detail in d.warnings
+
+
+def test_220r8_unlisted_cross_reference_stream_root_257_byte_number_is_unknown():
+    tok = b"10".rjust(257, b"0")
+    assert len(tok) == 257
+    # Object 30's raw body is an /Type /XRef stream whose /Root holds a 257-byte
+    # number, but its classic cross-reference row is free (type 0), so the
+    # latest xref table does NOT list object 30 as in use.
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Contents 5 0 R /Resources << >> >>"
+        ),
+        5: stream(b"0 0 5 5 re f"),
+        30: stream(b"", b"/Type /XRef /W [1 1 1] /Root " + tok + b" 0 R"),
+    }
+    data = _classic_xref_pdf(objs, {30: b"0000000000 00000 f \n"})
+    detail = long_detail(30, 0, len(tok))
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.pages[0].ref.object_number == expected
+        assert pdfacts.paths(d, 0) == expected
+        assert detail in d.warnings
