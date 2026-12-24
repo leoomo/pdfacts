@@ -9,6 +9,7 @@ synthetic.builder). Expected values come from construction parameters
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import subprocess
 import sys
@@ -79,15 +80,16 @@ def assert_passes(data: bytes, limit: int) -> None:
 
 
 def assert_bytes_exceeded(data: bytes, limit: int, monkeypatch=None) -> LimitExceededError:
-    if monkeypatch is not None:
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("PDFium loaded the page")
 
-        def must_not_load(*args, **kwargs):
-            raise AssertionError("PDFium loaded the page")
-
-        monkeypatch.setattr(pdfium.PdfiumDocument, "_read_page", must_not_load)
-    with pdfacts.open(data, limits=Limits(max_content_bytes_per_page=limit)) as document:
-        with pytest.raises(LimitExceededError) as raised:
-            document.pages[0]
+    scope = monkeypatch.context() if monkeypatch is not None else contextlib.nullcontext(None)
+    with scope as mp:
+        if mp is not None:
+            mp.setattr(pdfium.PdfiumDocument, "_read_page", must_not_load)
+        with pdfacts.open(data, limits=Limits(max_content_bytes_per_page=limit)) as document:
+            with pytest.raises(LimitExceededError) as raised:
+                document.pages[0]
     error = raised.value
     assert (error.limit, error.allowed) == ("max_content_bytes_per_page", limit)
     assert error.found == limit + 1
@@ -95,15 +97,16 @@ def assert_bytes_exceeded(data: bytes, limit: int, monkeypatch=None) -> LimitExc
 
 
 def assert_unchecked(data: bytes, limit: int = 1_000_000, monkeypatch=None) -> LimitUncheckedError:
-    if monkeypatch is not None:
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("PDFium loaded the page")
 
-        def must_not_load(*args, **kwargs):
-            raise AssertionError("PDFium loaded the page")
-
-        monkeypatch.setattr(pdfium.PdfiumDocument, "_read_page", must_not_load)
-    with pdfacts.open(data, limits=Limits(max_content_bytes_per_page=limit)) as document:
-        with pytest.raises(LimitUncheckedError) as raised:
-            document.pages[0]
+    scope = monkeypatch.context() if monkeypatch is not None else contextlib.nullcontext(None)
+    with scope as mp:
+        if mp is not None:
+            mp.setattr(pdfium.PdfiumDocument, "_read_page", must_not_load)
+        with pdfacts.open(data, limits=Limits(max_content_bytes_per_page=limit)) as document:
+            with pytest.raises(LimitUncheckedError) as raised:
+                document.pages[0]
     error = raised.value
     assert error.limit == "max_content_bytes_per_page"
     assert error.allowed == limit

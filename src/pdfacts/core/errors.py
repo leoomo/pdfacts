@@ -116,6 +116,12 @@ class LimitExceededError(LimitError):
     """A limit set by the caller was exceeded.
 
     - `found`: What was found when it was, which can be less than the whole.
+      For `max_content_bytes_per_page` it is always `allowed` plus one, because
+      the pre-load walk stops at the first stream that passes what is left of
+      the limit and does not measure the bytes after it. When both
+      `max_forms_per_page` and `max_content_bytes_per_page` are checked in one
+      pre-load walk and `max_forms_per_page` passes first, `found` is the form
+      count at the stream where the walk stopped.
     """
 
     found: int | float

@@ -41,8 +41,9 @@ Raises EmptyInputError, NotPdfError or DamagedFileError for input that is
 not a readable PDF, PasswordRequiredError when a password is needed or
 wrong, LimitExceededError when a limit is exceeded, LimitUncheckedError
 when max_objects is set and the object count is unknown or
-max_forms_per_page is set and QPDF cannot count, and EngineError
-when an engine fails otherwise. MemoryError passes unchanged.
+max_forms_per_page or max_content_bytes_per_page is set and QPDF cannot
+count, and EngineError when an engine fails otherwise. MemoryError passes
+unchanged.
 
 ### Document
 
@@ -1916,6 +1917,7 @@ class Limits:
     max_render_pixels: int | None = None
     max_items_per_page: int | None = None
     max_forms_per_page: int | None = None
+    max_content_bytes_per_page: int | None = None
 ```
 
 None means no limit. Each is checked as early as it can be.
@@ -1963,7 +1965,17 @@ None means no limit. Each is checked as early as it can be.
   stream, where an inline image may end elsewhere for PDFium than for
   QPDF while something counted is reachable, and where a key of a
   dictionary the count reads, or its /Subtype or /Type, holds 0x80 or
-  0xFF.
+  or 0xFF.
+- `max_content_bytes_per_page`: Decoded bytes of one page's own content
+  streams together and of the forms, tiling patterns, soft mask groups,
+  Type 3 glyph procedures and normal appearances that the pre-load walk
+  visits. Counted by QPDF before PDFium loads the page, each stream's size
+  taken before QPDF parses it and Flate inflated in pieces that are
+  dropped, stopping at the first stream that passes what is left. On
+  LimitExceededError `found` is the limit plus one. Filters other than
+  Flate and leading ASCIIHex or ASCII85, data in another file, damaged
+  Flate and a page QPDF cannot walk leave the size undetermined and raise
+  LimitUncheckedError (docs/conventions.md, "Limits"; #213).
 
 ## Errors
 
@@ -2051,6 +2063,12 @@ class LimitExceededError(LimitError):
 A limit set by the caller was exceeded.
 
 - `found`: What was found when it was, which can be less than the whole.
+  For `max_content_bytes_per_page` it is always `allowed` plus one, because
+  the pre-load walk stops at the first stream that passes what is left of
+  the limit and does not measure the bytes after it. When both
+  `max_forms_per_page` and `max_content_bytes_per_page` are checked in one
+  pre-load walk and `max_forms_per_page` passes first, `found` is the form
+  count at the stream where the walk stopped.
 
 ### LimitUncheckedError
 
