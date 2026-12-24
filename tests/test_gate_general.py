@@ -588,12 +588,44 @@ def judged(*, wall: float = 0.1, errors: dict | None = None, spoil=None) -> tupl
         lambda e: e["functions"]["words-v2"].pop("seconds"),
         lambda e: e.pop("open_seconds"),
         lambda e: e.update(extra=CONTENT_TEXT),
+        lambda e: e["functions"]["words-v2"].update(unknown={CONTENT_TEXT: 1}),
+        lambda e: e["functions"]["words-v2"].update(errors={CONTENT_TEXT: [0]}),
+        lambda e: e["functions"]["words-v2"].update(errors={"ValueError": [0]}),
+        lambda e: e.update(open_seconds=float("inf")),
     ],
-    ids=["blank digest", "negative count", "no seconds", "no open seconds", "extra key"],
+    ids=[
+        "blank digest",
+        "negative count",
+        "no seconds",
+        "no open seconds",
+        "extra key",
+        "text for a reason",
+        "text for an error",
+        "error of no pdfacts class",
+        "endless seconds",
+    ],
 )
 def test_12c_a_report_with_a_malformed_entry_is_a_finding(spoil):
     """Review of #194: nothing the child wrote reaches the receipt unchecked."""
     kind, reason = judged(spoil=spoil)
+    assert kind == "finding" and "malformed" in reason
+    assert CONTENT_TEXT not in reason
+
+
+@pytest.mark.parametrize("pdfacts_error", [True, False])
+def test_12d_a_whole_file_error_whose_name_is_no_class_name_is_not_quoted(pdfacts_error):
+    """Review of #194: the name of the error of a file is checked before it is quoted."""
+    sha = hashlib.sha256(PLAIN).hexdigest()
+    report = {"error": CONTENT_TEXT, "pdfacts": pdfacts_error, "seconds": 0, "sha256": sha}
+    result = {
+        "exit": 0,
+        "wall": 0.1,
+        "peak_kib": 10,
+        "killed_for_time": False,
+        "last_step": "open",
+        "report": report,
+    }
+    kind, reason = general.judge({"sha256": sha, "pages": "1", "expect": ""}, result, 2048, 2.0)
     assert kind == "finding" and "malformed" in reason
     assert CONTENT_TEXT not in reason
 

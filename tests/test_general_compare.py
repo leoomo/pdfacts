@@ -216,6 +216,18 @@ def _mangle_extra_key(r):
     r["files"]["a.pdf"]["extra"] = "text of the document"
 
 
+def _mangle_unknown_without_reason(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["unknown"] = {"text of the document": 1}
+
+
+def _mangle_error_of_no_pdfacts_class(r):
+    r["files"]["a.pdf"]["functions"]["words-v2"]["errors"] = {"ValueError": [0]}
+
+
+def _mangle_endless_seconds(r):
+    r["files"]["a.pdf"]["open_seconds"] = float("inf")
+
+
 def _mangle_missing_top(r):
     del r["findings"]
 
@@ -240,6 +252,9 @@ def _mangle_both_lists(r):
         _mangle_missing_seconds,
         _mangle_missing_open_seconds,
         _mangle_extra_key,
+        _mangle_unknown_without_reason,
+        _mangle_error_of_no_pdfacts_class,
+        _mangle_endless_seconds,
         _mangle_missing_top,
         _mangle_both_lists,
     ],
@@ -257,6 +272,9 @@ def _mangle_both_lists(r):
         "missing seconds",
         "missing open seconds",
         "extra key",
+        "unknown without a reason",
+        "error of no pdfacts class",
+        "endless seconds",
         "missing top key",
         "file in files and errors",
     ],
@@ -409,3 +427,18 @@ def test_12_write_block_replaces_only_the_marked_block(tmp_path):
     text = doc.read_text(encoding="utf-8")
     assert text.startswith("head\n") and text.endswith("\ntail\n")
     assert "NEW TABLE" in text and "old" not in text
+
+
+def test_the_reasons_and_errors_it_knows_are_those_of_pdfacts():
+    """general_compare names them with the standard library alone."""
+    import inspect
+
+    import pdfacts
+    from pdfacts.core import errors
+
+    assert {reason.value for reason in pdfacts.UnknownReason} == general_compare.REASONS
+    assert {
+        name
+        for name, kind in inspect.getmembers(errors, inspect.isclass)
+        if issubclass(kind, pdfacts.PdfactsError)
+    } == general_compare.ERRORS

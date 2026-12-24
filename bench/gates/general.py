@@ -275,6 +275,9 @@ def child_main(argv: list[str]) -> int:
 # --- the parent process ---------------------------------------------------
 
 
+_CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+
+
 def _valid_report(report: object) -> bool:
     """Exactly one complete entry or one error, every key present and no other,
     each value of its kind (general_compare checks the entry as a receipt does)."""
@@ -287,9 +290,15 @@ def _valid_report(report: object) -> bool:
         return (
             set(report) == {"error", "pdfacts", "seconds", "sha256"}
             and general_compare._seconds(report["seconds"])
-            and isinstance(report["error"], str)
-            and bool(report["error"])
             and isinstance(report["pdfacts"], bool)
+            and isinstance(report["error"], str)
+            # The name of a PdfactsError, or a class name of another exception;
+            # nothing else is quoted in a finding.
+            and (
+                report["error"] in general_compare.ERRORS
+                if report["pdfacts"]
+                else _CLASS_NAME.fullmatch(report["error"]) is not None
+            )
         )
     return set(report) == {"entry", "sha256"} and general_compare.valid_opened(report["entry"])
 

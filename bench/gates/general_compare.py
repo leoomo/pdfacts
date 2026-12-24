@@ -23,6 +23,7 @@ only.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from collections.abc import Sequence
@@ -71,6 +72,30 @@ def _is_number(value: object) -> bool:
 
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+# The reasons of pdfacts.UnknownReason and the names of the PdfactsError classes,
+# written here for the standard library alone; tests/test_general_compare.py
+# checks them against pdfacts.
+REASONS = frozenset({"engines-disagree", "unreadable", "invalid-in-file", "not-read"})
+ERRORS = frozenset(
+    {
+        "ClosedError",
+        "ConfigurationError",
+        "DamagedFileError",
+        "DecryptionFailedError",
+        "EmptyInputError",
+        "EngineError",
+        "InputError",
+        "LimitError",
+        "LimitExceededError",
+        "LimitUncheckedError",
+        "NotEncryptedError",
+        "NotPdfError",
+        "PasswordRequiredError",
+        "PdfactsError",
+        "RecoveryFailedError",
+        "UnsupportedError",
+    }
+)
 OPENED_KEYS = frozenset({"page_count", "warnings_at_open", "warnings", "open_seconds", "functions"})
 FACT_KEYS = frozenset({"digest", "count", "unknown", "errors", "seconds"})
 
@@ -80,7 +105,15 @@ def _count(value: object) -> bool:
 
 
 def _seconds(value: object) -> bool:
-    return _is_number(value) and value >= 0
+    return _is_number(value) and math.isfinite(value) and value >= 0
+
+
+def _unknown_key(key: object) -> bool:
+    """A reason of pdfacts, a space and a detail."""
+    if not isinstance(key, str):
+        return False
+    reason, _, detail = key.partition(" ")
+    return reason in REASONS and bool(detail)
 
 
 def _unit(value: object) -> bool:
@@ -98,16 +131,10 @@ def valid_facts(facts: object) -> bool:
         and _count(facts["count"])
         and _seconds(facts["seconds"])
         and isinstance(facts["unknown"], dict)
-        and all(
-            isinstance(k, str) and k and _count(n) and n > 0 for k, n in facts["unknown"].items()
-        )
+        and all(_unknown_key(k) and _count(n) and n > 0 for k, n in facts["unknown"].items())
         and isinstance(facts["errors"], dict)
         and all(
-            isinstance(k, str)
-            and k
-            and isinstance(units, list)
-            and units
-            and all(map(_unit, units))
+            k in ERRORS and isinstance(units, list) and units and all(map(_unit, units))
             for k, units in facts["errors"].items()
         )
     )
@@ -135,8 +162,7 @@ def _valid_file_entry(entry: object) -> bool:
     if "error" in entry:
         return (
             set(entry) == {"error", "open_seconds", "peak_kib"}
-            and isinstance(entry["error"], str)
-            and bool(entry["error"])
+            and entry["error"] in ERRORS
             and _seconds(entry["open_seconds"])
         )
     return valid_opened(entry, frozenset({"peak_kib"}))
