@@ -8,9 +8,33 @@ is part of the wheel.
 `corpus/manifest.csv` names 104 official German forms by size and SHA-256. The
 files are fetched from their sources and are never committed.
 
+`corpus/general.csv` names public files beyond those forms, in the
+categories of issue #194, each with its size and SHA-256, the licence or
+terms the publisher states and the page that names them, and, where the
+source publishes one, the password that opens the file. Beside the
+`manifest.csv` columns it has two columns of its own, plus `licence`,
+`licence_url` and `password`:
+
+| Column | Meaning |
+| --- | --- |
+| `licence`, `licence_url` | the name of the licence or terms the page states, and that page. Where a page states less than public domain (NASA NTRS states "Work of the US Gov. Public Use Permitted." or "Public Use Permitted." on its items), that is written |
+| `password` | the password the source publishes, where it publishes one: `asdfasdf` for pdf.js's `pr6531_1.pdf` and `pr6531_2.pdf` (`test/unit/api_spec.js` and `api_flattening_spec.js`) and `ELXRTQWS` for `issue3371.pdf` (`test/test_manifest.json`), all at the manifest's pinned pdf.js commit; pypdf's qpdf-built test resources carry the password in pypdf's `tests/test_encryption.py` |
+| `pages` | the page count as pikepdf gives it, read on the downloaded file (the page limit and expected errors aside) — so a file's time limit is known before its child starts |
+| `expect` | empty, or the error the file has to give. `DamagedFileError` for the three damaged pdf.js files: `test-scan-bad.pdf` and `test-xref-missing.pdf` are damaged by design, and `test-encrypted-attachment.pdf` has its `startxref` pointing to 2242 where no cross-reference section begins, only an entry of one, so PDFium reads it only by rebuilding its table (`open()` rightly refuses it as damaged) |
+
+Every row's terms come from a page that states them and each row's `expect`
+and `password` were checked against the downloaded bytes. Three of the
+`scans` entries are image-only scans with no text layer and Public Domain
+Mark 1.0 on their archive.org item pages; all six Unicode charts are the
+fixed-address version 17.0.0 charts (`/Public/17.0.0/charts/PDF/`). `fetch.py
+--manifest bench/corpus/general.csv` reads the manifest; its files go to
+`corpus/general/`, which git ignores. The behaviour towards the hosts is
+the same for both manifests.
+
 ```bash
 uv run python bench/corpus/fetch.py                 # verify what is present, fetch the rest
 uv run python bench/corpus/fetch.py --verify-only   # no network access
+uv run python bench/corpus/fetch.py --manifest bench/corpus/general.csv --verify-only
 uv run python bench/corpus/fetch.py --from DIR      # copy matching files from a local folder
 uv run python bench/corpus/fetch.py --check-sources # download every verified source and compare; writes nothing
 ```
@@ -120,6 +144,7 @@ installed the font policy. What is there:
 | `gates/m4b_time.py` | the time gate of M4b, on the host alone: the processor time per file of PyMuPDF's text extraction, of `pdfacts.open` to the page's lines with `TextRules.V2`, and with the default rules |
 | `gates/m5a.py` | the M5a gate: what `pdfacts.inspect()` finds, checked with pikepdf; the encrypted files decrypted, and read and written by pypdf and PyMuPDF; faults introduced into the results of `decrypt()` and `recover()` |
 | `gates/m5b.py` | the M5b gate: the annotations other than widgets and the words and lines of `TextRules.V3` of the corpus, digested for comparing platforms; per file an EditSession with `Decrypt` alone and one with `Rewrite` alone, each compared with the function it replaces |
+| `gates/general.py` | the general gate: every file of `general.csv` in a process of its own, with a wall time and a memory limit, read through the public interface; per function the pages known and unknown, the time and a digest |
 | `gates/damage.py` | the gate of damaged files: files made from the small corpus files and from `tests/synthetic`, broken by a seed, each read in a child process by every public reader, `recover()`, `decrypt()` and an edit session, without limits and with small ones, and every reader again after its deadline; per source the counts of what was given and raised, a digest of the facts and one of the pixels rendered |
 
 The M2, M3, M4a, M4b, M5a and M5b gates take the same `--commit`, `--out`,
@@ -293,6 +318,88 @@ apart:
 ```bash
 uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/out/damage-linux-arm64.json bench/out/damage-linux-amd64.json
 ```
+
+### The general gate
+
+The general gate measures what pdfacts gives for files beyond official
+German forms (`docs/capabilities.md`, "The general corpus"). It reads
+`corpus/general.csv` and takes `--commit`, `--out`, `--only` and `--corpus`
+(default `bench/corpus/general/`), and `--manifest` (default
+`corpus/general.csv`), `--seconds` (default 120), `--seconds-per-page`
+(default 3) and `--memory` (MiB, default 2,048):
+
+```bash
+uv run python bench/corpus/fetch.py --manifest bench/corpus/general.csv --verify-only
+uv run python bench/gates/general.py --commit "$(git rev-parse HEAD)" --out bench/out/general-manual.json
+```
+
+One child process per file, at most four at once, through the public
+interface only: `open()`, geometry, glyphs, words and lines with each of
+`TextRules.V1`, V2 and V3, widgets, annotations, paths, images, `fields()`
+and `inspect()`. A `PdfactsError` of a page is counted for that page by
+type and does not end the function; every page's index and outcome kind
+enter the digest.
+
+The time limit ends a child that hangs; it does not measure speed. It is
+120 seconds plus 3 seconds per page from the manifest's `pages` column, the
+same on every platform. The time limit on d75ecbe (60 s plus 1 s per page)
+stopped children that were still at work on the emulated Linux x86_64
+container, which runs 2.1 times slower at the median and 3.4 at most than
+macOS — so the limit is generous and fixed by the page count known before
+the child starts.
+
+Each child is started with `Popen` and waited for with `os.wait4` in a short
+loop to the deadline, then killed and reaped with `os.wait4`. Its peak
+resident size comes from `wait4`'s `ru_maxrss` for every child, however fast
+(bytes on macOS, KiB on Linux; recorded in KiB as `peak_kib` for every file,
+one that gave its expected error too, whose `open_seconds` is kept as well).
+Linux children also set
+`RLIMIT_AS`; on macOS nothing stops a child before its end or its deadline,
+so a peak above the memory limit is a finding even after a normal end, and
+so is ending after the deadline. Before each step the child writes
+`STEP <name>` to stderr, and the last such line whose name is one of the
+gate's steps names what a stopped or crashed child was in. Nothing else the
+child writes reaches the receipt: a traceback can quote the file. The count
+of warnings is taken twice, `warnings_at_open` after `open()` and `warnings`
+after every function has read the file.
+
+The child writes one complete entry or one error and the SHA-256 of the
+bytes it read; anything else, a missing or an extra key among them, a digest
+that is not a SHA-256, a negative count or a missing time, is a finding, and
+`general_compare.py` refuses the same in a receipt. A
+finding is: a crash, a time or memory limit, an `EngineError` from any
+function, an error other than `expect`,
+an `expect` that does not come, a page count other than the manifest's, a
+SHA-256 mismatch, or an exception that is no `PdfactsError`. Every future's
+result is collected and every selected row has exactly one outcome. The
+receipt holds no text of a document; an `Unknown`'s detail can hold a name
+of the file, such as a CMap's name (`/Identity-V`). Exit status is 0 when
+there are no findings, 1 when there are, 2 when the run was refused and no
+receipt was written (an empty selection, an unknown id, unreadable
+manifest).
+
+`run.py` does not run this gate and `compare.py` does not compare its
+receipts — the other gates are unchanged. Run `general.py` once on each of
+macOS, Linux arm64 and Linux x86_64, writing one receipt per platform
+(for example `bench/out/general-darwin-arm64.json`, `general-linux-arm64.json`
+and `general-linux-amd64.json`, with `fetch.py --manifest` placing the
+corpus from a read-only source into each container), then compare them
+with `general_compare.py` and write the table from them with
+`general_table.py` (the second and third commands):
+
+```bash
+uv run python bench/gates/general_compare.py bench/out/general-darwin-arm64.json bench/out/general-linux-arm64.json bench/out/general-linux-amd64.json
+uv run python bench/gates/general_table.py --write docs/capabilities.md bench/out/general-darwin-arm64.json bench/out/general-linux-arm64.json bench/out/general-linux-amd64.json
+```
+
+`general_compare.py` compares everything except times, memory sizes and
+the environment (digests, counts, unknown pages with reasons, errors by
+page, both counts of warnings, page counts, expected errors and `limits`). A
+receipt with findings never passes. It refuses with status 2 a partial
+receipt, another gate's receipt, an entry without every function or without
+its peak memory, and receipts with different commits, engines or files.
+`general_table.py` refuses the same, and receipts whose files are not those
+of the manifest, whose limits differ, or that have findings.
 
 ## Comparison with other libraries
 
