@@ -21,9 +21,8 @@ with pdfacts.open(data) as document:
             print(line.text)
 ```
 
-On the project's 104 forms, `lines()` with `V2` took two thirds of the processor
-time of `V1` (0.65 of its sum; macOS arm64, 2026-12-24); the time of `V3` was not
-measured. `V2` and `V3` leave the
+On the project's 104 forms, `lines()` with `V2` or `V3` takes two thirds of the
+processor time of `V1` (0.66 and 0.67 of its sum; macOS arm64, 2026-12-24). `V2` and `V3` leave the
 whole page unknown where they do not read one of its fonts; `V1` then still gives
 what PDFium makes of it.
 

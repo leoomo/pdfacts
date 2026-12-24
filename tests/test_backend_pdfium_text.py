@@ -364,7 +364,7 @@ def test_a_cap_below_0_is_refused():
 
 def test_it_implements_the_text_reader():
     members = typing.get_protocol_members(TextReader)
-    assert members == {"page_text"}
+    assert members == {"page_text", "page_text_paints"}
     assert all(callable(getattr(PdfiumDocument, name)) for name in members)
 
 

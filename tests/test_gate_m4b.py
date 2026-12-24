@@ -36,9 +36,12 @@ from m4b_cases import (
     written,
 )
 from pdfacts import (
+    DisplayColour,
     Glyph,
     GlyphRef,
     Line,
+    Name,
+    NameEncoding,
     Point,
     Quad,
     Rect,
@@ -76,6 +79,8 @@ OTHER = {
         "hyphen": True,
         "fill_alpha": 0.5,
         "stroke_alpha": Unknown(UnknownReason.NOT_READ, "another state"),
+        "font_name": Name(b"Z", "Z", NameEncoding.UTF8),
+        "fill_colour": DisplayColour(1, 2, 3, 255),
     },
     "words": {"page_index": 1, "glyphs": (99,), "text": "Z", "box": Rect(0.0, 0.0, 1.0, 1.0)},
     "lines": {"page_index": 1, "words": (99,), "text": "Z", "box": Rect(0.0, 0.0, 1.0, 1.0)},

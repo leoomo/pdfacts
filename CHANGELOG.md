@@ -8,6 +8,13 @@ may break callers.
 
 ### Added
 
+- `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
+  font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
+  with, a `DisplayColour` as a path has it. None where the font has no
+  `/BaseFont`, and where the render mode does not fill. The colours of a page
+  that sets a pattern colour are unknown. `TextRules.V1` gives both unknown,
+  `not-read`. A Glyph pickled by an earlier version has to be read anew
+  ("Glyphs, words and lines", #166).
 - [docs/reference.md](docs/reference.md): every exported name with its signature and
   its docstring, which now says for each field what it is, its unit or space, when it
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers

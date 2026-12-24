@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from pdfacts.core.refs import _is_int
 from pdfacts.core.values import Unknown
 
 ROTATIONS = (0, 90, 180, 270)
@@ -80,6 +81,31 @@ class DeviceColour:
             if not 0 <= component <= 1:
                 raise ValueError(f"a component is between 0 and 1, not {component}")
         object.__setattr__(self, "components", components)
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayColour:
+    """A colour as PDFium converts it for display: 8-bit red, green, blue and alpha.
+
+    Not the colour space and components the file writes; PDFium clamps what
+    lies outside the range.
+
+    - `red`, `green`, `blue`, `alpha`: From 0 to 255 each; alpha 255 is
+      opaque.
+    """
+
+    red: int
+    green: int
+    blue: int
+    alpha: int
+
+    def __post_init__(self) -> None:
+        for name in ("red", "green", "blue", "alpha"):
+            value = getattr(self, name)
+            if not _is_int(value):
+                raise TypeError(f"{name} must be an int, not {type(value).__name__}")
+            if not 0 <= value <= 255:
+                raise ValueError(f"{name} is from 0 to 255, not {value}")
 
 
 @dataclass(frozen=True, slots=True)

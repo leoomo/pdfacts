@@ -444,6 +444,12 @@ class Glyph:
     stroke_alpha: float | None | Unknown = Unknown(
         UnknownReason.NOT_READ, "the glyph's rule set does not read the alphas"
     )
+    font_name: Name | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "the glyph's rule set does not read the font's name"
+    )
+    fill_colour: DisplayColour | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "the glyph's rule set does not read the fill colour"
+    )
 ```
 
 What one place of a page's text draws: a character PDFium reads from the
@@ -471,9 +477,16 @@ content, or several it gives at one origin, a ligature it expanded.
 - `fill_alpha`, `stroke_alpha`: From 0 to 1, the alpha constants the glyph
   is filled and stroked with, times those of the transparency groups it is
   drawn in; None where the render mode does not fill or not stroke.
-  `TextRules.V1` does not read them. They are not the opacity of the text
-  on the page: a pattern, the content of a Type 3 glyph and what lies over
-  the text are not looked at.
+  They are not the opacity of the text on the page: a pattern, the
+  content of a Type 3 glyph and what lies over the text are not looked at.
+- `font_name`: The `/BaseFont` of the font as the file writes it, a
+  subset's prefix included. None where the font has none.
+- `fill_colour`: The colour the content fills the glyph with, as PDFium
+  converts it for display, the way of `Path.fill_colour`. None where the
+  render mode does not fill, unknown on a page that sets a pattern colour.
+
+`TextRules.V1` does not read the alphas, the font's name and the colour:
+they are unknown, `not-read`.
 
 ### GlyphRef
 
