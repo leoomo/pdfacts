@@ -536,9 +536,15 @@ def test_measure_once_keyboard_interrupt_kills_process_group(tmp_path):
     child_py = tmp_path / "spawner.py"
     child_py.write_text(
         "import json, os, subprocess, sys, time\n"
-        'gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
-        f"with open({str(pidfile)!r}, 'w') as f:\n"
+        # The grandchild must not hold the stdout pipe, or measure_once waits
+        # for its own sleep to end and a kill of the child alone passes too.
+        "gc = subprocess.Popen("
+        '[sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.DEVNULL)\n'
+        # Written whole and then renamed into place, so that the file exists
+        # only once it holds both numbers.
+        f"with open({str(pidfile)!r} + '.part', 'w') as f:\n"
         "    json.dump([os.getpid(), gc.pid], f)\n"
+        f"os.replace({str(pidfile)!r} + '.part', {str(pidfile)!r})\n"
         "time.sleep(30)\n",
         encoding="utf-8",
     )
