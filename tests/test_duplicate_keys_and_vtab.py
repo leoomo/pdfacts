@@ -1,0 +1,1757 @@
+"""Duplicated dictionary keys and the byte 0x0B (#195).
+
+Two conventions relaxed only as the maintainer consented on 2026-12-23 (recorded
+in #195): QPDF's whole-sentence duplicate-key warning in the object forms (and
+its (content, offset O) form for V2/V3 text and page colours) no longer counts
+as a mis-read of an object or a warning while reading the content, and a raw
+0x0B inside the span of a string token no longer makes _paint refuse a content
+stream. Everything else stays: other warnings of a wrong or null /Length,
+QPDFFakeN, inline image headers and image data, 0x0B outside string tokens, and
+warnings on /Encrypt's object for keys where the two engines differ.
+
+Files are built with the byte-level builder (and encrypt() for encrypted ones,
+as in test_open_encryption.py). Expected values come from the construction
+parameters and the passwords chosen here, never from one engine for another
+(AGENTS.md, rule 2). Test inputs are synthetic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import struct
+import zlib
+from functools import lru_cache
+
+import pytest
+
+import pdfacts
+from pdfacts import DisplayColour, FieldType, Limits, TextRules, Unknown, UnknownReason
+from pdfacts.backends import qpdf as qpdf_backend
+from pdfacts.backends.protocols import EngineFailure
+from synthetic.builder import build, build_with_object_stream, stream
+from synthetic.encryption import encrypt
+
+RED = DisplayColour(255, 0, 0, 255)
+BLUE = DisplayColour(0, 0, 255, 255)
+LOST = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+PATTERN_FILL_UNKNOWN = Unknown(
+    UnknownReason.UNREADABLE,
+    "a pattern colour is set here, and QPDF does not confirm the colour PDFium"
+    " reports for the fill",
+)
+UNPAIRED_FILL_UNKNOWN = Unknown(
+    UnknownReason.UNREADABLE,
+    "a pattern colour or colour space is set here, PDFium reports a colour of its own,"
+    " and QPDF cannot read the content's colours path by path",
+)
+# Independent test regexes for the whole QPDF warning sentence in each form.
+OBJ_DUP_SENTENCE = (
+    r"(?:stream <input> )?(?:object stream \d+ )?\(object \d+ \d+, offset \d+\): "
+    r"dictionary has duplicated key {key}; last occurrence overrides earlier ones"
+)
+CONTENT_DUP_SENTENCE = (
+    r"content stream [^\n()]*\(content, offset \d+\): "
+    r"dictionary has duplicated key {key}; last occurrence overrides earlier ones"
+)
+
+
+def _rect4(rect) -> tuple[float, float, float, float]:
+    return (rect.x0, rect.y0, rect.x1, rect.y1)
+
+
+def _page_pdf(
+    content: bytes = b"1 0 0 rg 10 10 20 20 re f",
+    *,
+    page_extra: bytes = b"",
+    resources: bytes = b"<< >>",
+    objects: dict[int, bytes] | None = None,
+    catalog_extra: bytes = b"",
+    pages_extra: bytes = b"",
+    page_body: bytes | None = None,
+) -> bytes:
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R" + catalog_extra + b" >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1" + pages_extra + b" >>",
+        3: stream(content),
+        4: page_body
+        or (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources "
+            + resources
+            + b" /Contents 3 0 R"
+            + page_extra
+            + b" >>"
+        ),
+        **(objects or {}),
+    }
+    return build(objs, 1)
+
+
+def _has_dup_warning(warnings, key: bytes, pattern: str) -> bool:
+    rx = re.compile(pattern.format(key=re.escape(key.decode("latin1"))))
+    return any(rx.fullmatch(w) for w in warnings)
+
+
+# --- Relaxed object-form places (item 1) ------------------------------------------------
+
+_CELL = stream(
+    b"1 0 0 rg 0 0 5 5 re f",
+    b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1"
+    b" /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+)
+
+
+def _font_obj(enc: bytes) -> bytes:
+    return b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " + enc + b" >>"
+
+
+def _place_case(name: str, swap: bool):
+    """Build one duplicated-key PDF and the facts expected from its last value.
+
+    Returns (data, kind, expected, key, (ann_len, wid_len, fld_len), parsed_streams).
+    swap False writes A then B, swap True writes B then A; last value is the second.
+    """
+
+    def pair(a: bytes, b: bytes) -> tuple[bytes, bytes]:
+        return (b, a) if swap else (a, b)
+
+    widget = (
+        b"<< /Type /Annot /Subtype /Widget /Rect [10 10 60 30] /FT /Tx /T (fld) /V (val) /F 4 >>"
+    )
+    if name == "page_MediaBox":
+        v1, v2 = pair(b"[0 0 100 120]", b"[0 0 200 140]")
+        body = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox "
+            + v1
+            + b" /MediaBox "
+            + v2
+            + b" /Resources << >> /Contents 3 0 R >>"
+        )
+        exp = (0.0, 0.0, 100.0, 120.0) if v2 == b"[0 0 100 120]" else (0.0, 0.0, 200.0, 140.0)
+        return _page_pdf(page_body=body), "box", exp, b"/MediaBox", (0, 0, 0), 0
+    if name == "page_Rotate":
+        v1, v2 = pair(b"0", b"90")
+        body = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate "
+            + v1
+            + b" /Rotate "
+            + v2
+            + b" /Resources << >> /Contents 3 0 R >>"
+        )
+        return (
+            _page_pdf(b"0 0 m 10 0 l S", page_body=body),
+            "rotate",
+            int(v2),
+            b"/Rotate",
+            (0, 0, 0),
+            0,
+        )
+    if name == "page_Contents":
+        v1, v2 = pair(b"3 0 R", b"8 0 R")
+        body = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents "
+            + v1
+            + b" /Contents "
+            + v2
+            + b" /Resources << >> >>"
+        )
+        objs = {8: stream(b"0 0 1 rg 10 10 20 20 re f")}  # object 3 is red from _page_pdf
+        exp = RED if v2 == b"3 0 R" else BLUE
+        return (
+            _page_pdf(page_body=body, objects=objs),
+            "fill_colours",
+            [exp],
+            b"/Contents",
+            (0, 0, 0),
+            0,
+        )
+    if name == "page_Resources":
+        v1, v2 = pair(b"<< /Font << /F1 6 0 R >> >>", b"<< /Font << /F1 7 0 R >> >>")
+        body = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 3 0 R /Resources "
+            + v1
+            + b" /Resources "
+            + v2
+            + b" >>"
+        )
+        objs = {
+            6: _font_obj(b"<< /Differences [65 /A] >>"),
+            7: _font_obj(b"<< /Differences [65 /B] >>"),
+        }
+        exp = "A" if b"6 0 R" in v2 else "B"
+        return (
+            _page_pdf(b"BT /F1 12 Tf (A) Tj ET", page_body=body, objects=objs),
+            "glyphs",
+            exp,
+            b"/Resources",
+            (0, 0, 0),
+            0,
+        )
+    if name == "pages_inherited_MediaBox":
+        v1, v2 = pair(b"[0 0 150 120]", b"[0 0 250 180]")
+        body = b"<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 3 0 R >>"
+        exp = (0.0, 0.0, 150.0, 120.0) if v2 == b"[0 0 150 120]" else (0.0, 0.0, 250.0, 180.0)
+        return (
+            _page_pdf(
+                b"0 0 m 10 0 l S",
+                pages_extra=b" /MediaBox " + v1 + b" /MediaBox " + v2,
+                page_body=body,
+            ),
+            "box",
+            exp,
+            b"/MediaBox",
+            (0, 0, 0),
+            0,
+        )
+    if name == "pages_inherited_Rotate":
+        v1, v2 = pair(b"0", b"270")
+        body = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+            b" /Resources << >> /Contents 3 0 R >>"
+        )
+        return (
+            _page_pdf(
+                b"0 0 m 10 0 l S",
+                pages_extra=b" /Rotate " + v1 + b" /Rotate " + v2,
+                page_body=body,
+            ),
+            "rotate",
+            int(v2),
+            b"/Rotate",
+            (0, 0, 0),
+            0,
+        )
+    if name == "stream_Filter_twice":
+        plain = b"1 0 0 rg 10 10 20 20 re f"
+        packed = zlib.compress(plain)
+        s3 = (
+            b"<< /Length "
+            + str(len(packed)).encode()
+            + b" /Filter /FlateDecode /Filter /FlateDecode >>\nstream\n"
+            + packed
+            + b"\nendstream"
+        )
+        return _page_pdf(objects={3: s3}), "fill_colours", [RED], b"/Filter", (0, 0, 0), 0
+    if name == "font_Encoding":
+        v1, v2 = pair(b"<< /Differences [65 /A] >>", b"<< /Differences [65 /B] >>")
+        f6 = (
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+            + v1
+            + b" /Encoding "
+            + v2
+            + b" >>"
+        )
+        exp = "A" if b"/A]" in v2 else "B"
+        return (
+            _page_pdf(
+                b"BT /F1 12 Tf (A) Tj ET", resources=b"<< /Font << /F1 6 0 R >> >>", objects={6: f6}
+            ),
+            "glyphs",
+            exp,
+            b"/Encoding",
+            (0, 0, 0),
+            0,
+        )
+    if name in ("resource_F1_twice", "resource_Font_twice"):
+        v1, v2 = pair(b"6 0 R", b"7 0 R")
+        objs = {
+            6: _font_obj(b"<< /Differences [65 /A] >>"),
+            7: _font_obj(b"<< /Differences [65 /B] >>"),
+        }
+        exp = "A" if v2 == b"6 0 R" else "B"
+        res = (
+            b"<< /Font << /F1 " + v1 + b" /F1 " + v2 + b" >> >>"
+            if name == "resource_F1_twice"
+            else (
+                b"<< /Font "
+                + (b"<< /F1 6 0 R >>" if v1 == b"6 0 R" else b"<< /F1 7 0 R >>")
+                + b" /Font "
+                + (b"<< /F1 6 0 R >>" if v2 == b"6 0 R" else b"<< /F1 7 0 R >>")
+                + b" >>"
+            )
+        )
+        key = b"/F1" if name == "resource_F1_twice" else b"/Font"
+        return (
+            _page_pdf(b"BT /F1 12 Tf (A) Tj ET", resources=res, objects=objs),
+            "glyphs",
+            exp,
+            key,
+            (0, 0, 0),
+            0,
+        )
+    if name == "resource_Fx_twice":
+        v1, v2 = pair(b"7 0 R", b"8 0 R")
+        f7 = stream(
+            b"1 0 0 rg 10 10 20 20 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+        )
+        f8 = stream(
+            b"0 0 1 rg 10 10 20 20 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+        )
+        exp = RED if v2 == b"7 0 R" else BLUE
+        return (
+            _page_pdf(
+                b"/Fx Do",
+                resources=b"<< /XObject << /Fx " + v1 + b" /Fx " + v2 + b" >> >>",
+                objects={7: f7, 8: f8},
+            ),
+            "fill_colours",
+            [exp],
+            b"/Fx",
+            (0, 0, 0),
+            0,
+        )
+    if name == "ExtGState_LW":
+        gs = b"<< /Type /ExtGState /LW 1 /LW 4 >>"
+        return (
+            _page_pdf(
+                b"/GS1 gs 1 0 0 rg 10 10 20 20 re f",
+                resources=b"<< /ExtGState << /GS1 6 0 R >> >>",
+                objects={6: gs},
+            ),
+            "fill_colours",
+            [RED],
+            b"/LW",
+            (0, 0, 0),
+            0,
+        )
+    if name == "form_BBox":
+        form = stream(
+            b"1 0 0 rg 1 1 5 5 re f",
+            b"/Type /XObject /Subtype /Form /BBox [0 0 10 10] /BBox [0 0 20 20]",
+        )
+        return (
+            _page_pdf(b"/Fx Do", resources=b"<< /XObject << /Fx 7 0 R >> >>", objects={7: form}),
+            "fill_colours",
+            [RED],
+            b"/BBox",
+            (0, 0, 0),
+            0,
+        )
+    if name == "form_Matrix":
+        form = stream(
+            b"1 0 0 rg 1 1 5 5 re f",
+            b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"
+            b" /Matrix [1 0 0 1 0 0] /Matrix [1 0 0 1 5 0]",
+        )
+        return (
+            _page_pdf(b"/Fx Do", resources=b"<< /XObject << /Fx 7 0 R >> >>", objects={7: form}),
+            "fill_colours",
+            [RED],
+            b"/Matrix",
+            (0, 0, 0),
+            0,
+        )
+    if name == "annot_Rect":
+        v1, v2 = pair(b"[0 0 10 10]", b"[20 20 60 40]")
+        a5 = b"<< /Type /Annot /Subtype /Square /Rect " + v1 + b" /Rect " + v2 + b" /F 4 >>"
+        exp = (0.0, 0.0, 10.0, 10.0) if v2 == b"[0 0 10 10]" else (20.0, 20.0, 60.0, 40.0)
+        return (
+            _page_pdf(b"0 0 m 1 0 l S", page_extra=b" /Annots [5 0 R]", objects={5: a5}),
+            "annot_rect",
+            exp,
+            b"/Rect",
+            (1, 0, 0),
+            0,
+        )
+    if name == "annot_F":
+        v1, v2 = pair(b"4", b"0")
+        a5 = b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F " + v1 + b" /F " + v2 + b" >>"
+        return (
+            _page_pdf(b"0 0 m 1 0 l S", page_extra=b" /Annots [5 0 R]", objects={5: a5}),
+            "annot_flags",
+            int(v2),
+            b"/F",
+            (1, 0, 0),
+            0,
+        )
+    if name == "annot_AP":
+        v1, v2 = pair(b"<< /N 10 0 R >>", b"<< /N 11 0 R >>")
+        ap10 = stream(b"1 0 0 rg 0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
+        ap11 = stream(b"0 0 1 rg 0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
+        a5 = (
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F 4 /AP "
+            + v1
+            + b" /AP "
+            + v2
+            + b" >>"
+        )
+        return (
+            _page_pdf(
+                b"0 0 m 1 0 l S",
+                page_extra=b" /Annots [5 0 R]",
+                objects={5: a5, 10: ap10, 11: ap11},
+            ),
+            "predicates",
+            None,
+            b"/AP",
+            (1, 0, 0),
+            1,
+        )
+    if name == "field_T":
+        v1, v2 = pair(b"(alpha)", b"(beta)")
+        f5 = (
+            b"<< /Type /Annot /Subtype /Widget /Rect [10 10 60 30] /FT /Tx /T "
+            + v1
+            + b" /T "
+            + v2
+            + b" /V (val) /F 4 >>"
+        )
+        return (
+            _page_pdf(
+                b"",
+                page_extra=b" /Annots [5 0 R]",
+                catalog_extra=b" /AcroForm << /Fields [5 0 R] >>",
+                objects={5: f5},
+            ),
+            "field_name",
+            "beta" if v2 == b"(beta)" else "alpha",
+            b"/T",
+            (0, 1, 1),
+            0,
+        )
+    if name == "field_V":
+        v1, v2 = pair(b"(vOne)", b"(vTwo)")
+        f5 = (
+            b"<< /Type /Annot /Subtype /Widget /Rect [10 10 60 30] /FT /Tx /T (fld) /V "
+            + v1
+            + b" /V "
+            + v2
+            + b" /F 4 >>"
+        )
+        return (
+            _page_pdf(
+                b"",
+                page_extra=b" /Annots [5 0 R]",
+                catalog_extra=b" /AcroForm << /Fields [5 0 R] >>",
+                objects={5: f5},
+            ),
+            "field_value",
+            "vTwo" if v2 == b"(vTwo)" else "vOne",
+            b"/V",
+            (0, 1, 1),
+            0,
+        )
+    if name == "field_FT":
+        v1, v2 = pair(b"/Tx", b"/Btn")
+        f5 = (
+            b"<< /Type /Annot /Subtype /Widget /Rect [10 10 60 30] /FT "
+            + v1
+            + b" /FT "
+            + v2
+            + b" /T (fld) /F 4 >>"
+        )
+        exp = FieldType.CHECKBOX if v2 == b"/Btn" else FieldType.TEXT
+        return (
+            _page_pdf(
+                b"",
+                page_extra=b" /Annots [5 0 R]",
+                catalog_extra=b" /AcroForm << /Fields [5 0 R] >>",
+                objects={5: f5},
+            ),
+            "field_type",
+            exp,
+            b"/FT",
+            (0, 1, 1),
+            0,
+        )
+    if name == "AcroForm_Fields_twice":
+        af = b"<< /Fields 20 0 R /Fields 21 0 R >>"
+        objs = {5: widget, 20: b"[5 0 R]", 21: b"[5 0 R]"}
+        return (
+            _page_pdf(
+                b"",
+                page_extra=b" /Annots [5 0 R]",
+                catalog_extra=b" /AcroForm " + af,
+                objects=objs,
+            ),
+            "field_name",
+            "fld",
+            b"/Fields",
+            (0, 1, 1),
+            0,
+        )
+    if name == "catalog_AcroForm_twice":
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm 22 0 R /AcroForm 23 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b""),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+                b" /Contents 3 0 R /Annots [5 0 R] >>"
+            ),
+            5: widget,
+            22: b"<< /Fields [5 0 R] >>",
+            23: b"<< /Fields [5 0 R] >>",
+        }
+        return build(objs, 1), "field_name", "fld", b"/AcroForm", (0, 1, 1), 0
+    if name == "catalog_Lang":
+        return (
+            _page_pdf(b"0 0 m 5 0 l S", catalog_extra=b" /Lang (en) /Lang (fr)"),
+            "predicates",
+            None,
+            b"/Lang",
+            (0, 0, 0),
+            0,
+        )
+    if name == "field_Kids_twice":
+        parent = b"<< /FT /Tx /Kids 30 0 R /Kids 31 0 R /T (parent) >>"
+        kid = b"<< /Type /Annot /Subtype /Widget /Rect [10 10 60 30] /Parent 6 0 R >>"
+        objs = {6: parent, 25: kid, 30: b"[25 0 R]", 31: b"[25 0 R]"}
+        return (
+            build(
+                {
+                    1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+                    2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+                    3: stream(b""),
+                    4: (
+                        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+                        b" /Contents 3 0 R /Annots [25 0 R] >>"
+                    ),
+                    **objs,
+                },
+                1,
+            ),
+            "predicates",
+            None,
+            b"/Kids",
+            (0, 1, 1),
+            0,
+        )
+    raise ValueError(name)
+
+
+_PLACE_NAMES = [
+    "page_MediaBox",
+    "page_Rotate",
+    "page_Contents",
+    "page_Resources",
+    "pages_inherited_MediaBox",
+    "pages_inherited_Rotate",
+    "stream_Filter_twice",
+    "font_Encoding",
+    "resource_F1_twice",
+    "resource_Font_twice",
+    "resource_Fx_twice",
+    "ExtGState_LW",
+    "form_BBox",
+    "form_Matrix",
+    "annot_Rect",
+    "annot_F",
+    "annot_AP",
+    "field_T",
+    "field_V",
+    "field_FT",
+    "AcroForm_Fields_twice",
+    "catalog_AcroForm_twice",
+    "catalog_Lang",
+    "field_Kids_twice",
+]
+
+
+@pytest.mark.parametrize("name", _PLACE_NAMES)
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
+    data, kind, exp, key, (n_ann, n_wid, n_fld), expected_ps = _place_case(name, swap)
+
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        wid = pdfacts.widgets(doc, 0)
+        flds = pdfacts.fields(doc)
+        # Absence of a mis-read loss is shown by known lists, never _LOST Unknown.
+        assert isinstance(ann, tuple) and len(ann) == n_ann, ann
+        assert isinstance(wid, tuple) and len(wid) == n_wid, wid
+        assert isinstance(flds, tuple) and len(flds) == n_fld, flds
+
+        ins = pdfacts.inspect(doc)
+        assert not isinstance(ins.objects, Unknown), ins.objects
+        assert not isinstance(ins.active_content, Unknown), ins.active_content
+
+        if kind == "box":
+            assert _rect4(doc.pages[0].geometry.visible_box) == exp
+        elif kind == "rotate":
+            assert doc.pages[0].geometry.rotation == exp
+        elif kind == "glyphs":
+            v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+            assert isinstance(v1, tuple) and [g.text for g in v1] == [exp], v1
+        elif kind == "fill_colours":
+            p = pdfacts.paths(doc, 0)
+            assert isinstance(p, tuple) and [x.fill_colour for x in p] == exp, p
+        elif kind == "annot_rect":
+            assert _rect4(ann[0].rect) == exp, ann
+            assert ann[0].ref.object_number == 5
+        elif kind == "annot_flags":
+            assert ann[0].annotation_flags == exp, ann
+        elif kind == "field_name":
+            assert [f.name for f in flds] == [exp], flds
+        elif kind == "field_value":
+            assert [f.value for f in flds] == [exp], flds
+        elif kind == "field_type":
+            assert [f.type for f in flds] == [exp], flds
+
+        # Item 5: the relaxed warning itself stays in Document.warnings.
+        dw = list(doc.warnings)
+        assert _has_dup_warning(dw, key, OBJ_DUP_SENTENCE), dw
+
+    # Direct QpdfDocument predicates named in scope (a) item 1.
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        for read_call in (
+            lambda: q.page_content_text(0, 100),
+            lambda: q.page_uses_pattern(0),
+            lambda: q.annotation_count(0),
+            lambda: q.annotations_other(0),
+            lambda: q.annotations(0),
+            lambda: q.field_tree(),
+        ):
+            try:
+                read_call()
+            except Exception:
+                pass
+        assert q.misread() is False, q.warnings()
+        assert q.lost_a_value() is False, q.warnings()
+        assert q.parsed_streams(0) == expected_ps
+        assert q.page_uses_pattern(0) is False
+        assert q.structure().misread is False
+        assert q.active_content().misread is False
+    finally:
+        q.close()
+
+
+def test_relaxed_warnings_stay_in_document_warnings_including_non_default_last_key():
+    # A key with #xx spelling whose decoded name contains a space: QPDF prints decoded /Key.
+    data = _page_pdf(b"0 0 m 1 0 l S", page_extra=b" /Foo#20Bar 1 /Foo#20Bar 2")
+    with pdfacts.open(data) as doc:
+        ins = pdfacts.inspect(doc)
+        assert not isinstance(ins.objects, Unknown), ins.objects
+        dw = list(doc.warnings)
+    rx = re.compile(OBJ_DUP_SENTENCE.format(key="/Foo Bar"))
+    assert any(rx.fullmatch(w) for w in dw), dw
+
+
+def test_max_forms_per_page_counts_streams_and_still_enforces_limit():
+    # Page draws form 7 three times (one path in form): 3 streams counted from construction.
+    form = stream(b"1 0 0 rg 0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
+    data = _page_pdf(
+        b"/Fx Do /Fx Do /Fx Do",
+        resources=b"<< /XObject << /Fx 7 0 R >> >>",
+        objects={7: form},
+        page_body=(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /MediaBox [0 0 400 300]"
+            b" /Resources << /XObject << /Fx 7 0 R >> >> /Contents 3 0 R >>"
+        ),
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.parsed_streams(0) == 3
+    finally:
+        q.close()
+
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=3)) as doc:
+        found = pdfacts.paths(doc, 0)
+        assert isinstance(found, tuple) and len(found) == 3, found
+        assert all(p.fill_colour == RED for p in found)
+
+    with (
+        pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as doc,
+        pytest.raises(pdfacts.LimitExceededError) as exc,
+    ):
+        pdfacts.paths(doc, 0)
+    assert exc.value.found == 3
+
+
+# --- Object-stream forms of the duplicate-key warning ---------------------------------
+
+
+def _objstm_place(swap: bool, which: str) -> bytes:
+    def pair(a: bytes, b: bytes) -> tuple[bytes, bytes]:
+        return (b, a) if swap else (a, b)
+
+    if which == "annot_in_objstm":
+        v1, v2 = pair(b"[0 0 10 10]", b"[20 20 60 40]")
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b""),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+                b" /Contents 3 0 R /Annots [30 0 R] >>"
+            ),
+        }
+        comp_body = b"<< /Type /Annot /Subtype /Square /Rect " + v1 + b" /Rect " + v2 + b" /F 4 >>"
+        compressed = [(30, comp_body)]
+        return build_with_object_stream(objs, compressed, {30: 0}, 1)
+    if which == "font_in_objstm":
+        v1, v2 = pair(b"<< /Differences [65 /A] >>", b"<< /Differences [65 /B] >>")
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b"BT /F1 12 Tf (A) Tj ET"),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Font << /F1 32 0 R >> >> /Contents 3 0 R >>"
+            ),
+        }
+        comp_body = (
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+            + v1
+            + b" /Encoding "
+            + v2
+            + b" >>"
+        )
+        return build_with_object_stream(objs, [(32, comp_body)], {32: 0}, 1)
+    if which == "ExtGState_in_objstm":
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b"/GS1 gs 1 0 0 rg 10 10 20 20 re f"),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /ExtGState << /GS1 31 0 R >> >> /Contents 3 0 R >>"
+            ),
+        }
+        comp_body = b"<< /Type /ExtGState /LW 1 /LW 4 >>"
+        return build_with_object_stream(objs, [(31, comp_body)], {31: 0}, 1)
+    raise ValueError(which)
+
+
+@pytest.mark.parametrize("which", ["annot_in_objstm", "font_in_objstm", "ExtGState_in_objstm"])
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
+    data = _objstm_place(swap, which)
+    obj_num = {"annot_in_objstm": 30, "font_in_objstm": 32, "ExtGState_in_objstm": 31}[which]
+    key = {
+        "annot_in_objstm": b"/Rect",
+        "font_in_objstm": b"/Encoding",
+        "ExtGState_in_objstm": b"/LW",
+    }[which]
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        _ = q.structure()
+        assert q.misread() is False, q.warnings()
+        assert q.lost_a_value() is False, q.warnings()
+        assert q.parsed_streams(0) == (0 if which != "ExtGState_in_objstm" else 0)
+        assert q.page_uses_pattern(0) is False
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        dw = list(doc.warnings)
+        ins = pdfacts.inspect(doc)
+        assert not isinstance(ins.objects, Unknown)
+        ann = pdfacts.annotations(doc, 0)
+        assert isinstance(ann, tuple)
+        if which == "annot_in_objstm":
+            assert len(ann) == 1 and ann[0].ref.object_number == obj_num
+            v2 = b"[0 0 10 10]" if swap else b"[20 20 60 40]"
+            exp = (20.0, 20.0, 60.0, 40.0) if v2 == b"[20 20 60 40]" else (0.0, 0.0, 10.0, 10.0)
+            assert _rect4(ann[0].rect) == exp
+        elif which == "font_in_objstm":
+            v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+            exp = "B" if swap is False else "A"
+            assert isinstance(v1, tuple) and [g.text for g in v1] == [exp], v1
+        assert any(
+            "object stream " in w
+            and f"(object {obj_num} 0," in w
+            and re.fullmatch(OBJ_DUP_SENTENCE.format(key=re.escape(key.decode())), w)
+            for w in dw
+        ), dw
+
+
+# --- Kept cases: /Length companions, whole-sentence regex, inline images, ObjStm stream ---
+
+
+def _length_dup_pdf(first: bytes, second: bytes) -> bytes:
+    raw = b"BT /F1 12 Tf (Hi) Tj ET\n"  # 24 bytes
+    tail = b" >>\nstream\n" + raw + b"\nendstream"
+    s3 = b"<< /Length " + first + b" /Length " + second + tail
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: s3,
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+                b" /Resources << /Font << /F1 6 0 R >> >> /Contents 3 0 R /Annots [5 0 R] >>"
+            ),
+            5: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /F 4 >>",
+            6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+        1,
+    )
+
+
+def test_wrong_last_Length_expected_endstream_still_misread():
+    raw = b"BT /F1 12 Tf (Hi) Tj ET\n"
+    assert len(raw) == 24
+    data = _length_dup_pdf(str(len(raw)).encode(), b"3")
+    with pdfacts.open(data) as doc:
+        v2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)  # decodes the content stream first
+        ann = pdfacts.annotations(doc, 0)
+        dw = list(doc.warnings)
+        assert isinstance(v2, Unknown) and v2.reason is UnknownReason.UNREADABLE
+        assert ann == LOST, ann
+        assert _has_dup_warning(dw, b"/Length", OBJ_DUP_SENTENCE)
+        assert any(w.endswith("): expected endstream") for w in dw), dw
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        q.page_content_text(0, 100)
+        assert q.misread() is True
+        assert q.lost_a_value() is True
+        assert q.structure().misread is True
+        assert q.parsed_streams(0) is None
+    finally:
+        q.close()
+
+
+def test_null_last_Length_lacks_Length_key_still_misread():
+    raw = b"BT /F1 12 Tf (Hi) Tj ET\n"
+    data = _length_dup_pdf(str(len(raw)).encode(), b"null")
+    with pdfacts.open(data) as doc:
+        v2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)  # decodes the content stream first
+        ann = pdfacts.annotations(doc, 0)
+        dw = list(doc.warnings)
+        assert isinstance(v2, Unknown) and v2.reason is UnknownReason.UNREADABLE
+        assert ann == LOST, ann
+        assert _has_dup_warning(dw, b"/Length", OBJ_DUP_SENTENCE)
+        assert any(w.endswith("): stream dictionary lacks /Length key") for w in dw), dw
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        q.page_content_text(0, 100)
+        assert q.misread() is True
+        assert q.lost_a_value() is True
+        assert q.structure().misread is True
+    finally:
+        q.close()
+
+
+def test_dup_key_warning_regex_matches_whole_sentence_only():
+    ok_plain = (
+        "stream <input> (object 6 0, offset 236): dictionary has duplicated key /K; "
+        "last occurrence overrides earlier ones"
+    )
+    ok_objstm = (
+        "stream <input> object stream 7 (object 6 0, offset 6): dictionary has duplicated key /K; "
+        "last occurrence overrides earlier ones"
+    )
+    ok_key_space = (
+        "stream <input> (object 6 0, offset 10): dictionary has duplicated key /Foo Bar; "
+        "last occurrence overrides earlier ones"
+    )
+    for good in (ok_plain, ok_objstm, ok_key_space):
+        assert qpdf_backend._countable(good) is True
+        assert qpdf_backend._loses_a_value(good) is False
+
+    kept = [
+        "note: " + ok_plain,
+        ok_plain + " and another warning",
+        ok_plain + ", expected endstream",
+        ok_plain.replace("dictionary has duplicated", "dictionary may have duplicated"),
+        "stream <input> (object 6 0, offset 286): expected endstream",
+        "stream <input> (object 6 0, offset 233): stream dictionary lacks /Length key",
+        "stream <input> (object 5 0, offset 20): name with stray # will not work with PDF >= 1.2",
+        "content stream objects stream 4 0 (content, offset 6): dictionary has duplicated key"
+        " /K; last occurrence overrides earlier ones",
+        "stream <input> (trailer, offset 408): dictionary has duplicated key /Size;"
+        " last occurrence overrides earlier ones",
+    ]
+    for msg in kept:
+        assert qpdf_backend._countable(msg) is False, msg
+    # Stray # keeps its existing special rule in _loses_a_value, not in _countable.
+    assert qpdf_backend._loses_a_value(kept[6]) is False
+
+
+def test_trailer_size_dup_key_unchanged_not_counted_misread():
+    base = _page_pdf(b"0 0 m 10 0 l S")
+    for pair in (b"/Size 5 /Size 5", b"/Size 5 /Size 99", b"/Size 99 /Size 5"):
+        data = re.sub(
+            rb"<< /Size (\d+) /Root 1 0 R >>",
+            rb"<< " + pair + rb" /Root 1 0 R >>",
+            base,
+            count=1,
+        )
+        with pdfacts.open(data) as doc:
+            dw = list(doc.warnings)
+            assert any("(trailer, offset " in w and "duplicated key /Size" in w for w in dw), dw
+        q = qpdf_backend.QpdfDocument.open(data, None)
+        try:
+            assert q.misread() is False
+            assert q.lost_a_value() is False
+            assert q.structure().misread is False
+            assert q.parsed_streams(0) == 0
+        finally:
+            q.close()
+
+
+def _pattern_page_with_content(content: bytes, extra=None, resources: bytes | None = None) -> bytes:
+    objects = {5: _CELL, **(extra or {})}
+    return _page_pdf(
+        content,
+        resources=resources or b"<< /Pattern << /P0 5 0 R >> /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", **objects},
+    )
+
+
+_PC = b"q /Pattern cs /P0 scn 10 10 30 30 re f Q 1 0 0 rg 100 10 30 30 re f "
+
+
+@pytest.mark.parametrize(
+    "hdr",
+    [
+        pytest.param(b"/W 4 /W 2", id="W-twice"),
+        pytest.param(b"/Width 4 /Width 2", id="Width-twice"),
+        pytest.param(b"/W 2 /Width 4", id="W-and-Width"),
+        pytest.param(b"/#57 4 /#57 2", id="escaped-W-twice"),
+    ],
+)
+def test_inline_image_header_written_twice_colours_stay_as_today(hdr: bytes):
+    ii = b"BI " + hdr + b" /H 1 /CS /G /BPC 8 ID \x00\x00\x00\x00 EI "
+    # Without a pattern colour, the page's red fill is known as today.
+    data_plain = _page_pdf(b"1 0 0 rg 100 10 30 30 re f " + ii)
+    with pdfacts.open(data_plain) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and [x.fill_colour for x in p] == [RED], p
+    # Where a pattern colour is set, inline image makes colours unknown as today.
+    data_pat = _pattern_page_with_content(_PC + ii)
+    with pdfacts.open(data_pat) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2, p
+        assert [x.fill_colour for x in p] == [UNPAIRED_FILL_UNKNOWN, UNPAIRED_FILL_UNKNOWN], p
+
+
+def test_stream_object_body_inside_object_stream_still_cannot_count():
+    # Object 21 is an entry of object stream 7 whose body is a stream object.
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+                b" /Contents [20 0 R 21 0 R 22 0 R]"
+                b" /Resources << /Pattern << /P0 5 0 R >> >> >>"
+            ),
+            5: _CELL,
+            20: stream(b"q /Pattern cs /P0 scn Q 0.749 g"),
+            22: stream(b"10 10 50 50 re f"),
+        },
+        [(21, stream(b"/Pattern cs /P0 scn"))],
+        {21: 0},
+        1,
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.parsed_streams(0) is None
+        assert q.page_uses_pattern(0) is None
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+
+
+# --- Content-stream duplicate keys (item 2) --------------------------------------------
+
+
+def _bdc_text_pdf(bdc_dict: bytes, *, parts: int = 1) -> bytes:
+    content = b"BT /F1 12 Tf /OC " + bdc_dict + b" BDC (Hi) Tj EMC ET"
+    resources = b"<< /Font << /F1 6 0 R >> >>"
+    f6 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    if parts == 1:
+        return _page_pdf(content, resources=resources, objects={6: f6})
+    half = len(content) // 2
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            20: stream(content[:half]),
+            21: stream(content[half:]),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources "
+                + resources
+                + b" /Contents [20 0 R 21 0 R] >>"
+            ),
+            6: f6,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
+@pytest.mark.parametrize("order", [b"/K 1 /K 2", b"/K 2 /K 1"], ids=["1-then-2", "2-then-1"])
+def test_bdc_content_dup_key_V2_V3_known_and_warning_kept(order: bytes, parts: int):
+    data = _bdc_text_pdf(b"<< " + order + b" >>", parts=parts)
+    with pdfacts.open(data) as doc:
+        for rules in (TextRules.V2, TextRules.V3):
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert isinstance(g, tuple), g
+            assert [x.text for x in g] == ["H", "i"], g
+        words = pdfacts.words(doc, 0, rules=TextRules.V2)
+        assert isinstance(words, tuple) and [w.text for w in words] == ["Hi"], words
+        dw = list(doc.warnings)
+        assert _has_dup_warning(dw, b"/K", CONTENT_DUP_SENTENCE), dw
+
+
+@pytest.mark.parametrize("parts", [1, 2], ids=["one-stream", "two-streams"])
+@pytest.mark.parametrize("order", [b"/K 1 /K 2", b"/K 2 /K 1"], ids=["1-then-2", "2-then-1"])
+def test_bdc_content_dup_key_colours_known(order: bytes, parts: int):
+    if parts == 1:
+        data = _pattern_page_with_content(_PC + b"/OC << " + order + b" >> BDC q Q EMC")
+    else:
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+                5: _CELL,
+                20: stream(_PC),
+                21: stream(b"/OC << " + order + b" >> BDC q Q EMC"),
+                4: (
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+                    b" /Resources << /Pattern << /P0 5 0 R >> >> /Contents [20 0 R 21 0 R] >>"
+                ),
+            },
+            1,
+        )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is not None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and [x.fill_colour for x in p] == [
+            PATTERN_FILL_UNKNOWN,
+            RED,
+        ], p
+
+
+@pytest.mark.parametrize("pair", [b"1 2", b"2 1"], ids=["1-2", "2-1"])
+def test_qpdffake_non_name_warning_still_counts(pair: bytes):
+    data = _bdc_text_pdf(b"<< " + pair + b" >>")
+    with pdfacts.open(data) as doc:
+        for rules in (TextRules.V2, TextRules.V3):
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert g == Unknown(
+                UnknownReason.UNREADABLE, "QPDF warns while it reads the content"
+            ), g
+        dw = list(doc.warnings)
+        assert any("expected dictionary key but found non-name object" in w for w in dw), dw
+
+    # Colours: QPDFFake warning while reading content also still makes colours unknown.
+    pat_data = _pattern_page_with_content(_PC + b"/OC << " + pair + b" >> BDC q Q EMC")
+    q = qpdf_backend.QpdfDocument.open(pat_data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(pat_data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2
+        assert all(isinstance(x.fill_colour, Unknown) for x in p), p
+
+
+# --- PDFium-blind places (item 4): same mis-read rule, existing handling unchanged ------
+
+
+def test_pdfium_blind_inline_page_in_Kids_handling_unchanged():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: (
+                b"<< /Type /Pages /Kids [<< /Type /Page /Parent 2 0 R"
+                b" /MediaBox [0 0 100 100] /MediaBox [0 0 200 200] /Resources << >>"
+                b" /Contents 3 0 R >>] /Count 1 >>"
+            ),
+            3: stream(b"0 0 m 10 0 l S"),
+        },
+        1,
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        q.page_count()
+        assert q.lost_a_value() is False
+        assert q.misread() is False, q.warnings()
+        # Existing check: QPDF converted the direct kid, so page objects are not as written.
+        with pytest.raises(EngineFailure):
+            q.parsed_streams(0)
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert isinstance(ann, Unknown)
+        dw = list(doc.warnings)
+        assert any("duplicated key /MediaBox" in w for w in dw)
+
+
+@pytest.mark.parametrize("swap", [False, True], ids=["Square-then-Text", "Text-then-Square"])
+def test_pdfium_blind_indirect_annot_subtype_uses_same_relaxation(swap: bool):
+    first, last = (b"/Text", b"/Square") if swap else (b"/Square", b"/Text")
+    a5 = b"<< /Type /Annot /Subtype " + first + b" /Subtype " + last + b" /Rect [0 0 10 10] /F 4 >>"
+    data = _page_pdf(b"", page_extra=b" /Annots [5 0 R]", objects={5: a5})
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert isinstance(ann, tuple) and len(ann) == 1, ann
+        assert ann[0].ref.object_number == 5
+        assert ann[0].ref.kind == ("Square" if last == b"/Square" else "Text"), ann
+        assert _has_dup_warning(list(doc.warnings), b"/Subtype", OBJ_DUP_SENTENCE)
+
+
+@pytest.mark.parametrize("swap", [False, True], ids=["Tx-then-Btn", "Btn-then-Tx"])
+def test_pdfium_blind_inline_field_dict_existing_fields_unchanged(swap: bool):
+    v1, v2 = (b"/Tx", b"/Btn") if not swap else (b"/Btn", b"/Tx")
+    t1, t2 = (b"inlineF", b"inlineF2") if not swap else (b"inlineF2", b"inlineF")
+    inner = b"<< /FT " + v1 + b" /FT " + v2 + b" /T (" + t1 + b") /T (" + t2 + b") >>"
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [" + inner + b"] >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b"0 0 m 10 0 l S"),
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]"
+                b" /Resources << >> /Contents 3 0 R >>"
+            ),
+        },
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        flds = pdfacts.fields(doc)
+        assert isinstance(flds, tuple) and len(flds) == 1, flds
+        assert flds[0].name == ("inlineF2" if not swap else "inlineF"), flds
+        assert flds[0].type == (FieldType.CHECKBOX if v2 == b"/Btn" else FieldType.TEXT), flds
+        q_dw = list(doc.warnings)
+        assert _has_dup_warning(q_dw, b"/FT", OBJ_DUP_SENTENCE)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        _ = q.field_tree()
+        assert q.lost_a_value() is False, q.warnings()
+    finally:
+        q.close()
+
+
+# --- Encryption dictionary (Step 1b) ---------------------------------------------------
+
+_RC4_PAD = bytes(
+    [
+        0x28,
+        0xBF,
+        0x4E,
+        0x5E,
+        0x4E,
+        0x75,
+        0x8A,
+        0x41,
+        0x64,
+        0x00,
+        0x4E,
+        0x56,
+        0xFF,
+        0xFA,
+        0x01,
+        0x08,
+        0x2E,
+        0x2E,
+        0x00,
+        0xB6,
+        0xD0,
+        0x68,
+        0x3E,
+        0x80,
+        0x2F,
+        0x0C,
+        0xA9,
+        0xFE,
+        0x64,
+        0x53,
+        0x69,
+        0x7A,
+    ]
+)
+_ENC_USER_PW = "u"
+_ENC_TEXTS = ("AlphaText", "BetaText")
+
+
+def _rc4(key: bytes, data: bytes) -> bytes:
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+    i = j = 0
+    out = bytearray()
+    for b in data:
+        i = (i + 1) & 0xFF
+        j = (j + s[i]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+        out.append(b ^ s[(s[i] + s[j]) & 0xFF])
+    return bytes(out)
+
+
+def _pdf_tokens(b: bytes) -> list[bytes]:
+    toks: list[bytes] = []
+    i, n = 0, len(b)
+    ws = b" \t\r\n\f\x00"
+    while i < n:
+        while i < n and b[i] in ws:
+            i += 1
+        if i >= n:
+            break
+        start = i
+        if b[i : i + 2] == b"<<":
+            depth = 0
+            while i < n:
+                if b[i : i + 2] == b"<<":
+                    depth += 1
+                    i += 2
+                    continue
+                if b[i : i + 2] == b">>":
+                    depth -= 1
+                    i += 2
+                    if depth == 0:
+                        break
+                    continue
+                i += 1
+            toks.append(b[start:i])
+        elif b[i : i + 1] == b"<":
+            i = b.index(b">", i) + 1
+            toks.append(b[start:i])
+        elif b[i : i + 1] == b"(":
+            depth = 1
+            i += 1
+            while i < n and depth:
+                c = b[i]
+                if c == 0x5C:
+                    i += 2
+                    continue
+                if c == 0x28:
+                    depth += 1
+                elif c == 0x29:
+                    depth -= 1
+                i += 1
+            toks.append(b[start:i])
+        elif b[i : i + 1] == b"[":
+            i = b.index(b"]", i) + 1
+            toks.append(b[start:i])
+        elif b[i : i + 1] == b"/":
+            i += 1
+            while i < n and b[i] not in ws + b"/<>[]()":
+                i += 1
+            toks.append(b[start:i])
+        else:
+            while i < n and b[i] not in ws + b"/<>[]()":
+                i += 1
+            toks.append(b[start:i])
+    return toks
+
+
+def _pairs(d: bytes) -> list[tuple[bytes, bytes]]:
+    toks = _pdf_tokens(d.strip()[2:-2])
+    return [(toks[i], toks[i + 1]) for i in range(0, len(toks), 2)]
+
+
+def _unpairs(pairs) -> bytes:
+    return b"<< " + b" ".join(k + b" " + v for k, v in pairs) + b" >>"
+
+
+@lru_cache(maxsize=1)
+def _encrypt_template():
+    contents = [b"BT /F1 24 Tf 10 100 Td (" + t.encode("ascii") + b") Tj ET\n" for t in _ENC_TEXTS]
+    plain = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>"
+            ),
+            4: stream(contents[0]),
+            5: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>"
+            ),
+            6: stream(contents[1]),
+            7: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+        1,
+    )
+    enc = encrypt(
+        plain,
+        user=_ENC_USER_PW,
+        owner="owner",
+        R=4,
+        aes=False,
+        metadata=False,
+        object_streams=False,
+        compress=False,
+    )
+    xs = int(enc[enc.rindex(b"startxref") :].split()[1])
+    lines = enc[xs:].split(b"\n")
+    count = int(lines[1].split()[1])
+    offsets = {}
+    for i in range(count):
+        off_s, _g, kind = lines[2 + i].split()
+        if kind == b"n":
+            offsets[i] = int(off_s)
+    ordered = sorted(offsets.items(), key=lambda kv: kv[1])
+    bodies = {}
+    for idx, (num, off) in enumerate(ordered):
+        end_off = ordered[idx + 1][1] if idx + 1 < len(ordered) else xs
+        chunk = enc[off:end_off]
+        hdr = b"%d 0 obj\n" % num
+        assert chunk.startswith(hdr)
+        bodies[num] = chunk[len(hdr) : chunk.rindex(b"endobj")].rstrip(b"\r\n")
+    tbytes = enc[enc.rindex(b"trailer") :]
+    id_tok = re.search(rb"/ID\s*(\[[^\]]*\])", tbytes).group(1)
+    en_num = int(re.search(rb"/Encrypt\s+(\d+)\s+0\s+R", tbytes).group(1))
+    root_num = int(re.search(rb"/Root\s+(\d+)\s+0\s+R", tbytes).group(1))
+    pairs = _pairs(bodies[en_num])
+    orig_map = dict(pairs)
+    id0 = bytes.fromhex(id_tok.split(b"<")[1].split(b">")[0].decode("ascii"))
+    key_len = int(orig_map[b"/Length"]) // 8
+    md5_in = (
+        (_ENC_USER_PW.encode("latin1") + _RC4_PAD)[:32]
+        + bytes.fromhex(orig_map[b"/O"][1:-1].decode("ascii"))
+        + struct.pack("<i", int(orig_map[b"/P"]))
+        + id0
+        + b"\xff\xff\xff\xff"
+    )
+    h = hashlib.md5(md5_in).digest()
+    for _ in range(50):
+        h = hashlib.md5(h[:key_len]).digest()
+    file_key = h[:key_len]
+
+    def wrong_for(k: bytes) -> bytes:
+        if k in (b"/O", b"/U"):
+            raw = bytes.fromhex(orig_map[k][1:-1].decode("ascii"))
+            return b"<" + bytes(b ^ 0xFF for b in raw).hex().encode("ascii") + b">"
+        return {
+            b"/V": b"2",
+            b"/R": b"2",
+            b"/P": str(int(orig_map[b"/P"]) + 4).encode("ascii"),
+            b"/Length": b"40",
+            b"/Filter": b"/Other",
+            b"/StmF": b"/Identity",
+            b"/StrF": b"/Identity",
+            b"/CFM": b"/None",
+        }[k]
+
+    return {
+        "bodies": bodies,
+        "pairs": pairs,
+        "en_num": en_num,
+        "root_num": root_num,
+        "id_tok": id_tok,
+        "file_key": file_key,
+        "orig_map": orig_map,
+        "wrong_for": wrong_for,
+    }
+
+
+def _encrypt_body_for(key: bytes, order: str) -> bytes:
+    t = _encrypt_template()
+    if key == b"/CFM":
+        out_p = []
+        for k, v in t["pairs"]:
+            if k != b"/CF":
+                out_p.append((k, v))
+                continue
+            cf_out = []
+            for ck, cv in _pairs(v):
+                if ck != b"/StdCF":
+                    cf_out.append((ck, cv))
+                    continue
+                inner = []
+                for ik, iv in _pairs(cv):
+                    if ik != b"/CFM":
+                        inner.append((ik, iv))
+                        continue
+                    right = dict(_pairs(dict(_pairs(v))[b"/StdCF"]))[b"/CFM"]
+                    wrong = t["wrong_for"](b"/CFM")
+                    seq = (right, wrong) if order == "right_then_wrong" else (wrong, right)
+                    inner.append((b"/CFM", seq[0]))
+                    inner.append((b"/CFM", seq[1]))
+                cf_out.append((ck, _unpairs(inner)))
+            out_p.append((k, _unpairs(cf_out)))
+        return _unpairs(out_p)
+    rv = t["orig_map"][key]
+    wv = t["wrong_for"](key)
+    seq = (rv, wv) if order == "right_then_wrong" else (wv, rv)
+    out = []
+    for k, v in t["pairs"]:
+        if k == key:
+            out.append((k, seq[0]))
+            out.append((k, seq[1]))
+        else:
+            out.append((k, v))
+    return _unpairs(out)
+
+
+def _pack_encrypt(data_body: bytes, placement: str) -> bytes:
+    t = _encrypt_template()
+    bodies = dict(t["bodies"])
+    bodies[t["en_num"]] = data_body
+    en_num, root, id_tok = t["en_num"], t["root_num"], t["id_tok"]
+    if placement == "indirect":
+        out = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+        offsets = {}
+        for num in sorted(bodies):
+            offsets[num] = len(out)
+            out += b"%d 0 obj\n%s\nendobj\n" % (num, bodies[num])
+        size = max(bodies) + 1
+        xref_at = len(out)
+        out += b"xref\n0 %d\n" % size + b"0000000000 65535 f \n"
+        for num in range(1, size):
+            out += (
+                b"%010d 00000 n \n" % offsets[num] if num in offsets else b"0000000000 65535 f \n"
+            )
+        out += b"trailer\n<< /Size %d /Root %d 0 R /ID %s /Encrypt %d 0 R >>\n" % (
+            size,
+            root,
+            id_tok,
+            en_num,
+        )
+        out += b"startxref\n%d\n%%%%EOF\n" % xref_at
+        return bytes(out)
+    # ObjStm placement: plaintext ObjStm so QPDF can bootstrap /Encrypt from it (measured Step 1b).
+    objstm_num, xref_num = max(bodies) + 10, max(bodies) + 11
+    head = b"%d 0 " % en_num
+    payload = head + data_body + b" "
+    out = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(bodies):
+        if num == en_num:
+            continue
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, bodies[num])
+    offsets[objstm_num] = len(out)
+    out += (
+        b"%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+        % (objstm_num, len(head), len(payload), payload)
+    )
+    offsets[xref_num] = len(out)
+    size = xref_num + 1
+    rows = []
+    for num in range(size):
+        if num == 0 or (num not in offsets and num != en_num):
+            rows.append(bytes([0]) + struct.pack(">I", 0) + struct.pack(">H", 65535))
+        elif num in offsets:
+            rows.append(bytes([1]) + struct.pack(">I", offsets[num]) + struct.pack(">H", 0))
+        else:
+            rows.append(bytes([2]) + struct.pack(">I", objstm_num) + struct.pack(">H", 0))
+    raw_table = b"".join(rows)
+    xd = b"<< /Type /XRef /Size %d /W [1 4 2] /Length %d /Root %d 0 R /ID %s /Encrypt %d 0 R >>" % (
+        size,
+        len(raw_table),
+        root,
+        id_tok,
+        en_num,
+    )
+    out += b"%d 0 obj\n%s\nstream\n%s\nendstream\nendobj\n" % (xref_num, xd, raw_table)
+    out += b"startxref\n%d\n%%%%EOF\n" % offsets[xref_num]
+    return bytes(out)
+
+
+# Keys where both engines take the last value and agree on (opens, page count, text).
+_RELAXED_ENC_KEYS = ["/R", "/O", "/U", "/P", "/Length", "/Filter"]
+
+
+def _assert_encrypted_pages_known(data: bytes):
+    with pdfacts.open(data, password=_ENC_USER_PW) as doc:
+        assert doc.page_count == 2
+        for idx, text in enumerate(_ENC_TEXTS):
+            v1 = pdfacts.glyphs(doc, idx, rules=TextRules.V1)
+            assert isinstance(v1, tuple), v1
+            assert "".join(g.text for g in v1) == text, [g.text for g in v1]
+        v2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert isinstance(v2, tuple), v2
+        assert isinstance(pdfacts.annotations(doc, 0), tuple)
+        assert isinstance(pdfacts.widgets(doc, 0), tuple)
+        ins = pdfacts.inspect(doc)
+        assert not isinstance(ins.objects, Unknown), ins.objects
+
+
+@pytest.mark.parametrize("key", _RELAXED_ENC_KEYS)
+@pytest.mark.parametrize("placement", ["indirect", "objstm"])
+def test_encrypt_dup_key_both_take_last_relaxed(key: str, placement: str):
+    order = "right_then_wrong" if key == "/Length" else "wrong_then_right"
+    body = _encrypt_body_for(key.encode(), order)
+    data = _pack_encrypt(body, placement)
+    if placement == "indirect":
+        _assert_encrypted_pages_known(data)
+        q = qpdf_backend.QpdfDocument.open(data, _ENC_USER_PW)
+        try:
+            assert q.misread() is False, q.warnings()
+            assert q.lost_a_value() is False, q.warnings()
+            assert q.structure().misread is False
+        finally:
+            q.close()
+    else:
+        # In ObjStm placement the ObjStm is unencrypted for bootstrap, so pdfacts's own
+        # separate objects_as_written rule sets qpdf_unknown; check the QpdfDocument predicates
+        # directly (the encryption-dict rule under test) and QPDF's warnings list.
+        q = qpdf_backend.QpdfDocument.open(data, _ENC_USER_PW)
+        try:
+            q.page_count()
+            _ = q.structure()
+            assert q.misread() is False, q.warnings()
+            assert q.lost_a_value() is False, q.warnings()
+            ws = q.warnings()
+            assert _has_dup_warning(ws, key.encode(), OBJ_DUP_SENTENCE), ws
+        finally:
+            q.close()
+        with pdfacts.open(data, password=_ENC_USER_PW) as doc:
+            dw = list(doc.warnings)
+            assert _has_dup_warning(dw, key.encode(), OBJ_DUP_SENTENCE), dw
+
+    # Item 5 for indirect placement: warning stays in Document.warnings even after relaxation.
+    if placement == "indirect":
+        with pdfacts.open(data, password=_ENC_USER_PW) as doc:
+            assert _has_dup_warning(list(doc.warnings), key.encode(), OBJ_DUP_SENTENCE)
+
+
+@pytest.mark.parametrize("key", _RELAXED_ENC_KEYS)
+def test_encrypt_dup_key_wrong_last_both_take_wrong(key: str):
+    # Wrong value last: both engines take wrong value (measured Step 1b).
+    data = _pack_encrypt(_encrypt_body_for(key.encode(), "right_then_wrong"), "indirect")
+    if key == "/Length":
+        # Outer /Length 40 last is masked by /CF /StdCF /Length 16: still decrypts exactly.
+        _assert_encrypted_pages_known(data)
+    elif key == "/Filter":
+        with pytest.raises(pdfacts.EngineError):
+            pdfacts.open(data, password=_ENC_USER_PW)
+    else:
+        with pytest.raises(pdfacts.PasswordRequiredError):
+            pdfacts.open(data, password=_ENC_USER_PW)
+
+
+# Keys where the engines differ on at least one measured value pair: warnings on /Encrypt kept.
+_KEPT_ENC_KEYS = ["/V", "/StmF", "/StrF", "/CFM"]
+
+
+@pytest.mark.parametrize("key", _KEPT_ENC_KEYS)
+@pytest.mark.parametrize("placement", ["indirect", "objstm"])
+@pytest.mark.parametrize(
+    "order", ["wrong_then_right", "right_then_wrong"], ids=["right-last", "wrong-last"]
+)
+def test_encrypt_dup_key_kept_on_encrypt_object(key: str, placement: str, order: str):
+    data = _pack_encrypt(_encrypt_body_for(key.encode(), order), placement)
+
+    try:
+        q = qpdf_backend.QpdfDocument.open(data, _ENC_USER_PW)
+    except EngineFailure:
+        # On /V wrong-last QPDF itself refuses the password (Step 1b).
+        assert key == "/V" and order == "right_then_wrong"
+        return
+    try:
+        _ = q.structure()
+        assert q.misread() is True, q.warnings()
+        assert q.lost_a_value() is True, q.warnings()
+        assert q.structure().misread is True
+    finally:
+        q.close()
+
+
+# --- Scope (b): byte 0x0B token-level rule ---------------------------------------------
+
+
+_VTAB = b"\x0b"
+
+_VTAB_STRING_PIECES = [
+    pytest.param(b"BT /F1 12 Tf (A\x0bB) Tj ET", id="Tj-literal"),
+    pytest.param(b"BT /F1 12 Tf [(L) -20 (A\x0bB) (R)] TJ ET", id="TJ-literal"),
+    pytest.param(b"BT /F1 12 Tf (A\x0bB) ' ET", id="quote-single"),
+    pytest.param(b'BT /F1 12 Tf 0 0 (A\x0bB) " ET', id="quote-double"),
+    pytest.param(b"BT /F1 12 Tf (A\\\x0bB) Tj ET", id="after-backslash"),
+    pytest.param(b"BT /F1 12 Tf (X (A\x0bB) Y) Tj ET", id="nested-outer"),
+    pytest.param(b"BT /F1 12 Tf ((P (Q (A\x0bB)))) Tj ET", id="nested-deep"),
+    pytest.param(b"BT /F1 12 Tf <41\x0b42> Tj ET", id="hex-raw-vtab"),
+    pytest.param(b"BT /F1 12 Tf <41 \x0b 42> Tj ET", id="hex-spaces-vtab"),
+    pytest.param(b"BT /F1 12 Tf [<41\x0b42> -10 <43\x0b44>] TJ ET", id="TJ-hex"),
+    pytest.param(b"BT /F1 12 Tf ((A\x0bB)) ' ET", id="single-quote-nested"),
+    pytest.param(b"BT /F1 12 Tf (A\x0bB) Tj (C\x0bD) Tj ET", id="two-literals"),
+    pytest.param(b"BT /F1 12 Tf (\\(A\x0bB\\)) Tj ET", id="escaped-parens-inside"),
+]
+
+
+@pytest.mark.parametrize("piece", _VTAB_STRING_PIECES)
+def test_vtab_inside_string_token_colours_known(piece: bytes):
+    assert _VTAB in piece  # construction really puts a raw 0x0B byte in the file
+    data = _pattern_page_with_content(_PC + piece)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        painted = q.page_painted(0, 10)
+        assert painted is not None and len(painted) == 2
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2, p
+        assert [x.fill_colour for x in p] == [PATTERN_FILL_UNKNOWN, RED], p
+
+
+def test_vtab_in_form_string_colours_known():
+    form = stream(
+        b"BT /F1 12 Tf (A\x0bB) Tj ET 0 0 1 rg 50 10 20 20 re f",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 6 0 R >> >>",
+    )
+    data = _pattern_page_with_content(
+        b"q /Pattern cs /P0 scn 10 10 30 30 re f Q /Fx Do 1 0 0 rg 150 10 20 20 re f",
+        extra={7: form},
+        resources=(
+            b"<< /Pattern << /P0 5 0 R >> /XObject << /Fx 7 0 R >> /Font << /F1 6 0 R >> >>"
+        ),
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is not None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 3, p
+        assert [x.fill_colour for x in p] == [PATTERN_FILL_UNKNOWN, BLUE, RED], p
+
+
+def test_vtab_per_stream_in_forms_outside_string_still_refuses():
+    # Page stream has 0x0B inside a string (relaxed); form stream has 0x0B OUTSIDE a string.
+    form = stream(
+        b"BT\x0b/F1 12 Tf (AB) Tj ET 0 0 1 rg 50 10 20 20 re f",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 6 0 R >> >>",
+    )
+    data = _pattern_page_with_content(
+        b"BT /F1 12 Tf (A\x0bB) Tj ET " + _PC + b"/Fx Do",
+        extra={7: form},
+        resources=(
+            b"<< /Pattern << /P0 5 0 R >> /XObject << /Fx 7 0 R >> /Font << /F1 6 0 R >> >>"
+        ),
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and p
+        assert all(x.fill_colour == UNPAIRED_FILL_UNKNOWN for x in p), p
+
+
+@pytest.mark.parametrize("order", [0, 1], ids=["string-part-first", "string-part-last"])
+def test_vtab_in_joined_content_streams_string_colours_known(order: int):
+    s1 = stream(b"BT /F1 12 Tf (A\x0bB) Tj ET")
+    s2 = stream(_PC)
+    parts = [20, 21] if order == 0 else [21, 20]
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+                b" /Resources << /Pattern << /P0 5 0 R >> /Font << /F1 6 0 R >> >> /Contents ["
+                + b" ".join(b"%d 0 R" % n for n in parts)
+                + b"] >>"
+            ),
+            5: _CELL,
+            6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            20: s1,
+            21: s2,
+        },
+        1,
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is not None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2, p
+        assert [x.fill_colour for x in p] == [PATTERN_FILL_UNKNOWN, RED], p
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        pytest.param(b"BT /F1 12 Tf [(L)\x0b(R)] TJ ET", id="between-TJ-elems-next-to-paren"),
+        pytest.param(b"BT\x0b/F1 12 Tf (AB) Tj ET", id="between-BT-and-slash"),
+        pytest.param(b"BT /F1 12 Tf (A) Tj\x0b(B) Tj ET", id="between-two-shows"),
+        pytest.param(b"0\x0b0 m 40 0 l S", id="between-digits"),
+    ],
+)
+def test_vtab_outside_string_keeps_rule_even_next_to_delimiters(snippet: bytes):
+    data = _pattern_page_with_content(_PC + snippet)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and p
+        assert all(x.fill_colour == UNPAIRED_FILL_UNKNOWN for x in p), p
+
+
+@pytest.mark.parametrize(
+    "img_byte", [b"\x0b", b"\x00"], ids=["vtab-in-image-data", "clean-image-data"]
+)
+def test_vtab_with_inline_image_colours_stay_unknown(img_byte: bytes):
+    # Both with 0x0B in image data and with clean image data: string 0x0B being relaxed
+    # must not relax inline images (nor 0x0B outside strings in image data).
+    ii = b"BI /W 1 /H 1 /CS /G /BPC 8 ID " + img_byte + b" EI "
+    data = _pattern_page_with_content(b"BT /F1 12 Tf (A\x0bB) Tj ET " + _PC + ii)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2, p
+        assert [x.fill_colour for x in p] == [UNPAIRED_FILL_UNKNOWN, UNPAIRED_FILL_UNKNOWN], p
+
+
+def test_text_readers_do_not_change_on_vtab_string():
+    # Expected per the text rules for code 11 in a Helvetica font whose metrics have no width 11:
+    # V1 keeps PDFium's per-character answers; V2/V3 do not read the width of code 11.
+    data = _page_pdf(
+        b"BT /F1 12 Tf (A\x0bB) Tj ET",
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+        assert isinstance(v1, tuple)
+        assert [g.text for g in v1] == [
+            "A",
+            Unknown(UnknownReason.UNREADABLE, "PDFium finds no character for a code"),
+            "B",
+        ]
+        for rules in (TextRules.V2, TextRules.V3):
+            g = pdfacts.glyphs(doc, 0, rules=rules)
+            assert g == Unknown(
+                UnknownReason.NOT_READ, "pdfacts does not read the width of a code its metrics lack"
+            ), g
+
+
+def test_vtab_inside_string_in_flate_stream_colours_known():
+    raw = _PC + b"BT /F1 12 Tf (A\x0bB) Tj ET"
+    packed = zlib.compress(raw)
+    s3 = stream(packed, b"/Filter /FlateDecode")
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: s3,
+            4: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+                b" /Resources << /Pattern << /P0 5 0 R >> /Font << /F1 6 0 R >> >>"
+                b" /Contents 3 0 R >>"
+            ),
+            5: _CELL,
+            6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+        1,
+    )
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is not None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        p = pdfacts.paths(doc, 0)
+        assert isinstance(p, tuple) and len(p) == 2, p
+        assert [x.fill_colour for x in p] == [PATTERN_FILL_UNKNOWN, RED], p
