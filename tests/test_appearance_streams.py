@@ -2736,3 +2736,131 @@ def test_r7_finding3_mixed_dup_type_entry_fails_with_failed_row_all_objstm_place
         )
         assert row.data.detail == "QPDF warns while an appearance stream is read", row.data
         assert row.annotation.annotation_index == 0 and row.annotation.object_number == 5
+
+
+# --- Review task 177 (#192 round 8): header origin, planning warning scope -----
+
+
+def _r8_header_files():
+    a = b"<< /Subtype /Text /AP << /N 20 0 R >> >>"
+    arr = b"[" + a + b" " + a.replace(b"20 0 R", b"21 0 R /D 21 0 R") + b"]"
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots "
+        + arr
+        + b" >>"
+    )
+    obj = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        20: stream(b"A"),
+        21: stream(b"B"),
+    }
+    x = build({**obj, 3: b" " * 48 + page}, 1)
+    u = re.sub(rb"(?m)^([0-9]{10}) 00000 n ", lambda m: b"%010d 00000 n " % (int(m[1]) + 1024), x)
+    u = re.sub(rb"startxref\n([0-9]+)", lambda m: b"startxref\n%d" % (int(m[1]) + 1024), u)
+    d1024 = (
+        b" " * 1024
+        + u.split(b"startxref")[0].ljust(1024)
+        + u.replace(arr, (b"[" + a + b" " + a + b"]").ljust(len(arr)))
+    )
+    d1023_v17 = b" " * 1023 + b"%PDF-001.7\n" + x[11:]
+    d1023_plain = b" " * 1023 + b"%PDF-1.7\n" + x[len(b"%PDF-1.7\n") :]
+    return d1024, d1023_v17, d1023_plain
+
+
+@pytest.mark.parametrize("lim", [None, 2], ids=["no-limit", "limit-2"])
+def test_r8_finding1_header_at_1024_qpdf_cannot_find_gives_unbound_refusal(lim):
+    from pdfacts.backends.qpdf import _AP_SPANS_UNBOUND
+
+    d1024, _v17, _plain = _r8_header_files()
+    # Expected: QPDF missed the header at 1024 (warns can't find PDF header), so the raw
+    # array origin is unaccounted -> documented unbound refusal for both limits.
+    limits = None if lim is None else pdfacts.Limits(max_items_per_page=lim)
+    with pdfacts.open(d1024, limits=limits) as doc:
+        found = pdfacts.appearances(doc, 0, 10)
+    assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE, found
+    assert found.detail == _AP_SPANS_UNBOUND, found
+    # Unit check on origin rule after public behaviour: start 1024 refused, QPDF warning refused.
+    assert qpdf_backend._pdf_header_offset(d1024, ["stream <input>: can't find PDF header"]) is None
+    assert qpdf_backend._pdf_header_offset(d1024, []) is None
+
+
+@pytest.mark.parametrize("which", ["1023-version-001.7", "1023-version-1.7"])
+def test_r8_finding1_header_at_1023_with_long_version_accepted_gives_A_B_B(which):
+    d1024, d1023_v17, d1023_plain = _r8_header_files()
+    data = d1023_v17 if which == "1023-version-001.7" else d1023_plain
+    # Expected from construction and QPDF's own acceptance (start 1023 <= 1023, no
+    # "can't find PDF header" warning): real page 3's /Annots has two direct entries:
+    # first /N 20 0 R (b"A"), second /N 21 0 R /D 21 0 R (b"B" under N and under D).
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+    assert r1 == r2 and isinstance(r1, tuple) and len(r1) == 3, r1
+    a, b1, b2 = r1
+    assert (a.kind, a.ref, a.data) == (
+        pdfacts.AppearanceKind.NORMAL,
+        ObjectRef(object_number=20, generation=0),
+        b"A",
+    )
+    assert (b1.kind, b1.ref, b1.data) == (
+        pdfacts.AppearanceKind.NORMAL,
+        ObjectRef(object_number=21, generation=0),
+        b"B",
+    )
+    assert (b2.kind, b2.ref, b2.data) == (
+        pdfacts.AppearanceKind.DOWN,
+        ObjectRef(object_number=21, generation=0),
+        b"B",
+    )
+    assert [s.annotation.annotation_index for s in r1] == [0, 1, 1]
+    assert qpdf_backend._pdf_header_offset(data, []) == 1023
+
+
+@pytest.mark.parametrize("pair_idx", [0, 1], ids=["pair1-Subtype", "pair2-indirect-AP"])
+@pytest.mark.parametrize("group", [(3, 5), (10, 5), (5,)], ids=["g3-5", "g10-5", "g5"])
+def test_r8_planning_warning_any_object_gives_failed_row_for_groups(pair_idx, group):
+    # Reviewer task-177 verbatim pair/group construction.
+    a = b"<< /Subtype /Text /AP << /N 20 0 R >> >>"
+    arr = b"[" + a + b" " + a.replace(b"20 0 R", b"21 0 R /D 21 0 R") + b"]"
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots "
+        + arr
+        + b" >>"
+    )
+    obj = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        20: stream(b"A"),
+        21: stream(b"B"),
+    }
+    pairs = [
+        (b"<< /K /X#Z /Subtype /Text /AP << /N 20 0 R >> >>", b"[5 0 R << /Subtype /Text >>]"),
+        (b"<< /K /X#Z /N 20 0 R >>", b"[<< /Subtype /Text /AP 5 0 R >>]"),
+    ]
+    bad, mix = pairs[pair_idx]
+    o = {**obj, 3: page.replace(arr, b"10 0 R" if 10 in group else mix), 5: bad, 10: mix}
+    slots = [(i, o.pop(i)) for i in group]
+    b = build_with_object_stream(o, slots, {n: i for i, n in enumerate(group)}, 1)
+
+    # Expected from construction and Lead's decision (same rule as #243): a warning QPDF
+    # gives during planning of this page's appearances leaves EVERY appearance item with
+    # the documented failed row (kind, state, ref, bbox, matrix all None; data Unknown
+    # unreadable with _AP_WARNED). Group (5,) on pre-fix already gave this exact row, and
+    # its annotation ref is identical in all three groups of the same pair.
+    want_data = Unknown(UNREADABLE, qpdf_backend._AP_WARNED)
+    want_ann = pdfacts.AnnotationRef(
+        page_index=0,
+        annotation_index=0,
+        kind="Text",
+        object_number=5 if pair_idx == 0 else None,
+        generation=0 if pair_idx == 0 else None,
+    )
+    with pdfacts.open(b) as doc:
+        r1 = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+    assert r1 == r2 and isinstance(r1, tuple) and len(r1) == 1, (pair_idx, group, r1)
+    row = r1[0]
+    assert row.kind is None and row.state is None, row
+    assert row.ref is None and row.bbox is None and row.matrix is None, row
+    assert row.data == want_data, row.data
+    assert row.annotation == want_ann, (row.annotation, want_ann)
