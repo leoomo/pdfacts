@@ -2835,20 +2835,20 @@ def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
 @pytest.mark.parametrize(
     "extra",
     [
-        b" /K /" + b"Q" * 128 + b" /K /" + b"Q" * 128,  # value name 128 raw bytes (>127)
+        b" /K /" + b"Q" * 85 + b" /K /" + b"Q" * 85,  # value name 85 raw bytes (>84)
         b" /K /A#42 /K /AB",  # value name contains # escape
-        b" /K << /" + b"N" * 128 + b" 1 >> /K << /A 2 >>",  # inner key 128 raw bytes
+        b" /K << /" + b"N" * 85 + b" 1 >> /K << /A 2 >>",  # inner key 85 raw bytes (>84)
         b" /K << /A#20 1 >> /K << /B 2 >>",  # inner key contains #
         b" /K#41 1 /K#41 2",  # duplicated key itself contains # escape
-        b" /" + b"K" * 128 + b" 1 /" + b"K" * 128 + b" 2",  # duplicated key 128 bytes (>127)
+        b" /" + b"K" * 85 + b" 1 /" + b"K" * 85 + b" 2",  # duplicated key 85 bytes (>84)
     ],
     ids=[
-        "value-name-128",
+        "value-name-85",
         "value-name-escaped",
-        "inner-key-128",
+        "inner-key-85",
         "inner-key-escaped",
         "dup-key-escaped",
-        "dup-key-128",
+        "dup-key-85",
     ],
 )
 def test_r4_3_name_rule_applies_to_values_inner_keys_and_dup_key(extra: bytes):
@@ -2867,10 +2867,10 @@ def test_r4_3_name_rule_applies_to_values_inner_keys_and_dup_key(extra: bytes):
     "extra",
     [
         b" /K [1234567 -1234567 -4 0] /K [7654321 true false null /PlainName]",
-        b" /" + b"K" * 127 + b" 1 /" + b"K" * 127 + b" 2",
+        b" /" + b"K" * 84 + b" 1 /" + b"K" * 84 + b" 2",
         b" /K << /A [1 -2] /B /Name /C true >> /K << /A [3] /B /Other >>",
     ],
-    ids=["ints-7-digit-and-keywords", "key-name-127-raw", "nested-allowlist-dict"],
+    ids=["ints-7-digit-and-keywords", "key-name-84-raw", "nested-allowlist-dict"],
 )
 def test_r4_allowlist_positive_controls_still_relax(extra: bytes):
     # Construction: values and keys all inside the narrowed allowlist and unrelated
@@ -2915,3 +2915,77 @@ def test_r4_encrypt_O_and_U_hex_strings_not_relaxed(key: bytes, placement: str):
         assert _has_dup_warning(q.warnings(), key, OBJ_DUP_SENTENCE)
     finally:
         q.close()
+
+
+# --- Fifth review round: Lead's global 84-byte name bound ----------------------
+
+
+def test_r5_font_dict_without_type_85_key_refused():
+    # Construction: font dictionaries WITHOUT a /Type key (only /Subtype /Type1,
+    # /BaseFont, /Encoding), duplicated 85-byte key in the /Font resource dict.
+    # Expected from construction and main e488974: V1 'C', V2/V3 _LOST_V2,
+    # misread True, LimitUncheckedError.
+    k = b"/" + b"F" * 85
+    f1 = b"<< /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [65 /B] >> >>"
+    f2 = f1.replace(b"65 /B", b"65 /C")
+    data = _page_pdf(
+        b"BT " + k + b" 14 Tf (A) Tj ET",
+        resources=b"<< /Font << " + k + b" " + f1 + b" " + k + b" " + f2 + b" >> >>",
+    )
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+        assert not isinstance(v1, Unknown) and v1[0].text == "C", v1
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V3) == _LOST_V2
+        assert doc._qpdf.misread() is True
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+@pytest.mark.parametrize(
+    "mode", ["inner_Font_in_resources", "page_Font_outer"], ids=["resources-/Font", "page-/Font"]
+)
+def test_r5_inner_key_85_of_duplicated_Font_refused(mode: str):
+    # Expected from construction: an 85-byte inner key inside a duplicated /Font
+    # dictionary -> outside the 84 name rule -> main's refusal (both verified on
+    # main e488974: V2 unreadable, misread True).
+    ik = b"/" + b"F" * 85
+    font6 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    if mode == "inner_Font_in_resources":
+        data = _page_pdf(
+            b"BT /F1 12 Tf (Hi) Tj ET",
+            resources=b"<< /F1 6 0 R /Font << " + ik + b" 1 >> /Font << " + ik + b" 2 >> >>",
+            objects={6: font6},
+        )
+    else:
+        data = _page_pdf(
+            b"BT /F1 12 Tf (Hi) Tj ET",
+            page_extra=b" /Font << " + ik + b" 1 >> /Font << " + ik + b" 2 >>",
+            resources=b"<< /Font << /F1 6 0 R >> >>",
+            objects={6: font6},
+        )
+    _assert_v2_and_limit_refused(data)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b" /K /" + b"Q" * 84 + b" /K /" + b"Q" * 84,
+        b" /K << /" + b"N" * 84 + b" 1 >> /K << /" + b"N" * 84 + b" 2 >>",
+    ],
+    ids=["value-name-84", "inner-key-84"],
+)
+def test_r5_name_84_boundary_still_relaxes(extra: bytes):
+    # Names at exactly 84 raw bytes (no #, all in 0x21..0x7E) still relax -> "Hi".
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown) and [x.text for x in g] == ["H", "i"], g
+        assert doc._qpdf.misread() is False
