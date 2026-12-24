@@ -23,6 +23,11 @@ may break callers.
 
 ### Fixed
 
+- A build from the repository between releases has a version of its own,
+  `0.4.0.dev0`, in `__version__` and `engine_info().pdfacts`. It reported
+  `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
+  `pickle`. After each release the version becomes the next minor's `.dev0`
+  (#253).
 - `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
   QPDF does once, as it first resolves the object, is unknown every time it is
   read, whichever pages and readers came before. Before, only the first read

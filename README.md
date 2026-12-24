@@ -374,7 +374,10 @@ change cover:
 The interface is what the package `pdfacts` exports, the names in
 `pdfacts.__all__`; the modules beneath it are not. Facts are frozen
 dataclasses whose collections are tuples. They are carried between processes
-by `pickle`, from and to the same version of pdfacts; `dataclasses.asdict()`
+by `pickle`, from and to the same version of pdfacts. A version
+ending in `.devN` is that of a build from the repository between two releases,
+and two such builds are the same version only where they come from the same
+commit; `dataclasses.asdict()`
 and JSON are no transport for them: JSON refuses the bytes a name holds, and
 `asdict()` turns an `Unknown` into a plain mapping of its reason and detail.
 The text of an `Unknown`'s detail, of a warning and of an error's message is
