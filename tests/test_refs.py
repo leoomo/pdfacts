@@ -56,3 +56,33 @@ def test_what_is_not_a_reference_is_refused(fields, error):
     values = {"page_index": 0, "object_number": 4, "generation": 0} | fields
     with pytest.raises(error):
         PageRef(**values)
+
+
+def test_a_subclass_of_str_or_tuple_is_kept_as_the_plain_value():
+    # A caller may rebuild a reference from its own types; the reference
+    # holds the plain value, so it equals and hashes as the one pdfacts gives.
+    from enum import IntEnum, StrEnum
+
+    from pdfacts import AnnotationRef, FieldRef
+
+    class Kind(StrEnum):
+        LINK = "Link"
+
+    class Index(IntEnum):
+        FIRST = 0
+        SECOND = 1
+
+    class Path(tuple):
+        pass
+
+    annotation = AnnotationRef(
+        page_index=0, annotation_index=0, kind=Kind.LINK, object_number=1, generation=0
+    )
+    assert type(annotation.kind) is str
+    plain = AnnotationRef(
+        page_index=0, annotation_index=0, kind="Link", object_number=1, generation=0
+    )
+    assert annotation == plain and hash(annotation) == hash(plain)
+    field = FieldRef(object_number=None, generation=None, path=Path((Index.FIRST, Index.SECOND)))
+    assert type(field.path) is tuple and [type(index) for index in field.path] == [int, int]
+    assert field == FieldRef(object_number=None, generation=None, path=(0, 1))

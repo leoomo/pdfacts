@@ -1277,7 +1277,7 @@ in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
 
-Raises TypeError, ValueError for a negative max_bytes, and the errors of
+Raises TypeError, ValueError for a negative max_script_bytes, and the errors of
 inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
@@ -1285,7 +1285,7 @@ inspect() (docs/conventions.md, "Errors").
 ```python
 class Inspection:
     _: KW_ONLY
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -1296,7 +1296,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
+- `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages
@@ -1336,7 +1336,7 @@ class PageContents:
     ref: ObjectRef
     form: ContentsForm
     array: ObjectRef | None
-    contents: int
+    contents_index: int
 ```
 
 What a page writes in /Contents.
@@ -1346,7 +1346,7 @@ What a page writes in /Contents.
   against PDFium as a PageRef's is ("Object identity").
 - `form`: The `ContentsForm` of its `/Contents`.
 - `array`: The object of an indirect array; None otherwise.
-- `contents`: What `/Contents` names, as an index into
+- `contents_index`: What `/Contents` names, as an index into
   `Inspection.contents`. Pages whose `/Contents` is the same stream or the
   same indirect array give the same index.
 
@@ -1537,9 +1537,9 @@ class ActiveContent:
 
 A file's actions, the entries that name them, its XFA and its embedded files.
 
-Every index points into its list: Action.next and ActionTrigger.action
+Every index points into its list: Action.next_index and ActionTrigger.action_index
 into `sequences` and `actions`, the entries of `sequences` into
-`actions`, EmbeddedFile.streams into `embedded_streams`.
+`actions`, EmbeddedFile.streams_index into `embedded_streams`.
 
 - `actions`: Every action, each once, in the order docs/conventions.md
   states.
@@ -1564,7 +1564,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 ```
 
 An entry that names an action to run.
@@ -1580,7 +1580,7 @@ An entry that names an action to run.
   page alone for PAGE; None otherwise.
 - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
   None for an entry of the name tree, whose key is a string.
-- `action`: The action the entry names, as an index into
+- `action_index`: The action the entry names, as an index into
   ActiveContent.actions.
 
 ### ActionPlace
@@ -1615,7 +1615,7 @@ class Action:
     _: KW_ONLY
     kind: Name | None | Unknown
     ref: ObjectRef
-    next: int | None
+    next_index: int | None
     fields: tuple[str | ObjectRef, ...] | None | Unknown = None
     flags: int | None | Unknown = None
 ```
@@ -1625,7 +1625,7 @@ An action dictionary, or a stream read as its dictionary.
 - `kind`: /S; None where absent; unknown, invalid, where it is no name.
 - `ref`: The object the dictionary is written in: its own, or the one that
   holds it.
-- `next`: The actions its /Next names, as an index into
+- `next_index`: The actions its /Next names, as an index into
   ActiveContent.sequences; None where /Next names none.
 - `fields`: The /Fields of an action of kind ResetForm or SubmitForm, as
   written: a string for each string, the ObjectRef for each reference.
@@ -1658,13 +1658,13 @@ The script of one action of kind `JavaScript`.
 class EmbeddedFile:
     _: KW_ONLY
     specification: ObjectRef
-    streams: int
+    streams_index: int
 ```
 
 A file specification whose /EF names its embedded file streams.
 
 - `specification`: The object the file specification is written in.
-- `streams`: The streams its /EF names, as an index into
+- `streams_index`: The streams its /EF names, as an index into
   ActiveContent.embedded_streams.
 
 ### ObjectRef
