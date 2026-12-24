@@ -24,12 +24,18 @@ may break callers.
 ### Changed
 
 - `open()` makes every value from QPDF unknown for the document,
-  `engines-disagree`, where an object writes a number of more than 256 bytes
-  in object syntax or a reference `n g R` (integer tokens, signs and leading
-  zeros included) whose number the cross-reference gives with another
-  generation and not with `g` — checked by a linear token pass over `n g obj`
-  headers without cross-reference byte offsets, so leading spaces do not
-  hide it. The facts read through PDFium (the visible box, `TextRules.V1`,
+  `engines-disagree`, where an object the latest cross-reference names as in
+  use writes a number of more than 256 bytes in object syntax or a reference
+  `n g R` (integer tokens, signs and leading zeros included) whose number the
+  cross-reference gives with another generation and not with `g`, or its
+  object span is uncertain (a header that does not match its cross-reference
+  entry, a span ending before `stream` or `endobj`, an unclosed string,
+  unbalanced array or dictionary delimiters, or an undecodable object stream).
+  Uncompressed objects are checked inside cross-reference spans from their
+  adjusted offsets to the next uncompressed offset or end of file, stopping
+  at `stream` or `endobj` so stream data is never entered and total work is
+  linear; superseded objects and earlier revisions are not read. The facts
+  read through PDFium (the visible box, `TextRules.V1`,
   rendering) are given as usual; `inspect()` returns an `Inspection` whose
   fields are that unknown, `scripts()` returns that unknown, and `decrypt()`
   raises `DecryptionFailedError`. `recover()` and `EditSession.apply()` still
@@ -38,7 +44,8 @@ may break callers.
   survives the rewrite verification raises `RecoveryFailedError`. The text
   of `TextRules.V2` and `V3` is unknown, `unreadable`, where a content stream
   or a form it draws writes a number of more than 255 bytes — inside `TJ`
-  arrays and other aggregate operands as well as at the top level;
+  arrays and other aggregate operands, and in arrays or dictionaries of an
+  inline image header, as well as at the top level;
   `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and lines",
   "Damaged files", #220).
 - `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.

@@ -751,15 +751,23 @@ def test_220r3_stream_data_cannot_blur_object_boundaries(body):
 
 
 def test_220r3_literal_text_with_endstream_and_ref_stays_known():
-    literal = b"hi\nendstream\n3 1 R"
-    content = b"BT /F1 20 Tf (" + literal + b") Tj ET"
-    data = content_pdf(content, b"3 0 R")
+    literal = b"hi endstream 3 1 R"
+    assert len(literal) == 18
+    # Also a newline + endstream inside an unreferenced stream's payload and
+    # inside a drawn content's string: neither is object syntax for rule A.
+    data = content_pdf(b"BT /F1 20 Tf (" + literal + b") Tj ET", b"3 0 R")
     with pdfacts.open(data) as document:
         assert document.warnings == ()
         for rules in (pdfacts.TextRules.V1, pdfacts.TextRules.V2, pdfacts.TextRules.V3):
             found = pdfacts.glyphs(document, 0, rules=rules)
             assert isinstance(found, tuple), (rules, found)
             assert len(found) == len(literal)
+
+    objs = _standard_objects()
+    objs[20] = stream(b"(hi\nendstream\n3 1 R)")
+    with pdfacts.open(build(objs, 1)) as document:
+        assert document.warnings == ()
+        assert not isinstance(document.pages[0].ref.object_number, Unknown)
 
 
 def test_220r3_incremental_update_fixing_page_ref_is_not_refused():
@@ -869,6 +877,13 @@ def test_220r3_span_ending_before_endobj_is_refused():
     with pdfacts.open(data) as document:
         assert document.warnings[0] == detail
         assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
+
+
+def test_220r3_empty_hex_strings_do_not_unbalance_dict_depth():
+    data = build({**_standard_objects(), 20: b"<< /A <> /B <3a> /C << /D <> >> >>"}, 1)
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+        assert type(document.pages[0].ref.object_number) is int
 
 
 def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):

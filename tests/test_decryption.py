@@ -859,14 +859,21 @@ def test_max_items_per_page_holds_the_annotations():
 
 
 def test_an_unreadable_encryption_dictionary():
-    """The object header of the encryption dictionary broken: neither engine
-    reads the file as encrypted, and QPDF warns that it mis-read the object
-    (measured)."""
+    """The object header of the encryption dictionary broken as `6 0 ob|`:
+    neither engine reads the file as encrypted, and rule A (#220, round 3)
+    finds no matching `n g obj` header at its xref offset — an uncertain span —
+    so open() makes every value from QPDF unknown and decrypt() refuses."""
     trailer = RC4[RC4.rindex(b"trailer") :]
     number = int(re.findall(rb"/Encrypt (\d+) 0 R", trailer)[0])
     header = b"\n%d 0 obj" % number
     assert RC4.count(header) == 1
-    with pytest.raises(DecryptionFailedError, match="QPDF warns that it mis-read an object"):
+    detail = (
+        f"object {number} 0 cannot be checked for numbers and generations: "
+        "no matching n g obj header at its cross-reference offset"
+    )
+    with pytest.raises(
+        DecryptionFailedError, match=re.escape("every value from QPDF is unknown: " + detail)
+    ):
         pdfacts.decrypt(RC4.replace(header, b"\n%d 0 ob|" % number))
 
 

@@ -1505,15 +1505,21 @@ def test_the_broken_states_of_a_dictionary_cost_two_views():
 
 
 def test_a_broken_object_qpdf_makes_null_of():
-    """QPDF warns for the first of its names and gives null for each. What is
-    null as written, or absent, cannot be told from it."""
+    """Object 6 is written as a lone `]`: an unbalanced container in an object
+    span is uncertain for rule A (#220, round 3) and refuses on open."""
     data = page(
         shown_under([b"/A", b"/B", b"/C", b"/D", b"/E", b"/F"]),
         extgstate=b"/A null /B 6 0 R /C 6 0 R /D 7 0 R /E << /ca 0.25 /SMask /None >>",
         objects={6: b"]", 7: b"<< /ca 0.5 /SMask /None >>"},
     )
-    found = [glyph.fill_alpha for glyph in v2(data)]
-    assert found == [STATE_UNREAD, STATE_UNREAD, STATE_UNREAD, 0.5, 0.25, STATE_UNREAD]
+    detail = (
+        "object 6 0 cannot be checked for numbers and generations: "
+        "unbalanced array or dictionary delimiters"
+    )
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
 
 
 def streamed(objects: list[tuple[int, bytes]], extgstate: bytes, names: list[bytes]) -> bytes:
@@ -1534,12 +1540,20 @@ def streamed(objects: list[tuple[int, bytes]], extgstate: bytes, names: list[byt
 
 
 def test_a_null_qpdf_made_beside_a_sound_state():
-    """QPDF warns of the broken object when it is asked for the one beside it."""
+    """A broken `]` beside a sound state in an object stream is an uncertain
+    span for rule A (#220, round 3); a null the file writes is a name without a state."""
     states = b"/A 11 0 R /G 10 0 R /Y << /ca 0.75 /SMask /None >>"
     beside = b"<< /ca .25 >>"
     names = [b"/A", b"/G", b"/Z", b"/Y"]
-    data = streamed([(10, beside), (11, b"]")], states, names)
-    assert [g.fill_alpha for g in v2(data)] == [STATE_UNREAD] * 3 + [0.75]
+    broken = streamed([(10, beside), (11, b"]")], states, names)
+    detail = (
+        "object 11 0 cannot be checked for numbers and generations: "
+        "unbalanced array or dictionary delimiters"
+    )
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    with pdfacts.open(broken) as document:
+        assert document.warnings[0] == detail
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
     # A null the file writes is a name without a state.
     data = streamed([(10, beside), (11, b"null")], states, names)
     first, second, third, last = (g.fill_alpha for g in v2(data))

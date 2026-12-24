@@ -1888,14 +1888,21 @@ def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
 # characters. Written from the specification, not from any engine's source.
 _SY_WS_BYTES = rb"\x00\x09\x0a\x0c\x0d\x20"
 _SY_WS_COMMENT_RE = re.compile(rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*")
-_SY_WS_ONLY_RE = re.compile(rb"[\x00\x09\x0a\x0c\x0d\x20]*")
 _SY_NAME_RE = re.compile(rb"/[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]*")
 _SY_TOKEN_CHARS_RE = re.compile(rb"[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]+")
 _SY_NUM_RE = re.compile(rb"[0-9+\-.]+")
 _SY_INT_RE = re.compile(rb"[+-]?[0-9]+")
 _SY_STR_SPECIAL_RE = re.compile(rb"[()\\]")
-_SY_ENDSTREAM_EOL_RE = re.compile(rb"[\r\n]endstream(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)")
-_SY_WS_DELIM_SET = frozenset(b"\x00\x09\x0a\x0c\x0d\x20()<>[]{}/%")
+_SY_WS_OR_COMMENT = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*"
+_SY_WS_OR_COMMENT_1 = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)+"
+_SY_OBJ_HEADER_RE = re.compile(
+    _SY_WS_OR_COMMENT
+    + rb"([0-9]+)"
+    + _SY_WS_OR_COMMENT_1
+    + rb"([0-9]+)"
+    + _SY_WS_OR_COMMENT_1
+    + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
+)
 
 
 def _syntax_tokens(data: bytes, start: int, end: int):
@@ -2026,126 +2033,137 @@ def _keep_earlier(
     return best
 
 
-def _stream_end_after(data: bytes, stream_kw_end: int) -> int | None:
-    """Byte position just after the `endstream` keyword that ends this stream,
-    found purely in `data` (no QPDF calls, so rule A's scan resolves no objects
-    and changes no QPDF state or warnings during open, and uses no xref byte
-    offsets). Matches `endstream` at an end-of-line in C without tokenizing
-    the stream's data bytes."""
-    if data[stream_kw_end : stream_kw_end + 2] == b"\r\n":
-        sdata = stream_kw_end + 2
-    elif data[stream_kw_end : stream_kw_end + 1] in (b"\r", b"\n"):
-        sdata = stream_kw_end + 1
-    else:
-        sdata = stream_kw_end
-    m = _SY_ENDSTREAM_EOL_RE.search(data, sdata)
-    return None if m is None else m.end()
+def _span_tokens(data: bytes, start: int, end: int):
+    """Yield (kind, s, e) PDF syntax tokens strictly inside data[start:end].
 
-
-def _scan_linear_objects(
-    data: bytes,
-    gens_by_num: Mapping[int, set[int]],
-) -> tuple[tuple[int, int], str] | None:
-    """One linear token pass over the raw file from byte 0 — no xref byte
-    offsets used — checking object syntax (`n g obj` to `endobj`) while
-    skipping stream data without QPDF calls and leaving the trailer
-    out. Keeps O(1) state per step and one best finding overall (earliest by
-    `(number, generation)`), so work is O(file bytes) even if `endobj` is
-    missing and leading bytes or header offsets cannot shift the scan."""
-    n_data = len(data)
-    cur_obj: tuple[int, int] | None = None
-    cur_stream_done = False
-    in_trailer = False
-    prev2 = prev1 = None
-    best: tuple[tuple[int, int], str] | None = None
-    it = _syntax_tokens(data, 0, n_data)
-    while True:
-        tok = next(it, None)
-        if tok is None:
+    Same lexical rules as `_syntax_tokens` (ISO 32000-1, 7.2 and 7.3), with one
+    addition: kind `-1` marks an unclosed literal or hex string that reaches
+    `end` without its closing delimiter, so a span caller never mistakes text
+    swallowed by an unclosed string for clean syntax. Nothing is copied out
+    of `data`.
+    """
+    pos = start
+    while pos < end:
+        pos = _SY_WS_COMMENT_RE.match(data, pos, end).end()
+        if pos >= end:
             break
-        kind, s, e = tok
-        if kind == 2:
-            wlen = e - s
-            if wlen == 3 and data[s:e] == b"obj":
-                onum = (
-                    _int_token_value(data, prev2) if prev2 is not None and prev2[0] == 1 else None
-                )
-                ogen = (
-                    _int_token_value(data, prev1) if prev1 is not None and prev1[0] == 1 else None
-                )
-                if onum is not None and ogen is not None:
-                    cur_obj = (onum, ogen)
-                    cur_stream_done = False
-                    in_trailer = False
-                    if prev2[2] - prev2[1] > 256:
-                        best = _keep_earlier(
-                            best,
-                            cur_obj,
-                            _long_finding(onum, ogen, prev2[2] - prev2[1]),
-                        )
-                    elif prev1[2] - prev1[1] > 256:
-                        best = _keep_earlier(
-                            best,
-                            cur_obj,
-                            _long_finding(onum, ogen, prev1[2] - prev1[1]),
-                        )
-                prev2 = prev1 = None
-                continue
-            if wlen == 6 and data[s:e] == b"stream":
-                if cur_obj is not None and not cur_stream_done:
-                    resume = _stream_end_after(data, e)
-                    if resume is not None and resume > e:
-                        cur_stream_done = True
-                        prev2 = prev1 = None
-                        it = _syntax_tokens(data, resume, n_data)
-                        continue
-                prev2, prev1 = None, tok
-                continue
-            if wlen == 6 and data[s:e] == b"endobj":
-                cur_obj = None
-                in_trailer = False
-                prev2 = prev1 = None
-                continue
-            if cur_obj is None and wlen == 7 and data[s:e] == b"trailer":
-                in_trailer = True
-                prev2 = prev1 = None
-                continue
-            if wlen == 9 and data[s:e] == b"startxref":
-                in_trailer = False
-                prev2 = prev1 = None
-                continue
-        if cur_obj is not None and not in_trailer:
-            if kind == 1 and e - s > 256:
-                best = _keep_earlier(best, cur_obj, _long_finding(cur_obj[0], cur_obj[1], e - s))
-            elif (
-                kind == 2 and e - s == 1 and data[s] == 0x52  # 'R'
-            ):
-                detail = _ref_finding(data, prev2, prev1, cur_obj[0], cur_obj[1], gens_by_num)
-                if detail is not None:
-                    best = _keep_earlier(best, cur_obj, detail)
-        prev2, prev1 = prev1, tok
-    return best
+        byte = data[pos]
+        if byte == 0x2F:  # '/'
+            m = _SY_NAME_RE.match(data, pos, end)
+            npos = m.end() if m is not None else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        if byte == 0x28:  # '('
+            level = 1
+            p = pos + 1
+            while p < end and level > 0:
+                m = _SY_STR_SPECIAL_RE.search(data, p, end)
+                if m is None:
+                    p = end
+                    break
+                sp = m.start()
+                if data[sp] == 0x5C:  # '\\'
+                    p = min(end, sp + 2)
+                    continue
+                level += 1 if data[sp] == 0x28 else -1
+                p = sp + 1
+            if level > 0:
+                yield (-1, pos, end)
+                return
+            yield (0, pos, p)
+            pos = p
+            continue
+        if byte == 0x3C:  # '<'
+            if pos + 1 < end and data[pos + 1] == 0x3C:
+                yield (0, pos, pos + 2)
+                pos += 2
+            else:
+                close = data.find(b">", pos + 1, end)
+                if close < 0:
+                    yield (-1, pos, end)
+                    return
+                yield (0, pos, close + 1)
+                pos = close + 1
+            continue
+        if byte == 0x3E:  # '>'
+            npos = pos + 2 if (pos + 1 < end and data[pos + 1] == 0x3E) else pos + 1
+            yield (0, pos, npos)
+            pos = npos
+            continue
+        m = _SY_TOKEN_CHARS_RE.match(data, pos, end)
+        if m is None:
+            yield (0, pos, pos + 1)
+            pos += 1
+            continue
+        npos = m.end()
+        kind = 1 if _SY_NUM_RE.fullmatch(data, pos, npos) is not None else 2
+        yield (kind, pos, npos)
+        pos = npos
 
 
-def _scan_slot_tokens(
+def _uncertain_detail(onum: int, ogen: int, cause: str) -> str:
+    return f"object {onum} {ogen} cannot be checked for numbers and generations: {cause}"
+
+
+def _check_syntax_span(
     buf: bytes,
     start: int,
-    finish: int,
+    end: int,
     onum: int,
     ogen: int,
     gens_by_num: Mapping[int, set[int]],
+    *,
+    stop_at_keyword: bool,
 ) -> str | None:
-    """First rule A finding in the bounded span [start, finish) of one
-    compressed object inside a decoded object stream (bounds, not slices)."""
+    """Rule A finding in one bounded object span, or None where clean.
+
+    With `stop_at_keyword` (an uncompressed object), tokenizes the object's
+    syntax after its `obj` header until `stream` or `endobj` inside `[start, end)`
+    and never enters stream data. A span that reaches `end` first, holds an
+    unclosed string, or has unbalanced array or dictionary delimiters is
+    uncertain and returns its detail, as does a wrong-generation reference or a
+    number of more than 256 bytes found before the stop.
+
+    For a compressed object's slot (`stop_at_keyword=False`), checks the tokens
+    of `[start, end)` and treats unbalanced delimiters at `end` as uncertain.
+    """
     prev2 = prev1 = None
-    for kind, s, e in _syntax_tokens(buf, start, finish):
-        if kind == 1 and e - s > 256:
-            return _long_finding(onum, ogen, e - s)
-        if kind == 2 and e - s == 1 and buf[s] == 0x52:
-            detail = _ref_finding(buf, prev2, prev1, onum, ogen, gens_by_num)
-            if detail is not None:
-                return detail
+    depth = 0
+    closed = not stop_at_keyword
+    for kind, s, e in _span_tokens(buf, start, end):
+        if kind == -1:
+            return _uncertain_detail(onum, ogen, "unclosed string")
+        if kind == 0:
+            token = buf[s:e]
+            if token == b"<<" or token == b"[":  # '[' or '<<'
+                depth += 1
+            elif token == b">>" or token == b"]":  # ']' or '>>'
+                depth -= 1
+                if depth < 0:
+                    return _uncertain_detail(
+                        onum, ogen, "unbalanced array or dictionary delimiters"
+                    )
+        elif kind == 1:
+            if e - s > 256:
+                return _long_finding(onum, ogen, e - s)
+        else:  # kind == 2
+            if e - s == 1 and buf[s] == 0x52:  # 'R'
+                detail = _ref_finding(buf, prev2, prev1, onum, ogen, gens_by_num)
+                if detail is not None:
+                    return detail
+            elif stop_at_keyword and e - s == 6 and buf[s:e] in (b"stream", b"endobj"):
+                if depth != 0:
+                    return _uncertain_detail(
+                        onum, ogen, "unbalanced array or dictionary delimiters"
+                    )
+                closed = True
+                break
         prev2, prev1 = prev1, (kind, s, e)
+    if stop_at_keyword and not closed:
+        return _uncertain_detail(onum, ogen, "span ends before stream or endobj")
+    if depth != 0:
+        return _uncertain_detail(onum, ogen, "unbalanced array or dictionary delimiters")
     return None
 
 
@@ -2155,50 +2173,120 @@ def _tokens_read_otherwise(
     table: Mapping[tuple[int, int], pikepdf.XrefEntry],
 ) -> str | None:
     """Rule A on open (#220): the earliest object (by `(number, generation)`)
-    writing a number of more than 256 bytes or a reference `n g R` (integer
-    tokens, any sign or leading zeros) whose number the cross-reference holds
-    at other generations and not `g`; None when none.
+    the latest cross-reference names as in use whose syntax writes a number of
+    more than 256 bytes or a reference `n g R` (integer tokens, any sign or
+    leading zeros) whose number the cross-reference holds at other generations
+    and not `g`, or whose object span is uncertain; None when none.
 
-    Object positions come from `n g obj` tokens in a single linear pass over
-    the file's bytes, never from xref byte offsets, so leading bytes or header
-    offsets cannot hide or misplace an object. Stream data and trailer are not
-    read; strings, hex strings, names and comments are skipped by the
-    tokenizer. Compressed objects are read from decoded object streams ONE
-    object stream at a time — each body is released before the next is
-    decoded, and only the earliest finding so far is kept in memory, so no
-    decoded object streams accumulate. Free xref entries (type 0) are not
-    held objects: both engines read a reference to them as null."""
+    Uncompressed objects are scanned inside their cross-reference spans: from
+    the entry's byte offset (adjusted by the header position as QPDF adjusts
+    offsets) to the next larger uncompressed cross-reference offset or the end
+    of the file. Each span must open with the `n g obj` header matching the
+    entry (PDF comments count as white space) and is tokenized only up to its
+    `stream` or `endobj` keyword — stream data and trailer bytes are never
+    entered and spans never pass their end, so the total work is linear in the
+    file size. Superseded objects of earlier revisions are not in `table` and
+    are not scanned. Compressed objects are scanned one object stream at a
+    time, using its decoded header offsets, only where it decodes cleanly (an
+    unread container gives an uncertain span), each body released before the
+    next is decoded. Strings, hex strings, names and comments are skipped by
+    the tokenizer. Free cross-reference entries (type 0) are not held objects
+    (both engines read a reference to them as null)."""
+    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
+    header = heading.start() if heading else 0
+    n_file = len(data)
     gens_by_num: dict[int, set[int]] = {}
+    type1_starts: list[int] = []
+    uncompressed: list[tuple[int, int, int]] = []
     by_stm: dict[int, list[tuple[int, int, int]]] = {}
     for (number, gen), entry in table.items():
         if entry.type in (1, 2) and number != 0:
             gens_by_num.setdefault(number, set()).add(gen)
-        if entry.type == 2:
+        if entry.type == 1:
+            start = header + entry.offset
+            type1_starts.append(start)
+            if number != 0:
+                uncompressed.append((number, gen, start))
+        elif entry.type == 2:
             stm_num = entry.obj_stream_number
             idx = entry.obj_stream_index
             if stm_num is not None and idx is not None:
                 by_stm.setdefault(stm_num, []).append((number, gen, idx))
 
-    best = _scan_linear_objects(data, gens_by_num)
+    ordered_starts = sorted(set(type1_starts))
+    next_start = {
+        s: ordered_starts[i + 1] if i + 1 < len(ordered_starts) else n_file
+        for i, s in enumerate(ordered_starts)
+    }
+
+    best: tuple[tuple[int, int], str] | None = None
+
+    def note(key: tuple[int, int], detail: str) -> None:
+        nonlocal best
+        best = _keep_earlier(best, key, detail)
+
+    for onum, ogen, start in uncompressed:
+        if start < 0 or start >= n_file:
+            note(
+                (onum, ogen),
+                _uncertain_detail(
+                    onum, ogen, "no matching n g obj header at its cross-reference offset"
+                ),
+            )
+            continue
+        span_end = min(next_start[start], n_file)
+        m = _SY_OBJ_HEADER_RE.match(data, start, span_end)
+        if (
+            m is None
+            or len(m.group(1)) > 20
+            or len(m.group(2)) > 20
+            or int(m.group(1)) != onum
+            or int(m.group(2)) != ogen
+        ):
+            note(
+                (onum, ogen),
+                _uncertain_detail(
+                    onum, ogen, "no matching n g obj header at its cross-reference offset"
+                ),
+            )
+            continue
+        detail = _check_syntax_span(
+            data, m.end(), span_end, onum, ogen, gens_by_num, stop_at_keyword=True
+        )
+        if detail is not None:
+            note((onum, ogen), detail)
+
     for stm_num in sorted(by_stm):
         slots = sorted(by_stm[stm_num])
-        if best is not None:
-            slots = [s for s in slots if (s[0], s[1]) < best[0]]
-        if not slots:
-            continue
         parts = _object_stream_parts(pdf, stm_num)
         if parts is None:
+            onum, ogen, _ = slots[0]
+            note(
+                (onum, ogen),
+                _uncertain_detail(onum, ogen, f"object stream {stm_num} 0 could not be decoded"),
+            )
             continue
         body, _numbers, bounds = parts
         for onum, ogen, idx in slots:
-            if not (0 <= idx < len(bounds)):
+            if not 0 <= idx < len(bounds):
+                note(
+                    (onum, ogen),
+                    _uncertain_detail(onum, ogen, "span outside its decoded object stream"),
+                )
                 continue
             start, finish = bounds[idx]
-            detail = _scan_slot_tokens(body, start, finish, onum, ogen, gens_by_num)
+            if not (0 <= start <= finish <= len(body)):
+                note(
+                    (onum, ogen),
+                    _uncertain_detail(onum, ogen, "span outside its decoded object stream"),
+                )
+                continue
+            detail = _check_syntax_span(
+                body, start, finish, onum, ogen, gens_by_num, stop_at_keyword=False
+            )
             if detail is not None:
-                best = _keep_earlier(best, (onum, ogen), detail)
-                # Nothing later in slots (sorted by (number, gen)) is earlier.
-                break
+                note((onum, ogen), detail)
+        # Release this decoded body before the next stream is decoded.
         parts = None
         body = None
     return None if best is None else best[1]
@@ -2883,12 +2971,14 @@ class _ContentParser(pikepdf.StreamParser):
             self._syntax_bytes is not None
             and not self.long_number
             and not is_operator
-            and self._inline == 0
+            and self._inline in (0, 1)
             and isinstance(item, (pikepdf.Array, pikepdf.Dictionary))
         ):
-            # Aggregate operands (e.g. a TJ array): QPDF hands one array to
-            # handle_object, so check number token spans in the original
-            # decoded stream bytes between `offset` and `offset + length`.
+            # Aggregate operands (a TJ array, or an array or dictionary in an
+            # inline image header after BI and before ID): QPDF hands one
+            # aggregate to handle_object, so check number token spans in the
+            # original decoded stream bytes between `offset` and `offset +
+            # length`. Image data (_inline 2 and 3) is never checked.
             end_pos = offset + length
             if 0 <= offset and end_pos <= len(self._syntax_bytes):
                 for t_kind, ts, te in _syntax_tokens(self._syntax_bytes, offset, end_pos):
