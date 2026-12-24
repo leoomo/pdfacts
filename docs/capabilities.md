@@ -174,32 +174,40 @@ records the run changes documents only.
 
 ### Cost of `written_as` on `paths()`, measured (2026-12-24)
 
-`Subpath.written_as` (#169) adds a QPDF subpath walk after colours and the
+`Subpath.written_as` (#169) adds QPDF subpath walks after colours and the
 pattern check, made for page content and each drawn appearance that has paths.
-`images()` runs none of these walks. The maintainer's coordinator accepted a
-cost of about 1.48 times `main` for `paths()` with correctness kept first
-(decision of 2026-12-24); the measured cost below is close to that budget and
-no check was dropped to reach it.
+`images()` runs none of these walks. On 2026-12-24 the maintainer's coordinator
+had accepted about 1.48 times `main` for `paths()` with correctness kept first.
+Round 4's correctness checks (decode-reference identity, raw name byte checks
+and retiring non-clean walk views) add cost: the measured cost on this shared,
+loaded host is now **about 1.63 to 1.65 times `main`**, above the 1.48 budget.
+No check was dropped to lower it; correctness stayed first.
 
-Measured on branch commit `14f895815b6633000549fbc0caf3db3447171e48`
-(`paths/written-as`, working tree clean before and after the run) against
-`main` at `60f9042d796c6882759beaabd5a7b68ea2adec0f` as last fetched
-(`pyproject.toml` and `uv.lock` identical between the two, so pikepdf 10.19.0,
-QPDF 12.4.4 and pypdfium2 5.16.0 are the same on both). Host: Mac16,12, Apple
-M4, 10 cores, macOS 27.2.1, Python 3.13.5, macOS arm64. Files: the 104 forms of
-`bench/corpus/manifest.csv` and the 67 files of the general corpus's
-`general.csv` (171 files listed; 168 open, 1,566 pages, and the general files
-58, 66 and 67 raise `DamagedFileError` from `open()` on every version
-compared). The timer is per-page `time.process_time()` around
-`pdfacts.paths(d, i)` only: `open()` and `d.pages[i].geometry` run before it,
-pages or files raising `PdfactsError` in `paths()` are caught and their time
-is kept. Each of four passes runs 12 strided slices in child processes, base
-and branch alternating order per slice and pass, over the same 171 files.
+Measured on branch commit `1b052850f065e416c26d06364484137ee01e74a0`
+(`paths/written-as`, working tree clean before and after each run) against
+`origin/main` pinned at `8c539533489e737a8444f5aa96fcbd54aaaaa54a` (a detached
+baseline worktree at that literal commit, so the baseline could not drift
+while remote `main` advanced; `1b05285` contains `8c53953` through a merge).
+`pyproject.toml` and `uv.lock` engine pins are identical on both: pikepdf
+10.19.0 (QPDF 12.4.4), pypdfium2 5.16.0 (PDFium `161.0.8216.0` in pdfacts and
+`161.0.8216.0@sourcebuild-toolchained` in pypdfium2, as in the versions table
+above). Host: Mac16,12, Apple M4, 10 logical cores, macOS 27.2.1, Python 3.13.5,
+macOS arm64. **The host was shared and loaded while other team jobs ran** (see
+`uptime` and `load1` lines below; these are not idle-machine numbers). Files:
+the 104 forms of `bench/corpus/manifest.csv` and the 67 files of the general
+corpus's `general.csv` (171 files listed; all 171 SHA-256 hashes checked
+against manifests; 168 open, 1,566 pages, and general files 58, 66 and 67 raise
+`DamagedFileError` from `open()` on both versions). The timer is per-page
+`time.process_time()` around `pdfacts.paths(d, i)` only: `open()` and
+`d.pages[i].geometry` run before it, and pages raising `PdfactsError` in
+`paths()` are caught with their time kept. Each of four passes runs 12 strided
+slices in child processes, baseline and branch alternating order per slice
+and pass, over the same 171 files.
 
 The exact command run, with `BASE_SRC`, `NEW_SRC`, `FORMS_DIR` and `GENERAL_DIR`
-pointing at the two worktrees' `src/` directories, the forms directory and the
-general corpus directory (no file outside those trees and no corpus file is
-in the repository):
+set in the environment before `uv run python -` (paths outside the repository
+or its git-ignored output directories are placeholders here; nothing private
+is written into the repository):
 
 ```bash
 BASE_SRC=<main-worktree>/src \
@@ -288,33 +296,60 @@ print("mean base s:", round(sum(a for a, _ in totals) / 4, 3), "mean new s:", ro
 EOF
 ```
 
-Its output (`uptime` lines and `load1` are the machine's 1-minute load
-average):
+
+Verbatim output of run 1 (mean ratio **1.6265**; `uptime` lines from the run):
 
 ```
 files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
-uptime before: 4:46  up  9:33, 1 user, load averages: 2.79 3.24 3.24
-pass 0: base=11.901s new=18.037s ratio=1.5155 load1=3.09
-pass 1: base=12.520s new=19.060s ratio=1.5224 load1=2.97
-pass 2: base=13.158s new=19.835s ratio=1.5074 load1=2.97
-pass 3: base=13.124s new=19.801s ratio=1.5088 load1=3.10
-uptime after: 4:49  up  9:36, 1 user, load averages: 3.10 3.17 3.21
-mean base s: 12.676 mean new s: 19.183 mean ratio: 1.5135
+uptime before: 6:09  up 10:56, 1 user, load averages: 6.38 4.85 4.01
+pass 0: base=13.717s new=21.532s ratio=1.5697 load1=5.14
+pass 1: base=14.493s new=24.096s ratio=1.6627 load1=4.53
+pass 2: base=13.455s new=22.728s ratio=1.6892 load1=3.71
+pass 3: base=16.155s new=25.598s ratio=1.5845 load1=3.84
+uptime after: 6:12  up 10:59, 1 user, load averages: 3.84 4.33 3.96
+mean base s: 14.455 mean new s: 23.489 mean ratio: 1.6265
 ```
 
-Two other interleaved runs of the same method on the same commit and files,
-each four passes of 12 slices, gave the same ratio:
+Verbatim output of run 2 on the same commit and baseline immediately after
+(mean ratio **1.6505**):
 
-- Against `main` (`60f9042`), the slice child loop driven by `run_timing_r3.py`
-  (scratch scripts under the git-ignored `bench/out/169/`): ratios 1.5066, 1.5151, 1.5068, 1.4992, mean 1.5069
-  (`main` 12.852 to 12.957s a pass, branch 19.141 to 19.425s). `uptime` before
-  `load averages: 5.25 3.91 3.36`, after `3.07 3.58 3.32` (load settling from
-  an earlier fuzz run at the start; both sides interleaved throughout).
-- Against `27ae640` (the earlier `written_as` walk, 1.48x of `main` before the
-  round-3 review fixes): ratios 1.0514, 1.0569, 1.0359, 1.0592, mean 1.0509
-  (`27ae640` 17.913 to 18.626s a pass, this branch 18.556 to 19.687s), so the
-  round-3 fixes add about 5 percent over that walk. `uptime` before `load
-  averages: 2.99 3.55 3.31`, after `2.98 3.35 3.28`.
+```
+files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
+uptime before: 6:12  up 10:59, 1 user, load averages: 3.77 4.31 3.96
+pass 0: base=15.534s new=25.484s ratio=1.6406 load1=4.18
+pass 1: base=14.341s new=24.316s ratio=1.6956 load1=3.76
+pass 2: base=15.714s new=24.531s ratio=1.5610 load1=3.81
+pass 3: base=14.356s new=24.472s ratio=1.7046 load1=4.01
+uptime after: 6:16  up 11:03, 1 user, load averages: 4.01 4.13 3.95
+mean base s: 14.986 mean new s: 24.701 mean ratio: 1.6505
+```
+
+Context runs with the same timer and files on this host:
+
+- Earlier the same day on this shared host, before round 4's checks, `9c6e7fc`
+  (round 3) against this branch's earlier `main` run gave mean ratios
+  1.5135 and 1.5069; measured again side-by-side just before these runs,
+  `prev` `9c6e7fc` as `NEW_SRC` gave mean `main` 12.027 s and `prev` 17.957 s,
+  mean ratio **1.4934** (`uptime` before `load averages: 3.13 3.20 3.46`, after
+  `2.71 2.94 3.29`).
+- To separate host-load drift from code change, one simultaneous three-way
+  interleaved run put `main` (`8c53953`), `prev` (`9c6e7fc`) and this commit
+  (`1b05285`) into the **same passes and slices** (3 passes, 12 strided slices,
+  rotating order of the three labels). Mean CPU seconds: `main` 15.564,
+  `prev` 23.766, this commit 25.481. Mean ratios computed from those means:
+  `prev`/`main` **1.527**, this commit/`main` **1.637**, this commit/`prev`
+  **1.072** (per-pass this commit/`main`: 1.6346, 1.5998, 1.6771). `uptime`
+  before `3.48 3.99 3.90`, after `4.57 4.19 4.01`. So on this loaded host
+  round 4 adds about **7%** CPU over round 3's walk, and `main`/`prev` ratios
+  sit around 1.49 to 1.53 while round 4's sit around 1.63 to 1.65.
+- Equality on these same runs: on both corpora, all 171 files (`0` differing
+  pages or files on `paths()` without `written_as`, `images()`, `glyphs` with
+  `TextRules.V2`, `d.warnings`, Python warnings in order or open exceptions)
+  matched pinned `main` `8c53953` **0** differences, and `written_as` rates
+  matched round 3 (`9c6e7fc`) with **0** changed files (forms: rectangle 38,017,
+  segments 32,499, unreadable 488; general: rectangle 10,928, segments 24,873,
+  unreadable 8,604, engines-disagree 22). A 22,000-page seeded content fuzz
+  matched `main` `8c53953` with **0** differences on all fields.
 
 ## Milestone M4a: gate
 
