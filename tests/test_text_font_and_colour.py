@@ -139,7 +139,7 @@ def test_a_type_0_font_gives_its_own_name():
         (b"BT /F1 10 Tf 5 Ts 80 Tz 1 0 0 rg [90 (a)] TJ 1 0 .2 1 7 9 Tm (b) Tj ET", [RED, RED]),
         # A form's own, and one drawn with the colour of the page.
         (b"1 0 0 rg /X Do 0 0 1 rg /X Do BT /F1 10 Tf (a) Tj ET", [RED, BLUE, BLUE]),
-        # Colour spaces that are none of patterns.
+        # PixelFormat spaces that are none of patterns.
         (b"/G cs 0 sc BT /F1 10 Tf (a) Tj ET", [BLACK]),
         (b"/B cs 1 scn BT /F1 10 Tf (a) Tj ET", [BLACK]),
         # The alpha is that of the state, without the groups'.

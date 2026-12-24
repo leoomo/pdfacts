@@ -205,7 +205,7 @@ def test_the_written_file_has_a_usable_size():
     data = damaged(encrypted(PLAIN))
     found = EditSession(data).add(Rewrite()).add(Decrypt()).apply()
     with pdfacts.open(found.data) as document:
-        assert isinstance(document.object_count, int)
+        assert isinstance(document.trailer_size, int)
 
 
 def test_the_written_file_gives_no_warning():

@@ -395,7 +395,7 @@ def test_the_verification_catches_other_pages_than_the_rebuilt_document_had(monk
 
 
 def test_the_verification_catches_a_result_without_a_usable_size(monkeypatch):
-    monkeypatch.setattr(qpdf_backend.QpdfDocument, "object_count", lambda self: None)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "trailer_size", lambda self: None)
     with pytest.raises(RecoveryFailedError, match="/Size"):
         pdfacts.recover(cases.cut_before_xref_table().data)
 
@@ -505,7 +505,7 @@ def test_open_with_a_password_the_file_does_not_need_raises_no_python_warning():
         warnings.simplefilter("error")
         with pdfacts.open(data, password="x") as document:
             assert document.warnings == ()
-            assert not isinstance(document.object_count, Unknown)
+            assert not isinstance(document.trailer_size, Unknown)
 
 
 def one_page_with(extra: bytes) -> bytes:

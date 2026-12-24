@@ -361,7 +361,7 @@ class Encryption:
 class Inspection:
     """What pdfacts reads of a file's structure and its active content, through QPDF.
 
-    - `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+    - `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
     - `objects`: The objects by kind.
     - `pages`: A `PageContents` for each page, in page order.
     - `contents`: What each page's /Contents names, in the order the pages
@@ -441,7 +441,7 @@ def inspect(document: Document) -> Inspection:
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
-    size = document.object_count
+    size = document.trailer_size
     with document._access() as access:
         if access.qpdf_unknown is not None:
             unknown = access.qpdf_unknown

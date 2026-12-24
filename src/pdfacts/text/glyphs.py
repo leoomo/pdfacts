@@ -81,7 +81,7 @@ class Glyph:
     - `direction`: The angle of the baseline, in degrees counterclockwise from
       the x axis, from 0 up to 360.
     - `size`: The font size across the baseline, in user space.
-    - `box`: The advance box, its corners in the order: the start of the
+    - `quad`: The advance box, a quadrilateral, its corners in the order: the start of the
       baseline at the descent, its end at the descent, its end at the ascent,
       its start at the ascent; known only where the origin, the direction and
       the size are.
@@ -111,7 +111,7 @@ class Glyph:
     origin: Point | Unknown
     direction: float | Unknown
     size: float | Unknown
-    box: Quad | Unknown
+    quad: Quad | Unknown
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
@@ -125,7 +125,7 @@ class Glyph:
             raise TypeError(f"ref must be a GlyphRef, not {type(self.ref).__name__}")
         _text(self.text, "text")
         _known(self.origin, (Point,), "origin")
-        _known(self.box, (Quad,), "box")
+        _known(self.quad, (Quad,), "quad")
         _known(self.upright, (bool,), "upright")
         _known(self.hyphen, (bool,), "hyphen")
         for name in ("direction", "size"):
@@ -170,10 +170,10 @@ class Glyph:
                     raise ValueError(f"{name} is known only where the render mode paints with it")
         if isinstance(self.direction, Unknown) and not isinstance(self.upright, Unknown):
             raise ValueError("upright follows from the direction, which is unknown")
-        if not isinstance(self.box, Unknown) and any(
+        if not isinstance(self.quad, Unknown) and any(
             isinstance(v, Unknown) for v in (self.origin, self.direction, self.size)
         ):
-            raise ValueError("the box follows from the origin, the direction and the size")
+            raise ValueError("the quad follows from the origin, the direction and the size")
 
 
 def glyphs_of(
@@ -257,7 +257,7 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         origin=origin,
         direction=direction,
         size=size,
-        box=box,
+        quad=box,
         upright=upright,
         render_mode=render_mode,
         hyphen=hyphen,

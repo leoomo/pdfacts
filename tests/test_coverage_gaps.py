@@ -424,7 +424,7 @@ def test_document_warnings_meet_a_failure_of_qpdf(monkeypatch):
     [
         (pdfacts.fields, "field_tree"),
         (pdfacts.inspect, "structure"),
-        (lambda document: pdfacts.scripts(document, max_bytes=100), "active_content"),
+        (lambda document: pdfacts.scripts(document, max_script_bytes=100), "active_content"),
     ],
     ids=["fields", "inspect", "scripts"],
 )

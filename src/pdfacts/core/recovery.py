@@ -150,11 +150,11 @@ def _recovered(
         raise LimitExceededError(
             limit="max_pages", allowed=limits.max_pages, found=rewritten.page_count
         )
-    object_count = _verified(rewritten, password)
+    trailer_size = _verified(rewritten, password)
     deadline()
-    if limits.max_objects is not None and object_count > limits.max_objects:
+    if limits.max_objects is not None and trailer_size > limits.max_objects:
         raise LimitExceededError(
-            limit="max_objects", allowed=limits.max_objects, found=object_count
+            limit="max_objects", allowed=limits.max_objects, found=trailer_size
         )
     return rewritten
 
@@ -182,12 +182,12 @@ def _verified(rewritten: RecoveredBytes, password: str | None) -> int:
                 detail=f"the recovered file has {document.page_count} pages, "
                 f"the rebuilt document {rewritten.page_count}"
             )
-        object_count = document.object_count
-        if isinstance(object_count, Unknown):
+        trailer_size = document.trailer_size
+        if isinstance(trailer_size, Unknown):
             raise RecoveryFailedError(
-                detail=f"the recovered file has no usable /Size: {object_count.detail}"
+                detail=f"the recovered file has no usable /Size: {trailer_size.detail}"
             )
-        return object_count
+        return trailer_size
 
 
 def _recovery_error(failure: EngineFailure, password: str | None) -> Exception:
