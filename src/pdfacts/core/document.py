@@ -13,6 +13,7 @@ QPDF, and only where the two engines agree on the page (docs/conventions.md,
 from __future__ import annotations
 
 import math
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -375,9 +376,22 @@ class FeatureAccess:
 
     @contextmanager
     def written_walk_session(self) -> Iterator[None]:
-        """One fresh QPDF view for the `written_as` walks of one reader pass."""
-        with self._qpdf_ready().written_walk_session():
+        """One fresh QPDF view for the `written_as` walks of one reader pass.
+
+        Engine failures of the session itself become EngineError like every
+        other QPDF call; ordinary close failures of old walk views stay inside
+        the optional walk and are retained there for retry.
+        """
+        cm = _qpdf_call(lambda: self._qpdf_ready().written_walk_session())
+        _qpdf_call(cm.__enter__)
+        try:
             yield
+        except BaseException:
+            tp, val, tb = sys.exc_info()
+            _qpdf_call(lambda: cm.__exit__(tp, val, tb))
+            raise
+        else:
+            _qpdf_call(lambda: cm.__exit__(None, None, None))
 
     def appearance_path_walk(
         self, index: int, position: int, cap: int

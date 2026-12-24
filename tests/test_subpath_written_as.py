@@ -9,7 +9,10 @@ from __future__ import annotations
 import dataclasses
 import io
 import pickle
+import sys
+import time
 import tracemalloc
+import zlib
 from enum import StrEnum
 from unittest.mock import patch
 
@@ -1229,7 +1232,7 @@ def test_r3_2_re_origin_requires_four_closed_line_edges(segments, kind, expected
     [
         (
             b"<< /BBox [.5 0 +1 -2.5 1e-3] /N#41 6 0 R /A /X >>",
-            {b"/BBox": qpdf_backend._RAW_OTHER, b"/NA": (6, 0), b"/A": b"/X"},
+            {b"/BBox": "LIST", b"/NA": (6, 0), b"/A": b"/X"},
         ),
         (
             b"<< /A (a\\)b (% x) [ ] << >>) /B <257B> /C null /D /Name% c\n >>",
@@ -1243,8 +1246,420 @@ def test_r3_raw_dictionary_reader_handles_tokens(raw, expected):
     value, end = qpdf_backend._rawvalue(raw, 0, 0)
     assert isinstance(value, dict)
     for key, expected_value in expected.items():
-        if expected_value is qpdf_backend._RAW_OTHER:
+        if expected_value == "LIST":
+            assert isinstance(value[key], list) and len(value[key]) == 5
+        elif expected_value is qpdf_backend._RAW_OTHER:
             assert value[key] is qpdf_backend._RAW_OTHER
         else:
             assert value[key] == expected_value
     assert qpdf_backend._rawskip(raw, end) == len(raw)
+
+
+# Review of #169 at 9c6e7fc (round 4): six new blocking findings and xref sharing
+
+_R4_R = b"0 0 5 5 re f"
+_R4_S = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+_R4_F = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+
+
+@pytest.mark.parametrize("bad_byte", [b"\x80", b"\xff"], ids=["0x80", "0xff"])
+@pytest.mark.parametrize(
+    "layout", ["inline", "indirect"], ids=["inline-xobject", "indirect-xobject"]
+)
+def test_r4_1_ambiguous_raw_name_bytes_in_xobject_refuse(bad_byte, layout):
+    raw_group = b"<< /X 6 0 R /X" + bad_byte + b" 7 0 R >>"
+    if layout == "inline":
+        data = page_file(
+            b"/X Do", b"/XObject " + raw_group, {6: stream(_R4_S, _R4_F), 7: stream(_R4_R, _R4_F)}
+        )
+    else:
+        data = page_file(
+            b"/X Do",
+            b"/XObject 12 0 R",
+            {6: stream(_R4_S, _R4_F), 7: stream(_R4_R, _R4_F), 12: raw_group},
+        )
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    sub = found[0].subpaths[0]
+    # PDFium treats the literal byte as white space and reads a second /X = 7 0 R,
+    # so it draws form 7's `0 0 5 5 re f` (first line to (5, 0)).
+    assert (sub.segments[1].end.x, sub.segments[1].end.y) == (5.0, 0.0)
+    assert sub.shape is ShapeKind.RECTANGLE
+    assert isinstance(sub.written_as, Unknown)
+
+
+@pytest.mark.parametrize("bad_byte", [b"\x80", b"\xff"], ids=["0x80", "0xff"])
+def test_r4_1_ambiguous_raw_name_bytes_on_page_contents_refuse(bad_byte):
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Resources << >>"
+                b" /Contents 5 0 R /Contents" + bad_byte + b" 6 0 R >>"
+            ),
+            5: stream(_R4_S),
+            6: stream(_R4_R),
+        },
+        1,
+    )
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    sub = found[0].subpaths[0]
+    # PDFium reads /Contents twice and the second (/Contents 6 0 R) wins: r.
+    assert (sub.segments[1].end.x, sub.segments[1].end.y) == (5.0, 0.0)
+    assert isinstance(sub.written_as, Unknown)
+
+
+def test_r4_rawname_rejects_literal_non_ascii_whitespace_and_allows_hex_escape():
+    for raw in (b"/X\x80", b"/X\xff", b"/X\x7f", b"/X\x0b", b"/X\x01"):
+        with pytest.raises(qpdf_backend._CannotCount):
+            qpdf_backend._rawname(raw, 0)
+    # `#80` is an escape inside the token, not a literal whitespace byte in it.
+    name, end = qpdf_backend._rawname(b"/X#80", 0)
+    assert name == b"/X\x80" and end == len(b"/X#80")
+    with pytest.raises(qpdf_backend._CannotCount):
+        qpdf_backend._rawvalue(b"<< /X 6 0 R /X 7 0 R >>", 0, 0)
+
+
+def test_r4_2_wrong_generation_filter_ref_refuses():
+    raw = b"% " + _R4_S.hex().encode() + b">\n" + _R4_R
+    data = page_file(raw, extra={5: stream(raw, b"/Filter 9 1 R"), 9: b"/ASCIIHexDecode"})
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 1
+    sub = found[0].subpaths[0]
+    # PDFium follows 9 1 R to object 9 and ASCIIHex-decodes the stream to s (m...).
+    assert (sub.segments[1].end.x, sub.segments[1].end.y) == (7.0, 0.0)
+    assert isinstance(sub.written_as, Unknown)
+
+
+def test_r4_2_wrong_generation_decode_parms_ref_refuses():
+    compressed = zlib.compress(_R4_R)
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+                b" /Resources << >> /Contents 5 0 R >>"
+            ),
+            5: stream(compressed, b"/Filter /FlateDecode /DecodeParms 9 1 R"),
+            9: b"<< /Predictor 1 >>",
+        },
+        1,
+    )
+    found = _paths(data)
+    assert isinstance(found, tuple)
+    for p in found:
+        for s in p.subpaths:
+            assert isinstance(s.written_as, Unknown)
+
+
+@pytest.mark.parametrize(
+    ("filter_dict", "obj9"),
+    [
+        (b"/Filter 9 0 R", b"/ASCIIHexDecode"),
+        (b"/Filter [/ASCIIHexDecode]", None),
+        (b"/Filter [9 0 R]", b"/ASCIIHexDecode"),
+    ],
+    ids=["indirect-name", "inline-array", "ref-array"],
+)
+def test_r4_2_valid_filter_references_control(filter_dict, obj9):
+    # Valid ASCIIHex content encoding `s` (an m rectangle): PDFium draws s,
+    # QPDF decodes it to s too, and both agree so written_as is SEGMENTS.
+    valid_hex = _R4_S.hex().encode() + b">"
+    extra = {5: stream(valid_hex, filter_dict)}
+    if obj9 is not None:
+        extra[9] = obj9
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+                b" /Resources << >> /Contents 5 0 R >>"
+            ),
+            **extra,
+        },
+        1,
+    )
+    assert written(data) == [(S,)]
+
+
+def test_r4_3_warned_walk_view_not_reused_by_next_walk_in_same_paths():
+    # Page draws form 9 (`/M Do`), which draws form 11 whose /Length warns QPDF.
+    # The page's annotation appearance /N is also form 9, so a walk that reuses
+    # the warned view finds form 11 already resolved and gives known RECTANGLE.
+    a = b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /AP << /N 9 0 R >> >>"
+    data = page_file(
+        b"/M Do",
+        b"/XObject << /M 9 0 R >>",
+        {
+            8: a,
+            9: stream(b"/X Do", _R4_F + b" /Resources << /XObject << /X 11 0 R >> >>"),
+            11: stream(_R4_R, _R4_F + b" /Length 12"),
+        },
+        b"[8 0 R]",
+    )
+    found = _paths(data)
+    assert isinstance(found, tuple) and len(found) == 2
+    sources = []
+    for p in found:
+        assert isinstance(p.subpaths, tuple), p.subpaths
+        for s in p.subpaths:
+            sources.append(s.written_as)
+    assert sources
+    for w in sources:
+        assert isinstance(w, Unknown), f"spent warning reused in same call: {sources}"
+
+
+def test_r4_4_5_interrupts_in_session_or_view_leak_no_state_or_sources():
+    q = qpdf_backend.QpdfDocument
+    targets = []
+    for attr in ("written_walk_session", "_fresh_written_view"):
+        fn = getattr(q, attr)
+        raw_fn = getattr(fn, "__wrapped__", fn)
+        lines = sorted({e[2] for e in raw_fn.__code__.co_lines() if e[2] is not None})
+        targets.append((raw_fn.__code__, lines))
+
+    failures = []
+    checked = 0
+    for code, lines in targets:
+        for n in lines:
+            seen_sources = []
+            seen_views = []
+            fired = []
+
+            def trace(
+                fr,
+                event,
+                arg,
+                _c=code,
+                _n=n,
+                _fired=fired,
+                _ss=seen_sources,
+                _sv=seen_views,
+            ):
+                if not _fired and event == "line" and fr.f_code is _c and fr.f_lineno == _n:
+                    _fired.append(1)
+                    src = fr.f_locals.get("sources")
+                    if isinstance(src, list):
+                        _ss.extend(list(src))
+                    v = fr.f_locals.get("view")
+                    if isinstance(v, pikepdf.Pdf):
+                        _sv.append(v)
+                    sys.settrace(None)
+                    raise KeyboardInterrupt
+                return trace
+
+            data = page_file(_R4_R, extra={5: stream(_R4_R, b"/Length 12")})
+            d = pdfacts.open(data)
+            try:
+                sys.settrace(trace)
+                interrupted = False
+                try:
+                    pdfacts.paths(d, 0)
+                except KeyboardInterrupt:
+                    interrupted = True
+                finally:
+                    sys.settrace(None)
+                if not interrupted:
+                    continue
+                checked += 1
+                session_val = getattr(d._qpdf, "_written_session", 0)
+                after = [pdfacts.paths(d, 0)[0].subpaths[0].written_as for _ in range(2)]
+                bad_known = any(not isinstance(w, Unknown) for w in after)
+                d.close()
+                unclosed = [x.closed for x in seen_sources if not x.closed]
+                # Close any local view that leaked outside self so the test itself leaks none.
+                for v in seen_views:
+                    try:
+                        v.close()
+                    except Exception:
+                        pass
+                clean_ok = True
+                with pdfacts.open(page_file(_R4_R)) as d2:
+                    clean_ws = [
+                        s.written_as
+                        for pa in pdfacts.paths(d2, 0)
+                        for s in (pa.subpaths if isinstance(pa.subpaths, tuple) else ())
+                    ]
+                    clean_ok = bool(clean_ws) and all(w is R for w in clean_ws)
+                if bad_known or unclosed or not clean_ok:
+                    failures.append(
+                        (
+                            n,
+                            session_val,
+                            [str(w) for w in after] if bad_known else "unknown-ok",
+                            len(unclosed),
+                            clean_ok,
+                        )
+                    )
+            finally:
+                sys.settrace(None)
+                d.close()
+
+    assert checked >= 10, f"sweep barely hit any lines: {checked}"
+    assert not failures, f"interrupt failures ({len(failures)} of {checked} lines): {failures[:10]}"
+
+
+def test_r4_6_close_failure_contained_and_old_view_retained_for_retry():
+    from unittest.mock import patch
+
+    data = page_file(_R4_R)
+    with pdfacts.open(data) as d:
+        first = pdfacts.paths(d, 0)
+        v = d._qpdf._written_view
+        assert v is not None
+        with patch.object(
+            qpdf_backend, "close_each", side_effect=pikepdf.PdfError("close oops")
+        ) as spy:
+            found = pdfacts.paths(d, 0)  # must not raise EngineFailure or EngineError
+        assert isinstance(found, tuple) and len(found) == 1
+        assert _strip(found) == _strip(first)
+        assert any(x is v for c in spy.call_args_list for x in c.args), (
+            "old view was not offered to close_each or not retained"
+        )
+        # After the failure has passed, close() retries close_each with old v.
+        real_ce = qpdf_backend.close_each
+        with patch.object(qpdf_backend, "close_each", wraps=real_ce) as retry_spy:
+            d.close()
+        assert any(x is v for c in retry_spy.call_args_list for x in c.args)
+
+
+def test_r4_xref_table_shared_per_clean_view(monkeypatch):
+    # Page draws one re path; 100 annotations each draw form 9 through their own
+    # appearance stream with an indirect /Resources (object 12). Every Do runs
+    # raw resource identity checks that read the xref table.
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        12: b"<< /XObject << /M 9 0 R >> >>",
+    }
+    annot_refs = []
+    for i in range(100):
+        annot_num = 100 + i
+        ap_num = 500 + i
+        annot_refs.append(f"{annot_num} 0 R".encode())
+        objects[annot_num] = (
+            b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /AP << /N "
+            + str(ap_num).encode()
+            + b" 0 R >> >>"
+        )
+        objects[ap_num] = stream(
+            b"/M Do",
+            _R4_F + b" /Resources 12 0 R",
+        )
+    objects[3] = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Resources 12 0 R"
+        b" /Contents 4 0 R /Annots [" + b" ".join(annot_refs) + b"] >>"
+    )
+    objects[4] = stream(_R4_R)
+    objects[9] = stream(_R4_R, _R4_F + b" /Resources << >>")
+    for k in range(10_000):
+        objects[2000 + k] = str(k).encode()
+    data = build(objects, 1)
+
+    with pdfacts.open(data) as d:
+        main_pdf_ids = {id(v) for v in vars(d._qpdf).values() if isinstance(v, pikepdf.Pdf)}
+        real_xt = pikepdf.Pdf.get_xref_table
+        walk_xt_calls = []
+
+        def spy_xt(pdf_self):
+            if id(pdf_self) not in main_pdf_ids:
+                walk_xt_calls.append(id(pdf_self))
+            return real_xt(pdf_self)
+
+        monkeypatch.setattr(pikepdf.Pdf, "get_xref_table", spy_xt)
+        t0 = time.process_time()
+        found = pdfacts.paths(d, 0)
+        cpu = time.process_time() - t0
+
+    assert isinstance(found, tuple) and len(found) == 101, (
+        len(found) if isinstance(found, tuple) else found
+    )
+    for p in found:
+        for s in p.subpaths:
+            assert s.written_as is R, s.written_as
+    assert len(walk_xt_calls) == 1, (
+        f"xref table fetched {len(walk_xt_calls)} times on one clean view (cpu={cpu:.3f}s)"
+    )
+
+
+def test_r4_4_5_second_interrupt_during_cleanup_still_restores_clean_state():
+    # First interrupt during view opening, second interrupt inside the
+    # except-BaseException cleanup block: state must still end clean and
+    # sources closed after close().
+    import inspect as _inspect
+
+    q = qpdf_backend.QpdfDocument
+    fn = getattr(q._fresh_written_view, "__wrapped__", q._fresh_written_view)
+    code = fn.__code__
+    src_lines, start_ln = _inspect.getsourcelines(fn)
+    exc_ln = next(
+        start_ln + i
+        for i, s in enumerate(src_lines)
+        if s.lstrip().startswith("except BaseException:")
+    )
+    clean_lines = [
+        start_ln + i
+        for i in range(exc_ln - start_ln + 1, len(src_lines))
+        if any(e[2] == start_ln + i for e in code.co_lines() if e[2] is not None)
+    ]
+    trigger_ln = next(
+        start_ln + i for i, s in enumerate(src_lines) if s.lstrip().startswith("view = _opened(")
+    )
+    assert clean_lines
+
+    failures = []
+    hit_count = 0
+    for second_ln in clean_lines:
+        d = pdfacts.open(page_file(_R4_R, extra={5: stream(_R4_R, b"/Length 12")}))
+        seen_sources = []
+        hits = []
+
+        def two_stage(
+            fr, event, arg, _t=trigger_ln, _s=second_ln, _c=code, _h=hits, _ss=seen_sources
+        ):
+            if event == "line" and fr.f_code is _c:
+                if not _h and fr.f_lineno == _t:
+                    _h.append(_t)
+                    src = fr.f_locals.get("sources")
+                    if isinstance(src, list):
+                        _ss.extend(list(src))
+                    raise KeyboardInterrupt
+                if len(_h) == 1 and fr.f_lineno == _s:
+                    _h.append(_s)
+                    src = fr.f_locals.get("sources")
+                    if isinstance(src, list):
+                        _ss.extend(list(src))
+                    raise KeyboardInterrupt
+            return two_stage
+
+        sys.settrace(two_stage)
+        try:
+            pdfacts.paths(d, 0)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(None)
+        fired_n = len(hits)
+        after = [pdfacts.paths(d, 0)[0].subpaths[0].written_as for _ in range(2)]
+        session_left = d._qpdf._written_session
+        scope_left = d._qpdf._written_scope
+        d.close()
+        unclosed = [x.closed for x in seen_sources if not x.closed]
+        d.close()
+        if fired_n:
+            hit_count += 1
+            if (
+                session_left != 0
+                or scope_left is not None
+                or unclosed
+                or any(not isinstance(w, Unknown) for w in after)
+            ):
+                failures.append(
+                    (second_ln, fired_n, session_left, scope_left is not None, len(unclosed))
+                )
+    assert hit_count >= 2, f"second interrupt never fired on cleanup lines: {hit_count}"
+    assert not failures, f"double interrupt cleanup failures: {failures[:10]}"

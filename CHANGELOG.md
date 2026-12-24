@@ -49,12 +49,15 @@ may break callers.
   how a subpath was written, read from QPDF's content walk and checked against
   PDFium's paths on page paths and appearance paths alike. Unknown with a
   reason where the walk refuses or they disagree; `not-read` for a subpath a
-  caller builds. Each call's walk uses a QPDF view opened for it alone and
-  `images()` runs none of these walks; the walk also refuses where QPDF's
-  resource lookup does not follow the file's written reference generations,
-  a content part that decodes to nothing while its raw bytes hold words, an
-  unfinished inline image at the end of a stream, or an `re` origin whose
-  PDFium subpath lacks four closed line edges. `shape`, `rect` and `quad` are
+  caller builds. Each call's walks use QPDF views of their own (retired
+  whenever a walk warns, refuses or fails, never reused after a warning, and
+  never on a call after an interrupt) and `images()` runs none of these walks;
+  the walk also refuses where QPDF's resource or filter/decode-parameter
+  lookup does not follow the file's written reference generations, a content
+  part that decodes to nothing while its raw bytes hold words, an unfinished
+  inline image at the end of a stream, a literal name byte outside printable
+  ASCII in a raw resource or page dictionary, or an `re` origin whose PDFium
+  subpath lacks four closed line edges. `shape`, `rect` and `quad` are
   unchanged ("Paths and images", #169).
 
 ## 0.3.0 (2026-12-24)

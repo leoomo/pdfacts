@@ -317,6 +317,21 @@ class _Input(io.BytesIO):
         return "<input>"
 
 
+class _WalkScope:
+    """Session-local cache of one outer `written_as` walk session.
+
+    Holds the `_RawObjects` (xref table and parsed raw dicts) of the session's
+    current clean view, shared across that view's walks and dropped when the
+    view is retired. The scope object itself is dropped when the session ends,
+    so nothing is cached across calls of `paths()`.
+    """
+
+    __slots__ = ("raw_objs",)
+
+    def __init__(self) -> None:
+        self.raw_objs = None
+
+
 class QpdfDocument:
     """A document opened by QPDF with recovery switched off: an ObjectReader, an
     AppearanceReader, a StructureReader and an ActiveContentReader.
@@ -383,13 +398,15 @@ class QpdfDocument:
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
         # For `written_as` walks alone: its QPDF warnings and misread state stay
-        # in it, never in the views colours, text or warnings() read. Opened anew
-        # for each walk (QPDF resolves an object and warns of it once per view)
-        # and closed with the next walk or with the document; walks themselves
-        # are never kept on the document.
+        # in it, never in the views colours, text or warnings() read. Opened for
+        # one clean session (one paths() call) and retired whenever a walk
+        # warns, refuses or fails so no resolved object or spent warning is
+        # ever reused. Walk results themselves are never kept on the document.
         self._written_view: pikepdf.Pdf | None = None
         self._written_sources: list[_Input] = []
         self._written_session = 0
+        self._written_scope: _WalkScope | None = None
+        self._written_retired: list = []
         self._closed = False
 
     @classmethod
@@ -998,22 +1015,36 @@ class QpdfDocument:
             return None if misread else found
 
     def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
-        """QPDF's subpath origins for `written_as` from one walk of the page on
-        a QPDF view opened for this call alone; None where it refuses.
+        """QPDF's subpath origins for `written_as` from one walk of the page.
 
-        A failure of the optional walk is only a walk that refuses, never an
-        EngineError of `paths()`. MemoryError and KeyboardInterrupt still go up.
+        The session's view is reused by the next walk only when this walk
+        returned paths without any warning; a refused, warned or failed walk
+        retires it. Expected engine/data errors of the optional walk return
+        None (`written_as` Unknown), never EngineFailure or EngineError;
+        MemoryError and KeyboardInterrupt still go up.
         """
         self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
+            found = None
             try:
                 view = self._walk_view()
-                return _page_subpaths_walk(view, objgen, self._compressed(), cap, self._data)
+                compressed = self._compressed()
+                found = _page_subpaths_walk(
+                    view,
+                    objgen,
+                    compressed,
+                    cap,
+                    self._data,
+                    raw_objs=self._walk_raw_objects(view, compressed),
+                )
             except (MemoryError, KeyboardInterrupt):
                 raise
-            except Exception:
-                return None
+            except _WALK_REFUSAL_ERRORS:
+                found = None
+        if found is None:
+            self._retire_current_written_view()
+        return found
 
     def appearance_path_walk(
         self, index: int, position: int, cap: int
@@ -1022,67 +1053,113 @@ class QpdfDocument:
         self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
+            found = None
             try:
                 view = self._walk_view()
-                return _appearance_subpaths_walk(
+                compressed = self._compressed()
+                found = _appearance_subpaths_walk(
                     view,
                     objgen,
                     position,
                     cap,
                     self._data,
-                    compressed=self._compressed(),
+                    compressed=compressed,
+                    raw_objs=self._walk_raw_objects(view, compressed),
                 )
             except (MemoryError, KeyboardInterrupt):
                 raise
-            except Exception:
-                return None
+            except _WALK_REFUSAL_ERRORS:
+                found = None
+        if found is None:
+            self._retire_current_written_view()
+        return found
 
     @contextmanager
     def written_walk_session(self) -> Iterator[None]:
-        """One fresh QPDF view shared by the `written_as` walks of one paths().
+        """One clean QPDF view shared by the `written_as` walks of one paths().
 
-        At the outermost entry the previous walk's view and sources are
-        closed, and only after close_each returns are the references dropped.
-        Each walk inside the session still checks and drains this view's
-        warnings, and `images()` never enters a session. On exit the view
-        stays named on `self` so close() closes it (and a retried close after
-        an interrupt still passes it to close_each)."""
+        Scope is one fresh `_WalkScope` per session (no counter arithmetic, no
+        nesting reuse of an earlier scope): entry retires the old view and
+        installs its own scope, exit clears `_written_scope` first. An
+        interrupt anywhere therefore cannot make a later `paths()` call
+        reuse a spent view. Ordinary failures while retiring a previous view
+        are contained and retained for retry."""
         self._check_open()
-        outer = self._written_session == 0
-        if outer:
-            with _translated():
-                previous = [self._written_view] if self._written_view is not None else []
-                if previous or self._written_sources:
-                    close_each(*previous, *self._written_sources)
-                self._written_view = None
-                self._written_sources = []
-        self._written_session += 1
+        scope = _WalkScope()
+        self._retire_current_written_view()
+        self._written_scope = scope
+        self._written_session = 1
         try:
             yield
         finally:
-            self._written_session -= 1
+            # Clear the scope reference FIRST: even if an interrupt lands between
+            # these two lines, _walk_view never sees a live scope afterwards.
+            self._written_scope = None
+            self._written_session = 0
 
     def _walk_view(self) -> pikepdf.Pdf:
-        if self._written_session > 0 and self._written_view is not None:
+        if self._written_scope is not None and self._written_view is not None:
             return self._written_view
         return self._fresh_written_view()
 
-    def _fresh_written_view(self) -> pikepdf.Pdf:
-        """A QPDF view for one `written_as` walk that no earlier walk has read.
+    def _walk_raw_objects(self, view: pikepdf.Pdf, compressed: frozenset[int]) -> _RawObjects:
+        """Raw xref/dict reader for this live clean view, shared by the walks
+        of this session on the same view and never kept past it."""
+        scope = self._written_scope
+        if scope is not None and scope.raw_objs is not None and scope.raw_objs.view is view:
+            return scope.raw_objs
+        raw_objs = _RawObjects(view, self._data, compressed)
+        if scope is not None:
+            scope.raw_objs = raw_objs
+        return raw_objs
 
-        QPDF resolves an object once per view and gives each warning once, so
-        a view that already resolved a misread object would hand it back on
-        the next call with no warning. The view of the walk before is closed
-        first (its sources too), then a new one is opened; it stays in
-        `_written_view` until the next walk or until close() closes it, and
-        close() drops it only once close_each has finished.
-        """
-        previous = [self._written_view] if self._written_view is not None else []
-        if previous or self._written_sources:
-            close_each(*previous, *self._written_sources)
-            self._written_view = None
-            self._written_sources = []
-        sources: list[_Input] = []
+    def _remember_retired(self, *closables: object) -> None:
+        known = {id(c) for c in self._written_retired}
+        for c in closables:
+            if c is not None and id(c) not in known:
+                self._written_retired.append(c)
+                known.add(id(c))
+
+    def _try_close_retired(self) -> bool:
+        """close_each on retained walk views/sources. Ordinary errors do not
+        escape optional walk work and leave the items retained for a later
+        retry and for close(); close_each itself already tried each twice."""
+        if not self._written_retired:
+            return True
+        try:
+            close_each(*self._written_retired)
+        except Exception:
+            self._written_retired = [
+                c for c in self._written_retired if not (isinstance(c, _Input) and c.closed)
+            ]
+            return False
+        self._written_retired.clear()
+        return True
+
+    def _retire_current_written_view(self) -> None:
+        """Drop the current walk view from use and close it best-effort, keeping
+        it in `_written_retired` until a close_each finishes cleanly."""
+        self._remember_retired(self._written_view, *self._written_sources)
+        self._written_view = None
+        self._written_sources = []
+        if self._written_scope is not None:
+            self._written_scope.raw_objs = None
+        self._try_close_retired()
+
+    def _fresh_written_view(self) -> pikepdf.Pdf:
+        """Open a QPDF view that no earlier walk has read.
+
+        `_opened` appends each `_Input` straight into `self._written_sources`,
+        so every acquired source is named on `self` from the moment it is
+        created. On any exception or interrupt at any line inside `try`, the
+        local view and acquired sources are closed (and anything still open
+        stays in `_written_retired` and `_written_sources` for close())."""
+        if self._written_view is not None or self._written_sources:
+            self._retire_current_written_view()
+        if self._written_scope is not None:
+            self._written_scope.raw_objs = None
+        sources = self._written_sources
+        view = None
         try:
             view = _opened(
                 self._data,
@@ -1091,11 +1168,13 @@ class QpdfDocument:
                 attempt_recovery=False,
                 inherit_page_attributes=False,
             )
+            self._written_view = view
         except BaseException:
-            close_each(*sources)
+            self._written_view = None
+            self._remember_retired(view, *sources)
+            self._try_close_retired()
+            self._written_sources = [s for s in sources if not s.closed]
             raise
-        self._written_sources = list(sources)
-        self._written_view = view
         return view
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText:
@@ -1299,10 +1378,12 @@ class QpdfDocument:
                     *self._sources,
                     *([self._written_view] if self._written_view is not None else []),
                     *self._written_sources,
+                    *self._written_retired,
                 )
             # Only once close_each has finished: an interrupted close() leaves
-            # the view named here for the next close() to pass to close_each.
+            # the view and retained items named here for the next close() to pass.
             self._written_view = None
+            self._written_retired.clear()
         finally:
             self._fonts.clear()
             self._quiet_view.forget()
@@ -2349,6 +2430,21 @@ class _CannotCount(Exception):
     """Raised where the two engines read an object differently, or an operator
     of a content stream takes a name without bytes (_content_name), so
     counting ends."""
+
+
+# Expected engine/data failures of the optional `written_as` walk, contained to a
+# refusal (`written_as` Unknown); programming errors and interrupts are not.
+_WALK_REFUSAL_ERRORS = (
+    pikepdf.PdfError,
+    pikepdf.PasswordError,
+    EngineFailure,
+    _CannotCount,
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    ArithmeticError,
+)
 
 
 def _dict_of(value: object):
@@ -4535,7 +4631,7 @@ def _walk_subpaths(
             return None
     except MemoryError:
         raise
-    except Exception:
+    except _WALK_REFUSAL_ERRORS:
         return None
     return tuple(out)
 
@@ -4581,10 +4677,18 @@ def _rawskip(buf: bytes, pos: int) -> int:
 
 def _rawname(buf: bytes, pos: int) -> tuple[bytes, int]:
     """A PDF name with its leading slash, '#XX' decoded to the byte it spells
-    (so it equals bytes(pikepdf.Name) for the same name)."""
+    (so it equals bytes(pikepdf.Name) for the same name).
+
+    Refuses a name token holding a literal raw byte outside printable ASCII
+    0x21..0x7E: PDFium treats literal 0x80 and 0xff (and QPDF treats 0x0B) as
+    white space while QPDF's name parser keeps them in the name, so the two
+    engines see different keys from the same bytes. `#80` escapes are inside
+    one token for both engines and are decoded after this check."""
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
     end = m.end() if m is not None else pos + 1
+    if any(b < 0x21 or b > 0x7E for b in body):
+        raise _CannotCount("a literal byte outside printable ASCII in a name of the raw dictionary")
     if b"#" in body:
         # Only well-formed '#XX' pairs decode (PDF 1.7 7.2.2); a stray '#' stays.
         out = bytearray()
@@ -4624,9 +4728,10 @@ def _uint_text(text: bytes) -> bool:
 def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
     """One value from raw PDF syntax and the position after it. Values come
     back in a small alphabet: a reference as (number, generation), a name as
-    bytes with its slash, a dictionary as a dict keyed by those name bytes,
-    null as None, and every other value (strings, arrays, numbers that are not
-    a reference, booleans) as _RAW_OTHER. Bounded in depth and entries."""
+    bytes with its slash, a dictionary as a dict keyed by those name bytes, an
+    array as a list of its element values, null as None, and scalar other
+    values (strings, numbers that are not a reference, booleans) as
+    _RAW_OTHER. Bounded in depth and entries."""
     if depth > 64:
         raise _CannotCount("a resource dictionary nests more than 64 deep")
     pos = _rawskip(buf, pos)
@@ -4648,6 +4753,8 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
                 if p >= n or buf[p] != 0x2F:
                     raise _CannotCount("raw dictionary entry does not start with a name")
                 key, p = _rawname(buf, p)
+                if key in out:
+                    raise _CannotCount("duplicate key in a raw dictionary")
                 value, p = _rawvalue(buf, p, depth + 1)
                 out[key] = value
                 if len(out) > 4096:
@@ -4673,6 +4780,7 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
             raise _CannotCount("unclosed literal string in raw dictionary")
         return _RAW_OTHER, p
     if byte == 0x5B:  # array '['
+        items: list[object] = []
         p = pos + 1
         while True:
             p = _rawskip(buf, p)
@@ -4680,15 +4788,13 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
                 raise _CannotCount("unclosed array in raw dictionary")
             b = buf[p]
             if b == 0x5D:  # ']'
-                return _RAW_OTHER, p + 1
-            if b in (0x28, 0x3C, 0x5B):  # '(' '<' '[' nest another value
-                _, p = _rawvalue(buf, p, depth + 1)
-            elif b == 0x2F:  # '/' a name
-                _, p = _rawname(buf, p)
-            elif b in (0x29, 0x3E, 0x7B, 0x7D):  # unmatched delimiters
+                return items, p + 1
+            if b in (0x29, 0x3E, 0x7B, 0x7D):  # unmatched delimiters
                 raise _CannotCount("unexpected delimiter in raw array")
-            else:
-                p = _rawnum_end(buf, p)
+            value, p = _rawvalue(buf, p, depth + 1)
+            items.append(value)
+            if len(items) > 4096:
+                raise _CannotCount("raw array has more than 4096 entries")
     if byte in (0x2B, 0x2D, 0x2E) or 0x30 <= byte <= 0x39:
         end1 = _rawnum_end(buf, pos)
         text1 = buf[pos:end1]
@@ -4735,9 +4841,10 @@ def _raw_object_after_header(buf: bytes, offset: int, num: int, gen: int) -> tup
 class _RawObjects:
     """Raw unparsed dictionaries of the objects of a `written_as` walk.
 
-    Local to one top-level walk: holds the file's bytes, the xref table of the
-    walk's own view on first need, the parsed raw dict of each object read (at
-    most 4096) and one object stream's decompressed bytes at a time. Nothing
+    Lives for one clean walk view (shared by a session's walks on that clean
+    view, else one top-level walk): holds the file's bytes, the xref table of
+    that view on first need, the parsed raw dict of each object read (at most
+    4096) and one object stream's decompressed bytes at a time. Nothing
     is kept on QpdfDocument and QPDF's resolved objects are never unparse()'d
     to learn what the file wrote.
     """
@@ -5009,6 +5116,59 @@ def _check_written_lookup(
         raise _CannotCount("QPDF found an XObject where the written resources name none")
 
 
+def _check_written_value(raw_v: object, got: object, raw_objs: _RawObjects) -> None:
+    """Reference and name identity inside a /Filter or /DecodeParms value.
+
+    QPDF and PDFium decode a stream differently when a filter reference fails
+    to resolve for one engine (measured: wrong-generation /Filter ref makes
+    QPDF read raw bytes while PDFium decodes, without a warning). Every
+    indirect reference must resolve in QPDF to an indirect object of that
+    exact (number, generation); names, arrays and inline dicts are checked
+    element by element. `_RAW_OTHER` scalars hold no references."""
+    if raw_v is None:
+        if got is not None:
+            raise _CannotCount("QPDF reads a decode entry the written stream dict lacks")
+        return
+    if isinstance(raw_v, tuple):
+        ref = (raw_v[0], raw_v[1])
+        if (
+            ref[0] == 0
+            or not getattr(got, "is_indirect", False)
+            or getattr(got, "objgen", None) != ref
+        ):
+            raise _CannotCount("a filter or decode parameter ref did not resolve as written")
+        return
+    if isinstance(raw_v, bytes):
+        if not isinstance(got, pikepdf.Name) or bytes(got) != raw_v:
+            raise _CannotCount("QPDF reads a different filter name than the file writes")
+        return
+    if isinstance(raw_v, list):
+        if not isinstance(got, pikepdf.Array) or len(got) != len(raw_v):
+            raise _CannotCount("QPDF reads a different filter array than the file writes")
+        for i, item in enumerate(raw_v):
+            _check_written_value(item, got[i], raw_objs)
+        return
+    if isinstance(raw_v, dict):
+        d = _dict_of(got)
+        if d is None:
+            raise _CannotCount("QPDF does not read a written decode dict as a dictionary")
+        keys = {bytes(k): k for k in d.keys()}
+        for k, item in raw_v.items():
+            if k not in keys:
+                raise _CannotCount("QPDF lacks a decode parameter key the file writes")
+            _check_written_value(item, d.get(keys[k]), raw_objs)
+        return
+
+
+def _check_decode_refs(stream: pikepdf.Stream, raw_objs: _RawObjects) -> None:
+    """Verify /Filter and /DecodeParms of an indirect content/form stream."""
+    if not stream.is_indirect:
+        raise _CannotCount("a decoded content stream that is not an indirect object")
+    written = raw_objs.dict_at(stream.objgen)
+    _check_written_value(written.get(b"/Filter"), stream.get("/Filter"), raw_objs)
+    _check_written_value(written.get(b"/DecodeParms"), stream.get("/DecodeParms"), raw_objs)
+
+
 def _paint_subpaths(
     owner: pikepdf.Stream,
     context: _Context,
@@ -5030,6 +5190,8 @@ def _paint_subpaths(
     the two engines do not end alike (_ends_alike). `forms` is local to one
     top-level walk and holds one form's result per context and depth. `subs`
     of one path never grows past `max_subs` even while paths are discarded."""
+    if raw_objs is not None and owner.is_indirect:
+        _check_decode_refs(owner, raw_objs)
     raw = owner.read_bytes()
     if not raw and isinstance(owner, pikepdf.Stream):
         raw_stored = owner.read_raw_bytes()
@@ -5160,13 +5322,15 @@ def _page_content_for_walk(
     page: pikepdf.Dictionary,
     compressed: frozenset[int],
     scratch: pikepdf.Pdf,
+    raw_objs: _RawObjects | None = None,
 ) -> pikepdf.Stream | None:
     """The page's content as one stream for `written_as` (a lone stream itself,
     an array's parts joined with one space as _page_content joins them), or
     None where the walk refuses it: a part that is no stream to QPDF (non-
-    stream or not in the array), or a part that decodes to nothing while its
-    raw bytes hold words PDFium would read as operators (`_read_alike`'s rule,
-    measured). Each part is decoded once here and reused in the join."""
+    stream or not in the array), a decode reference that does not resolve as
+    written, or a part that decodes to nothing while its raw bytes hold words
+    PDFium would read as operators (`_read_alike`'s rule, measured). Each part
+    is decoded once here and reused in the join."""
     contents = page.get("/Contents")
     if isinstance(contents, pikepdf.Stream):
         # Decoded once by _paint_subpaths, which checks its raw bytes if empty.
@@ -5180,6 +5344,8 @@ def _page_content_for_walk(
         _read_otherwise(one, compressed)
         if not isinstance(one, pikepdf.Stream):
             return None
+        if raw_objs is not None:
+            _check_decode_refs(one, raw_objs)
         part = one.read_bytes()
         raw = b"" if part else one.read_raw_bytes()
         if raw and (begun or not _NO_OPERATOR.fullmatch(raw)):
@@ -5195,17 +5361,23 @@ def _page_subpaths_walk(
     compressed: frozenset[int],
     cap: int,
     data: bytes = b"",
+    *,
+    raw_objs: _RawObjects | None = None,
 ) -> tuple[WalkedPath, ...] | None:
     view.get_warnings()  # drain anything left from opening the view
     try:
         page = view.get_object(objgen)
+        if raw_objs is None:
+            raw_objs = _RawObjects(view, data, compressed)
+        # Validate the written page dictionary's own names (e.g. a literal
+        # 0x80 byte after /Contents) and nested inline dicts, even with no Do.
+        raw_objs.dict_at(objgen)
         counter = _ParsedStreams(compressed)
-        owner = _page_content_for_walk(page, compressed, counter._scratch)
+        owner = _page_content_for_walk(page, compressed, counter._scratch, raw_objs)
         if owner is None:
             return None
         resources = _inherited(page, "/Resources")
         top = _Context(resources, ("page",), resources, ("page",))
-        raw_objs = _RawObjects(view, data, compressed)
         found = _walk_subpaths(
             lambda: owner,
             top,
@@ -5217,7 +5389,7 @@ def _page_subpaths_walk(
         return None if warned else found
     except MemoryError:
         raise
-    except Exception:
+    except _WALK_REFUSAL_ERRORS:
         return None
     finally:
         view.get_warnings()
@@ -5230,10 +5402,15 @@ def _appearance_subpaths_walk(
     cap: int,
     data: bytes = b"",
     compressed: frozenset[int] = frozenset(),
+    *,
+    raw_objs: _RawObjects | None = None,
 ) -> tuple[WalkedPath, ...] | None:
     view.get_warnings()
     try:
         page = view.get_object(objgen)
+        if raw_objs is None:
+            raw_objs = _RawObjects(view, data, compressed)
+        raw_objs.dict_at(objgen)
         annots = page.get("/Annots")
         if not isinstance(annots, pikepdf.Array) or not 0 <= position < len(annots):
             return None
@@ -5244,7 +5421,6 @@ def _appearance_subpaths_walk(
         if not isinstance(selected, pikepdf.Stream):
             return None
         context = top.drawing(selected)
-        raw_objs = _RawObjects(view, data, compressed)
 
         def appearance_raw() -> _RawCtx:
             top_rctx = _raw_top(page, resources, raw_objs)
@@ -5257,7 +5433,7 @@ def _appearance_subpaths_walk(
         return None if warned else found
     except MemoryError:
         raise
-    except Exception:
+    except _WALK_REFUSAL_ERRORS:
         return None
     finally:
         view.get_warnings()
