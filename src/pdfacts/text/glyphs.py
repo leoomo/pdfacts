@@ -254,6 +254,8 @@ def _frame(
     size = abs(character.font_size) * area / length if length else 0.0
     if size == 0:
         return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND
     unit = (sign * a / length, sign * b / length)
     return degrees_of(*unit), size, unit
 
@@ -369,13 +371,17 @@ def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
     area = abs(a * d - b * c)
     if not (math.isfinite(length) and math.isfinite(area)):
         return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
-    if length == 0 or area == 0:
+    # Two numbers above 0 can have a quotient that is 0, or infinite, to a float.
+    size = area / length if length else 0.0
+    if size == 0:
         return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0
+    if not math.isfinite(size):
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
     ux, uy = a / length, b / length
     direction = degrees_of(ux, uy)
     shown = (direction - rotation) % 360
     upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
-    return direction, area / length, upright, (ux, uy), length
+    return direction, size, upright, (ux, uy), length
 
 
 def _paint(

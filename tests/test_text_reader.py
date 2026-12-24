@@ -380,11 +380,61 @@ def test_a_glyph_without_extent_or_beyond_a_float(content, place, extent):
         assert glyph.box == (why if place else glyph.origin)
 
 
-@pytest.mark.parametrize("reader", [glyphs, words, lines])
-def test_a_character_spacing_beyond_a_float(reader):
+def test_a_character_spacing_beyond_a_float():
     """The first character is where the content puts it; what comes after is not."""
     data = page_file(b"BT /F1 10 Tf 100 200 Td %s Tc (AB) Tj ET" % BEYOND)
+    (a, b), made, joined = read(data)
+    beyond = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float holds")
+    assert (a.text, a.box, b.text, b.origin, b.box) == ("A", box(100), "B", beyond, beyond)
+    assert (texts(made), texts(joined)) == (["A"], ["A"])
+
+
+def digits(first: bytes, zeros: int) -> bytes:
+    return first + b"0" * zeros + b".0"
+
+
+@pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
+@pytest.mark.parametrize(
+    ("matrix", "detail"),
+    [
+        # The length is 1e110 and the area 1e-220: the size, 1e-330, is 0 to a float.
+        (
+            digits(b"1", 110) + (b" 0." + b"0" * 109 + b"1") * 2 + b" 0",
+            "the glyph matrix has no extent",
+        ),
+        # The length is 0.14 and the area 3e307: the size is beyond a float.
+        (
+            b".1 .1 -%s %s" % ((digits(b"15", 307),) * 2),
+            "the glyph lies beyond what a float holds",
+        ),
+    ],
+)
+def test_a_size_that_is_no_float(rules, matrix, detail):
+    """Text the content's numbers give no size is in no word and no line (#235)."""
+    data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
     with pdfacts.open(data) as document:
-        found = reader(document, 0)
-    assert found[0].text == "A"
-    assert found[0].box in (box(100), Rect(100, 198, 110, 208))
+        found = glyphs(document, 0, rules=rules)
+        assert [glyph.text for glyph in found] == ["A", "B"]
+        why = Unknown(UnknownReason.UNREADABLE, detail)
+        assert {(glyph.size, glyph.direction, glyph.box) for glyph in found} == {(why, why, why)}
+        assert words(document, 0, rules=rules) == lines(document, 0, rules=rules) == ()
+
+
+@pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
+def test_a_step_beyond_a_float_begins_a_line(rules):
+    """The box of A spans more than a float holds, from corner to corner."""
+    font = FONT.replace(WIDTHS, b"[" + digits(b"17974", 303) + b"]")
+    font = font.replace(b"32 /LastChar 126", b"65 /LastChar 65")
+    descriptor = DESCRIPTOR.replace(b"/Descent -200", b"/Descent -" + digits(b"12", 306))
+    show = b"BT /F1 10000 Tf 1 .001 0 1 -%s 0 Tm (A) Tj ET" % digits(b"1", 308)
+    show += b" BT /F2 10 Tf 100 200 Td (BB) Tj ET"
+    objects = {5: font, 6: descriptor, 7: FONT.replace(b"6 0 R", b"8 0 R"), 8: DESCRIPTOR}
+    objects[4] = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 3 0 R"
+        b" /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>"
+    )
+    data = page_file(show, objects=objects)
+    with pdfacts.open(data) as document:
+        found = glyphs(document, 0, rules=rules)
+        assert isinstance(found[0].box, Quad)
+        assert texts(lines(document, 0, rules=rules)) == ["A", "BB"]
