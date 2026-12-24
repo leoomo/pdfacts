@@ -2468,3 +2468,271 @@ def test_r6_finding1_unavailable_spans_refuse_with_documented_unknown(monkeypatc
         found = pdfacts.appearances(doc, 0, 1000)
     assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE, found
     assert found.detail == qpdf_backend._AP_SPANS_UNBOUND, found.detail
+
+
+# --- Review task 170 (#192 round 7): exact adjusted header, places warnings ----
+
+
+def _r7_xyz_bodies():
+    a = b"<< /Subtype /Text /AP << /N 20 0 R >> >>"
+    arr = b"[" + a + b" " + a.replace(b"20", b"21") + b"]"
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots "
+        + arr
+        + b" >>"
+    )
+    obj = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        20: stream(b"A"),
+        21: stream(b"B"),
+    }
+    x = build({**obj, 3: b" " * 48 + page}, 1)
+    y = b" " * x.index(b"3 0 obj") + b"3 0 obj << /Annots [<<>> <<>>] >> endobj\n" + x
+    z = x.replace(
+        b"3 0 obj\n" + b" " * 48, b"3%3 0 obj << /Annots [<<>> <<>>] >>\n0 obj\n".ljust(56)
+    )
+    return obj, x, y, z
+
+
+@pytest.mark.parametrize("which", ["x", "y", "z"])
+def test_r7_finding12_xyz_plain_array_gives_constructed_A_and_B(which):
+    _obj, x, y, z = _r7_xyz_bodies()
+    data = {"x": x, "y": y, "z": z}[which]
+    # Expected from construction: the real page 3 names two direct annotations,
+    # first /N 20 0 R (stream b"A"), second /N 21 0 R (stream b"B"), both streams
+    # without /BBox or /Matrix (so bbox and matrix are None).
+    with pdfacts.open(data) as doc:
+        w0 = list(doc.warnings)
+        r1 = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+        assert list(doc.warnings) == w0 == []
+        assert not doc._qpdf.misread()
+    assert r1 == r2 and isinstance(r1, tuple) and len(r1) == 2, r1
+    first, second = r1
+    assert (first.ref, first.data, first.kind) == (
+        ObjectRef(object_number=20, generation=0),
+        b"A",
+        pdfacts.AppearanceKind.NORMAL,
+    )
+    assert (second.ref, second.data, second.kind) == (
+        ObjectRef(object_number=21, generation=0),
+        b"B",
+        pdfacts.AppearanceKind.NORMAL,
+    )
+    assert first.annotation.annotation_index == 0 and second.annotation.annotation_index == 1
+    assert (
+        first.bbox is None
+        and first.matrix is None
+        and second.bbox is None
+        and second.matrix is None
+    )
+
+
+def _r7_nd_files():
+    a = b"<< /Subtype /Text /AP << /N 20 0 R >> >>"
+    arr = b"[" + a + b" " + a.replace(b"20 0 R", b"21 0 R /D 21 0 R") + b"]"
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots "
+        + arr
+        + b" >>"
+    )
+    obj = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        20: stream(b"A"),
+        21: stream(b"B"),
+    }
+    x = build({**obj, 3: b" " * 48 + page}, 1)
+    y = b" " * x.index(b"3 0 obj") + b"3 0 obj << /Annots [<<>> <<>>] >> endobj\n" + x
+    z = x.replace(
+        b"3 0 obj\n" + b" " * 48, b"3%3 0 obj << /Annots [<<>> <<>>] >>\n0 obj\n".ljust(56)
+    )
+    return x, y, z
+
+
+@pytest.mark.parametrize("which", ["x", "y", "z"])
+def test_r7_finding12_nd_variant_limit2_raises_found3_for_x_y_z(which):
+    x, y, z = _r7_nd_files()
+    data = {"x": x, "y": y, "z": z}[which]
+    # Expected from construction: entry 1 has /N -> 1 item; entry 2 has /N and /D
+    # -> 2 items; total 3 items > max_items_per_page=2 -> LimitExceededError(found=3)
+    # for all three files (reviewer: x raised found=3 while y and z returned two A rows).
+    with pdfacts.open(data, limits=pdfacts.Limits(max_items_per_page=2)) as doc:
+        with pytest.raises(pdfacts.LimitExceededError) as exc:
+            pdfacts.appearances(doc, 0, 10)
+    assert (
+        exc.value.limit == "max_items_per_page" and exc.value.allowed == 2 and exc.value.found == 3
+    )
+
+    # Without limit: 3 items in /Annots then N,R,D order, both naming stream 21 -> B.
+    with pdfacts.open(data) as doc:
+        r = pdfacts.appearances(doc, 0, 10)
+    assert isinstance(r, tuple) and len(r) == 3, r
+    assert [it.kind for it in r] == [
+        pdfacts.AppearanceKind.NORMAL,
+        pdfacts.AppearanceKind.NORMAL,
+        pdfacts.AppearanceKind.DOWN,
+    ]
+    assert [it.data for it in r] == [b"A", b"B", b"B"]
+    assert [it.ref for it in r] == [
+        ObjectRef(object_number=20, generation=0),
+        ObjectRef(object_number=21, generation=0),
+        ObjectRef(object_number=21, generation=0),
+    ]
+
+
+def test_r7_finding1_indirect_annots_array_with_prefix_and_500_space_prefix():
+    a = b"<< /Subtype /Text /AP << /N 20 0 R >> >>"
+    arr = b"[" + a + b" " + a.replace(b"20", b"21") + b"]"
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+            b" /Annots 10 0 R >>"
+        ),
+        10: arr,
+        20: stream(b"A"),
+        21: stream(b"B"),
+    }
+    base = build(objects, 1)
+    for pad in (b"junk prefix\n", b" " * 500):
+        data = pad + base
+        with pdfacts.open(data) as doc:
+            r = pdfacts.appearances(doc, 0, 10)
+        assert isinstance(r, tuple) and len(r) == 2, (len(pad), r)
+        assert [it.data for it in r] == [b"A", b"B"], (len(pad), r)
+
+
+def test_r7_finding12_raw_obj_body_start_exact_offset_comments_and_never_search_ahead():
+    # Unit checks from construction of exact location and comment separators:
+    objgen = (3, 0)
+    body1 = b"<< /Subtype /Text >>"
+    d_ok = b"3 0 obj\n" + body1 + b"\nendobj\n"
+    off = d_ok.index(b"3 0 obj")
+    got = qpdf_backend._raw_obj_body_start(d_ok, off, objgen)
+    assert got is not None and d_ok[got : got + len(body1)] == body1
+
+    # Comments and whitespace as separators between number, generation, obj and body.
+    d_comment = b"3% note: 9 9 obj << fake >>\n0%gen comment\nobj%body comment\n" + body1
+    got_c = qpdf_backend._raw_obj_body_start(d_comment, 0, objgen)
+    assert got_c is not None and d_comment[got_c : got_c + len(body1)] == body1
+
+    # Never search ahead: real header 20 bytes after the xref offset must give None,
+    # not match the header ahead.
+    d_ahead = b" " * 20 + b"3 0 obj\n" + body1
+    assert qpdf_backend._raw_obj_body_start(d_ahead, 0, objgen) is None
+
+    # Wrong generation or wrong object number at that exact spot gives None.
+    assert qpdf_backend._raw_obj_body_start(b"3 1 obj\n" + body1, 0, (3, 0)) is None
+    assert qpdf_backend._raw_obj_body_start(b"4 0 obj\n" + body1, 0, (3, 0)) is None
+    # Missing separator between number and generation is not an exact header.
+    assert qpdf_backend._raw_obj_body_start(b"30obj " + body1, 0, (3, 0)) is None
+
+
+def _r7_mixed_pdfs():
+    obj = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        20: stream(b"A"),
+        21: stream(b"B"),
+        5: b"<< /Type /Annot /Type /Annot /Subtype /Text /AP << /N 20 0 R >> >>",
+    }
+    mixed = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >>"
+        b" /Annots [5 0 R << /Subtype /Text >>] >>"
+    )
+    page_ind = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots 10 0 R >>"
+    )
+    arr = b"[5 0 R << /Subtype /Text >>]"
+    return {
+        "page_uncompressed": build({**obj, 3: mixed}, 1),
+        "page_in_objstm": build_with_object_stream(dict(obj), [(3, mixed)], {3: 0}, 1),
+        "indirect_annots_in_objstm_plain": build_with_object_stream(
+            {**obj, 3: page_ind}, [(10, arr)], {10: 0}, 1
+        ),
+        "indirect_annots_in_objstm_flate": _flate_objstm_file({**obj, 3: page_ind}, {10: arr}),
+    }
+
+
+def _flate_objstm_file(uncompressed: dict[int, bytes], compressed: dict[int, bytes]) -> bytes:
+    # Byte-level file with cross-reference stream and one Flate-compressed ObjStm
+    # (object 7) holding `compressed` as {objnum: raw body}.
+    import struct
+
+    nums = sorted(compressed)
+    offs: list[int] = []
+    body = b""
+    for num in nums:
+        offs.append(len(body))
+        body += compressed[num] + b" "
+    head = b" ".join(b"%d %d" % (num, off) for num, off in zip(nums, offs, strict=True)) + b" "
+    payload = head + body
+    comp = zlib.compress(payload)
+    first = len(head)
+    n = len(nums)
+
+    raw = bytearray(b"%PDF-1.7\n")
+    offsets: dict[int, int] = {}
+    for num in sorted(uncompressed):
+        offsets[num] = len(raw)
+        raw += b"%d 0 obj\n%s\nendobj\n" % (num, uncompressed[num])
+    offsets[7] = len(raw)
+    raw += (
+        b"7 0 obj\n<< /Type /ObjStm /N %d /First %d /Length %d /Filter /FlateDecode >>\nstream\n"
+        % (n, first, len(comp))
+        + comp
+        + b"\nendstream\nendobj\n"
+    )
+    xref_pos = len(raw)
+    max_n = max([*offsets, *nums]) + 1
+    rows = bytearray(struct.pack(">BIH", 1, 0, 65535))
+    for num in range(1, max_n):
+        if num in offsets:
+            rows += struct.pack(">BIH", 1, offsets[num], 0)
+        elif num in nums:
+            rows += struct.pack(">BIH", 2, 7, nums.index(num))
+        else:
+            rows += struct.pack(">BIH", 0, 0, 0)
+    raw += (
+        b"8 0 obj\n<< /Type /XRef /Size %d /Root 1 0 R /W [1 4 2] /Length %d >>\nstream\n"
+        % (max_n, len(rows))
+        + bytes(rows)
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_pos
+    )
+    return bytes(raw)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "page_uncompressed",
+        "page_in_objstm",
+        "indirect_annots_in_objstm_plain",
+        "indirect_annots_in_objstm_flate",
+    ],
+)
+def test_r7_finding3_mixed_dup_type_entry_fails_with_failed_row_all_objstm_placements(variant):
+    # Expected from construction: entry 0 is object 5 whose /Type key is duplicated
+    # (QPDF warns on it and drops/flags entry); entry 1 is a direct annotation with
+    # no /AP (gives no rows). Per rule for a warned entry whose subtype name was read
+    # (as test_review4_item1 and uncompressed control): exactly ONE failed row with
+    # kind None, state None, ref/bbox/matrix None and data Unknown unreadable.
+    data = _r7_mixed_pdfs()[variant]
+    with pdfacts.open(data) as doc:
+        w0 = list(doc.warnings)
+        r1 = pdfacts.appearances(doc, 0, 10)
+        r2 = pdfacts.appearances(doc, 0, 10)
+        assert list(doc.warnings) == w0
+    for r in (r1, r2):
+        assert isinstance(r, tuple) and len(r) == 1, (variant, r)
+        row = r[0]
+        assert row.kind is None and row.state is None
+        assert row.ref is None and row.bbox is None and row.matrix is None
+        assert isinstance(row.data, Unknown) and row.data.reason is UnknownReason.UNREADABLE, (
+            row.data
+        )
+        assert row.data.detail == "QPDF warns while an appearance stream is read", row.data
+        assert row.annotation.annotation_index == 0 and row.annotation.object_number == 5
