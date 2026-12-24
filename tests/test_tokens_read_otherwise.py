@@ -1430,3 +1430,315 @@ def test_220r8_long_whitespace_and_comment_runs_do_not_stall_regex():
     finally:
         _signal.setitimer(_signal.ITIMER_REAL, 0)
         _signal.signal(_signal.SIGALRM, old_handler)
+
+
+# --- Review round 9: linear raw number-run scan everywhere ------------------
+
+
+def raw_long_detail(nbytes: int) -> str:
+    return f"the file writes a number of {nbytes} bytes in its raw bytes, of which PDFium reads 256"
+
+
+def _r9_root_objects() -> dict[int, bytes]:
+    def pg(c, par):
+        return (
+            b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 600 600]"
+            b" /Contents %d 0 R /Resources << >> >>" % (par, c)
+        )
+
+    def cat(n):
+        return b"<< /Type /Catalog /Pages %d 0 R >>" % n
+
+    def kids(n):
+        return b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % n
+
+    return {
+        1: cat(2),
+        10: cat(20),
+        2: kids(4),
+        20: kids(40),
+        4: pg(7, 2),
+        40: pg(8, 20),
+        7: stream(b"0 0 5 5 re f"),
+        8: stream(b"0 0 m 7 0 l 7 9 l 0 9 l h f"),
+    }
+
+
+def _r9_classic_xref_pdf(
+    objects: dict[int, bytes],
+    root_tok: bytes,
+    *,
+    trailer_extra: bytes = b"",
+    after_trailer: bytes = b"",
+) -> bytes:
+    size = max([*objects, 0]) + 1
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(objects):
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, objects[num])
+    table = len(out)
+    out += b"xref\n0 %d\n" % size
+    out += b"0000000000 65535 f \n"
+    for num in range(1, size):
+        if num in offsets:
+            out += b"%010d 00000 n \n" % offsets[num]
+        else:
+            out += b"0000000000 00000 f \n"
+    out += b"trailer\n<< /Size %d /Root %s 0 R" % (size, root_tok)
+    out += trailer_extra + b" >>\n" + after_trailer
+    out += b"startxref\n%d\n%%%%EOF\n" % table
+    return bytes(out)
+
+
+def _r9_xref_stream_pdf(
+    root_tok: bytes,
+    *,
+    type_key: bytes = b"/Type /XRef",
+    dict_extra: bytes = b"",
+    header_num: bytes = b"30",
+    list_self_in_table: bool = False,
+) -> bytes:
+    # Byte-level xref-stream file with `startxref` naming object 30's xref stream.
+    # The xref table row for object 30 is free when `list_self_in_table` is False,
+    # so the latest cross-reference does not list 30 as in use, while startxref
+    # names it directly.
+    import struct as _st
+
+    objs = _r9_root_objects()
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(objs):
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, objs[num])
+    where30 = len(out)
+    size = max(max(objs), 30) + 1
+    rows = []
+    for n in range(size):
+        if n == 30 and list_self_in_table:
+            rows.append(_st.pack(">BIH", 1, where30, 0))
+        elif n in offsets:
+            rows.append(_st.pack(">BIH", 1, offsets[n], 0))
+        else:
+            rows.append(_st.pack(">BIH", 0, 0, 65535 if n == 0 else 0))
+    table = b"".join(rows)
+    out += (
+        header_num
+        + b" 0 obj\n<<"
+        + type_key
+        + b" /W [1 4 2] /Size %d /Length %d" % (size, len(table))
+    )
+    out += (
+        b" /Root "
+        + root_tok
+        + b" 0 R"
+        + dict_extra
+        + b" >>\nstream\n"
+        + table
+        + b"\nendstream\nendobj\n"
+    )
+    out += b"startxref\n%d\n%%%%EOF\n" % where30
+    return bytes(out)
+
+
+def _r9_linearized_order_pdf(root_tok: bytes) -> bytes:
+    # Newest xref table and trailer physically FIRST (right after header),
+    # object bodies after them, and an OLDER xref table and trailer LAST,
+    # with newest trailer's /Prev naming the older section at the end.
+    objs = _r9_root_objects()
+    header = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
+    size = max(objs) + 1
+
+    def section(rows_offsets: dict[int, int], prev: int | None, root_bytes: bytes) -> bytes:
+        out = bytearray(b"xref\n0 %d\n" % size)
+        out += b"0000000000 65535 f \n"
+        for n in range(1, size):
+            if n in rows_offsets:
+                out += b"%010d 00000 n \n" % rows_offsets[n]
+            else:
+                out += b"0000000000 00000 f \n"
+        prev_b = b" /Prev %010d" % prev if prev is not None else b""
+        out += b"trailer\n<< /Size %d /Root %s" % (size, root_bytes) + prev_b + b" >>\n"
+        return bytes(out)
+
+    # Placeholder section of exact fixed width (all offsets are 10-digit fields).
+    dummy_offsets = {n: 0 for n in objs}
+    sec_a_len = len(section(dummy_offsets, 0, b"1" * len(root_tok) + b" 0 R"))
+    obj_block_start = len(header) + sec_a_len
+    body = bytearray()
+    obj_offsets = {}
+    for num in sorted(objs):
+        obj_offsets[num] = obj_block_start + len(body)
+        body += b"%d 0 obj\n%s\nendobj\n" % (num, objs[num])
+    sec_b_start = obj_block_start + len(body)
+    older_b = section(obj_offsets, None, b"1 0 R")  # older trailer at end: /Root 1 0 R
+    newest_a = section(obj_offsets, sec_b_start, root_tok + b" 0 R")
+    assert len(newest_a) == sec_a_len
+    startxref_at_end = b"startxref\n%d\n%%%%EOF\n" % (
+        len(header) + len(newest_a) + len(body) + len(older_b)
+    )
+    # Put final startxref AFTER newest section too? Classic layout puts startxref at EOF;
+    # PDFium/QPDF locate newest via startxref at EOF — for linearized order set startxref
+    # at EOF to newest section A at start of file:
+    startxref_eof = b"startxref\n%d\n%%%%EOF\n" % len(header)
+    _ = startxref_at_end
+    return header + newest_a + bytes(body) + older_b + startxref_eof
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "trailer-257-plain",
+        "trailer-257-linearized-order",
+        "trailer-257-comment-after",
+        "trailer-257-string-in-unused-object",
+        "trailer-257-startxref-comment-in-dict",
+        "trailer-257-startxref-string-in-dict",
+        "xrefs-XR#65f",
+        "xrefs-T#79pe",
+        "xrefs-comment-9-9-obj",
+        "xrefs-25-digit-header-number",
+        "unlisted-xrefs-named-by-startxref",
+    ],
+)
+def test_220r9_review210_variants_and_linearized_are_unknown(variant):
+    tok = b"10".rjust(257, b"0")
+    detail = raw_long_detail(len(tok))
+    expected = Unknown(DISAGREE, detail)
+    if variant == "trailer-257-plain":
+        data = _r9_classic_xref_pdf(_r9_root_objects(), tok)
+    elif variant == "trailer-257-linearized-order":
+        data = _r9_linearized_order_pdf(tok)
+    elif variant == "trailer-257-comment-after":
+        data = _r9_classic_xref_pdf(_r9_root_objects(), tok, after_trailer=b"% trailer << >>\n")
+    elif variant == "trailer-257-string-in-unused-object":
+        objs = _r9_root_objects()
+        objs[31] = b"(trailer << >>)"
+        data = _r9_classic_xref_pdf(objs, tok)
+    elif variant == "trailer-257-startxref-comment-in-dict":
+        data = _r9_classic_xref_pdf(_r9_root_objects(), tok, trailer_extra=b" % startxref\n")
+    elif variant == "trailer-257-startxref-string-in-dict":
+        data = _r9_classic_xref_pdf(_r9_root_objects(), tok, trailer_extra=b" /Note (startxref)")
+    elif variant == "xrefs-XR#65f":
+        data = _r9_xref_stream_pdf(tok, type_key=b"/Type /XR#65f")
+    elif variant == "xrefs-T#79pe":
+        data = _r9_xref_stream_pdf(tok, type_key=b"/T#79pe /XRef")
+    elif variant == "xrefs-comment-9-9-obj":
+        data = _r9_xref_stream_pdf(tok, dict_extra=b" % 9 9 obj\n")
+    elif variant == "xrefs-25-digit-header-number":
+        data = _r9_xref_stream_pdf(tok, header_num=b"0" * 23 + b"30")
+    else:
+        data = _r9_xref_stream_pdf(tok, list_self_in_table=False)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected, (variant, d.trailer_size)
+        assert d.pages[0].ref.object_number == expected, variant
+        assert pdfacts.paths(d, 0) == expected, variant
+        assert detail in d.warnings, variant
+
+
+def test_220r9_compressed_objstm_long_number_still_refused():
+    # Flate-compressed object stream: long number is NOT in raw file bytes, so
+    # object-stream slot scan (kept) must find it and name the object.
+    import struct as _st
+    import zlib as _zlib
+
+    tok = b"0" * 254 + b"210"
+    assert len(tok) == 257
+    # Compressed body: one object 20 = `[0 0 tok]` -> long number inside array.
+    comp_val = b"[0 0 " + tok + b"]"
+    header = b"20 0 "
+    body = header + comp_val
+    zdata = _zlib.compress(body)
+    # Byte-level layout with ObjStm 30 and xref stream 31 so numbers exact:
+    plain = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Contents 5 0 R /Resources << >> >>"
+        ),
+        5: stream(b""),
+        30: stream(zdata, b"/Type /ObjStm /N 1 /First %d /Filter /FlateDecode" % len(header)),
+    }
+    # Write classic-xref-like xref STREAM 31 so object 20 is type 2 (compressed in ObjStm 30):
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(plain):
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, plain[num])
+    where31 = len(out)
+    size = 32
+    rows = []
+    for n in range(size):
+        if n == 20:
+            rows.append(_st.pack(">BIH", 2, 30, 0))
+        elif n in offsets or n == 31:
+            rows.append(_st.pack(">BIH", 1, offsets.get(n, where31), 0))
+        else:
+            rows.append(_st.pack(">BIH", 0, 0, 65535 if n == 0 else 0))
+    table = b"".join(rows)
+    out += b"31 0 obj\n<< /Type /XRef /W [1 4 2] /Size %d /Root 1 0 R /Length %d >>\nstream\n" % (
+        size,
+        len(table),
+    )
+    out += table + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % where31
+    data = bytes(out)
+    detail = long_detail(20, 0, len(tok))
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected, d.trailer_size
+        assert d.warnings[0] == detail
+
+
+@pytest.mark.parametrize("placement", ["string", "comment", "stream"])
+def test_220r9_short_and_256_byte_runs_stay_known(placement):
+    num256 = b"7".rjust(256, b"0")  # exactly 256 bytes -> at limit, not over
+    assert len(num256) == 256
+    objs = _standard_objects()
+    if placement == "string":
+        objs[30] = b"(" + num256 + b")"
+    elif placement == "comment":
+        objs[30] = b"<< /A 1 % " + num256 + b"\n >>"
+    else:
+        objs[30] = stream(b"abc " + num256 + b" def")
+    data = build(objs, 1)
+    with pdfacts.open(data) as d:
+        assert type(d.trailer_size) is int
+        assert d.warnings == ()
+        assert type(d.pages[0].ref.object_number) is int
+
+
+@pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data"])
+def test_220r9_long_runs_in_strings_comments_stream_data_refused(place):
+    tok = b"3" * 300
+    assert len(tok) == 300
+    objs = _standard_objects()
+    if place == "in-string":
+        objs[30] = b"(" + tok + b")"
+    elif place == "in-comment":
+        objs[30] = b"<< /A 1 % " + tok + b"\n >>"
+    else:
+        objs[30] = stream(b"q " + tok + b" Q")
+    data = build(objs, 1)
+    detail = raw_long_detail(len(tok))
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.pages[0].ref.object_number == expected
+        assert detail in d.warnings
+
+
+def test_220r9_one_percent_240kb_file_takes_well_under_0_1s():
+    import time as _time
+
+    payload = b"1 %" * 80_000  # 240,000 bytes of `1 %` on one line, no newlines
+    o = _standard_objects()
+    o[30] = stream(payload)
+    data = build(o, 1)
+    assert len(payload) == 240_000 and len(data) >= 240_000
+    with pdfacts.open(data) as d:
+        t0 = _time.perf_counter()
+        ts = d.trailer_size
+        dt = _time.perf_counter() - t0
+    assert type(ts) is int, ts
+    assert dt < 0.1, f"lazy rule A took {dt:.3f}s on 240 KB `1 %` file (limit 0.1s)"
