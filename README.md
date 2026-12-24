@@ -344,12 +344,12 @@ checks run on every change, and a pull request quotes its run). Beyond the
 suite, the repository keeps *gates*: corpus runs over 104 real documents
 that digest named facts — geometry, the glyphs of `TextRules.V1` and `V2`, the
 words and lines of all three rule sets, annotations, inspection, decryption,
-recovery — and compare the digests across the three platforms, with per-file
-receipts recorded in
+recovery — and compare the digests across the three platforms, with the
+results of the per-file receipts summed up in
 [docs/capabilities.md](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md). Identical means identical:
 same counts, same digests, file by file. For each of these measures, all 104
-are, in the run of release 0.3.0. Paths and widgets were compared the same
-way in an earlier run (2026-09-29); the images are not among these measures.
+are, in the run of release 0.3.0. Paths and widgets were compared in an earlier
+measurement, recorded by 2026-09-27; the images are not among these measures.
 
 That is a measurement, not a promise for every file. One difference between
 macOS and Linux is known: `TextRules.V1` gives other boxes for glyphs of a
