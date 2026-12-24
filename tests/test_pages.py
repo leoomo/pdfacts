@@ -156,6 +156,91 @@ def test_a_user_unit_that_is_not_a_number_above_zero_is_invalid(text):
     assert user_unit.reason is UnknownReason.INVALID
 
 
+def two_pages_sharing_unit(written: bytes, unit: bytes) -> bytes:
+    """Two pages whose /UserUnit is `written`, with object 6 holding `unit`."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page % written,
+            4: page % written,
+            6: unit,
+        },
+        1,
+    )
+
+
+# Object 6 is an array close alone: QPDF warns and reads it as null, which is
+# also what an absent key gives (#288).
+UNREADABLE_UNIT = two_pages_sharing_unit(b"/UserUnit 6 0 R", b"]")
+
+
+@pytest.mark.parametrize("first", ["page 0", "page 1", "inspect"])
+def test_a_user_unit_qpdf_warns_of_is_unreadable_on_every_page_whatever_is_read_first(first):
+    with pdfacts.open(UNREADABLE_UNIT) as document_:
+        if first == "inspect":
+            pdfacts.inspect(document_)  # reads every object of the file
+        elif first == "page 1":
+            document_.pages[1]
+        units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+        for unit in units:
+            assert isinstance(unit, Unknown)
+            assert unit.reason is UnknownReason.UNREADABLE
+        # The warning is given once, as QPDF gives it, for object 6.
+        warned = [text for text in document_.warnings if "(object 6 0, offset" in text]
+        assert len(warned) == 1 and "unexpected array close" in warned[0]
+
+
+@pytest.mark.parametrize("then", ["the same page", "the other page", "the warnings"])
+def test_an_interrupt_in_the_read_of_the_units_changes_no_answer(monkeypatch, then):
+    # Broken off after QPDF resolved object 6 and warned, before the warning
+    # was taken: the walked view would give null without a word next time.
+    real = qpdf._units_of
+    calls = []
+
+    def broken_off(view, pages):
+        calls.append(view)
+        found = real(view, pages)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return found
+
+    monkeypatch.setattr(qpdf, "_units_of", broken_off)
+    with pdfacts.open(UNREADABLE_UNIT) as document_:
+        with pytest.raises(KeyboardInterrupt):
+            document_.pages[0]
+        if then == "the other page":
+            document_.pages[1]
+        elif then == "the warnings":
+            assert document_.warnings  # takes the warning the walked view still holds
+        for index in (0, 1):
+            unit = document_.pages[index].geometry.user_unit
+            assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        warned = [text for text in document_.warnings if "(object 6 0, offset" in text]
+        assert len(warned) == 1
+    # The second read was in a view of its own.
+    assert len(calls) == 2 and calls[1] is not calls[0]
+
+
+@pytest.mark.parametrize(
+    ("written", "unit", "expected"),
+    [
+        (b"/UserUnit 6 0 R", b"null", 1.0),
+        (b"/UserUnit null", b"null", 1.0),
+        (b"", b"null", 1.0),
+        (b"/UserUnit 6 0 R", b"2", 2.0),
+    ],
+)
+def test_a_clean_user_unit_is_read_as_written(written, unit, expected):
+    with pdfacts.open(two_pages_sharing_unit(written, unit)) as document_:
+        assert [document_.pages[index].geometry.user_unit for index in (1, 0)] == [
+            expected,
+            expected,
+        ]
+        assert document_.warnings == ()
+
+
 @pytest.mark.parametrize(("written", "expected"), [(-90, 270), (450, 90), (45, 0)])
 def test_rotations_as_written_pass_the_cross_check(written, expected):
     page = first_page(cases.rotated(written).data)

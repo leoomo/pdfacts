@@ -30,6 +30,11 @@ may break callers.
 
 ### Changed
 
+- `PageGeometry.user_unit` is `Unknown(unreadable)` where QPDF warns while it
+  reads the `/UserUnit` of the pages, such as one that names a damaged object;
+  it was 1.0, the value of an absent key. The units of all pages are read at
+  once, in the QPDF view nothing else reads after `open()`, so the answer does
+  not depend on what was read first (#288).
 - When pdfacts translates an engine failure, it no longer chains that failure
   or its underlying engine exception to the public error. The detail of
   `RecoveryFailedError` still includes QPDF's message (#272).

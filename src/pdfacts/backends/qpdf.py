@@ -392,6 +392,11 @@ class QpdfDocument:
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
+        # The /UserUnit of every page, read once (_user_units): _UNITS_UNREAD
+        # until then, None where QPDF warned. Whether a read was begun in the
+        # walked view, which is read for nothing else after open().
+        self._units: object = _UNITS_UNREAD
+        self._units_begun = False
         self._closed = False
 
     @classmethod
@@ -617,6 +622,57 @@ class QpdfDocument:
             return _ANNOT_QUIET_SPENT
         return found
 
+    def _user_units(self) -> tuple[tuple[float | None, bool], ...] | None:
+        """The /UserUnit of every page as _user_unit gives it, in page order;
+        None where QPDF warns while it reads them (#288).
+
+        QPDF warns of an object once, when it first resolves it, and reads a
+        damaged one as null, which is also what an absent key gives. In the
+        view the other facts are read from, the warning may have been given
+        before. So the units are read in the walked view, which nothing reads
+        after open(), all pages at once, and any warning leaves every page's
+        unit unreadable: the answer does not hang on which page, or which
+        other fact, was read first. What QPDF warned of is among the
+        document's warnings, and the answer is kept.
+
+        Where a read was broken off, the walked view may have resolved an
+        object whose warning has gone elsewhere: the units are then read in a
+        view opened for them alone, which gives the same answer.
+        """
+        if self._units is not _UNITS_UNREAD:
+            return self._units  # type: ignore[return-value]
+        if self._units_begun:
+            sources: list[_Input] = []
+            try:
+                view = _opened(
+                    self._data,
+                    self._password,
+                    sources,
+                    attempt_recovery=False,
+                    inherit_page_attributes=False,
+                )
+                try:
+                    view.get_warnings()  # what QPDF says as it opens is not the units'
+                    units = _units_of(view, self._pages)
+                    said = [str(message) for message in view.get_warnings()]
+                finally:
+                    close_each(view)
+            finally:
+                close_each(*sources)
+        else:
+            # Everything the views said so far is collected first, so that what
+            # the walked view says next is what the units raised.
+            self.warnings()
+            self._units_begun = True
+            units = _units_of(self._walked, self._pages)
+            said = [str(message) for message in self._walked.get_warnings()]
+        for message in said:
+            if message not in self._known_warnings:
+                self._warnings.append(message)
+                self._known_warnings.add(message)
+        self._units = None if said else units
+        return self._units  # type: ignore[return-value]
+
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
         self._check_open()
@@ -658,7 +714,8 @@ class QpdfDocument:
         objgen = self._pages[index]
         with _translated():
             page = self._unwalked.get_object(objgen)
-            user_unit, user_unit_invalid = _user_unit(page.get("/UserUnit"))
+            units = self._user_units()
+            user_unit, user_unit_invalid = (None, False) if units is None else units[index]
             return PageObject(
                 object_number=int(objgen[0]),
                 generation=int(objgen[1]),
@@ -667,6 +724,7 @@ class QpdfDocument:
                 rotate=_integer(_inherited(page, "/Rotate")),
                 user_unit=user_unit,
                 user_unit_invalid=user_unit_invalid,
+                user_unit_unreadable=units is None,
             )
 
     def structure(self) -> FileStructure:
@@ -5394,6 +5452,17 @@ def _integer(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return int(value)
+
+
+# What QpdfDocument._units holds before the units are read.
+_UNITS_UNREAD = object()
+
+
+def _units_of(
+    view: pikepdf.Pdf, pages: tuple[tuple[int, int], ...]
+) -> tuple[tuple[float | None, bool], ...]:
+    """The /UserUnit of each page object of `view`, as _user_unit gives it."""
+    return tuple(_user_unit(view.get_object(objgen).get("/UserUnit")) for objgen in pages)
 
 
 def _user_unit(value: object) -> tuple[float | None, bool]:
