@@ -208,13 +208,17 @@ def test_measure_once_reads_last_json_and_child_cpu_not_sleep_wall(tmp_path):
         "print('library noise line')\n"
         "t0 = time.process_time()\n"
         "while time.process_time() - t0 < 0.05: pass\n"
-        "time.sleep(0.2)\n"
+        "time.sleep(1.0)\n"
         "print(json.dumps({'value': 7, 'rss_bytes': 1234567, 'low level': True}))\n"
     )
     got = run_script(tmp_path, body, lim)
     assert got["count"] == 7 and got["rss_bytes"] == 1234567 and got["low level"] is True
     assert got["time"] > 0.01  # CPU work measured
-    assert got["time"] < 0.18  # the 0.2 s sleep is wall time, not CPU time
+    # The 1 s sleep is wall time, not CPU time. The child's start-up CPU varies by
+    # machine (about 0.5 s under emulation), so compare with the same child
+    # without the sleep instead of with a fixed bound.
+    awake = run_script(tmp_path, body.replace("time.sleep(1.0)", "pass"), lim, "awake.py")
+    assert got["time"] - awake["time"] < 0.5
 
 
 def test_measure_once_wall_timeout_kills_process_group(tmp_path):
@@ -540,6 +544,14 @@ def test_measure_once_keyboard_interrupt_kills_process_group(tmp_path):
     )
 
     def running(pid: int) -> bool:
+        stat = Path(f"/proc/{pid}/stat")
+        if Path("/proc/self/stat").exists():
+            # Linux: the state follows the parenthesised command name.
+            try:
+                state = stat.read_text(encoding="ascii").rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                return False
+            return state != "Z"
         out = subprocess.run(
             ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
         ).stdout.strip()
@@ -1330,3 +1342,10 @@ def test_r4_machine_token_writes_no_raw_node_name(tmp_path):
     meta = json.loads(sidecar_text)["meta"]
     tok = meta["host"]["machine_token"]
     assert isinstance(tok, str) and len(tok) == 64 and all(c in "0123456789abcdef" for c in tok)
+
+
+def test_uptime_without_the_command_reads_the_kernel_load(monkeypatch):
+    """A slim container has no `uptime`; the load still comes from the kernel."""
+    monkeypatch.setattr(tl.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tl.os, "getloadavg", lambda: (0.25, 1.5, 2.0))
+    assert tl.uptime() == ("load averages: 0.25 1.50 2.00 (os.getloadavg; uptime is not installed)")

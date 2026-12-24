@@ -36,6 +36,7 @@ import math
 import os
 import platform
 import resource
+import shutil
 import signal
 import statistics
 import subprocess
@@ -523,6 +524,17 @@ def machine_info() -> dict:
 
 
 def uptime() -> str:
+    """The load before or after a run, as `uptime` prints it.
+
+    Where `uptime` is not installed (a slim container, for one), the same load
+    averages come from the kernel through `os.getloadavg()`, and the text says so.
+    """
+    if shutil.which("uptime") is None:
+        one, five, fifteen = os.getloadavg()
+        return (
+            f"load averages: {one:.2f} {five:.2f} {fifteen:.2f}"
+            " (os.getloadavg; uptime is not installed)"
+        )
     return subprocess.run(["uptime"], check=True, capture_output=True, text=True).stdout.strip()
 
 
