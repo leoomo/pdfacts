@@ -22,6 +22,7 @@ import pytest
 import pdfacts
 from pdfacts import Glyph, LimitExceededError, Limits, Quad, TextRules, Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
+from test_inspection import at_offset_0
 
 sys.path.insert(0, str(Path(__file__).parent))
 from synthetic.builder import build, build_with_object_stream, stream  # noqa: E402
@@ -660,6 +661,25 @@ def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_fir
             for rules in (TextRules.V3, TextRules.V2)
         ]
     assert answers == [lost] * 7
+
+
+def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content():
+    # Object 6, which the page draws, is listed at offset 0: QPDF warns of it once,
+    # naming the object without an offset, which is no mis-read object. The page's
+    # own content has a duplicated /Length, which is one (#242, review).
+    shown = b"/X Do"
+    data = at_offset_0(
+        page(shown, xobjects=b"/X 6 0 R", objects={4: stream(shown, b"/Length 5"), 6: b"null"}),
+        6,
+    )
+    lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    with pdfacts.open(data) as document:
+        answers = [
+            read(document, 0, rules=rules)
+            for read in (pdfacts.glyphs, pdfacts.words, pdfacts.lines)
+            for rules in (TextRules.V2, TextRules.V3)
+        ]
+    assert answers == [lost] * 6
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])

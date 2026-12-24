@@ -1037,12 +1037,12 @@ class QpdfDocument:
                 self._heard(said)
                 said += [str(message) for message in joined._scratch.get_warnings()]
                 # QPDF warns of the content each time it reads it, but once of an
-                # object it mis-read, as it first reads it. Which of the two the
-                # page says is decided by the kind of warning, not by whether this
-                # page or another was read first (#242).
+                # object, as it first reads it. Which of the two the page says is
+                # decided by the kind of warning, not by whether this page or
+                # another was read first (#242).
                 content = (
                     ("unreadable", "QPDF warns while it reads the content")
-                    if any(_countable(message) for message in said)
+                    if any(_OF_AN_OBJECT.search(message) is None for message in said)
                     else None
                 )
                 if content is None and (misread or self._misread()):
@@ -2196,6 +2196,11 @@ _KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$"
 
 def _countable(message: str) -> bool:
     return _MISREAD.search(message) is None
+
+
+# A warning QPDF gives of an object it resolves names the object, with or
+# without an offset, and comes once: when the object is first read.
+_OF_AN_OBJECT = re.compile(r"\(object \d+ \d+(?:, offset \d+)?\)")
 
 
 def _loses_a_value(message: str) -> bool:
