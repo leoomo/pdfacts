@@ -2,9 +2,10 @@
 every call and whatever was read first (issue #243).
 
 Each file is built byte by byte. The expected values come from the construction:
-the /Length written twice for q Q (issue #243's example), an integer beyond 64
-bits written as /Side of a stream dictionary (QPDF's warning names the object
-and its offset in both cases), and the placement of the appearance's
+an integer beyond 64 bits written as /Side of a stream dictionary (QPDF's
+warning names the object and its offset whatever rule relaxes a duplicated key;
+under #195 a plain /Length duplicate relaxes, so the mis-read case uses /Side),
+and the placement of the appearance's
 0 0 4 4 re f on the annotation's /Rect [20 20 60 60] from its /BBox [0 0 4 4].
 """
 
@@ -130,7 +131,7 @@ def file_issue_243() -> bytes:
         objects={
             3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >>"
             b" /Contents 4 0 R /Annots [6 0 R] >>",
-            4: stream(b"q Q", b"/Length 3"),
+            4: stream(b"q Q", b"/Side " + _OVERFLOW),
             6: b"<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] /AP << /N 7 0 R >> >>",
             7: stream(b"0 0 4 4 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 4 4]"),
         },
@@ -164,13 +165,13 @@ def file_with_warning_in_appearance_resources() -> bytes:
 def test_issue_example_paths_agree_across_calls_and_read_orders():
     data = file_issue_243()
     # Construction: page content `q Q` draws nothing; the annotation's appearance
-    # facts are unknown because QPDF mis-reads content object 4 (/Length 3 twice),
-    # so paths() gives one placeholder Path (EXPECTED_UNKNOWN_PATH).
+    # facts are unknown because QPDF mis-reads content object 4 (overflow integer
+    # in /Side, never relaxed), so paths() gives one placeholder Path.
     with pdfacts.open(data) as doc:
         pdfacts.glyphs(doc, 0, rules=TextRules.V2)
         after_glyphs = pdfacts.paths(doc, 0)
         assert after_glyphs == (EXPECTED_UNKNOWN_PATH,)
-        assert any("(object 4 0," in w and "/Length" in w for w in doc.warnings)
+        assert any("(object 4 0," in w and "18446744073709551617" in w for w in doc.warnings)
 
     with pdfacts.open(data) as doc:
         first = pdfacts.paths(doc, 0)
@@ -261,10 +262,10 @@ def test_overflow_in_a_form_the_page_draws_gives_one_answer_on_every_call():
 # --- Lead's named read orders: images after glyphs, paths after words ---------
 
 
-@pytest.mark.parametrize("kind", ["length-dup", "overflow"])
+@pytest.mark.parametrize("kind", ["overflow-in-4", "overflow"])
 @pytest.mark.parametrize("rules", [TextRules.V1, TextRules.V2, TextRules.V3])
 def test_images_after_glyphs_are_the_same_on_every_call_and_order(kind, rules):
-    data = file_issue_243() if kind == "length-dup" else file_with_stream4(b"/Side " + _OVERFLOW)
+    data = file_issue_243() if kind == "overflow-in-4" else file_with_stream4(b"/Side " + _OVERFLOW)
     with pdfacts.open(data) as doc:
         pdfacts.glyphs(doc, 0, rules=rules)
         after_first = pdfacts.images(doc, 0)
@@ -277,10 +278,10 @@ def test_images_after_glyphs_are_the_same_on_every_call_and_order(kind, rules):
     assert fresh_images == [(EXPECTED_UNKNOWN_IMAGE,), (EXPECTED_UNKNOWN_IMAGE,)]
 
 
-@pytest.mark.parametrize("kind", ["length-dup", "overflow"])
+@pytest.mark.parametrize("kind", ["overflow-in-4", "overflow"])
 @pytest.mark.parametrize("rules", [TextRules.V1, TextRules.V2, TextRules.V3])
 def test_paths_after_words_are_the_same_on_every_call_and_order(kind, rules):
-    data = file_issue_243() if kind == "length-dup" else file_with_stream4(b"/Side " + _OVERFLOW)
+    data = file_issue_243() if kind == "overflow-in-4" else file_with_stream4(b"/Side " + _OVERFLOW)
     with pdfacts.open(data) as doc:
         pdfacts.words(doc, 0, rules=rules)
         after_first = pdfacts.paths(doc, 0)

@@ -377,7 +377,7 @@ The text of the page is unknown as a whole:
 | --- | --- |
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
 | `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
-| `unreadable` | QPDF warns while it reads the content, or warns that it mis-read an object of the file; QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
+| `unreadable` | QPDF warns while it reads the content (apart from relaxed duplicate-key warnings of #195, "Limits"), or warns that it mis-read an object of the file (apart from the relaxed duplicate-key warnings of #195, "Limits"); QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
 the first rule set, the steps and thresholds the same, with two differences.
@@ -559,12 +559,38 @@ Every colour of the content is unknown where QPDF reads more or fewer paths
 than PDFium makes, stopping once it reads more, or a path painted otherwise or
 from another first point; where a painting operator ends a path that is a move
 alone, with or without `h`, of which PDFium makes a path or none by the caps
-and the operator; where QPDF warns as it reads the content or a form it draws;
+and the operator; where QPDF warns as it reads the content or a form it draws
+(apart from relaxed duplicate-key warnings of #195, "Limits");
 where it reads an operator ISO 32000-1 does not name (a token such as `1..5`,
 which PDFium may read as a number), or one of those it reads for the paths and
 the colours with operands PDFium does not take so (a move with a name, `n`
-with an operand); where the content holds a byte 0x0B, which QPDF takes for
-white space and PDFium does not; where it holds an inline image, or `BI`, `ID`
+with an operand); where a content stream holds a raw byte `0x0B` outside every
+string token's span, which QPDF takes for white space and PDFium does not. By
+the consent of the maintainer of 2026-12-23 (#195, recorded in the issue
+comment), a raw `0x0B` byte inside the byte span of a string token does not by
+itself make colours unknown. The span is token-level on the decoded bytes of each stream on its own:
+the page's content (its `/Contents` parts joined with a space as PDFium joins
+them, read as one joined stream) and each form stream as it is drawn, so a
+`0x0B` in one form's string relaxes only what that string's span covers. A
+string token is a literal string `(...)` with nested parentheses and escapes
+or a hexadecimal string `<...>` written outside an inline image (string
+tokens within a `TJ` array or a `BDC` dictionary included). Strings in an
+inline image's header never count as string tokens for this rule, and where
+the stream holds a raw `0x0B` byte a `BI` outside strings refuses this rule's
+relaxation: header strings and an unfinished inline image (a `BI` without
+`ID`/`EI`) never hide a `0x0B` from the rule. Where the stream holds no `0x0B`
+byte this rule changes nothing from main; QPDF consumes an unfinished `BI`
+without `ID`/`EI` without emitting an operator, so main's own colour answer
+stands for such a stream too. Every raw `0x0B` outside
+a string token's span keeps the rule, also next to delimiters where the
+engines were measured to read alike (the maintainer's rule: "outside a
+string, the rule stays"). Byte `0x0B` inside inline image data is outside
+string tokens, and inline images themselves still make colours unknown
+regardless of `0x0B`. The text readers do not change: a string with a byte
+`0x0B` gives the same `glyphs()`, `words()` and `lines()` values as before
+("Glyphs, words and lines", including the bullet above that already counts
+only `0x0B` outside strings and comments);
+where it holds an inline image, or `BI`, `ID`
 or `EI` alone (QPDF ends an image at the first `EI`, PDFium after the data its
 dictionary declares); where `Do`, `cs`, `CS`, `scn` or `SCN` takes a name of
 more than 84 bytes, which may be written with more than the 254 bytes after
@@ -763,7 +789,8 @@ most 8 for its annotations: a value that would need a ninth is `unreadable`, and
 the detail says so.
 
 Where QPDF has warned, once the page is read, that it mis-read an object of
-the file (its warning names an object and an offset, as for `glyphs()`), the
+the file (by the definition and #195 duplicate-key relaxations of "Limits",
+as for `glyphs()`), the
 annotations of the page are unknown as a whole, `unreadable`: a value QPDF
 gave up on can look absent, and a list whose entries were lost cannot be
 told from a whole one (#201). That holds for the whole document from the
@@ -1737,11 +1764,155 @@ stream; where objects that do not close would have the file read more than
 four times, a page that needs those names is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
 PDFium parses only the appearance it selects.
 
+A warning of QPDF counts here as one that **it mis-read an object of the
+file** where the warning names an object and its offset in the form `(object N
+G, offset O)` (which includes `object stream S (object N G, offset O)`), and is
+not one of the relaxed duplicate-key warnings below. Warnings that do not name
+an object and an offset in that form do not count under this rule: those naming
+only an offset, or `(content, offset O)`, or `(trailer, offset O)`, page-tree
+repairs of the walked view, and recoveries of a content stream.
+
+**Duplicate keys and `0x0B` (#195).** By the consent of the maintainer of
+2026-12-23 (recorded in the #195 issue comment), two conventions are relaxed,
+only as far as the engines were measured to read alike:
+
+- **Duplicate keys in uncompressed objects at header byte 0 (and in `/Encrypt`
+  as stated here).** Relaxed is a warning that meets all of these conditions:
+
+  1. Its whole text is QPDF's sentence `dictionary has duplicated key /K; last
+     occurrence overrides earlier ones` (where `/K` is QPDF's printed key
+     text, which may itself contain line ends or the suffix text) in the object
+     form `(object N G, offset O): ` beginning with the exact stream prefix
+     `stream <input> ` (a missing prefix or an `object stream S ` prefix never
+     relaxes). The match is of the whole sentence from end to end, never a
+     substring: anything before the prefix or after the suffix (another
+     warning included) makes it not relaxed. Content-form warnings
+     (`(content, offset O)`) never relax.
+  2. Its key meets the non-empty plain name rule and its object's location,
+     container and structure meet the bounds below (round 8):
+     - The file's PDF header starts at byte 0 (`%PDF-` at byte 0 of the file):
+       any prefix before the header refuses, keeping main's answer.
+     - The object is a type-1 entry (an uncompressed object) of the latest
+       cross-reference section's xref table — never a type-2 object-stream
+       entry. Its `N G obj` header stands **at exact byte `entry.offset`** of
+       the file, with only PDF white space and `%` comments as separators
+       between `N`, `G` and `obj`, and a delimiter or end of file after `obj`:
+       no search ahead or around is done, and any mismatch refuses.
+     - In the written bytes of that dictionary, the key occurs at least twice
+       with one identical raw spelling of 1 to 84 raw bytes (after `/`, before
+       decoding): never empty (`/`), every byte in `0x21..0x7E` and none `#`
+       (`0x23`) — so no `#xx` escape at all. Any spelling with `#`, different
+       spellings and keys whose decoded bytes QPDF prints with U+FFFD keep
+       counting. The containing dictionary's own bytes are scannable from its
+       opening `<<` to its closing `>>` into complete name-value pairs.
+     - From the end of that exact `N G obj` header, the object's value span is
+       verified by `_value_at` (its `end` after one complete well-formed PDF
+       value, `vend`), and that span (the outermost value after `N G obj`, or
+       the value span up to `>>` for a stream dictionary, so opaque stream
+       bytes after `stream` are not scanned as brackets) has bracket and
+       dictionary nesting depth of at most 32, counting `<< >>` and `[ ]`
+       outside strings, hex strings and comments and ending back at depth 0.
+       The warned dictionary's span (`O - 2` to its closing `>>`) must lie
+       inside that verified value span (`vs <= O - 2` and `dend <= vend`).
+
+  3. Both duplicated values in those bytes (every duplicated occurrence's
+     value) are **plain decimal integers with an optional `-` and at most 7
+     ASCII digits** (`-1234567` allowed): no `+` sign, no real number, no
+     reference (`N G R` or signed `+6 0 R`, `6 -0 R`, standalone `R` or a
+     reference inside anything), and no other value kind. Names, booleans
+     (`true`/`false`), `null`, strings (literal or hex), arrays and
+     dictionaries are not relaxed as duplicated values because the smallest
+     rule measured for the corpus duplicates does not need them. Anything
+     else keeps main's answer and `LimitUncheckedError` (where main raises it
+     under `max_forms_per_page`), at any depth. Objects in object streams and
+     dictionaries in content streams never relax, whatever their values.
+     References inside values are never resolved or verified (refusal over
+     verification, as for #169). Integer bounds of 7 digits and `-` only
+     follow measured engine differences outside them (raw CR vs LF and large
+     rotation/rect numbers on earlier reviews; nesting above 32 here). Every
+     refusal leaves the duplicate counted as a mis-read, giving main's answer.
+
+  Where those hold, the warning no longer counts as QPDF mis-reading an
+  object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of
+  `V2` and `V3` that are `unreadable` where QPDF mis-read an object;
+  `annotations()`, `widgets()` and `fields()` where a value may be lost
+  (`annotations()` of a non-array `/Annots` then gives `invalid-in-file`
+  `/Annots is not an array` rather than `unreadable`); the widget values read
+  in `/P`'s view; the stream count and `max_forms_per_page`;
+  `page_uses_pattern` and the colours of `paths()` and `images()`; `inspect()`
+  (the `misread` flag of its structure and of its active content, and what is
+  unknown there); and `decrypt()`'s mis-read check. `recover()` has no
+  mis-read check: it rebuilds the file, reopens it and fails
+  (`RecoveryFailedError`) if the rebuilt file gives any warning at all,
+  relaxed duplicate-key warnings included, so `recover()`'s behaviour is not
+  relaxed by this rule.
+
+  Kept as mis-read as before are the other warnings that come with a wrong or
+  null last `/Length`: `expected endstream` and `stream dictionary lacks
+  /Length key`, which name their object and offset and are not this sentence.
+  Also kept unchanged are QPDF's non-name key warnings in content
+  (`expected dictionary key but found non-name object; inserting key
+  /QPDFFakeN`) and inline image header duplicate handling (where QPDF gives
+  no native duplicate-key warning in its warning queue). A name with a stray
+  `#` is still treated by its own rule above (does not lose a value for
+  annotations, widgets or fields, though it still counts as mis-read for
+  `misread`-based rules).
+  For a warning naming the `/Encrypt` encryption dictionary's own uncompressed
+  object (`object M G` in `(object M G, offset O)`), the encryption-key set is
+  exactly `/R`, `/P`, `/Length` and `/Filter`, and conditions 1 to 3 above
+  (header at byte 0, type-1 xref entry, exact header at xref offset, verified
+  span and the integer-only value rule) must also hold. Consequently, when
+  `/Encrypt` is uncompressed at header byte 0, `/R`, `/P` and `/Length` — whose
+  values are small integers — relax, on Step 1b's measured identical results
+  in both engines in all orders (where `/CF /StdCF /Length` is written it masks
+  the outer `/Length`, so outer `/Length` is relaxed on identical results in
+  all orders, not on "both take last"). `/Encrypt` inside an object stream
+  never relaxes. `/Filter` (whose values are names such as `/Standard`) does
+  not meet the integer-only value rule and keeps counting, as do `/O` and `/U`
+  (never in the four-key set, even when written with integer values), `/V`,
+  `/StmF`, `/StrF` and `/CFM`, and any key outside the four-key set. Where
+  `/R`, `/P` or `/Length` has a wrong value last and both engines then refuse
+  the password, `open()` still raises what both engines' refusal gives.
+  The places PDFium was blind to — `/Pages` inheritance for a page written
+  directly inside `/Kids`, `/Subtype` of an indirect annotation, inline field
+  dictionaries, and `/Size` in the trailer — already differ between the
+  engines with one key written once; duplication adds nothing to that, so
+  they follow this same mis-read relaxation rule and their existing handling
+  is unchanged (a direct page QPDF converted to an indirect one still fails
+  the page-objects-as-written check; a trailer `/Size` warning in
+  `(trailer, offset O)` never counted as an object mis-read and is unchanged).
+- **Duplicate keys while reading content and in object streams.** Content-form
+  duplicate-key warnings (`content stream objects stream N G (content, offset
+  O): ...` from inline `BDC` property lists or any inline dictionary of a
+  content stream) never relax: they count as warnings while reading the
+  content for `V2`/`V3` text (`glyphs()`, `words()`, `lines()`) and for the
+  path-by-path colours QPDF confirms where a pattern colour is set, giving
+  main's answers. Object-form warnings that meet conditions 1 to 3 above (for
+  example `/Length` written twice on an uncompressed font stream's dictionary
+  at header byte 0) do not count when QPDF gives them while reading content;
+  non-eligible duplicate-key warnings (object-stream objects included) and
+  every non-duplicate warning (`QPDFFakeN`, `expected endstream`, `stream
+  dictionary lacks /Length key`, other mis-reads) count as on main. Every warning drained from
+  the joined content stream's scratch queue is collected into that step's
+  warnings without filtering, as on main: even a duplicated key whose decoded
+  name contains an object marker such as `/(object 1 0, offset 1)` therefore
+  leaves V2/V3 text `unreadable` (`QPDF warns while it reads the content`).
+- **Warnings still given.** A relaxed warning that QPDF gives in the
+  document's main QPDF views is kept in `Document.warnings` (each distinct
+  message once, as QPDF's warnings are collected there). Otherwise
+  `Document.warnings` is collected exactly as on main: content warnings of a
+  joined scratch content stream are not newly moved into `Document.warnings`,
+  warnings QPDF gives only inside a quiet per-value view are not among
+  `Document.warnings`, and `inspect()`'s separate warnings stay in
+  `Inspection.warnings` (they are not moved into `Document.warnings`).
+  `recover()` and `decrypt()` warning lists are unchanged; only what counts as
+  a mis-read of an uncompressed object changes.
+
 Where QPDF cannot count, because it cannot open the file, the check of object
 streams failed, the engines read the encryption differently, the engines count
 different pages, the pages QPDF found are not the file's, it cannot read one
-of the content streams, its parser warns that it mis-read an object — any
-warning that names an object and its offset; a name with a `#00`, an integer
+of the content streams, its parser warns that it mis-read an object by the
+definition and #195 relaxations above; a name with a `#00`, an integer
 beyond 64 bits, a wrong or missing `/Length`, a broken hex string (measured,
 2026-10-01) — a name without bytes ("Text strings and names") that the name
 operand of `Do`, `gs`, `scn`, `SCN` or `Tf` of a content stream writes,
@@ -1790,9 +1961,16 @@ pages, with the same text and paths as without limits (measured, #212):
 | `max_forms_per_page` | 5,000 | 1,016 |
 | `deadline_seconds` | 180 | 71, for every reader on every page of one file, on a busy machine |
 
-One exception: 16 pages of one file raise `LimitUncheckedError` with
-`max_forms_per_page`, for QPDF mis-reads an object there; without that limit
-their `TextRules.V2` text is unknown, `unreadable`.
+For #212's measurement one exception held: 16 pages of one file raised
+`LimitUncheckedError` with `max_forms_per_page`, for QPDF mis-read an object
+there, and without the limit their `TextRules.V2` text was unknown, `unreadable`.
+Since #195's relaxation (measured on #195's branch on the 171-file corpus set
+with `max_forms_per_page` 5,000 and `max_items_per_page` 50,000), no page of
+those corpora raises `LimitUncheckedError` in that count (0 such pages; the
+same 10 files fail to open with or without the limits), and those 16 pages
+now have known `TextRules.V2` glyphs and words, with glyph counts equal to `V1`
+on all 16. `LimitUncheckedError` still applies wherever QPDF warns of mis-reading
+an object by the rule above.
 
 What the limits do not hold:
 
