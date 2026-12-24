@@ -2266,7 +2266,7 @@ def test_r7_filter_array_with_decode_parms_array_known_control():
             b"/Filter [/FlateDecode] /DecodeParms [<< /Predictor 1 >> << /Predictor 1 >>]",
             False,
         ),
-        (b"/Filter [/FlateDecode]", False),
+        (b"/Filter [/FlateDecode]", True),
         (b"/Filter /FlateDecode /DecodeParms << /Predictor 1 >>", True),
     ],
     ids=[

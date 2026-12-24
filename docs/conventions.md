@@ -581,10 +581,23 @@ against the file's raw bytes and QPDF's reading of those direct values). Any
 indirect reference anywhere inside them, at any depth — and any other value
 such as `null`, a string or a boolean — refuses the walk without following
 references and without generation checks; an inline `/DecodeParms`
-dictionary such as `<< /Predictor 1 >>` is direct and stays known. The same
-direct-only check applies to `/Filter` and `/DecodeParms` of every object
-stream container before its header or any compressed entry in it is trusted
-(a container that is itself compressed or fails the check refuses the walk). Neither a Pattern colour space with
+dictionary such as `<< /Predictor 1 >>` is direct and stays known. On top of
+direct-only values, `/Filter` and `/DecodeParms` must also match in shape.
+An absent `/DecodeParms` means default parameters for every filter, whether
+`/Filter` is a name or an array; both engines read it that way. The rule:
+
+- a name filter, with `/DecodeParms` absent or a dictionary;
+- an array filter, with `/DecodeParms` absent or an array of the same length;
+- no filter, with no `/DecodeParms`.
+
+Anything else gives `Unknown` (`unreadable`). This applies to the streams the
+walk reads and to every object stream container. Before any resolved value is
+followed, every object stream named by a type-2 cross-reference entry is
+checked: its container must be an uncompressed type-1 stream object at
+generation 0 whose own `/Filter` and `/DecodeParms` pass the direct-only rule
+and the shape rule above. If any object stream container fails that check,
+`written_as` is `Unknown` (`unreadable`) for every subpath in the document, even
+on pages that never read an entry of that container. Neither a Pattern colour space with
 a base nor a pattern whose colour QPDF does not read as PDFium reports refuses
 the walk. A move alone still refuses it. A path whose construction would hold
 more than 20,000 subpaths in the walk's temporary list of one path's subpaths

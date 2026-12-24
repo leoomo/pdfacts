@@ -93,8 +93,13 @@ may break callers.
   `0x21`..`0x7E` literal or `#XX` escaped, or any indirect reference at any
   depth (or non-direct value) in `/Filter` or `/DecodeParms` — while a direct
   inline `/DecodeParms` dictionary such as `<< /Predictor 1 >>` stays known
-  (object stream containers' own `/Filter` and `/DecodeParms` are checked by
-  that same direct-only rule before a compressed entry is trusted).
+  and `/Filter` and `/DecodeParms` must match in shape (a name filter with no
+  `/DecodeParms` or a dictionary; an array filter with no `/DecodeParms` or an
+  array of the same length; no filter with no `/DecodeParms` — an absent
+  `/DecodeParms` gives default parameters). Before any resolved value is
+  followed, every object stream container must be an uncompressed type-1
+  stream at generation 0 passing that direct-only and shape check; if any
+  fails, `written_as` is unknown for every subpath in the document).
   While a retired walk view failed to close with `pikepdf.PdfError` or an
   engine failure, `written_as` stays unknown without opening new walk views
   until it closes at a later call or `close()`; `MemoryError` and programming

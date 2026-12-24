@@ -5000,7 +5000,15 @@ class _RawObjects:
     to learn what the file wrote.
     """
 
-    __slots__ = ("view", "data", "compressed", "_table", "_dicts", "_objstm")
+    __slots__ = (
+        "view",
+        "data",
+        "compressed",
+        "_table",
+        "_dicts",
+        "_objstm",
+        "_objstm_prechecked",
+    )
 
     def __init__(self, view: pikepdf.Pdf, data: bytes, compressed: frozenset[int]) -> None:
         self.view = view
@@ -5010,6 +5018,7 @@ class _RawObjects:
         self._dicts: dict[tuple[int, int], dict] = {}
         # (object stream number, decompressed bytes, /First, numbers, offsets)
         self._objstm: tuple[int, bytes, int, list[int], list[int]] | None = None
+        self._objstm_prechecked = False
 
     def dict_at(self, objgen: tuple[int, int]) -> dict:
         if objgen in self._dicts:
@@ -5036,27 +5045,50 @@ class _RawObjects:
             self._dicts[objgen] = value
         return value
 
+    def _check_objstm_container(self, stm_num: int) -> pikepdf.Stream:
+        """Check one object stream container directly (rounds 6-7): an
+        uncompressed type-1 stream object at generation 0 whose own /Filter and
+        /DecodeParms are direct-only (no references), read as written, and match
+        in shape. Returns the container stream or raises `_CannotCount`."""
+        if not isinstance(stm_num, int) or stm_num == 0:
+            raise _CannotCount("an object stream number is not a non-zero integer")
+        if self._table is None:
+            self._table = self.view.get_xref_table()
+        c_entry = self._table.get((stm_num, 0))
+        if c_entry is None or c_entry.type != 1:
+            raise _CannotCount("an object stream container is not an uncompressed type-1 object")
+        stm = self.view.get_object((stm_num, 0))
+        if not isinstance(stm, pikepdf.Stream) or stm.objgen != (stm_num, 0):
+            raise _CannotCount("an object stream container is not a generation-0 stream object")
+        _check_decode_refs(stm, self)
+        return stm
+
+    def precheck_objstm_containers(self) -> None:
+        """Round 7 (#169): refuse the whole `written_as` walk if ANY object
+        stream named by a type-2 cross-reference entry has a container that
+        fails the direct check, before any page, resource or compressed value
+        is resolved. Runs once per `_RawObjects` (per clean walk view)."""
+        if self._objstm_prechecked:
+            return
+        if self._table is None:
+            self._table = self.view.get_xref_table()
+        stm_nums = sorted(
+            {entry.obj_stream_number for entry in self._table.values() if entry.type == 2}
+        )
+        for stm_num in stm_nums:
+            self._check_objstm_container(stm_num)
+        self._objstm_prechecked = True
+
     def _from_objstm(self, entry, num: int) -> object:
         stm_num = entry.obj_stream_number
         index = entry.obj_stream_index
         if not isinstance(stm_num, int) or not isinstance(index, int):
             raise _CannotCount("an xref entry in an object stream lacks its stream or index")
         if self._objstm is None or self._objstm[0] != stm_num:
-            stm = self.view.get_object((stm_num, 0))
-            if not isinstance(stm, pikepdf.Stream):
-                raise _CannotCount("an object stream's xref entry names a non-stream")
-            # Round 6: check the object stream CONTAINER's own /Filter and
-            # /DecodeParms with the same raw, direct-only rule before trusting
-            # its decoded header or any entry from it (no reference following,
-            # no generation checks; container itself must be uncompressed).
-            if self._table is None:
-                self._table = self.view.get_xref_table()
-            c_entry = self._table.get(stm.objgen)
-            if c_entry is None or c_entry.type != 1 or stm.objgen != (stm_num, 0):
-                raise _CannotCount(
-                    "an object stream container is not an uncompressed stream object"
-                )
-            _check_decode_refs(stm, self)
+            # Rounds 6-7: check the object stream CONTAINER's own /Filter and
+            # /DecodeParms with the same raw, direct-only, matching-shape rule
+            # before trusting its decoded header or any entry from it.
+            stm = self._check_objstm_container(stm_num)
             n = _integer(stm.get("/N"))
             first = _integer(stm.get("/First"))
             if n is None or first is None or not (0 <= n <= 1_000_000) or first < 0:
@@ -5365,14 +5397,46 @@ def _check_written_value(raw_v: object, got: object, raw_objs: object = None) ->
     _check_direct_filter_value(raw_v, got)
 
 
+def _check_filter_shape(written: dict) -> None:
+    """Round 7 (#169): `/Filter` and `/DecodeParms` shapes as written in the raw
+    stream dictionary before QPDF's values are fetched. An absent `/DecodeParms`
+    means default parameters for every filter, whether `/Filter` is a name or an
+    array. Allowed shapes:
+    - a name filter, with `/DecodeParms` absent or a dictionary;
+    - an array filter, with `/DecodeParms` absent or an array of the same length;
+    - no filter, with no `/DecodeParms`.
+    Anything else raises `_CannotCount`."""
+    has_f = b"/Filter" in written
+    has_dp = b"/DecodeParms" in written
+    if not has_f:
+        if has_dp:
+            raise _CannotCount("/DecodeParms without /Filter")
+        return
+    raw_f = written[b"/Filter"]
+    if isinstance(raw_f, bytes):
+        if has_dp and not isinstance(written[b"/DecodeParms"], dict):
+            raise _CannotCount("/Filter name with a /DecodeParms that is no dictionary")
+        return
+    if isinstance(raw_f, list):
+        if not has_dp:
+            return
+        if not isinstance(written[b"/DecodeParms"], list):
+            raise _CannotCount("/Filter array with a /DecodeParms that is no array")
+        if len(written[b"/DecodeParms"]) != len(raw_f):
+            raise _CannotCount("/Filter and /DecodeParms arrays of different lengths")
+        return
+    raise _CannotCount("/Filter is neither a name nor an array")
+
+
 def _check_decode_refs(stream: pikepdf.Stream, raw_objs: _RawObjects) -> None:
     """Verify /Filter and /DecodeParms of a stream are direct-only values that
-    QPDF reads as written. Keys absent from the raw dict are never fetched from
-    QPDF (QPDF never adds them), and raw references are refused before any
-    QPDF `.get` call can resolve one."""
+    match in shape and QPDF reads as written. Keys absent from the raw dict are
+    never fetched from QPDF (QPDF never adds them), and shape and raw references
+    are checked before any QPDF `.get` call can resolve one."""
     if not stream.is_indirect:
         raise _CannotCount("a decoded content stream that is not an indirect object")
     written = raw_objs.dict_at(stream.objgen)
+    _check_filter_shape(written)
     if b"/Filter" in written:
         raw_f = written[b"/Filter"]
         _check_no_indirect_raw(raw_f)
@@ -5583,9 +5647,10 @@ def _page_subpaths_walk(
 ) -> tuple[WalkedPath, ...] | None:
     view.get_warnings()  # drain anything left from opening the view
     try:
-        page = view.get_object(objgen)
         if raw_objs is None:
             raw_objs = _RawObjects(view, data, compressed)
+        raw_objs.precheck_objstm_containers()
+        page = view.get_object(objgen)
         # Validate the written page dictionary's own names (e.g. a literal
         # 0x80 byte after /Contents) and nested inline dicts, even with no Do.
         raw_objs.dict_at(objgen)
@@ -5624,9 +5689,10 @@ def _appearance_subpaths_walk(
 ) -> tuple[WalkedPath, ...] | None:
     view.get_warnings()
     try:
-        page = view.get_object(objgen)
         if raw_objs is None:
             raw_objs = _RawObjects(view, data, compressed)
+        raw_objs.precheck_objstm_containers()
+        page = view.get_object(objgen)
         raw_objs.dict_at(objgen)
         annots = page.get("/Annots")
         if not isinstance(annots, pikepdf.Array) or not 0 <= position < len(annots):

@@ -220,7 +220,18 @@ to `0af342a` (0 known→Unknown, 0 Unknown→known, 0 known→different-known).
 round 6, measured on the same 171 hash-verified files): 0 differences on those
 pre-existing fields from `main` `bfcf512` or from round-5 commit `f13e4a1`, and
 0 `written_as` label changes from round 5 (0 known→Unknown on either corpus; all
-`written_as` counts above unchanged). Full suite run on the round-6 code
+`written_as` counts above unchanged).
+
+**Round-7 corpus check** (matching `/Filter` and `/DecodeParms` shape rule and
+wholesale refusal when any object stream container fails its direct check,
+compared with round-6 commit `2445c1f`'s `src` extracted to a separate path):
+all 171 files SHA-256 verified, 104 forms and 64 general files opened (1,566
+pages). `written_as` counts by reason/value are unchanged: forms
+`rectangle-operator` 38,017, `segments` 32,499, `unreadable` 488; general
+`rectangle-operator` 10,928, `segments` 24,873, `unreadable` 8,604,
+`engines-disagree` 22. Per-subpath label comparison (`Unknown` by reason only)
+shows 0 known→Unknown, 0 Unknown→known and 0 known→different-known changes on
+either corpus. Full suite run on the round-6 code
 and test changes: 6,963 passed (re-run on the final tree; see report for result).
 
 Per-file variation and profile (reviewer task-156 measurements on
