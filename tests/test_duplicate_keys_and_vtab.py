@@ -637,6 +637,25 @@ def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
         q.close()
 
 
+# Where a mis-read duplicate sits in an object the field tree's own QPDF view
+# resolves, when it opens (the catalog, the root of the page tree) or while it
+# builds the tree (/AcroForm, its /Fields, the fields), fields() is one Unknown
+# for the whole call (#251).
+_FIELD_TREE_UNREAD = Unknown(
+    UnknownReason.UNREADABLE, "QPDF warns while reading the field tree of /AcroForm"
+)
+_IN_THE_FIELD_TREE_VIEW = {
+    "field_T",
+    "field_V",
+    "field_FT",
+    "catalog_Lang",
+    "pages_inherited_MediaBox",
+    "AcroForm_Fields_twice",
+    "catalog_AcroForm_twice",
+    "field_Kids_twice",
+}
+
+
 @pytest.mark.parametrize("name", _STR_PLACE_NAMES)
 @pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
 def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
@@ -649,7 +668,10 @@ def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
         assert isinstance(ann, Unknown) and ann.reason is UnknownReason.UNREADABLE, ann
         ins = pdfacts.inspect(doc)
         assert isinstance(ins.objects, Unknown), ins.objects
-        assert isinstance(pdfacts.fields(doc), tuple)
+        if name in _IN_THE_FIELD_TREE_VIEW:
+            assert pdfacts.fields(doc) == _FIELD_TREE_UNREAD
+        else:
+            assert isinstance(pdfacts.fields(doc), tuple)
         dw = list(doc.warnings)
         assert _has_dup_warning(dw, key, OBJ_DUP_SENTENCE), dw
     with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
@@ -733,7 +755,10 @@ def test_object_dup_key_with_ref_values_keeps_main_answers(name: str, swap: bool
         else:
             assert isinstance(ann, tuple) and len(ann) == 0
         assert wid_lost and wid == lost
-        assert isinstance(flds, tuple) and len(flds) == f_len
+        if name in _IN_THE_FIELD_TREE_VIEW:
+            assert flds == _FIELD_TREE_UNREAD
+        else:
+            assert isinstance(flds, tuple) and len(flds) == f_len
         assert g2 == lost
         ins = pdfacts.inspect(doc)
         assert ins.objects == ins_u and ins.active_content == ins_u
@@ -1302,10 +1327,8 @@ def test_pdfium_blind_inline_field_dict_existing_fields_unchanged(swap: bool):
         1,
     )
     with pdfacts.open(data) as doc:
-        flds = pdfacts.fields(doc)
-        assert isinstance(flds, tuple) and len(flds) == 1, flds
-        assert flds[0].name == ("inlineF2" if not swap else "inlineF"), flds
-        assert flds[0].type == (FieldType.CHECKBOX if v2 == b"/Btn" else FieldType.TEXT), flds
+        # The duplicated /FT and /T are mis-read while the tree is built (#251).
+        assert pdfacts.fields(doc) == _FIELD_TREE_UNREAD
         q_dw = list(doc.warnings)
         assert _has_dup_warning(q_dw, b"/FT", OBJ_DUP_SENTENCE)
     q = qpdf_backend.QpdfDocument.open(data, None)

@@ -706,12 +706,70 @@ class QpdfDocument:
             quiet.forget()
 
     def field_tree(self) -> FieldTree | None:
-        """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
+        """The document's field tree from /AcroForm /Fields; None without /AcroForm.
+
+        Built once in a view of its own and kept. Any warning QPDF gives while
+        that view opens or while the tree is built sets `unreadable` on the
+        tree, apart from its kept stray-# name warning, which keeps its own
+        convention, a duplicated key #195 relaxes, and, while the view opens, a
+        warning of a count it repairs;
+        every warning of that view is drained into the document's warnings
+        before the view closes, on every exit path.
+        """
         self._check_open()
         if self._kept.tree_walked:
             return self._kept.tree
-        with _translated():
-            tree = _field_tree(self._unwalked, self._kept)
+        sources: list[_Input] = []
+        view: pikepdf.Pdf | None = None
+        try:
+            with _translated():
+                view = _opened(
+                    self._data,
+                    self._password,
+                    sources,
+                    attempt_recovery=False,
+                    inherit_page_attributes=False,
+                )
+                # Opening resolves the catalog, the page tree's root and the
+                # object stream each is in;
+                # QPDF warns of an object once, so damage met here would be a
+                # silent null when the tree reads it (#251 review 206). The
+                # message does not say which value was lost: any mis-read
+                # while the view opens counts as one of the tree.
+                opened: list[str] = []
+                self._heard(opened, view)
+                rules = self._dup_rules_for(view)
+                warned = any(map(rules.loses_a_value, opened))
+
+                def drain() -> None:
+                    nonlocal warned
+                    said: list[str] = []
+                    self._heard(said, view)
+                    # A stray-# name is kept by QPDF and answered per value by its
+                    # own convention ("Text strings and names"), as loses_a_value
+                    # excludes _KEPT_NAME. _heard() leaves out a duplicated key
+                    # #195 relaxes. All messages are recorded above.
+                    if any(_KEPT_NAME.search(message) is None for message in said):
+                        warned = True
+
+                try:
+                    # Conversion happens inside _field_tree; drain() in finally
+                    # collects every warning raised since the start drain above,
+                    # on normal and exceptional exits alike, before close.
+                    tree = _field_tree(view, _Kept())
+                finally:
+                    drain()
+                if warned:
+                    tree = (
+                        replace(tree, unreadable=True)
+                        if tree is not None
+                        else FieldTree((), (), False, False, True)
+                    )
+        finally:
+            closables = ([] if view is None else [view]) + sources
+            if closables:
+                with suppress(EngineFailure), _translated():
+                    close_each(*closables)
         self._kept.tree = tree
         self._kept.tree_walked = True
         return tree
