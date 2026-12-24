@@ -492,6 +492,20 @@ every value unknown with the reason, its flags included. Where PDFium draws an
 annotation that has no `/Subtype` to name it by, or an empty one, the page's
 paths and images are unknown.
 
+A mis-read warning alone does not make the page's paths and images unknown as
+a whole. Where it leaves an appearance undecided, the annotation's facts are
+unknown as above. An empty answer means PDFium draws nothing of the requested
+kind. It does not certify that QPDF read all of /Annots. The page's pattern check
+and appearance selection share one fresh prepared QPDF view for the call
+(the pattern check first). Where QPDF warns in that shared selection view,
+while preparing it, during the pattern check or while selecting appearances,
+that it mis-read an object, every appearance of that page is undecided, so
+each appearance's facts are unknown as above whichever order `/Annots` has. Each content's and each
+appearance's colours are read in fresh prepared views of their own, so a
+warning QPDF gives once per view is heard the same way on every call whatever
+was read before, and a warning heard in a content's or an appearance's own
+colour walk leaves only that content's or appearance's colours unread (#243).
+
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the
 annotation's `/Rect`, and each point goes through the `/Matrix` and then that
@@ -501,7 +515,7 @@ annotation's facts unknown, `invalid-in-file`.
 
 | Value | Where it is unknown |
 | --- | --- |
-| fill and stroke colour | where the content, or a form it draws, selects a pattern colour space or sets a pattern colour (PDFium then reports a colour of its own): a side of a path whose colour QPDF does not read as PDFium reports it (the rules follow the table), and every colour of the content where QPDF cannot take its paths one by one with PDFium's; where QPDF cannot read that content or warns that it misread an object of the file, and where the pattern check reads a name without bytes from the content ("Text strings and names"; measured, 2026-10-03), every colour of the content; and where PDFium gives no colour. QPDF's warnings gather as it reads the file, so a colour known at first can be unknown once another page was read |
+| fill and stroke colour | where the content, or a form it draws, selects a pattern colour space or sets a pattern colour (PDFium then reports a colour of its own): a side of a path whose colour QPDF does not read as PDFium reports it (the rules follow the table), and every colour of the content where QPDF cannot take its paths one by one with PDFium's; where QPDF cannot read that content or warns that it misread an object of the file, and where the pattern check reads a name without bytes from the content ("Text strings and names"; measured, 2026-10-03), every colour of the content; and where PDFium gives no colour. |
 | line width, dash | where the transform does not scale every direction alike: its two scales differ by more than a thousandth, or the cosine of the angle between its two directions exceeds about a thousandth; elsewhere they are given in user space, scaled by the geometric mean of the two scales. A negative width or dash length and a dash of zeros are `invalid-in-file`; a transform that makes every dash length 0 leaves the dash unknown |
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
