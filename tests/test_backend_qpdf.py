@@ -515,13 +515,13 @@ def test_numbers_are_read_the_same_whatever_conversion_mode_the_caller_chose():
     assert count == case.size
 
 
-def test_the_object_count_is_the_size_of_the_trailer():
+def test_the_trailer_size_is_the_size_of_the_trailer():
     for case in (cases.plain_page(), cases.three_pages()):
         assert opened(case.data).trailer_size() == case.size
 
 
 @pytest.mark.parametrize("size", [b"0", b"-3"])
-def test_a_size_that_is_not_greater_than_zero_gives_no_object_count(size):
+def test_a_size_that_is_not_greater_than_zero_gives_no_trailer_size(size):
     data = cases.plain_page().data.replace(b"/Size 6 ", b"/Size " + size + b" ")
     assert data != cases.plain_page().data
     assert opened(data).trailer_size() is None

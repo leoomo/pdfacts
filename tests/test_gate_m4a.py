@@ -369,7 +369,7 @@ def test_11_the_summary_counts_over_the_files(capsys):
     good = m4a.read_file(written())
     other = {
         **good,
-        "unknown": {"glyph box unreadable": 3},
+        "unknown": {"glyph quad unreadable": 3},
         "known": {"left out": 4},
         "breaks": {},
         "pdfium_differences": ["0"],
@@ -378,7 +378,7 @@ def test_11_the_summary_counts_over_the_files(capsys):
     m4a.print_summary(4, {"a.pdf": good, "b.pdf": other, "c.pdf": not_compared})
     assert capsys.readouterr().out.splitlines() == [
         "4 files, 3 pages: 84 glyphs, 51 words, 51 lines",
-        "unknown: glyph box unreadable 3",
+        "unknown: glyph quad unreadable 3",
         "not given: glyphs not upright 2 in 2 files,"
         " annotations with text in their appearance 2 in 2 files",
         "left out by PDFium as drawn again: text objects 10 in 3 files,"

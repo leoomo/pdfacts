@@ -163,7 +163,7 @@ def receipt_of(out: Path) -> dict:
 # --- the digest ------------------------------------------------------------
 
 
-class PixelFormat(Enum):
+class Colour(Enum):
     RED = 1
 
 
@@ -198,8 +198,8 @@ class BoxB:
         ((), ""),
         ([], ()),
         ({}, []),
-        (PixelFormat.RED, Shape.CIRCLE),
-        (PixelFormat.RED, 1),
+        (Colour.RED, Shape.CIRCLE),
+        (Colour.RED, 1),
         (BoxA(1), BoxB(1)),
         (BoxA(1), (1,)),
         (Unknown(UnknownReason.UNREADABLE, "a b"), Unknown(UnknownReason.UNREADABLE, "ab")),

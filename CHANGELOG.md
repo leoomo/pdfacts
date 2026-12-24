@@ -36,8 +36,9 @@ may break callers.
 - Four names say what they hold (#281). Callers rename them; there are no aliases:
   - `scripts(document, max_bytes=N)` becomes `scripts(document, max_script_bytes=N)`,
     apart from `Limits.max_bytes`, which bounds the input file.
-  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`,
-    one more than the highest object number, not a count of objects.
+  - `Document.object_count` becomes `Document.trailer_size`: the trailer's `/Size`
+    as QPDF reads it, not a count of objects. In a well-formed file it is one more
+    than the highest object number.
   - `Glyph.box` becomes `Glyph.quad`, a `Quad`. `Word.box` and `Line.box` stay.
   - `Colour` becomes `PixelFormat`, `Bitmap.colour` becomes `Bitmap.pixel_format`, and
     `Page.render(colour=)` becomes `Page.render(pixel_format=)`.

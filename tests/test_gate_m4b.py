@@ -702,7 +702,7 @@ def test_29_the_summary_counts_over_the_files(capsys):
         glyph_count=10,
         word_count=4,
         line_count=2,
-        unknown={"glyph box unreadable": 3},
+        unknown={"glyph quad unreadable": 3},
         agreement={
             "PDFium: same text": 8,
             "PDFium: no glyph at the place": 1,
@@ -740,7 +740,7 @@ def test_29_the_summary_counts_over_the_files(capsys):
     m4b.print_summary(3, {"a.pdf": first, "b.pdf": second})
     assert capsys.readouterr().out.splitlines() == [
         "3 files, 5 pages: 10 glyphs, 4 words, 2 lines",
-        "unknown: glyph box unreadable 3, page as a whole unreadable 1",
+        "unknown: glyph quad unreadable 3, page as a whole unreadable 1",
         "pages unknown as a whole: 1 in 1 files",
         "PDFium's characters, among the glyphs of V2: same text 8,"
         " line-end hyphen marker 0, soft hyphen read as a hyphen 0, same text under NFKC 0,"

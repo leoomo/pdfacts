@@ -27,13 +27,13 @@ from synthetic.builder import (
 from synthetic.encryption import encrypt
 
 Box = tuple[float, float, float, float]
-PixelFormat = tuple[float, float, float]
+Colour = tuple[float, float, float]
 
 MEDIA_BOX: Box = (0, 0, 400, 300)
 # A filled rectangle on every page of the geometry cases, in user space.
 RECTANGLE: Box = (50, 40, 110, 60)
-BLACK: PixelFormat = (0, 0, 0)
-RED: PixelFormat = (1, 0, 0)
+BLACK: Colour = (0, 0, 0)
+RED: Colour = (1, 0, 0)
 
 
 def number_text(value: float) -> bytes:
@@ -44,7 +44,7 @@ def box_text(box: Box) -> bytes:
     return b"[" + b" ".join(number_text(value) for value in box) + b"]"
 
 
-def rectangle_content(box: Box, colour: PixelFormat) -> bytes:
+def rectangle_content(box: Box, colour: Colour) -> bytes:
     """A content stream that fills `box` with `colour`."""
     x0, y0, x1, y1 = box
     fill = b" ".join(number_text(value) for value in colour)
@@ -71,7 +71,7 @@ class Pages:
     pages_rotate: int | None = None
     # Filled on every page, in user space.
     rectangle: Box = RECTANGLE
-    colour: PixelFormat = BLACK
+    colour: Colour = BLACK
 
 
 def _pages(
@@ -82,7 +82,7 @@ def _pages(
     rotate: int | None = None,
     user_unit: bytes | None = None,
     pages_rotate: int | None = None,
-    colour: PixelFormat = BLACK,
+    colour: Colour = BLACK,
 ) -> Pages:
     specs = []
     for media_box in media_boxes:
