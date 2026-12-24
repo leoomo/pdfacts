@@ -1560,12 +1560,20 @@ while the resources the stream uses or falls back on hold a form, a Type 3
 font, a soft mask group or a tiling pattern: an unfiltered image whose size
 PDFium takes from its header must end there, followed only by white space,
 and the data of any other image must not hold `EI`, nor the rest of the
-stream an `EI` that ends no image for QPDF (read in PDFium's source and
-measured, 2026-12-24). The other entries of an `/ExtGState` are not read: each
-state is looked up under the keys PDFium takes as `/Font` or `/SMask`, those
-whose first four bytes are `Font` or `SMas`, that the file writes, and where it
-writes more than 32 such names other than the key itself, the page that looks
-a state up is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
+stream an `EI` that ends no image for QPDF. The size is not taken where an
+entry of the header is written with more than 255 bytes, of which PDFium
+keeps the first 255, and an `ID` with no `BI` header before it, where QPDF
+begins an image and PDFium does not, is such an image too (read in PDFium's
+source and measured, 2026-12-24). The other entries of an `/ExtGState` are
+not read: each state is looked up under the keys PDFium takes as `/Font` or
+`/SMask`, those whose first four bytes are `Font` or `SMas`, that the file
+writes, and where it writes more than 32 such names other than the key
+itself, the page that looks a state up is refused with
+`LimitUncheckedError`. The names a file writes, there and for the bytes
+0x80 and 0xFF, are read in each object the cross-reference places, from its
+offset after the header to where the object closes, and in each object
+stream; where objects that do not close would have the file read more than
+four times, a page that needs those names is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
 PDFium parses only the appearance it selects.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
