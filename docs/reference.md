@@ -968,13 +968,14 @@ paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown
 
 The paths the page draws, in drawing order; or why they are unknown.
 
-`Unknown` with reason `invalid-in-file` for the whole page where the page's
-content sets no pattern colour and QPDF's reading finds a path operator
-with operands wrong in type or count (page content and its `Do` forms to 40
-levels, and the selected normal appearance streams; where a pattern
-colour is set or may be set, the documented pattern colour rules apply
-unchanged; docs/conventions.md, "Paths and images"). `images()` is not
-affected by this check.
+On every page: `Unknown` with reason `invalid-in-file` for the whole page
+where QPDF's reading finds a listed operator with operands wrong in type
+or count — except that on a page (or selected appearance) that sets a
+pattern colour, a fault in a colour operator keeps the documented pattern
+colour answer — and `Unknown` with reason `unreadable` where the operand
+scan itself cannot check a scope (page content and `Do` forms to 40 levels,
+and each selected normal appearance; docs/conventions.md, "Paths and
+images"). `images()` is not affected by this check.
 
 Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
 deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").

@@ -41,6 +41,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
     TextPaint,
@@ -375,10 +376,10 @@ class FeatureAccess:
             lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
         )
 
-    def path_operand_fault(self, index: int) -> str | None:
-        """Detail of the first path operator QPDF reads with operands wrong in
-        type or count (for paths()), or None where none is found. Read in its
-        own QPDF view; adds no warnings to Document.warnings."""
+    def path_operand_fault(self, index: int) -> tuple[PathOperandFinding, ...]:
+        """Findings of the path-operand scan over the page and its selected
+        appearances (for paths()), read in its own prepared QPDF view; adds
+        no warnings to Document.warnings."""
         return _qpdf_call(lambda: self._qpdf_ready().path_operand_fault(index))
 
     @contextmanager

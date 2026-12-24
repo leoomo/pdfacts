@@ -526,41 +526,68 @@ annotation's facts unknown, `invalid-in-file`.
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
-On a page where QPDF's pattern check finds no pattern colour set, `paths()`
-gives one `Unknown` with reason `invalid-in-file` for the whole page where
-QPDF's reading of the content finds one of the operators below with
-operands that are not what ISO 32000-1 allows in **type and count** (checked
-as type and count only: no value range is applied, and no sign or zero rule
-is added to `w`; the `Unknown`'s detail is `<op> with operands ISO 32000-1
-does not allow` for that operator `op`). The operators and operands checked
-are: `w` (one number); `J` and `j` (one integer each); `M` (one number); `d`
-(an array of numbers and a number); `g` and `G` (one number); `rg` and `RG`
-(three numbers); `k` and `K` (four numbers); `cs` and `CS` (one name); `sc`
-and `SC` (one to four numbers); `scn` and `SCN` (zero to four numbers with
-an optional trailing name); `m` and `l` (two numbers); `c` (six numbers);
-`v` and `y` (four numbers); `re` (four numbers); and `h`, `q`, `Q`, `S`, `s`,
-`f`, `F`, `f*`, `B`, `B*`, `b`, `b*` and `n` (no operands). Operators outside
-this list, text operators, `Do` operand values themselves and inline images
-are not checked by this rule.
+`paths()` gives one `Unknown` with reason `invalid-in-file` for the whole page
+where QPDF's reading of the content finds one of the operators below with
+operands that are not what ISO 32000-1 allows in **type and count** (type and
+count only: no value range is applied and no sign or zero rule is added to
+`w`; the detail of the `Unknown` is `<op> with operands ISO 32000-1 does not
+allow` for that operator `op`). The operators and operands checked are: `w`
+(one number); `J` and `j` (one integer each); `M` (one number); `d` (an array
+of any number of numbers and a number, with no count cap); `g` and `G` (one
+number); `rg` and `RG` (three numbers); `k` and `K` (four numbers); `cs` and
+`CS` (one name); `sc` and `SC` (one to four numbers); `scn` and `SCN` (any
+number of numbers — a DeviceN space may have more than four components — with
+an optional trailing name, at most one name); `m` and `l` (two numbers); `c`
+(six numbers); `v` and `y` (four numbers); `re` (four numbers); `cm` (six
+numbers); `Do` (exactly one name — a `Do` whose operands are not exactly one
+name is itself a fault here); and `h`, `q`, `Q`, `S`, `s`, `f`, `F`, `f*`,
+`B`, `B*`, `b`, `b*` and `n` (no operands). Operators outside this list,
+text operators and inline images are not checked by this rule. `0x80` and
+`0xFF` are read as white space in this scan, as PDFium reads them, by parsing
+a copy of the stream's decoded bytes with each of those two bytes replaced
+by a space where any is present (the space replacement does not change the
+length of strings or comment lines).
 
-Where QPDF's pattern check finds a pattern colour set on the page (or cannot
-tell whether one is set), the documented pattern colour rules above apply
-unchanged and this check does not run. Where QPDF's pattern check finds no
-pattern colour set, the check covers the page's content (its `/Contents`
-parts joined with a space as PDFium joins them), the form XObjects it draws
-by `Do` down to 40 levels (looked up in `/XObject` of the drawing context with
-fallback to the page's resources, as PDFium looks them up), and each normal
-appearance stream selected as above for the page's `/Annots` entries (with
-the forms they draw by `Do` within the same 40 levels; a state or `/AP` stream
-that is not the selected normal appearance of an entry that `paths()` reads
-is not checked by this rule). A `Do` that is itself given operands other than one
-name is not followed into a form by this check. Each call reads it in a fresh
-QPDF view of its own and closes that view afterwards, draining its warnings
-(and any warnings of the joined scratch stream) into local lists only: none of
-them enters `Document.warnings`, and the view never changes a fact of any
-other reader. `images()` neither runs this check nor changes its answer, and
-where `paths()` already gives a whole-page `Unknown` from the checks above
-it keeps that `Unknown`.
+The rule runs on **every page**, whatever `page_uses_pattern` answers
+(`True`, `False` or `None`). It covers the page's content (its `/Contents`
+parts joined with a space as PDFium joins them) and the form XObjects it draws
+by `Do` down to 40 levels (a `Do` is followed into a form only when its one
+name operand names a form stream in `/XObject` of the drawing context with
+fallback to the page's resources), and each selected normal appearance stream
+of the page's `/Annots` entries (selected as in `appearances()`) and its `Do`
+forms within 40 levels. A selected appearance that is not a stream, and any
+unselected state of `/AP /N`, is not scanned. On a scope that **sets a pattern
+colour** — the page's scope when `page_uses_pattern` is `True`, or an
+annotation's own appearance scope when that appearance's `uses_pattern` is
+`True` (an annotation is judged by its own appearance's flag, never by the
+page's pattern flag) — a fault in one of the **colour operators** (`g`, `G`,
+`rg`, `RG`, `k`, `K`, `cs`, `CS`, `sc`, `SC`, `scn`, `SCN`) keeps main's
+documented colour answer above (the colour rules speak only of colours), and
+is skipped here. A fault in any other listed operator — including line width
+`w`, `cm` or geometry `m`/`re` — gives whole-page `Unknown` `invalid-in-file`
+on every page, pattern or not, and gives `Unknown` on an annotation's scope
+whatever colour outcome main's pattern rules give that annotation.
+
+The scan runs in a fresh QPDF view of its own prepared with `_prepared(view)`
+(like the text view), never in `_unwalked` or a shared view, and is closed in
+`finally`. Warnings QPDF gives when opening and preparing that view are
+drained before scanning, as in the text view, and every warning drained from
+it (and from its scratch streams) stays in local lists, never entering
+`Document.warnings` (`self._warnings`) or changing another fact. **Where the
+scan cannot check a scope** — an exception during that scope's scan (for
+example a stream QPDF cannot decode while reading its bytes) or any warning
+in the scan view for which `_countable` is false (a warning naming an object
+and offset in the `(object N G, offset O)` form) — that scope gives
+`unreadable`, and `paths()` gives one whole-page `Unknown` with reason
+`unreadable` and detail `QPDF cannot read the content to check path operands`
+(regardless of pattern colours). Among findings, `unreadable` findings take
+precedence in scan order, then the first non-exempt `invalid-in-file` finding
+in deterministic scope order (page scope first, then selected appearances in
+`/Annots` position order); colour-exempt findings are skipped while looking
+for that first non-exempt fault, so a non-exempt fault in another scope still
+makes the page unknown. `images()` neither runs this scan nor changes its
+answer, and `paths()` keeps an earlier whole-page `Unknown` from the checks
+above where it already fails before giving paths.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.

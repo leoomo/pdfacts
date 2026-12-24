@@ -158,16 +158,12 @@ def _side(value, side: str):
         (b"/PU cs 0.2 0.4 0.6 /U scn 0.2 0.4 0.6 rg" + RECT + b"f", [(WHOLE, None)]),
         (b"/PU cs 0 0 0 1 /U scn 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs /P0 scn 1..5 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
-        (b"/Pattern cs /P0 scn /a 0 m 10 10 l f", [(WHOLE, None)]),
-        (SET + b"1 0 0 rg 0 0 m /a 5 l 10 10 l f", [(WHOLE, None)]),
         (SET + b"1 0 0 RG 0 0 m 10 10 l 20 20 m 30 30 l S", [(None, RED)]),
         (b"/Pattern cs /P0 scn 0 0 1 rg n 1 0 0 rg" + RECT + b"f", [(RED, None)]),
-        (b"/Pattern cs /P0 scn 0 0 1 rg 5 n" + RECT + b"f", [(WHOLE, None)]),
         (b"/DeviceRGB cs /P0 scn 1 g" + RECT + b"f", [(FILL, None)]),
         (b"/DeviceRGB cs /S scn 1 g" + RECT + b"f", [(FILL, None)]),
         (b"/DeviceRGB cs /P0 scn 0.749 g" + RECT + b"f", [(FILL, None)]),
         (b"/PU cs /P0 scn 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
-        (b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs /U scn 0.749 g" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs 0.5 /P0 scn 0.749 g" + RECT + b"f", [(WHOLE, None)]),
     ],
@@ -213,16 +209,12 @@ def _side(value, side: str):
         "the components of an uncoloured pattern",
         "an uncoloured pattern's components QPDF does not convert",
         "a token QPDF reads as an operator",
-        "a move with a name",
-        "a line with a name",
         "two subpaths",
         "n without its path",
-        "n with an operand",
         "white after a tiling pattern alone",
         "white after a shading pattern",
         "the grey of a tiling pattern",
         "a coloured pattern in a Pattern colour space with a base",
-        "a hex string QPDF warns of",
         "an uncoloured pattern without components",
         "a coloured pattern with components",
     ],
@@ -232,18 +224,59 @@ def test_the_sides_qpdf_reads(content, expected):
 
 
 @pytest.mark.parametrize(
+    ("content", "detail"),
+    [
+        pytest.param(
+            b"/Pattern cs /P0 scn /a 0 m 10 10 l f",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-with-name",
+        ),
+        pytest.param(
+            SET + b"1 0 0 rg 0 0 m /a 5 l 10 10 l f",
+            "l with operands ISO 32000-1 does not allow",
+            id="l-with-name",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn 0 0 1 rg 5 n" + RECT + b"f",
+            "n with operands ISO 32000-1 does not allow",
+            id="n-with-operand",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w" + RECT + b"f",
+            "h with operands ISO 32000-1 does not allow",
+            id="h-from-broken-hex",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn <4 g n 0.749 g>" + RECT + b"f",
+            "n with operands ISO 32000-1 does not allow",
+            id="n-from-hex-otherwise",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn /a 0 m 300 0 l 300 200 l f 0.749 g 1..5 0 0 m 10 10 l f",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-two-paths-otherwise",
+        ),
+        pytest.param(
+            b"1 J 20 w /Pattern CS /P0 SCN 100 100 m h S 0 0 1 RG 0 0 0 m 300 200 l S",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-three-nums-otherwise",
+        ),
+    ],
+)
+def test_non_colour_operand_faults_on_pattern_pages_give_unknown_paths(content, detail):
+    """#276 round 2: non-colour operator faults give whole paths() Unknown even
+    where a pattern colour is set (main's pattern colour rules cover colours only)."""
+    with pdfacts.open(page_file(content)) as document:
+        assert pdfacts.paths(document, 0) == Unknown(UnknownReason.INVALID, detail)
+
+
+@pytest.mark.parametrize(
     "content",
     [
         b"/Pattern cs /P0 scn 0.749\x0bg" + RECT + b"f",
-        b"/Pattern cs /P0 scn <4 g n 0.749 g>" + RECT + b"f",
-        b"/Pattern cs /P0 scn /a 0 m 300 0 l 300 200 l f 0.749 g 1..5 0 0 m 10 10 l f",
-        b"1 J 20 w /Pattern CS /P0 SCN 100 100 m h S 0 0 1 RG 0 0 0 m 300 200 l S",
     ],
     ids=[
         "a byte QPDF takes for white space and PDFium does not",
-        "a hex string QPDF reads otherwise",
-        "two paths the engines make otherwise, one each",
-        "a path PDFium makes and QPDF does not",
     ],
 )
 def test_where_the_engines_may_read_otherwise_every_colour_is_unknown(content):
@@ -387,9 +420,12 @@ def test_a_comment_hides_a_colour_from_both_engines():
     assert colours(page_file(content)) == [(RED, None)]
 
 
-def test_a_warning_about_the_parts_of_contents_leaves_every_colour_unknown():
+def test_non_colour_operator_in_parts_gives_unknown_paths():
     content = [b"/Pattern cs /P0 scn", b"<4 x h 0 0 1 rg> 1 w" + RECT + b"f"]
-    assert colours(page_file(content)) == [(WHOLE, None)]
+    with pdfacts.open(page_file(content)) as document:
+        assert pdfacts.paths(document, 0) == Unknown(
+            UnknownReason.INVALID, "h with operands ISO 32000-1 does not allow"
+        )
 
 
 def test_the_state_carries_across_the_parts_of_contents():
@@ -640,13 +676,11 @@ def test_an_appearance_starts_from_the_default_state():
     assert colours(data) == [(FILL, None), (BLACK, None), (FILL, None)]
 
 
-def test_a_misread_in_an_appearance_s_resources_leaves_its_colours_unknown():
-    """QPDF warns that it misread the resources of the appearance (a key with
-    #00, issue G1's measurement) when it reads them. Each content and each
-    appearance is read in its own fresh prepared view (#243 scope rule): the
-    appearance is undecided (its facts unknown, the same on first and later
-    calls), while the page's own content warned not and keeps its blue fill
-    from construction (`0 0 1 rg`)."""
+def test_non_countable_warning_in_appearance_resources_gives_paths_unreadable():
+    """QPDF warns of appearance's resources (key with #00, naming object and
+    offset): under #276 round 2 point 4 the scan cannot check that appearance
+    scope (`_countable` False), so paths() is Unknown unreadable for the page,
+    while images() is unaffected (same image on first and later calls)."""
     extra = {
         8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 140 130] /AP << /N 9 0 R >> >>",
         9: stream(b"1 0 0 rg 0 0 10 10 re f", FORM + b" /Resources 11 0 R"),
@@ -661,13 +695,9 @@ def test_a_misread_in_an_appearance_s_resources_leaves_its_colours_unknown():
         second_images = pdfacts.images(document, 0)
     assert first == second
     assert first_images == second_images and len(first_images) == 1
-    assert len(first) == 2
-    page_path, appearance_path = first
-    assert not isinstance(page_path.subpaths, Unknown)
-    assert page_path.fill_colour == DisplayColour(0, 0, 255, 255), page_path.fill_colour
-    assert isinstance(appearance_path.subpaths, Unknown)
-    assert appearance_path.fill_colour == appearance_path.subpaths
-    assert appearance_path.subpaths.detail == "QPDF warns that it misread an object of the file"
+    assert first == Unknown(
+        UnknownReason.UNREADABLE, "QPDF cannot read the content to check path operands"
+    ), first
 
 
 @pytest.mark.parametrize(
@@ -714,7 +744,7 @@ def test_a_default_colour_space_counts_where_cs_selects_its_device_space():
             document.close()
 
 
-def test_a_warning_about_an_appearance_leaves_its_colours_unknown():
+def test_non_colour_operator_in_appearance_gives_unknown_paths():
     appearance = stream(
         b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w 0 0 10 10 re f",
         FORM + b" /Resources " + RESOURCES,
@@ -724,7 +754,10 @@ def test_a_warning_about_an_appearance_leaves_its_colours_unknown():
         9: appearance,
     }
     data = page_file(b"/Pattern cs /P0 scn" + RECT + b"f", annots=b"[8 0 R]", extra=extra)
-    assert colours(data) == [(FILL, None), (WHOLE, None)]
+    with pdfacts.open(data) as document:
+        assert pdfacts.paths(document, 0) == Unknown(
+            UnknownReason.INVALID, "h with operands ISO 32000-1 does not allow"
+        )
 
 
 def test_qpdf_reads_each_path_with_its_colours():

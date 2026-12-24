@@ -61,6 +61,21 @@ class PageObject:
 
 
 @dataclass(frozen=True, slots=True)
+class PathOperandFinding:
+    """One finding of the path-operand scan for a page (#276)."""
+
+    # None for the page's content scope, or the position in /Annots of the
+    # annotation whose selected normal appearance stream was scanned.
+    appearance_index: int | None
+    # "invalid-in-file" for an operator operand fault, "unreadable" where the
+    # scope could not be checked (scan exception or non-_countable warning).
+    reason: str
+    detail: str
+    # Operator name of an operand fault; None for reason "unreadable".
+    operator: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RawBitmap:
     """The pixels an engine rendered, copied out of its memory."""
 

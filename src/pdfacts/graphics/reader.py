@@ -82,29 +82,20 @@ for _code in (0x7F, 0x9F, 0xAD):
 def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     """The paths the page draws, in drawing order; or why they are unknown.
 
-    `Unknown` with reason `invalid-in-file` for the whole page where the page's
-    content sets no pattern colour and QPDF's reading finds a path operator
-    with operands wrong in type or count (page content and its `Do` forms to 40
-    levels, and the selected normal appearance streams; where a pattern
-    colour is set or may be set, the documented pattern colour rules apply
-    unchanged; docs/conventions.md, "Paths and images"). `images()` is not
-    affected by this check.
+    On every page: `Unknown` with reason `invalid-in-file` for the whole page
+    where QPDF's reading finds a listed operator with operands wrong in type
+    or count — except that on a page (or selected appearance) that sets a
+    pattern colour, a fault in a colour operator keeps the documented pattern
+    colour answer — and `Unknown` with reason `unreadable` where the operand
+    scan itself cannot check a scope (page content and `Do` forms to 40 levels,
+    and each selected normal appearance; docs/conventions.md, "Paths and
+    images"). `images()` is not affected by this check.
 
     Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
-    read = _read(document, page_index)
-    if isinstance(read, Unknown):
-        return read
-    with document._access() as access:
-        if access.qpdf_unknown is not None:
-            return access.qpdf_unknown
-        with access.colour_pairing():
-            pattern = access.page_uses_pattern(page_index)
-        if pattern is not False:
-            return read[0]
-        fault = access.path_operand_fault(page_index)
-    return Unknown(_INVALID, fault) if fault is not None else read[0]
+    read = _read(document, page_index, for_paths=True)
+    return read if isinstance(read, Unknown) else read[0]
 
 
 def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
@@ -117,12 +108,44 @@ def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
     return read if isinstance(read, Unknown) else read[1]
 
 
+_PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"))
+
+
+def _path_operand_unknown(findings, page_pattern, appearances) -> Unknown | None:
+    """The Unknown paths() gives from operand scan findings, or None.
+
+    `unreadable` (a scope the scan could not check) comes first and is never
+    exempted by a pattern colour. Then the first `invalid-in-file` fault that
+    is not a colour-operator fault on a scope that sets a pattern colour (each
+    annotation judged by its own appearance's `uses_pattern`, never the page's
+    pattern flag)."""
+    for f in findings:
+        if f.reason == "unreadable":
+            return Unknown(_UNREADABLE, f.detail)
+    for f in findings:
+        if f.operator in _PATH_COLOUR_OPS:
+            if f.appearance_index is None:
+                pattern_here = page_pattern is True
+            else:
+                pattern_here = any(
+                    entry.annotation.index == f.appearance_index
+                    and entry.appearance is not None
+                    and entry.appearance.uses_pattern is True
+                    for entry in appearances
+                )
+            if pattern_here:
+                continue
+        return Unknown(_INVALID, f.detail)
+    return None
+
+
 def _read(
-    document: Document, page_index: int
+    document: Document, page_index: int, *, for_paths: bool = False
 ) -> tuple[tuple[Path, ...], tuple[Image, ...]] | Unknown:
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     page = document.pages[page_index]  # the index checks of Document._page
+    path_findings: tuple = ()
     with document._access() as access:
         if access.qpdf_unknown is not None:
             return access.qpdf_unknown
@@ -173,6 +196,8 @@ def _read(
                 and (drawing := drawings[entry.annotation.index]) is not None
                 and not drawing.drawing.too_deep
             }
+        if for_paths:
+            path_findings = access.path_operand_fault(page_index)
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
@@ -189,6 +214,10 @@ def _read(
         )
         if page_unknown is not None:
             return page_unknown
+    if for_paths:
+        found_unknown = _path_operand_unknown(path_findings, pattern, appearances)
+        if found_unknown is not None:
+            return found_unknown
     return tuple(out.paths), tuple(out.images)
 
 
