@@ -2417,3 +2417,179 @@ def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
     for sentence in para.split("."):
         if "unfinished inline image" in sentence:
             assert "0x0B" in sentence, sentence
+
+
+# --- Third review of #195 (task 159 at e80ecc1): token-level refuse-first rules ----
+
+
+_LOST_V2 = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b" /K [0] /K [+6 0 R]",
+        b" /K [0] /K [6 +0 R]",
+        b" /K [0] /K [6 -0 R]",
+        b" /K [0] /K [6 0 R]",  # unsigned ref control: still refused
+    ],
+    ids=["+6-gen", "gen+0", "gen-0", "unsigned-ref"],
+)
+def test_r3_1_signed_or_unsigned_ref_tokens_not_relaxed(body: bytes):
+    data = (
+        _page_pdf(body and body, page_extra=body, objects={6: b"<< /Test true >>"})
+        if False
+        else _page_pdf(b"q Q", page_extra=body, objects={6: b"<< /Test true >>"})
+    )
+    with pdfacts.open(data) as doc:
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert g2 == _LOST_V2, (body, g2)
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.parsed_streams(0) is None
+    finally:
+        q.close()
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+def test_r3_1_signed_ref_annot_array_keeps_annotations_and_v2_unknown():
+    sq = b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /AP << /N 7 0 R >> >>"
+    ap = stream(b"0 0 2 2 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 2 2]")
+    data = _page_pdf(b"q Q", page_extra=b" /Annots [] /Annots [+6 0 R]", objects={6: sq, 7: ap})
+    with pdfacts.open(data) as doc:
+        assert pdfacts.annotations(doc, 0) == _LOST_V2
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+
+
+def test_r3_1_signed_ref_in_objstm_page_keeps_main_answers():
+    # Page 4 compressed in object stream 7 with /Annots duplicated and [+5 0 R] last.
+    sq = b"<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /AP << /N 8 0 R >> >>"
+    ap = stream(b"0 0 2 2 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 2 2]")
+    page_body = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+        b" /Contents 3 0 R /Annots [] /Annots [+5 0 R] >>"
+    )
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            3: stream(b"q Q"),
+            5: sq,
+            8: ap,
+        },
+        [(4, page_body)],
+        {4: 0},
+        1,
+    )
+    with pdfacts.open(data) as doc:
+        assert pdfacts.annotations(doc, 0) == _LOST_V2
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+        assert any("duplicated key /Annots" in w for w in doc.warnings)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page"
+
+
+def _r3_check_font_pdf(k: bytes, use: bytes, n: bytes) -> bytes:
+    f = (
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+        b" /Encoding << /Differences [65 /B] >> >>"
+    )
+    g = f.replace(b"65 /B", n + b" /C")
+    return _page_pdf(
+        b"BT " + use + b" 14 Tf (A) Tj ET",
+        resources=b"<< /Font << " + k + b" " + f + b" " + k + b" " + g + b" >> >>",
+    )
+
+
+@pytest.mark.parametrize(
+    ("k", "use", "n", "expected_v1"),
+    [
+        # Reviewer's four checks verbatim; expected answers from main bfcf512/e488974
+        # (measured on origin/main e488974 and consistent with the construction).
+        (b"/" + b"#46" * 85 + b"F", b"/" + b"F" * 86, b"65", "A"),
+        (b"/" + b"#46" * 85, b"/" + b"F" * 85, b"65", "C"),
+        (b"/F", b"/F", b"0" * 255 + b"65", "A"),
+        (b"/F", b"/F", b"0" * 254 + b"65", "C"),
+    ],
+    ids=["name-256-raw", "name-255-raw", "num-257", "num-256"],
+)
+def test_r3_2_3_reviewer_overlong_name_and_number_checks(
+    k: bytes, use: bytes, n: bytes, expected_v1: str
+):
+    data = _r3_check_font_pdf(k, use, n)
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
+        v2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        v3 = pdfacts.glyphs(doc, 0, rules=TextRules.V3)
+        assert not isinstance(v1, Unknown) and v1[0].text == expected_v1, v1
+        assert v2 == _LOST_V2, v2
+        assert v3 == _LOST_V2, v3
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b" /K << /A /" + b"Q" * 256 + b" >> /K 1",  # overlong raw name nested as value name
+        b" /K << /" + b"N" * 260 + b" 1 >> /K 2",  # overlong raw name nested as inner key
+        b" /K [1 << /N "
+        + b"0" * 260
+        + b" >>] /K [3]",  # overlong numeric token nested in dict in array
+        b" /K " + b"0" * 300 + b" /K 2",  # overlong direct numeric value
+        b" /K (ok) /K R",  # standalone R scalar token in second value
+    ],
+    ids=[
+        "nested-long-name-val",
+        "nested-long-name-key",
+        "nested-long-num",
+        "direct-long-num",
+        "standalone-R",
+    ],
+)
+def test_r3_overlong_tokens_and_standalone_R_nested_not_relaxed(extra: bytes):
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=extra,
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
+
+
+def test_r3_normal_short_scalars_and_keywords_still_relax():
+    # Direct values with short unsigned integers and true/false/null still relax.
+    data = _page_pdf(
+        b"BT /F1 12 Tf (Hi) Tj ET",
+        page_extra=b" /K [1 20 300 true false null] /K [4 50 true]",
+        resources=b"<< /Font << /F1 6 0 R >> >>",
+        objects={6: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+    )
+    with pdfacts.open(data) as doc:
+        g = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert not isinstance(g, Unknown) and [x.text for x in g] == ["H", "i"], g
+
+
+def test_r3_vtab_lf_only_comments_linear_time():
+    import time
+
+    data = _page_pdf(b"%abc\n" * 80_000 + b"(x\x0b) Tj")
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        # Content stream is object 3 in _page_pdf.
+        s = q._unwalked.get_object((3, 0))
+        t0 = time.process_time()
+        res = qpdf_backend._vtab_outside_string(s)
+        dt = time.process_time() - t0
+    finally:
+        q.close()
+    assert res is False  # the only 0x0B is inside the string `(x\x0b)`
+    assert dt < 0.12, f"80k LF-only comments took {dt:.4f}s CPU (quadratic comment scan)"
