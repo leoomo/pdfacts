@@ -85,6 +85,8 @@ LEAKING_VARIABLES = (
     "UV_SYSTEM_PYTHON",
     "UV_FROZEN",
     "UV_NO_SYNC",
+    # Where mypy looks for modules before the wheel's environment (#252).
+    "MYPYPATH",
 )
 
 
@@ -177,6 +179,8 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
         str(checkout),
         "mypy",
         "--strict",
+        # No configuration of the user's or of the checkout changes the verdict.
+        "--config-file=",
         "--python-executable",
         str(python),
         "--cache-dir",

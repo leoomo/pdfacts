@@ -2,54 +2,56 @@
 
 `tools/checks.py` checks this file with mypy --strict against the installed
 wheel, so that the types the wheel ships are those a caller sees (#252). It is
-not run: what it reads is not the point, only that every call and every
-result type-checks without `Any`.
+not run: what it reads is not the point, only the type of each result.
+`assert_type` is used, not an annotated assignment, because an assignment
+accepts `Any` even in strict mode.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import assert_type
 
 import pdfacts
+from pdfacts import Unknown
 
 
 def read(data: bytes) -> None:
-    pdfacts.configure(font_policy=pdfacts.FontPolicy.EMBEDDED_ONLY)
-    pdfacts.require(pdfacts.Capability.RENDERING)
-    found: Mapping[pdfacts.Capability, bool] = pdfacts.capabilities()
-    info: pdfacts.EngineInfo = pdfacts.engine_info()
-    version: str = pdfacts.__version__
-    print(found, info, version)
+    assert_type(pdfacts.configure(font_policy=pdfacts.FontPolicy.EMBEDDED_ONLY), None)
+    assert_type(pdfacts.require(pdfacts.Capability.RENDERING), None)
+    assert_type(pdfacts.capabilities(), Mapping[pdfacts.Capability, bool])
+    assert_type(pdfacts.engine_info(), pdfacts.EngineInfo)
+    assert_type(pdfacts.__version__, str)
 
     with pdfacts.open(data, limits=pdfacts.Limits()) as document:
-        page: pdfacts.Page = document.pages[0]
-        geometry: pdfacts.PageGeometry = page.geometry
-        bitmap: pdfacts.Bitmap = page.render(1.0)
+        assert_type(document, pdfacts.Document)
+        page = document.pages[0]
+        assert_type(page, pdfacts.Page)
+        assert_type(page.geometry, pdfacts.PageGeometry)
+        assert_type(page.render(1.0), pdfacts.Bitmap)
         rules = pdfacts.TextRules.V2
-        glyphs: tuple[pdfacts.Glyph, ...] | pdfacts.Unknown = pdfacts.glyphs(document, 0, rules)
-        words: tuple[pdfacts.Word, ...] | pdfacts.Unknown = pdfacts.words(document, 0, rules)
-        lines: tuple[pdfacts.Line, ...] | pdfacts.Unknown = pdfacts.lines(document, 0, rules)
-        paths: tuple[pdfacts.Path, ...] | pdfacts.Unknown = pdfacts.paths(document, 0)
-        images: tuple[pdfacts.Image, ...] | pdfacts.Unknown = pdfacts.images(document, 0)
-        widgets: tuple[pdfacts.Widget, ...] | pdfacts.Unknown = pdfacts.widgets(document, 0)
-        annotations: tuple[pdfacts.Annotation, ...] | pdfacts.Unknown = pdfacts.annotations(
-            document, 0
-        )
-        fields: tuple[pdfacts.Field, ...] | pdfacts.Unknown = pdfacts.fields(document)
-        scripts: tuple[pdfacts.Script, ...] | pdfacts.Unknown = pdfacts.scripts(document, 1024)
-        inspection: pdfacts.Inspection = pdfacts.inspect(document)
-        warnings: tuple[str, ...] = document.warnings
-        print(geometry, bitmap, glyphs, words, lines, paths, images, widgets)
-        print(annotations, fields, scripts, inspection, warnings)
-        if not isinstance(glyphs, pdfacts.Unknown):
+        glyphs = pdfacts.glyphs(document, 0, rules)
+        assert_type(glyphs, tuple[pdfacts.Glyph, ...] | Unknown)
+        assert_type(pdfacts.words(document, 0, rules), tuple[pdfacts.Word, ...] | Unknown)
+        assert_type(pdfacts.lines(document, 0, rules), tuple[pdfacts.Line, ...] | Unknown)
+        assert_type(pdfacts.paths(document, 0), tuple[pdfacts.Path, ...] | Unknown)
+        assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
+        assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
+        assert_type(pdfacts.annotations(document, 0), tuple[pdfacts.Annotation, ...] | Unknown)
+        assert_type(pdfacts.fields(document), tuple[pdfacts.Field, ...] | Unknown)
+        assert_type(pdfacts.scripts(document, 1024), tuple[pdfacts.Script, ...] | Unknown)
+        assert_type(pdfacts.inspect(document), pdfacts.Inspection)
+        assert_type(document.warnings, tuple[str, ...])
+        if isinstance(glyphs, Unknown):
+            assert_type(glyphs.reason, pdfacts.UnknownReason)
+            assert_type(glyphs.detail, str)
+        else:
             for glyph in glyphs:
-                reason: pdfacts.UnknownReason | None = None
-                print(glyph.box, glyph.font_name, reason)
+                assert_type(glyph, pdfacts.Glyph)
 
-    recovery: pdfacts.Recovery = pdfacts.recover(data)
-    decryption: pdfacts.Decryption = pdfacts.decrypt(data, password="")
-    print(recovery, decryption)
+    assert_type(pdfacts.recover(data), pdfacts.Recovery)
+    assert_type(pdfacts.decrypt(data, password=""), pdfacts.Decryption)
     try:
         pdfacts.open(b"")
     except pdfacts.PdfactsError as error:
-        print(error)
+        assert_type(error, pdfacts.PdfactsError)
