@@ -30,6 +30,12 @@ may break callers.
   after another page, or after `paths()`, that resolved the object was known
   (#244). The text of pages is now read from a view of its own, and where a page
   heard a warning QPDF does not repeat, the next page is read from a new one.
+  That new view opens and prepares the whole file again, so on a damaged file
+  where every page resolves an object QPDF warns of once, reading all pages
+  takes time that grows with the number of pages times the size of the file:
+  0.44 s, 1.56 s and 5.59 s for 100, 200 and 400 such pages of a synthetic
+  file on one macOS arm64 machine. `deadline_seconds` is checked before each
+  page, not while the view is prepared.
 - `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the
   standard 14, and so words and lines, no longer depend on what the process read
   or rendered before, as far as a measurement of PDFium's two substitute fonts
