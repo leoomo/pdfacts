@@ -8,6 +8,7 @@ encryptor for encrypted files); expected values come from the construction
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import re
 import subprocess
@@ -17,6 +18,7 @@ import tracemalloc
 import zlib
 from pathlib import Path
 
+import pikepdf
 import pytest
 
 import pdfacts
@@ -2225,3 +2227,206 @@ def test_r5_doc_edge_pins_empty_key_bbox_matrix_and_shared_bound():
         assert row.ref == ObjectRef(object_number=20, generation=0)
         assert row.bbox is None and row.matrix is None
         assert row.data == b"abc"
+
+
+# --- Review task 154 (#192 round 6): positional fallback, shared /AP, docs ----
+
+
+def _assert_eight_down_failed(found, order, bad):
+    from pdfacts.annotation.appearances import AppearanceKind
+
+    bad_places = [i for i, x in enumerate(order) if x == bad]
+    assert isinstance(found, tuple) and len(found) == len(bad_places), found
+    assert [it.annotation.annotation_index for it in found] == bad_places
+    for it in found:
+        assert it.annotation.kind == "Text"
+        assert it.kind is AppearanceKind.DOWN and it.state is None
+        assert it.ref is None and it.bbox is None and it.matrix is None
+        assert isinstance(it.data, Unknown) and it.data.reason is UnknownReason.UNREADABLE
+
+
+def test_r6_finding1_annots_escaped_key_is_content_keyed_and_order_independent():
+    bad = b"<< /Subtype /Text /AP << /D 50 0 R >> >>"
+    good = b"<< /Subtype /Text >>"
+    # Construction: 8 direct annotations with /D 50 0 R (object 50 is `]`, warned on
+    # resolution) each give one DOWN failed item, and the no-/AP entry gives none.
+    # Items follow /Annots order so item positions are the `bad` places in `order`.
+    for order in ([good] + [bad] * 8, [bad] * 8 + [good], [bad, good] + [bad] * 7):
+        data = page_file(b"", {50: b"]"}, page_extra=b" /Ann#6fts [" + b" ".join(order) + b"]")
+        with pdfacts.open(data) as doc:
+            w0 = list(doc.warnings)
+            r1 = pdfacts.appearances(doc, 0, 1000)
+            r2 = pdfacts.appearances(doc, 0, 1000)
+            assert list(doc.warnings) == w0
+        assert r1 == r2
+        _assert_eight_down_failed(r1, order, bad)
+
+
+def test_r6_finding1_indirect_annots_in_objstm_is_content_keyed_and_order_independent():
+    bad = b"<< /Subtype /Text /AP << /D 50 0 R >> >>"
+    good = b"<< /Subtype /Text >>"
+    # Construction: same 9 entries, but the /Annots array itself (object 10) is
+    # compressed inside object stream 7 and named by indirect reference from page 3.
+    for order in ([good] + [bad] * 8, [bad] * 8 + [good]):
+        arr = b"[" + b" ".join(order) + b"]"
+        data = build_with_object_stream(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: (
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                    b" /Resources << >> /Annots 10 0 R >>"
+                ),
+                50: b"]",
+            },
+            [(10, arr)],
+            {10: 0},
+            1,
+        )
+        with pdfacts.open(data) as doc:
+            w0 = list(doc.warnings)
+            r1 = pdfacts.appearances(doc, 0, 1000)
+            r2 = pdfacts.appearances(doc, 0, 1000)
+            assert list(doc.warnings) == w0
+        assert r1 == r2
+        _assert_eight_down_failed(r1, order, bad)
+
+
+def test_r6_finding1_duplicate_raw_annots_never_bound_by_first_key_and_length():
+    arr1 = b" ".join([b"<< /Subtype /Text /AP << /N 20 0 R >> >>"] * 2)
+    arr2 = b" ".join([b"<< /Subtype /Text /AP << /N 20 0 R /R 20 0 R >> >>"] * 2)
+    data = page_file(
+        b"", {20: AP_20_BODY}, page_extra=b" /Annots [" + arr1 + b"] /Annots [" + arr2 + b"]"
+    )
+    pdf = pikepdf.open(io.BytesIO(data))
+    try:
+        annots = pdf.get_object((3, 0)).get("/Annots")
+        # QPDF warns "last occurrence overrides earlier ones" and reads the second array
+        # (its entries name both /N and /R), while the first raw /Annots names only /N.
+        assert isinstance(annots, pikepdf.Array) and len(annots) == 2
+        ap0 = annots[0].get("/AP")
+        assert ap0.get("/N") is not None and ap0.get("/R") is not None
+        # Construction wrote two /Annots keys: raw byte spans cannot be bound to the
+        # resolved list unambiguously, and must never be taken from the first by length.
+        spans = qpdf_backend._raw_annots_element_spans(pdf, data, annots, (3, 0))
+    finally:
+        pdf.close()
+    assert spans is None, spans
+
+
+def test_r6_finding2_shared_indirect_ap_limit_checked_without_product_and_flat_memory(
+    monkeypatch,
+):
+    row_calls = []
+    real_rows = qpdf_backend._planned_stream_rows
+
+    def row_spy(*args, **kwargs):
+        row_calls.append(1)
+        return real_rows(*args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_planned_stream_rows", row_spy)
+    peaks = {}
+    for n in (50, 100, 200):
+        # Construction: n annotations share indirect /AP 6 0 R whose direct /N states
+        # dict names n states, all naming stream 20 0 R -> n*n items by construction.
+        # With max_items_per_page=n that must raise LimitExceededError(allowed=n, found=n*n)
+        # without building the row product or reading any stream.
+        a = {100 + i: b"<< /Subtype /Text /AP 6 0 R >>" for i in range(n)}
+        d = page_file(
+            b" ".join(b"%d 0 R" % i for i in a),
+            {
+                **a,
+                6: b"<< /N << " + b" ".join(b"/S%d 20 0 R" % i for i in range(n)) + b" >> >>",
+                20: AP_20_BODY,
+            },
+        )
+        with pdfacts.open(d, limits=pdfacts.Limits(max_items_per_page=n)) as doc:
+            tracemalloc.start()
+            try:
+                with pytest.raises(pdfacts.LimitExceededError) as raised:
+                    pdfacts.appearances(doc, 0, 10)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert raised.value.allowed == n and raised.value.found == n * n
+        peaks[n] = peak
+    assert row_calls == []
+    assert peaks[200] < peaks[50] * 3, peaks
+    assert max(peaks.values()) < 2_000_000, peaks
+
+
+def test_r6_finding2_shared_indirect_ap_broken_child_not_spent_per_annotation(monkeypatch):
+    calls = []
+    real_names = qpdf_backend._names_in
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real_names(*args, **kwargs)
+
+    monkeypatch.setattr(qpdf_backend, "_names_in", spy)
+    n = 40
+    ann = {100 + i: b"<< /Subtype /Text /AP 6 0 R >>" for i in range(n)}
+    states = b"<< /A 50 0 R /B 20 0 R /C 20 0 R >>"
+    d = page_file(
+        b" ".join(b"%d 0 R" % i for i in ann),
+        {**ann, 6: b"<< /N " + states + b" >>", 50: b"]", 20: AP_20_BODY},
+    )
+    with pdfacts.open(d) as doc:
+        found = pdfacts.appearances(doc, 0, 1000)
+    # Construction: one shared /AP whose /N has 3 states (/A broken object 50 `]`,
+    # /B and /C clean stream 20 0 R) listed in each of the 40 /Annots places.
+    assert isinstance(found, tuple) and len(found) == 3 * n, found
+    assert len(calls) == 1, len(calls)
+    for place in range(n):
+        a, b, c = found[3 * place : 3 * place + 3]
+        assert all(it.annotation.annotation_index == place for it in (a, b, c))
+        assert all(it.kind is pdfacts.AppearanceKind.NORMAL for it in (a, b, c))
+        assert a.state == Name(raw=b"A", text="A", encoding=NameEncoding.UTF8)
+        assert a.ref is None and a.bbox is None and a.matrix is None
+        assert isinstance(a.data, Unknown) and a.data.reason is UnknownReason.UNREADABLE
+        for item, st in ((b, b"B"), (c, b"C")):
+            assert item.state == Name(raw=st, text=st.decode("ascii"), encoding=NameEncoding.UTF8)
+            assert item.ref == ObjectRef(object_number=20, generation=0)
+            assert item.data == DRAWN and item.bbox == BBOX_20 and item.matrix == MATRIX_20
+
+
+def test_r6_finding3_file_values_and_page_number_unknown_forwarded_and_documented(monkeypatch):
+    from test_pages import object_stream_file
+
+    doc = pdfacts.appearances.__doc__ or ""
+    assert "unreadable where QPDF's values for the file are unknown" not in doc, doc
+    assert "unchanged" in doc, doc
+
+    # Construction: object 9 named twice in one object stream's header -> QPDF's file
+    # values are unknown with reason invalid-in-file (the object-stream warning text).
+    data = object_stream_file([(9, b"2"), (9, b"3")], {9: 0})
+    with pdfacts.open(data) as document:
+        found = pdfacts.appearances(document, 0, 100)
+        ann = pdfacts.annotations(document, 0)
+    assert isinstance(found, Unknown) and found.reason is UnknownReason.INVALID, found
+    assert "object stream" in found.detail
+    assert isinstance(ann, Unknown) and found == ann
+
+    # Page object number unknown (engines disagree on MediaBox) forwarded unchanged:
+    # its reason is engines-disagree, not unreadable.
+    original = qpdf_backend.QpdfDocument.page_object
+
+    def off_media_box(self, index):
+        page = original(self, index)
+        return type(page)(
+            page.object_number,
+            page.generation,
+            (0.0, 0.0, 199.0, 200.0),
+            None,
+            None,
+            None,
+            False,
+        )
+
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "page_object", off_media_box)
+    plain = page_file(b"<< /Subtype /Text >>", {})
+    with pdfacts.open(plain) as document:
+        found2 = pdfacts.appearances(document, 0, 100)
+        ref_num = document.pages[0].ref.object_number
+    assert isinstance(ref_num, Unknown) and ref_num.reason is UnknownReason.ENGINES_DISAGREE
+    assert found2 == ref_num and found2.reason is UnknownReason.ENGINES_DISAGREE
