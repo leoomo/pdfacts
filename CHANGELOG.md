@@ -23,6 +23,15 @@ may break callers.
 
 ### Fixed
 
+- `paths()` and `images()`: on a page with an annotation appearance where
+  reading the page's content or the appearance makes QPDF warn, a first call
+  used to decide the appearance before QPDF's warning of the content was
+  heard, giving known appearance facts the first time and unknown ones later.
+  QPDF now reads the page's content before it is asked for the appearances,
+  and reads once more where that reading makes QPDF mis-read an object or
+  warns where colours are read that then give none, so repeated calls give
+  the same answer unless warnings were gathered from reading elsewhere in
+  between ("Paths and images", #243).
 - `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
   QPDF does once, as it first resolves the object, is unknown every time it is
   read, whichever pages and readers came before. Before, only the first read

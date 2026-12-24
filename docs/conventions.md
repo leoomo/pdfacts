@@ -488,7 +488,15 @@ read ("Rendering"). Where QPDF cannot tell which appearance PDFium draws, and
 where QPDF cannot decode the appearance stream, the annotation's facts are
 unknown. An annotation whose facts are unknown is given as one path and one
 image, each of its own drawing index, with the annotation's reference and
-every value unknown with the reason, its flags included. Where PDFium draws an
+every value unknown with the reason, its flags included.
+Before QPDF is asked for an annotation's appearance here, QPDF has read
+the page's content; where reading the content and the appearances makes
+QPDF warn that it misread an object, or warns where colours are read that
+then give none, they are read once more before the answer is made, so
+repeated calls on one page give the same answer unless warnings were
+gathered from reading elsewhere in between (warnings gathered from
+elsewhere still count, as below and under "Limits").
+Where PDFium draws an
 annotation that has no `/Subtype` to name it by, or an empty one, the page's
 paths and images are unknown.
 

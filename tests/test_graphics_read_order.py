@@ -10,6 +10,7 @@ and its offset in both cases), and the placement of the appearance's
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path as FsPath
 
@@ -230,13 +231,23 @@ def test_overflow_in_a_form_the_page_draws_gives_one_answer_on_every_call():
         p1, p2 = pdfacts.paths(doc, 0), pdfacts.paths(doc, 0)
         i1, i2 = pdfacts.images(doc, 0), pdfacts.images(doc, 0)
     assert p1 == p2
-    assert isinstance(p1, tuple) and len(p1) >= 1
-    assert p1[-1] == EXPECTED_UNKNOWN_PATH
+    assert isinstance(p1, tuple) and len(p1) == 2
+    # Drawing indices are shared by paths and images in drawing order: the
+    # page's rectangle from form 12 is 0, the annotation's placeholder path 1.
+    expected_path = dataclasses.replace(
+        EXPECTED_UNKNOWN_PATH,
+        ref=GraphicRef(page_index=0, annotation=_ANNOT_REF, drawing_index=1),
+    )
+    assert p1[1] == expected_path
     # The form's rectangle is still drawn, with its colour unknown where QPDF
     # warns that it misread an object ("Paths and images").
     assert isinstance(p1[0].fill_colour, Unknown)
     assert p1[0].annotation_flags is None  # from the page's content, no annotation
-    assert i1 == i2 == (EXPECTED_UNKNOWN_IMAGE,)
+    expected_image = dataclasses.replace(
+        EXPECTED_UNKNOWN_IMAGE,
+        ref=GraphicRef(page_index=0, annotation=_ANNOT_REF, drawing_index=2),
+    )
+    assert i1 == i2 == (expected_image,)
 
 
 # --- Lead's named read orders: images after glyphs, paths after words ---------
