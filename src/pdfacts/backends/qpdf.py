@@ -2411,14 +2411,12 @@ _DUP_KEY_CONTENT = re.compile(
     r"dictionary has duplicated key /(.*); last occurrence overrides earlier ones",
     re.DOTALL,
 )
-# Keys of /Encrypt (and /CFM inside its /CF /StdCF, still named by the /Encrypt
-# object's warning) measured in Step 1b to give identical results in both
-# engines in both orders. Outer /Length is masked by /CF /StdCF /Length where
-# /CF gives one (identical outcomes in all orders, not proof both take last);
-# /Filter with a wrong last value makes both engines refuse alike. /V, /StmF,
-# /StrF and /CFM (wrong /None) differ between the engines on at least one
-# measured pair and are not relaxed on /Encrypt.
-_ENCRYPT_LAST_KEYS = frozenset({"R", "O", "U", "P", "Length", "Filter"})
+# The four keys of /Encrypt's own object that may be considered by the duplicate-key
+# relaxation (task-176 decision: the set is exactly these four; /O, /U, /V, /StmF,
+# /StrF and /CFM never relax on /Encrypt, even for integer values). The value
+# allowlist below applies on top: with integer-only duplicated values /R, /P and
+# /Length relax while /Filter (whose values are names) keeps counting.
+_ENCRYPT_LAST_KEYS = frozenset({"R", "P", "Length", "Filter"})
 
 # Raw lexical scanning for duplicate entries in written bytes (review 1-2, 5):
 # names stop on every byte QPDF or PDFium takes for white space, 0x80 and 0xFF
@@ -2462,19 +2460,22 @@ def _literal_end(data: bytes, i: int, end: int) -> int | None:
 
 # PDFium 161.0.8216.0 token buffer (branch chromium/8216, read-only, BSD-3-Clause):
 # core/fpdfapi/parser/cpdf_syntax_parser.h:131 has word_buffer_ of 257 bytes and
-# Narrowed duplicated-key allowlist (#195 task-165 review and Lead's decision):
-# relax a duplicated key only where both duplicated values, recursively, and the
-# duplicated key itself use only tokens both engines represent identically in
-# every role. Every name — duplicated key, inner key or name value — has at most
-# 84 raw bytes after `/`, every byte in 0x21..0x7E and no `#`: PDFium's content
-# operand reader (Do, gs, Tf) keeps at most 254 raw bytes after `/`, and a name of
-# 84 bytes spelled as `#xx` escapes in an operand takes 3*84 = 252 <= 254 raw
-# bytes, while 85 bytes take 3*85 = 255 > 254 and can be cut so PDFium selects a
-# different key or font from QPDF (measured on task 165). Integers have an
-# optional `-` and at most 7 digits (no `+`, no real, no reference); strings of
-# every kind are refused (PDFium keeps raw CR, QPDF gives LF).
+# Narrowest duplicated-value allowlist (#195 task-176 decision): relax only the
+# shape the corpus duplicate (/Length of image streams in general 48) needs.
+# Both duplicated values must be plain decimal integers with an optional `-`
+# and at most 7 digits (no `+`, no real, not part of an `N G R` reference).
+# Names, booleans, null, arrays and dictionaries as duplicated values are not
+# relaxed (general 48 does not need them). The duplicated key itself is a
+# non-empty plain name of 1..84 raw bytes after `/` (bytes 0x21..0x7E, no `#`),
+# and the object's value span has bracket/dictionary nesting depth <= 32
+# (PDFium stops parsing nested dictionaries before 128 levels and misreads
+# deep intervening dictionaries at 64 levels). An object inside an object
+# stream is relaxed only when its ObjStm container has no /DecodeParms (or
+# /Predictor 1), so the decompressed bytes are fully decoded without a
+# predictor transform.
 _DUP_VALUE_NAME_RAW_MAX = 84
 _DUP_VALUE_INT_DIGITS_MAX = 7
+_DUP_VALUE_DEPTH_MAX = 32
 _INT_TOKEN_RE = re.compile(rb"[+-]?[0-9]+")
 
 
@@ -2499,73 +2500,67 @@ def _decode_raw_name(raw: bytes) -> bytes | None:
 
 
 def _safe_dup_name(body: bytes) -> bool:
-    """Name body (after `/`) within the allowlist: at most 84 raw bytes, each
-    byte in 0x21..0x7E and none `#` (so raw bytes are the decoded name bytes)."""
-    return len(body) <= _DUP_VALUE_NAME_RAW_MAX and all(
+    """Non-empty name body (after `/`) within the key rule: 1 to 84 raw bytes,
+    each byte in 0x21..0x7E and none `#` (so raw bytes are the decoded name)."""
+    return 1 <= len(body) <= _DUP_VALUE_NAME_RAW_MAX and all(
         0x21 <= b <= 0x7E and b != 0x23 for b in body
     )
 
 
 def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool] | None:
-    """After skipping white space, `(end, safe_direct)` of one PDF value at `i`.
+    """After skipping white space, `(end, plain_int)` of one PDF value at `i`.
 
-    `safe_direct` is True only for a direct object made solely of allowlist
-    tokens (task-165 rule): integers with an optional `-` and at most 7 digits
-    (no `+`, no real, not an `N G R` reference at any depth), names of at most
-    127 raw bytes in 0x21..0x7E without `#`, `true`/`false`/`null`, and arrays
-    and dictionaries made only of these whose keys follow the same name rule.
-    Strings (literal or hex), references and any other token give False (the
-    span is still scanned whole so enclosing dictionaries stay aligned);
-    None where no well-formed value span ends before `end`."""
+    `plain_int` is True only when the value itself is one plain integer token
+    with an optional `-` and at most 7 ASCII digits (no `+`, no real, not an
+    `N G R` reference even with signed numbers). Names, booleans, null,
+    strings, arrays, dictionaries and every other token give False while
+    their whole well-formed byte span is still scanned so enclosing pairs
+    stay aligned. Values nested deeper than `_DUP_VALUE_DEPTH_MAX` give None.
+    None also where no well-formed value span ends before `end`."""
     i = _skip_raw_ws(data, i, end)
-    if i >= end or depth > 128:
+    if i >= end or depth > _DUP_VALUE_DEPTH_MAX:
         return None
     b = data[i]
-    if b == 0x2F:  # / name
+    if b == 0x2F:  # / name: never a duplicated value in this allowlist
         j = i + 1
         while j < end and data[j] not in _RAW_NAME_STOP:
             j += 1
-        return (j, _safe_dup_name(data[i + 1 : j]))
-    if b == 0x28:  # ( literal string: never in the allowlist
+        return (j, False)
+    if b == 0x28:  # ( literal string
         e = _literal_end(data, i, end)
         return None if e is None else (e, False)
     if b == 0x3C:  # < hex string or << dictionary
         if i + 1 < end and data[i + 1] == 0x3C:
             pos = i + 2
-            simple = True
             while True:
                 pos = _skip_raw_ws(data, pos, end)
                 if pos >= end:
                     return None
                 if data[pos : pos + 2] == b">>":
-                    return (pos + 2, simple)
+                    return (pos + 2, False)
                 if data[pos] != 0x2F:
                     return None
                 ke = pos + 1
                 while ke < end and data[ke] not in _RAW_NAME_STOP:
                     ke += 1
-                simple = simple and _safe_dup_name(data[pos + 1 : ke])
                 res = _value_at(data, ke, end, depth + 1)
                 if res is None:
                     return None
                 pos = res[0]
-                simple = simple and res[1]
         e = data.find(b">", i + 1, end)
-        return None if e == -1 else (e + 1, False)  # hex string: refused
+        return None if e == -1 else (e + 1, False)  # hex string
     if b == 0x5B:  # [ array
         pos = i + 1
-        simple = True
         while True:
             pos = _skip_raw_ws(data, pos, end)
             if pos >= end:
                 return None
             if data[pos] == 0x5D:
-                return (pos + 1, simple)
+                return (pos + 1, False)
             res = _value_at(data, pos, end, depth + 1)
             if res is None:
                 return None
             pos = res[0]
-            simple = simple and res[1]
     if b in (0x29, 0x3E, 0x5D):  # stray closer
         return None
     j = i
@@ -2575,8 +2570,7 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
         return None
     tok = data[i:j]
     if _INT_TOKEN_RE.fullmatch(tok):
-        # PDF integer token (optional sign and digits): N G R with any integer
-        # spelling is an indirect reference -> never relaxed.
+        # N G R with any signed/unsigned integer spelling is a reference, not int.
         p2 = _skip_raw_ws(data, j, end)
         j2 = p2
         while j2 < end and data[j2] not in _RAW_NAME_STOP:
@@ -2589,14 +2583,60 @@ def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool]
                 and data[p3] == 0x52  # R
                 and (p3 + 1 == end or data[p3 + 1] in _RAW_NAME_STOP)
             ):
-                return (p3 + 1, False)  # indirect reference (signed or not): refused
+                return (p3 + 1, False)
         digits = tok[1:] if tok.startswith(b"-") else tok
         ok = not tok.startswith(b"+") and len(digits) <= _DUP_VALUE_INT_DIGITS_MAX
         return (j, ok)
-    if tok in (b"true", b"false", b"null"):
-        return (j, True)
-    # Unrecognised scalar token (decimal point/real, standalone R, etc.): refuse.
     return (j, False)
+
+
+def _max_value_nesting_depth(data: bytes, s: int, e: int) -> int | None:
+    """Maximum depth of `<<`/`[` nesting inside `[s, e)` (0 for a flat span,
+    1 for one outer dictionary/array), skipping `%` comments, `(..)` strings
+    and `<..>` hex strings; None where nesting or strings are unbalanced or
+    the span does not end back at depth 0."""
+    depth = max_d = 0
+    i = s
+    while i < e:
+        b = data[i]
+        if b == 0x25:  # %
+            while i < e and data[i] not in (0x0D, 0x0A):
+                i += 1
+            continue
+        if b == 0x28:  # (
+            le = _literal_end(data, i, e)
+            if le is None or le > e:
+                return None
+            i = le
+            continue
+        if b == 0x3C:  # < or <<
+            if i + 1 < e and data[i + 1] == 0x3C:
+                depth += 1
+                if depth > max_d:
+                    max_d = depth
+                i += 2
+                continue
+            gt = data.find(b">", i + 1, e)
+            if gt == -1:
+                return None
+            i = gt + 1
+            continue
+        if b == 0x3E and i + 1 < e and data[i + 1] == 0x3E:  # >>
+            depth -= 1
+            if depth < 0:
+                return None
+            i += 2
+            continue
+        if b == 0x5B:  # [
+            depth += 1
+            if depth > max_d:
+                max_d = depth
+        elif b == 0x5D:  # ]
+            depth -= 1
+            if depth < 0:
+                return None
+        i += 1
+    return max_d if depth == 0 else None
 
 
 def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes | None, bool]] | None:
@@ -2692,7 +2732,7 @@ def _stored_stream_slice(
 
 
 def _plain_objstm_candidates(stored: bytes, filt: object) -> list[bytes]:
-    """Candidate plain bytes of an object stream stored unencrypted."""
+    """Candidate plain bytes of an unencrypted predictor-free ObjStm (complete Flate only)."""
     if filt is None:
         return [stored]
     names = list(filt) if isinstance(filt, pikepdf.Array) else [filt]
@@ -2700,7 +2740,9 @@ def _plain_objstm_candidates(stored: bytes, filt: object) -> list[bytes]:
     if all(isinstance(f, pikepdf.Name) and bytes(f) == b"/FlateDecode" for f in names):
         try:
             dec = zlib.decompressobj()
-            out.append(dec.decompress(stored))
+            plain = dec.decompress(stored) + dec.flush()
+            if dec.eof:  # complete Flate stream only, never a partial decode
+                out.append(plain)
         except zlib.error:
             pass
     return out
@@ -2788,17 +2830,21 @@ class _DupKeyRules:
         return self._objstm_raw[number]
 
     def _read_objstm_bytes(self, number: int) -> bytes | None:
-        """Decompressed bytes of object stream `number` as stored.
+        """Fully decoded bytes of object stream `number`, predictor-free only.
 
-        QPDF decrypts every stream of an encrypted file, including an
-        object stream stored unencrypted around /Encrypt (measured, #195
-        Step 1b). Where the file is encrypted, try the raw stored bytes and
-        their Flate decoding first and accept them when they parse as an
-        object stream header (/N, /First and 2*N digit tokens); otherwise
-        read through QPDF. Returns None where no reading gives a header."""
+        Returns None where `/DecodeParms` names a predictor other than 1 (or
+        is not a dictionary), so bytes scanned for duplicate keys never come
+        from before a PNG/TIFF predictor is applied. Otherwise tries raw
+        stored Flate bytes (complete stream) first for unencrypted ObjStm
+        bootstrap and falls back to QPDF's fully decoded `read_bytes()`."""
         try:
             stream = self._pdf.get_object((number, 0))
             if not isinstance(stream, pikepdf.Stream):
+                return None
+            dp = stream.get("/DecodeParms")
+            if dp is not None and (
+                not isinstance(dp, pikepdf.Dictionary) or _integer(dp.get("/Predictor", 1)) != 1
+            ):
                 return None
             count = stream.get("/N")
             first = stream.get("/First")
@@ -2861,6 +2907,21 @@ class _DupKeyRules:
                 return False
             raw = got
             body_start = 0
+        # Task 176: the whole object's value span must be well-formed with
+        # bracket/dictionary nesting depth <= 32 (enclosing structure and all
+        # intervening values included). For a stream dict the value span ends
+        # at `>>`, before opaque stream bytes; for an ObjStm body bound depth
+        # across the decoded object stream buffer.
+        if entry.type == 1:
+            vs = _skip_raw_ws(raw, body_start, len(raw))
+            vres = _value_at(raw, vs, len(raw))
+            obj_d = _max_value_nesting_depth(raw, vs, vres[0]) if vres is not None else None
+            depth_ok = obj_d is not None and obj_d <= _DUP_VALUE_DEPTH_MAX
+        else:
+            obj_d = _max_value_nesting_depth(raw, 0, len(raw))
+            depth_ok = obj_d is not None and obj_d <= _DUP_VALUE_DEPTH_MAX
+        if not depth_ok:
+            return False
         # QPDF's offset for a dictionary-key warning is the byte just after
         # that dictionary's opening `<<`: check `<<` there and end its span
         # without scanning any stream bytes before or after it.
@@ -2893,6 +2954,9 @@ class _DupKeyRules:
         dend = _dict_end_at(content, dstart, len(content))
         if dend is None:
             return False
+        cd = _max_value_nesting_depth(content, dstart, dend)
+        if cd is None or cd > _DUP_VALUE_DEPTH_MAX:
+            return False
         pairs = _dict_pairs(content, dstart + 2, dend - 2)
         if pairs is None:
             return False
@@ -2903,10 +2967,10 @@ class _DupKeyRules:
         pairs: list[tuple[bytes, bytes | None, bool]],
         key_text: str,
     ) -> bool:
-        """Condition 3 narrowed by task 165 and Lead's 84-byte decision: both
-        duplicated values recursively use only allowlist tokens, and the
-        duplicated key itself follows the same name rule as every other name
-        in them (at most 84 raw bytes in 0x21..0x7E, no `#`)."""
+        """Condition 3 (task-176 rule): the duplicated key is non-empty and
+        meets the 1..84 plain name rule, and every duplicated occurrence's
+        value is a plain integer of at most 7 digits with an optional `-`
+        (`simple` in `_value_at` holds only for those integers)."""
         if "\ufffd" in key_text:
             # QPDF's string replaced non-UTF-8 name bytes; cannot match bytes exactly.
             return False

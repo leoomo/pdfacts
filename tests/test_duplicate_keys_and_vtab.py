@@ -520,24 +520,35 @@ def _place_case(name: str, swap: bool):
     raise ValueError(name)
 
 
+# Places whose duplicated values are plain integers within the task-176 rule
+# (other places whose values are arrays or names keep main's refusal below).
 _PLACE_NAMES = [
-    "page_MediaBox",
     "page_Rotate",
-    "pages_inherited_MediaBox",
     "pages_inherited_Rotate",
-    "stream_Filter_twice",
-    "font_Encoding",
     "ExtGState_LW",
-    "form_BBox",
-    "form_Matrix",
-    "annot_Rect",
     "annot_F",
+]
+
+# Places whose duplicated values (strings, arrays or names) give main's unreadable
+# annotations + misread profile when unrelaxed (measured on main e488974).
+_STR_PLACE_NAMES = [
+    "field_T",
+    "field_V",
+    "catalog_Lang",
+    "page_MediaBox",
+    "pages_inherited_MediaBox",
+    "annot_Rect",
     "field_FT",
 ]
 
-# Places whose duplicated values are literal strings: outside the task-165
-# allowlist, so main's refusal is expected (tested separately below).
-_STR_PLACE_NAMES = ["field_T", "field_V", "catalog_Lang"]
+# Places outside integer allowlist where main gives inspect().objects Unknown,
+# annotations a tuple, and LimitUncheckedError under max_forms_per_page=1 (measured e488974).
+_GROUPB_PLACE_NAMES = [
+    "stream_Filter_twice",
+    "font_Encoding",
+    "form_BBox",
+    "form_Matrix",
+]
 
 _REF_PLACE_NAMES = [
     "page_Contents",
@@ -656,6 +667,26 @@ def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
         q.close()
 
 
+@pytest.mark.parametrize("name", _GROUPB_PLACE_NAMES)
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_dup_key_array_name_values_keep_main_refusal(name: str, swap: bool):
+    # Expected from construction (values are arrays or names -> outside integer
+    # allowlist) and measured on main e488974 for all 8 cases: inspect().objects
+    # Unknown, annotations a tuple, LimitUncheckedError on limit-1 paths(), and
+    # the duplicate warning kept in Document.warnings.
+    data, _kind, _exp, _key, _counts, _expected_ps = _place_case(name, swap)
+    # Call order `annotations()` then `inspect()` (verified identical to main e488974).
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        assert isinstance(ann, tuple) and ann == (), ann
+        ins = pdfacts.inspect(doc)
+        assert isinstance(ins.objects, Unknown), ins.objects
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+
+
 _INS_UNREAD = (
     "QPDF warned that it mis-read an object of the file, so what it reads of the "
     "objects is not known; its warnings are in the inspection's warnings"
@@ -738,14 +769,15 @@ def test_relaxed_warnings_stay_in_document_warnings_including_non_default_last_k
 
 
 def test_max_forms_per_page_counts_streams_and_still_enforces_limit():
-    # Page draws form 7 three times (one path in form): 3 streams counted from construction.
+    # Relaxed integer /Rotate duplicate on page: page draws form 7 three times
+    # (one path in form): 3 streams counted from construction.
     form = stream(b"1 0 0 rg 0 0 5 5 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
     data = _page_pdf(
         b"/Fx Do /Fx Do /Fx Do",
         resources=b"<< /XObject << /Fx 7 0 R >> >>",
         objects={7: form},
         page_body=(
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /MediaBox [0 0 400 300]"
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate 0 /Rotate 0"
             b" /Resources << /XObject << /Fx 7 0 R >> >> /Contents 3 0 R >>"
         ),
     )
@@ -823,7 +855,7 @@ def _objstm_place(swap: bool, which: str) -> bytes:
     raise ValueError(which)
 
 
-@pytest.mark.parametrize("which", ["annot_in_objstm", "font_in_objstm", "ExtGState_in_objstm"])
+@pytest.mark.parametrize("which", ["ExtGState_in_objstm"])
 @pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
 def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
     data = _objstm_place(swap, which)
@@ -848,15 +880,6 @@ def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
         assert not isinstance(ins.objects, Unknown)
         ann = pdfacts.annotations(doc, 0)
         assert isinstance(ann, tuple)
-        if which == "annot_in_objstm":
-            assert len(ann) == 1 and ann[0].ref.object_number == obj_num
-            v2 = b"[0 0 10 10]" if swap else b"[20 20 60 40]"
-            exp = (20.0, 20.0, 60.0, 40.0) if v2 == b"[20 20 60 40]" else (0.0, 0.0, 10.0, 10.0)
-            assert _rect4(ann[0].rect) == exp
-        elif which == "font_in_objstm":
-            v1 = pdfacts.glyphs(doc, 0, rules=TextRules.V1)
-            exp = "B" if swap is False else "A"
-            assert isinstance(v1, tuple) and [g.text for g in v1] == [exp], v1
         dw = list(doc.warnings)
         assert any(
             "object stream " in w
@@ -864,6 +887,33 @@ def test_object_stream_dup_key_warning_form_relaxed(which: str, swap: bool):
             and re.fullmatch(OBJ_DUP_SENTENCE.format(key=re.escape(key.decode())), w)
             for w in dw
         ), dw
+
+
+@pytest.mark.parametrize("which", ["annot_in_objstm", "font_in_objstm"])
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_stream_non_int_values_keep_main_refusal(which: str, swap: bool):
+    # Expected from construction (array /Rect or dict /Encoding values are outside
+    # the integer allowlist) and measured on main e488974 for all 4 cases:
+    # glyphs V2 unreadable, inspect().objects Unknown, LimitUncheckedError on
+    # limit-1 paths(); annotations Unknown for annot /Rect, () for font /Encoding.
+    data = _objstm_place(swap, which)
+    # Call order annotations() -> inspect() -> glyphs() verified identical to main e488974.
+    with pdfacts.open(data) as doc:
+        ann = pdfacts.annotations(doc, 0)
+        if which == "annot_in_objstm":
+            assert ann == _LOST_V2, ann
+        else:
+            assert isinstance(ann, tuple) and ann == (), ann
+        ins = pdfacts.inspect(doc)
+        assert isinstance(ins.objects, Unknown), ins.objects
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert g2 == _LOST_V2, g2
+        dw = list(doc.warnings)
+        assert any("duplicated key" in w for w in dw), dw
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+            pdfacts.paths(doc, 0)
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 # --- Kept cases: /Length companions, whole-sentence regex, inline images, ObjStm stream ---
@@ -1206,8 +1256,10 @@ def test_pdfium_blind_inline_page_in_Kids_handling_unchanged():
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
         q.page_count()
-        assert q.lost_a_value() is False
-        assert q.misread() is False, q.warnings()
+        # /MediaBox values are arrays -> outside integer allowlist: main's flags
+        # stay True (measured on main e488974: lost_a_value True, misread True).
+        assert q.lost_a_value() is True
+        assert q.misread() is True, q.warnings()
         # Existing check: QPDF converted the direct kid, so page objects are not as written.
         with pytest.raises(EngineFailure):
             q.parsed_streams(0)
@@ -1221,15 +1273,16 @@ def test_pdfium_blind_inline_page_in_Kids_handling_unchanged():
 
 
 @pytest.mark.parametrize("swap", [False, True], ids=["Square-then-Text", "Text-then-Square"])
-def test_pdfium_blind_indirect_annot_subtype_uses_same_relaxation(swap: bool):
+def test_pdfium_blind_indirect_annot_subtype_name_values_keep_main_refusal(swap: bool):
+    # /Subtype values are names -> outside integer allowlist: main's refusal
+    # (measured on main e488974: annotations Unknown unreadable in both orders,
+    # /Subtype duplicate warning still in Document.warnings).
     first, last = (b"/Text", b"/Square") if swap else (b"/Square", b"/Text")
     a5 = b"<< /Type /Annot /Subtype " + first + b" /Subtype " + last + b" /Rect [0 0 10 10] /F 4 >>"
     data = _page_pdf(b"", page_extra=b" /Annots [5 0 R]", objects={5: a5})
     with pdfacts.open(data) as doc:
         ann = pdfacts.annotations(doc, 0)
-        assert isinstance(ann, tuple) and len(ann) == 1, ann
-        assert ann[0].ref.object_number == 5
-        assert ann[0].ref.kind == ("Square" if last == b"/Square" else "Text"), ann
+        assert ann == _LOST_V2, ann
         assert _has_dup_warning(list(doc.warnings), b"/Subtype", OBJ_DUP_SENTENCE)
 
 

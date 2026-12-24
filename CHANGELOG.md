@@ -36,47 +36,40 @@ may break callers.
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
-  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews):
-    QPDF's whole-sentence `dictionary has duplicated key /K; last occurrence
-    overrides earlier ones` warning in the `(object N G, offset O)` and
-    `object stream S (object N G, offset O)` forms no longer counts as an
-    object mis-read (`misread`, `lost_a_value`, `annotations()`, `widgets()`,
-    `fields()`, `max_forms_per_page`/`parsed_streams`, `page_uses_pattern`,
-    `inspect()` `structure`/`active_content`, `decrypt()`'s mis-read check and
-    `V2`/`V3` mis-read text) **only where an allowlist of tokens holds for the
-    key and both values recursively**: the duplicated key has one identical
-    raw spelling of at most 84 raw bytes after `/` (bytes `0x21..0x7E` only,
-    no `#`), the containing dictionary is scannable from `<<` to `>>` into
-    well-formed name/value pairs, and both values consist solely of integers
-    with an optional `-` of at most 7 digits (no `+`, no real, no `N G R` ref
-    at any depth), names of at most 127 raw bytes in `0x21..0x7E` without `#`,
-    `true`/`false`/`null`, and arrays/dictionaries of these with keys of the
-    same 84-byte rule — one 84-byte name bound for every name (duplicated key,
-    inner keys, name values), because PDFium cuts `Tf`/`Do`/`gs` operands at
-    254 raw bytes after `/` and 85 bytes written as `#xx` escapes take 255 raw
-    bytes (3*84 = 252 fits, 3*85 = 255 does not, even in a font dictionary
-    without `/Type` or an inner `/Font` key). Strings of any kind
-    (literal or hex), reals, numbers of 8+ digits, any `#` escape in a key,
-    names over 84 bytes, references at any depth, signed references (`+6 0 R`),
-    standalone `R`, differently spelled keys and unparseable dictionaries
-    keep main's answer and `LimitUncheckedError` under `max_forms_per_page`
-    (measured counterexamples behind the refusal: literal raw CR kept by
-    PDFium vs LF by QPDF, `/Rotate 4294967400` turning by 90 in PDFium and 0
-    in QPDF, `/Rect` edge `16777217` read as `16777216` in PDFium). Whole-sentence
-    matching is end-to-end with DOTALL; content-form warnings must start with
-    QPDF's exact prefix `content stream objects stream N G (content, offset
-    O): `. Relaxed warnings no longer make `V2`/`V3` text unreadable or
-    pattern-page colours unknown while reading content. On `/Encrypt`'s object
-    only `/R`, `/P`, `/Length` and `/Filter` relax (measured identical results
-    in all orders and values inside the allowlist; outer `/Length` is masked by
-    inner `/CF /StdCF /Length` where written, so it is relaxed on identical
-    results, not on "takes last"); `/O` and `/U` (hex strings) no longer relax,
-    and `/V`, `/StmF`, `/StrF`, `/CFM` and other keys there keep counting.
-    `QPDFFakeN`, wrong/null last `/Length`'s other warnings (`expected
-    endstream`, `stream dictionary lacks /Length key`), trailer warnings and
-    any extra text stay as before. `recover()` still fails on any warning on
-    its rebuilt file (it has no mis-read check). PDFium-blind places keep their
-    existing handling.
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to the
+    shape the corpus duplicates need): QPDF's whole-sentence `dictionary has
+    duplicated key /K; last occurrence overrides earlier ones` warning in the
+    `(object N G, offset O)` and `object stream S (object N G, offset O)` forms
+    no longer counts as an object mis-read (`misread`, `lost_a_value`,
+    `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
+    `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
+    `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
+    **only where all of this holds**: the duplicated key has one identical
+    non-empty raw spelling of 1 to 84 raw bytes after `/` (bytes `0x21..0x7E`
+    only, no `#`); the containing dictionary is scannable from `<<` to `>>`
+    into well-formed name/value pairs; the object's value span has bracket
+    and dictionary nesting depth at most 32; and **both duplicated values are
+    plain decimal integers of at most 7 digits with an optional `-`** (no `+`,
+    no real, no `N G R` reference at any depth). Names, booleans, `null`,
+    strings, arrays and dictionaries as duplicated values do not relax. For
+    objects inside an object stream the container must have no `/DecodeParms`
+    (or `/Predictor` 1) so bytes are fully decoded without predictor
+    adjustment, and decoded depth stays at most 32. Empty keys (`/`), overlong
+    keys, any `#` escape, 8+ digit numbers, nested values as duplicated
+    values, depth over 32 and non-1 predictors keep main's answer and
+    `LimitUncheckedError` under `max_forms_per_page`. Whole-sentence matching
+    is end-to-end with DOTALL; content-form warnings must start with QPDF's
+    exact prefix `content stream objects stream N G (content, offset O): `.
+    Relaxed warnings no longer make `V2`/`V3` text unreadable or pattern-page
+    colours unknown while reading content. On `/Encrypt`'s own object the key
+    set is exactly `/R`, `/P`, `/Length` and `/Filter`: `/R`, `/P` and `/Length`
+    (small integers) relax while `/Filter` (name values), `/O`, `/U` (never in
+    the set, even for integer values), `/V`, `/StmF`, `/StrF`, `/CFM` and other
+    keys keep counting. `QPDFFakeN`, wrong/null last `/Length`'s other warnings
+    (`expected endstream`, `stream dictionary lacks /Length key`), trailer
+    warnings and any extra text stay as before. `recover()` still fails on any
+    warning on its rebuilt file (it has no mis-read check). PDFium-blind places
+    keep their existing handling.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
