@@ -84,7 +84,8 @@ field. A pickle was never meant to be read by another version (rule 7 of
   a `ValueError` from `ctypes`) (#205).
 - **Breaking.** `Matrix.apply()`, `apply_rect()` and `then()` take a `Point`, a
   `Rect` and a `Matrix` and raise `TypeError` for anything else. Before, an object
-  with the same attributes would do, and any other raised `AttributeError` (#206).
+  with the same attributes would do, and one without them raised `AttributeError`
+  (#206).
 - **Breaking.** Installing pdfacts requires Pillow 13.0.0 or later.
 - `widgets()` is unknown, `unreadable`, where QPDF warned that it mis-read an
   object of the file, which can be one of another page ("Annotations"). Before, a

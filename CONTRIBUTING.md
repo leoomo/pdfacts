@@ -59,8 +59,9 @@ place them from a read-only source of the project.
 Publishing needs the maintainer's go-ahead for that version. The steps:
 
 1. Every gate in `bench/gates/` that the changes since the last release can
-   touch has passed on the three platforms, and the comparison of a caller has
-   been run again outside this repository. An engine upgrade touches them all.
+   touch has passed on the three platforms, the time gate `m4b_time.py` on a quiet
+   machine alone, and the comparison of a caller has been run again outside this
+   repository. An engine upgrade touches them all.
 2. A pull request sets `version` in `pyproject.toml`, brings `uv.lock` in line with
    `uv lock`, where nothing but that version may change, renames "Unreleased" in
    [CHANGELOG.md](CHANGELOG.md) to the version and its date, says there what a
