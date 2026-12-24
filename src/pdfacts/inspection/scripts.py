@@ -45,28 +45,28 @@ class Script:
             raise TypeError(f"script must be a str or Unknown, not {type(self.script).__name__}")
 
 
-def scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown:
+def scripts(document: Document, *, max_script_bytes: int) -> tuple[Script, ...] | Unknown:
     """The script of each action of kind `JavaScript`, in the order of
     `inspect(document).active_content.actions`; unknown where that is.
 
-    All scripts together take no more than `max_bytes` bytes, as they stand
+    All scripts together take no more than `max_script_bytes` bytes, as they stand
     in the file after decoding. A script several actions share counts once.
     One that does not fit what the scripts before it left is unknown,
     `not-read`; the ones after it are still read where they fit.
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
-    if not _is_int(max_bytes):
-        raise TypeError(f"max_bytes must be an int, not {type(max_bytes).__name__}")
-    if max_bytes < 0:
-        raise ValueError(f"max_bytes is at least 0, not {max_bytes}")
+    if not _is_int(max_script_bytes):
+        raise TypeError(f"max_script_bytes must be an int, not {type(max_script_bytes).__name__}")
+    if max_script_bytes < 0:
+        raise ValueError(f"max_script_bytes is at least 0, not {max_script_bytes}")
     content = inspect(document).active_content
     if isinstance(content, Unknown):
         return content
     if isinstance(content.actions, Unknown):
         return content.actions
     with document._access() as access:
-        rows = access.action_scripts(max_bytes)
+        rows = access.action_scripts(max_script_bytes)
     # The text of each object, decoded once.
     texts: dict[tuple[int, int], str | Unknown] = {}
     found: list[Script] = []

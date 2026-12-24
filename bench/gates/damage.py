@@ -316,7 +316,7 @@ def session(data: bytes, limits: pdfacts.Limits | None) -> pdfacts.Edited:
 def of_document(document: pdfacts.Document) -> Iterator[tuple[str, Callable[[], object]]]:
     """The readers of a document as a whole."""
     yield "inspect", lambda: pdfacts.inspect(document)
-    yield "scripts", lambda: pdfacts.scripts(document, max_bytes=10_000)
+    yield "scripts", lambda: pdfacts.scripts(document, max_script_bytes=10_000)
     yield "fields", lambda: pdfacts.fields(document)
 
 
