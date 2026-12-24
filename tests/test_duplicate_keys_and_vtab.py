@@ -523,27 +523,30 @@ def _place_case(name: str, swap: bool):
 _PLACE_NAMES = [
     "page_MediaBox",
     "page_Rotate",
-    "page_Contents",
-    "page_Resources",
     "pages_inherited_MediaBox",
     "pages_inherited_Rotate",
     "stream_Filter_twice",
     "font_Encoding",
-    "resource_F1_twice",
-    "resource_Font_twice",
-    "resource_Fx_twice",
     "ExtGState_LW",
     "form_BBox",
     "form_Matrix",
     "annot_Rect",
     "annot_F",
-    "annot_AP",
     "field_T",
     "field_V",
     "field_FT",
+    "catalog_Lang",
+]
+
+_REF_PLACE_NAMES = [
+    "page_Contents",
+    "page_Resources",
+    "resource_F1_twice",
+    "resource_Font_twice",
+    "resource_Fx_twice",
+    "annot_AP",
     "AcroForm_Fields_twice",
     "catalog_AcroForm_twice",
-    "catalog_Lang",
     "field_Kids_twice",
 ]
 
@@ -618,6 +621,75 @@ def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
         assert q.active_content().misread is False
     finally:
         q.close()
+
+
+_INS_UNREAD = (
+    "QPDF warned that it mis-read an object of the file, so what it reads of the "
+    "objects is not known; its warnings are in the inspection's warnings"
+)
+# Expected main answers by construction: duplicated values that are or hold refs keep
+# QPDF's object mis-read warning counted, so value-losing readers give _LOST; page
+# geometry and fields entries that come from PDFium/other rules keep their lengths.
+# Cross-checked against main bfcf512 on all 9 cases in both orders (all identical).
+_REF_PLACE_EXPECTED = {
+    "AcroForm_Fields_twice": (1, 1, True, 1, True, "LimitUncheckedError"),
+    "annot_AP": (2, 1, True, 0, True, "LimitUncheckedError"),
+    "catalog_AcroForm_twice": (1, 1, True, 1, True, "LimitUncheckedError"),
+    "field_Kids_twice": (0, 0, False, 1, True, "ok"),
+    "page_Contents": (1, 0, True, 0, True, "LimitUncheckedError"),
+    "page_Resources": (0, 0, True, 0, True, "LimitUncheckedError"),
+    "resource_F1_twice": (0, 0, True, 0, True, "LimitUncheckedError"),
+    "resource_Font_twice": (0, 0, True, 0, True, "LimitUncheckedError"),
+    "resource_Fx_twice": (1, 0, True, 0, True, "LimitUncheckedError"),
+}
+# Tuples: (paths_len, images_len, ann_is_lost, fld_len, wid_is_lost, limit1_outcome)
+# ann_len for non-lost field_Kids_twice is 0 (main gives ()).
+
+
+@pytest.mark.parametrize("name", _REF_PLACE_NAMES)
+@pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
+def test_object_dup_key_with_ref_values_keeps_main_answers(name: str, swap: bool):
+    data, _kind, _exp, key, _lens, _ps = _place_case(name, swap)
+    p_len, i_len, ann_lost, f_len, wid_lost, lim1 = _REF_PLACE_EXPECTED[name]
+    lost = LOST  # Unknown(UNREADABLE, "QPDF warns that it mis-read an object of the file")
+    ins_u = Unknown(UnknownReason.UNREADABLE, _INS_UNREAD)
+    with pdfacts.open(data) as doc:
+        paths = pdfacts.paths(doc, 0)
+        images = pdfacts.images(doc, 0)
+        ann = pdfacts.annotations(doc, 0)
+        wid = pdfacts.widgets(doc, 0)
+        flds = pdfacts.fields(doc)
+        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+        assert isinstance(paths, tuple) and len(paths) == p_len
+        assert isinstance(images, tuple) and len(images) == i_len
+        if ann_lost:
+            assert ann == lost
+        else:
+            assert isinstance(ann, tuple) and len(ann) == 0
+        assert wid_lost and wid == lost
+        assert isinstance(flds, tuple) and len(flds) == f_len
+        assert g2 == lost
+        ins = pdfacts.inspect(doc)
+        assert ins.objects == ins_u and ins.active_content == ins_u
+
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        if lim1 == "LimitUncheckedError":
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+                pdfacts.paths(doc, 0)
+            assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        else:
+            assert isinstance(pdfacts.paths(doc, 0), tuple)
+
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.structure().misread is True
+        assert q.active_content().misread is True
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        _ = pdfacts.fields(doc)
+        _ = pdfacts.annotations(doc, 0)
+        assert _has_dup_warning(list(doc.warnings), key, OBJ_DUP_SENTENCE), doc.warnings
 
 
 def test_relaxed_warnings_stay_in_document_warnings_including_non_default_last_key():
@@ -1918,8 +1990,8 @@ def test_review_1_2_unprovable_duplicates_keep_main_answers(entries: bytes):
 
 @pytest.mark.parametrize(
     "entries",
-    [b"/K 6 0 R /K 7 0 R", b"/K 1 /K 2", b"/K [1 (a)] /K [2 (b)]"],
-    ids=["existing-refs", "direct-ints", "direct-arrays"],
+    [b"/K 1 /K 2", b"/K [1 (a)] /K [2 (b)]"],
+    ids=["direct-ints", "direct-arrays"],
 )
 def test_review_1_2_plain_identical_keys_with_valid_values_still_relax(entries: bytes):
     # Narrow rule kept: identical plain key in the bytes, values direct or existing refs.
@@ -2103,39 +2175,25 @@ def test_review_5_key_containing_suffix_text_still_matches_whole_sentence(at_end
 # --- Item 6: behaviour behind the corrected docs ---------------------------------
 
 
-def test_review_6_recover_gives_same_outcome_with_and_without_relaxed_dup_key():
-    # recover() has no mis-read check: it rejects a rebuilt file that gives warnings.
-    # A file and its twin that differ only by a relaxed /K duplicate behave alike.
-    def outcome(data: bytes):
-        try:
-            doc = pdfacts.recover(data)
-        except Exception as e:
-            return (type(e).__name__, getattr(e, "reason", None))
-        return ("ok", doc.page_count)
-
+def test_review_6_recover_succeeds_with_page_count_1_on_clean_and_dup():
+    # Construction: one page, objects intact; recover() rebuilds a one-page file
+    # and its check of result warnings passes (reviewer measured page_count 1).
     clean = _page_pdf()
     dup = _page_pdf(page_extra=b" /K 1 /K 2")
-    assert outcome(clean) == outcome(dup)
+    for data in (clean, dup):
+        rec = pdfacts.recover(data)
+        assert rec.page_count == 1
+        assert isinstance(rec.data, bytes) and len(rec.data) > 0
 
 
-def test_review_6_encrypt_outer_Length_masked_claim_pinned_by_identical_results():
-    # Already covered in detail by test_encrypt_dup_key_wrong_last_both_take_wrong:
-    # outer /Length 40 last decrypts exactly like the right one because inner
-    # /CF /StdCF /Length masks it. Pin identical page count and text in both orders.
-    right = _pack_encrypt(_encrypt_body_for(b"/Length", "wrong_then_right"), "indirect")
-    left = _pack_encrypt(_encrypt_body_for(b"/Length", "right_then_wrong"), "indirect")
-    out = []
-    for data in (right, left):
-        with pdfacts.open(data, password=_ENC_USER_PW) as doc:
-            out.append(
-                (
-                    doc.page_count,
-                    [pdfacts.glyphs(doc, i, rules=TextRules.V2) for i in range(doc.page_count)],
-                )
-            )
-            assert _has_dup_warning(list(doc.warnings), b"/Length", OBJ_DUP_SENTENCE)
-    assert out[0][0] == out[1][0]
-    assert [[x.text for x in g] for g in out[0][1]] == [[x.text for x in g] for g in out[1][1]]
+def test_review_6_encrypt_outer_Length_masked_pages_known_on_each_order():
+    # Construction gives the same 2 pages with _ENC_TEXTS in both orders (outer
+    # /Length masked by /CF /StdCF /Length 16); asserted by the literal check
+    # helper, never by comparing pdfacts with itself.
+    right = _pack_encrypt(_encrypt_body_for(b"/Length", "right_then_wrong"), "indirect")
+    left = _pack_encrypt(_encrypt_body_for(b"/Length", "wrong_then_right"), "indirect")
+    _assert_encrypted_pages_known(right)
+    _assert_encrypted_pages_known(left)
 
 
 # --- Also items: O(1) string-span memory, and #244 at_offset_0 repro --------------
@@ -2354,7 +2412,7 @@ def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
     )
     start = conv.index("a raw `0x0B` byte inside the byte span of a string token does not by")
     end = conv.index("The text readers do not change:", start)
-    para = conv[start:end]
+    para = " ".join(conv[start:end].split())
     assert "unfinished inline image" in para
     for sentence in para.split("."):
         if "unfinished inline image" in sentence:

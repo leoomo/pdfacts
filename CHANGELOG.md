@@ -41,11 +41,14 @@ may break callers.
     value**: in the written bytes of the dictionary the key occurs at least
     twice with the same raw spelling in regular name characters (valid `#xx`
     escapes allowed; no white-space byte QPDF or PDFium reads — `0x80` and
-    `0xFF` included — and no delimiter) and every value is a direct object or
-    a reference to an existing cross-reference object at that exact number
-    and generation. Names spelled differently in bytes (`/X#80` against
-    `/X` + literal `0x80`, `/X#41` against `/XA`) and references to absent
-    objects or wrong generations keep counting as before. Whole-sentence
+    `0xFF` included — and no delimiter, and the containing dictionary itself
+    is scannable from `<<` to `>>` into well-formed name/value pairs) and every
+    value is a direct object with NO indirect reference at any depth (preferring
+    refusal over verifying, as for #169: references inside values are never
+    resolved or verified to relax them). Names spelled differently in bytes
+    (`/X#80` against `/X` + literal `0x80`, `/X#41` against `/XA`), values that
+    are or contain any indirect reference (even one to an existing object), and
+    duplicates in unparseable dictionaries keep counting as before. Whole-sentence
     matching is end-to-end with DOTALL, so a key containing decoded LF (`#0A`)
     or CR (`#0D`) or the suffix text itself still matches; content-form
     warnings must start with QPDF's exact prefix `content stream objects

@@ -2460,12 +2460,11 @@ def _literal_end(data: bytes, i: int, end: int) -> int | None:
     return i if depth == 0 and i <= end else None
 
 
-def _value_at(
-    data: bytes, i: int, end: int, depth: int = 0
-) -> tuple[int, tuple[int, int] | None] | None:
-    """After skipping white space, the end of one PDF value at `i` and its ref
-    target `(number, generation)` for an indirect `N G R`, None target for a
-    direct object; None where no one well-formed value fits before `end`."""
+def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool] | None:
+    """After skipping white space, `(end, direct_without_refs)` of one PDF value
+    at `i`: `direct_without_refs` is True only for a direct object that holds no
+    indirect reference at any depth (inside nested arrays or dictionaries
+    included); None where no one well-formed value fits before `end`."""
     i = _skip_raw_ws(data, i, end)
     if i >= end or depth > 128:
         return None
@@ -2474,19 +2473,20 @@ def _value_at(
         j = i + 1
         while j < end and data[j] not in _RAW_NAME_STOP:
             j += 1
-        return (j, None)
+        return (j, True)
     if b == 0x28:  # ( string
         e = _literal_end(data, i, end)
-        return None if e is None else (e, None)
+        return None if e is None else (e, True)
     if b == 0x3C:  # < hex string or << dictionary
         if i + 1 < end and data[i + 1] == 0x3C:
             pos = i + 2
+            simple = True
             while True:
                 pos = _skip_raw_ws(data, pos, end)
                 if pos >= end:
                     return None
                 if data[pos : pos + 2] == b">>":
-                    return (pos + 2, None)
+                    return (pos + 2, simple)
                 if data[pos] != 0x2F:
                     return None
                 ke = pos + 1
@@ -2496,20 +2496,23 @@ def _value_at(
                 if res is None:
                     return None
                 pos = res[0]
+                simple = simple and res[1]
         e = data.find(b">", i + 1, end)
-        return None if e == -1 else (e + 1, None)
+        return None if e == -1 else (e + 1, True)
     if b == 0x5B:  # [ array
         pos = i + 1
+        simple = True
         while True:
             pos = _skip_raw_ws(data, pos, end)
             if pos >= end:
                 return None
             if data[pos] == 0x5D:
-                return (pos + 1, None)
+                return (pos + 1, simple)
             res = _value_at(data, pos, end, depth + 1)
             if res is None:
                 return None
             pos = res[0]
+            simple = simple and res[1]
     if b in (0x29, 0x3E, 0x5D):  # stray closer
         return None
     j = i
@@ -2531,18 +2534,16 @@ def _value_at(
                 and data[p3] == 0x52  # R
                 and (p3 + 1 == end or data[p3 + 1] in _RAW_NAME_STOP)
             ):
-                return (p3 + 1, (int(tok), int(tok2)))
-    return (j, None)
+                return (p3 + 1, False)  # indirect reference: never relaxed
+    return (j, True)
 
 
-def _dict_pairs(
-    data: bytes, s: int, e: int
-) -> list[tuple[bytes, bytes, tuple[int, int] | None]] | None:
-    """Top-level `(raw key bytes without '/', decoded key, ref or None)` of the
+def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes, bool]] | None:
+    """Top-level `(raw key bytes without '/', decoded key, direct_no_refs)` of the
     dictionary entries in `[s, e)` (inside `<<` and `>>`), None on malformed input.
     Keys must have only regular bytes and valid #xx escapes."""
     pos = _skip_raw_ws(data, s, e)
-    pairs: list[tuple[bytes, bytes, tuple[int, int] | None]] = []
+    pairs: list[tuple[bytes, bytes, bool]] = []
     while pos < e:
         if data[pos] != 0x2F:
             return None
@@ -2567,8 +2568,8 @@ def _dict_pairs(
         res = _value_at(data, ke, e, 0)
         if res is None:
             return None
-        v_end, ref = res
-        pairs.append((raw_key, bytes(decoded), ref))
+        v_end, simple = res
+        pairs.append((raw_key, bytes(decoded), simple))
         pos = _skip_raw_ws(data, v_end, e)
     return pairs
 
@@ -2676,8 +2677,10 @@ class _DupKeyRules:
     both engines provably take the last value (review 1-2), the written bytes
     of the warning's dictionary must give the key at least twice with the same
     raw spelling in regular characters (valid #xx escapes, no byte PDFium takes
-    for white space or a delimiter), and every duplicated value must be a
-    direct object or an indirect reference to an existing xref object.
+    for white space or a delimiter), and the containing dictionary must be
+    scannable into well-formed name/value pairs, and both/every duplicated
+    value must be a direct object holding NO indirect reference at any depth
+    (references inside values are never resolved or verified, task-146 review).
     Decisions of object warnings are cached per checker; object warning
     strings name their object number and file offset uniquely.
     """
@@ -2847,9 +2850,14 @@ class _DupKeyRules:
 
     def _pairs_ok(
         self,
-        pairs: list[tuple[bytes, bytes, tuple[int, int] | None]],
+        pairs: list[tuple[bytes, bytes, bool]],
         key_text: str,
     ) -> bool:
+        """Condition 3 (task-146 review, #169's rule): refuse over verifying.
+
+        Only direct values with NO indirect reference at any depth relax;
+        references are never resolved or verified inside duplicated values.
+        """
         if "\ufffd" in key_text:
             # QPDF's string replaced non-UTF-8 name bytes; cannot match bytes exactly.
             return False
@@ -2857,18 +2865,13 @@ class _DupKeyRules:
             want = key_text.encode("utf-8")
         except UnicodeEncodeError:
             return False
-        matching = [(raw_k, ref) for raw_k, dec, ref in pairs if dec == want]
+        matching = [(raw_k, simple) for raw_k, dec, simple in pairs if dec == want]
         if len(matching) < 2:
             return False
         first_raw = matching[0][0]
-        xref = self._xref_table()
-        for raw_k, ref in matching:
-            if raw_k != first_raw:
+        for raw_k, simple in matching:
+            if raw_k != first_raw or not simple:
                 return False
-            if ref is not None:
-                ent = xref.get(ref)
-                if ent is None or ent.type not in (1, 2):
-                    return False
         return True
 
 

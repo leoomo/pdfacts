@@ -561,9 +561,13 @@ them, read as one joined stream) and each form stream as it is drawn, so a
 string token is a literal string `(...)` with nested parentheses and escapes
 or a hexadecimal string `<...>` written outside an inline image (string
 tokens within a `TJ` array or a `BDC` dictionary included). Strings in an
-inline image's header never count as string tokens for this rule, and a `BI`
-outside strings without its `ID` and `EI` (an unfinished inline image) keeps
-colours unknown, as on main. Every raw `0x0B` outside
+inline image's header never count as string tokens for this rule, and where
+the stream holds a raw `0x0B` byte a `BI` outside strings refuses this rule's
+relaxation: header strings and an unfinished inline image (a `BI` without
+`ID`/`EI`) never hide a `0x0B` from the rule. Where the stream holds no `0x0B`
+byte this rule changes nothing from main; QPDF consumes an unfinished `BI`
+without `ID`/`EI` without emitting an operator, so main's own colour answer
+stands for such a stream too. Every raw `0x0B` outside
 a string token's span keeps the rule, also next to delimiters where the
 engines were measured to read alike (the maintainer's rule: "outside a
 string, the rule stays"). Byte `0x0B` inside inline image data is outside
@@ -1577,12 +1581,23 @@ only as far as the engines were measured to read alike:
      `/X#41` against `/XA` (same decoded name, different byte spellings), do
      not, and keep counting. A key whose decoded bytes QPDF prints with the
      U+FFFD replacement character keeps counting too (its raw spelling is
-     not matched by a lossy text).
-  3. Every duplicated value in those bytes is a direct object or an
-     `N G R` reference to an existing object at exactly that number and
-     generation in the cross-reference table (entry type 1 or 2). A value
-     that is a reference to an absent object or to a generation that does
-     not exist keeps counting, as do malformed values.
+     not matched by a lossy text. The containing dictionary's own bytes must
+     also be scannable from its opening `<<` to its closing `>>` into complete
+     name-value pairs with every value one well-formed object to this
+     scanner: a dictionary the scanner cannot parse cleanly is not relaxed at
+     all, so an otherwise plain `/K` duplicate beside malformed bytes (such
+     as `/Other /X` followed by a raw `0x80` byte) keeps counting.
+  3. Both duplicated values in those bytes (every duplicated occurrence's
+     value) are direct objects holding no indirect reference at any depth:
+     not an `N G R` reference itself, and none inside an array or dictionary
+     nested to any depth. References inside duplicated values are never
+     resolved or verified to decide relaxation — on review of #195 this
+     follows the same rule as #169, preferring refusal over verification.
+     Either value being a reference or holding one anywhere inside keeps the
+     duplicate counted as a mis-read (main's `Unknown`, and
+     `LimitUncheckedError` where the form-count check runs under
+     `max_forms_per_page`), even when that reference would resolve to an
+     existing object. Malformed values also keep counting.
 
   Where those hold, the warning no longer counts as QPDF mis-reading an
   object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of
