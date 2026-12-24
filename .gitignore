@@ -10,4 +10,5 @@ dist/
 
 # Corpus files are fetched from their sources and never committed.
 bench/corpus/files/
+bench/corpus/general/
 bench/out/

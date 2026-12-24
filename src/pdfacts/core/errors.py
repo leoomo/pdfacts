@@ -36,7 +36,7 @@ class PdfactsError(Exception):
     """Base class of the errors pdfacts raises about a file, a limit, a
     password, a document's state or an engine; not of an argument's."""
 
-    def __init__(self, message: str, **fields: Any) -> None:
+    def __init__(self, message: str, **fields: object) -> None:
         super().__init__(message)
         for name, value in fields.items():
             setattr(self, name, value)
@@ -108,7 +108,7 @@ class LimitError(PdfactsError):
     limit: str
     allowed: int | float
 
-    def __init__(self, message: str, *, limit: str, allowed: int | float, **fields: Any) -> None:
+    def __init__(self, message: str, *, limit: str, allowed: int | float, **fields: object) -> None:
         super().__init__(message, limit=limit, allowed=allowed, **fields)
 
 
