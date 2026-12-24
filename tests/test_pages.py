@@ -258,6 +258,33 @@ def test_a_duplicated_key_in_the_walk_follows_the_relaxed_rule(written, expected
             assert unit == expected
 
 
+# A name with a stray # is kept by QPDF, which loses nothing: it leaves the
+# units known, and a unit that is such a name is invalid, as for any name.
+def test_a_stray_hash_name_leaves_the_units_of_other_pages_known():
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    for written, first in (
+        (b"/UserUnit 2 /Foo /A#zz", 2.0),
+        (b"/UserUnit /A#zz", UnknownReason.INVALID),
+    ):
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                3: page % written,
+                4: page % b"",
+            },
+            1,
+        )
+        with pdfacts.open(data) as document_:
+            units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+            assert any("stray #" in text for text in document_.warnings)
+        if isinstance(first, float):
+            assert units[0] == first
+        else:
+            assert isinstance(units[0], Unknown) and units[0].reason is first
+        assert units[1] == 1.0
+
+
 def test_a_damaged_user_unit_refuses_every_page_alike_whatever_is_read_first():
     # Three pages, only the middle one names the damaged object 6. The
     # warning is heard in open(), so the form limit, which refuses a page

@@ -403,16 +403,13 @@ class QpdfDocument:
         self._hdr_origin_ready = False
         self._hdr_origin: int | None = None
         # What the walk of open() said, then the /UserUnit of every page as
-        # open() read it from the walked view (_read_units); None where QPDF
-        # warned while it read them, or warned in the walk that it mis-read
-        # an object, judged by the rules of the walked view (#195).
+        # open() read it from the walked view (_read_units), None where open()
+        # judged that QPDF mis-read an object in the walk or in the units.
         for message in (*walk_said, *units_said):
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
-        walk_rules = self._dup_rules_for(walked)
-        misread_in_walk = any(not walk_rules.countable(message) for message in walk_said)
-        self._units = None if units is None or units_said or misread_in_walk else units
+        self._units = units
         self._closed = False
 
     @classmethod
@@ -444,6 +441,14 @@ class QpdfDocument:
                     if isinstance(encrypt_dict, pikepdf.Dictionary) and encrypt_dict.is_indirect
                     else None
                 )
+                # A warning that loses a value, by the rules of the walked view
+                # (#195), leaves the units unknown; a name with a stray # that
+                # QPDF keeps loses nothing.
+                walk_rules = _DupKeyRules(walked, data, encrypt_objgen)
+                if any(map(walk_rules.loses_a_value, walk_said)) or any(
+                    _KEPT_NAME.search(message) is None for message in units_said
+                ):
+                    units = None
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
