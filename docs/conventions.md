@@ -1494,10 +1494,9 @@ annotations:
 
 - each form each time it is drawn, down to 40 levels below the content that
   draws it; one drawn deeper counts once and is not parsed;
-- a tiling pattern and a soft mask group once, when first used, and the glyph
-  procedures of a Type 3 font once, all of them, when the font is first
-  selected, or, for a font without `/Resources`, once for each place it is
-  selected;
+- a tiling pattern once, when first used, a soft mask group once for each
+  resources its names fall back on, and a Type 3 font for the codes PDFium
+  may load with it, as below;
 - for each annotation, each stream of its normal appearance, hidden
   annotations too;
 - a page's content and an appearance each start their own 40 levels; a
@@ -1506,22 +1505,31 @@ annotations:
 
 Each of these that is counted once is counted once for the page, however
 often the forms that use it are drawn and in whatever order the page draws
-them, so the count does not depend on that order (#266). PDFium parses a Type
-3 glyph it shows once for the page and each code that names it, with the names
-of the first place it shows it, and does not parse one it does not show
-(measured, 2026-12-24). So a glyph procedure counts once for each code that can
-name it, through `/Differences` or the base encoding, `StandardEncoding` where
-none is named, and at least once; where the base encoding is another than
-`StandardEncoding`, `WinAnsiEncoding` and `MacRomanEncoding`, or the encoding
-cannot be read, each code `/Differences` does not give counts as the largest
-procedure. A soft mask group counts once for each resources its names fall back
-on, the page's or a Type 3 font's. Counting all of a font's glyphs so, and a
-font without `/Resources` once for each place it is selected, is an upper bound
-in any order.
+them, so the count does not depend on that order (#266).
+
+A Type 3 font counts each code PDFium may load with it as its largest glyph
+procedure, in any place it is selected; which procedure a code names is not
+looked at. PDFium loads a code once for the font and keeps it, and loads
+(read in its source and measured, 2026-12-24):
+
+- each code shown while the font is the font, also in a form, which takes the
+  font of what draws it;
+- codes 65 and 103 when the font is selected, by `Tf` or by an
+  `/ExtGState`'s `/Font`;
+- every code, with one parse more, when the font's `/FontBBox` is empty in
+  its units.
+
+A code counts four times where a glyph procedure of the font can select a
+font, itself or in a form it draws: PDFium may load the code again at each of
+four levels before it keeps it. Where another font is selected, the Type 3
+font is taken to stay, since PDFium keeps its font where the one selected
+fails to load.
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
-without them, a form uses those of what draws it, an appearance and a soft
-mask group the page's, a pattern none; where the resources in use lack the
+without them, a form uses those of what draws it, an appearance the page's, a
+soft mask group those its context falls back on, the page's or a Type 3
+font's, a glyph procedure those of its font or of where the font was
+selected, a pattern none; where the resources in use lack the
 kind of name (`/XObject`, `/Font`, ...), PDFium looks in the page's, except for
 a pattern. Where PDFium reads leniently, so does the count (measured,
 2026-10-01): a stream's dictionary wherever a dictionary is expected, and a
