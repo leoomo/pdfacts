@@ -180,8 +180,9 @@ Not covered:
   what they stored of references (`PageRef`, `AnnotationRef`, `FieldRef`,
   `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one);
 - the constructors of the error classes, which pdfacts raises and callers
-  catch: a parameter without a default may be added, and `PdfactsError` may
-  stop accepting attributes its classes do not document. The classes, what
+  catch: a parameter without a default may be added, and `PdfactsError` and
+  `LimitError` may stop accepting attributes that the table "Errors" in
+  [conventions.md](conventions.md) does not list. The classes, what
   they derive from, their documented attributes, and which error a function
   raises for which condition are covered, as above.
 

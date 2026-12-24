@@ -36,11 +36,12 @@ may break callers.
 
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
-  default may be added to one, and `PdfactsError` may stop accepting
-  attributes its classes do not document. The classes, what they derive from,
-  their documented attributes and which error is raised for which condition
-  stay covered. A caller that builds an error itself, as a test might, may
-  have to change; one that catches errors does not (#292).
+  default may be added to one, and `PdfactsError` and `LimitError` may stop
+  accepting attributes that the table "Errors" does not list. The classes,
+  what they derive from, their documented attributes and which error is
+  raised for which condition stay covered. A caller that builds an error
+  itself, as a test might, or derives a class that passes other attributes,
+  may have to change; one that catches errors does not (#292).
 - `Inspection.size` is now `Inspection.trailer_size`, the name
   `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now
   `ActionTrigger.action_index`, the name `Script.action_index` gives the same
