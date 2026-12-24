@@ -2549,7 +2549,7 @@ def _r3_check_font_pdf(k: bytes, use: bytes, n: bytes) -> bytes:
     [
         # Reviewer's four checks: task-165 narrowed rule refuses all four (overlong
         # `#` name 256 raw > 127 and `#` present; 85-byte plain key selected by an
-        # escaped Tf operand where font keys allow at most 84 raw bytes; 257- and
+        # escaped Tf operand where all names in the allowlist are at most 84 raw bytes; 257- and
         # 256-digit numbers exceed 7 digits). Expected values measured on main
         # e488974 from construction (V2/V3 unreadable, misread True, limit unchecked).
         (b"/" + b"#46" * 85 + b"F", b"/" + b"F" * 86, b"65", False, "A"),
@@ -2954,10 +2954,15 @@ def test_r5_inner_key_85_of_duplicated_Font_refused(mode: str):
     ik = b"/" + b"F" * 85
     font6 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     if mode == "inner_Font_in_resources":
+        # Direct inline font dicts inside the two /Font values: no indirect ref
+        # anywhere inside the duplicated values, so pre-84 rules would relax
+        # solely on the inner names (85 raw bytes).
+        inner_f = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+        val1 = b"<< /F1 " + inner_f + b" " + ik + b" 1 >>"
+        val2 = b"<< /F1 " + inner_f + b" " + ik + b" 2 >>"
         data = _page_pdf(
             b"BT /F1 12 Tf (Hi) Tj ET",
-            resources=b"<< /F1 6 0 R /Font << " + ik + b" 1 >> /Font << " + ik + b" 2 >> >>",
-            objects={6: font6},
+            resources=b"<< /Font " + val1 + b" /Font " + val2 + b" >>",
         )
     else:
         data = _page_pdf(

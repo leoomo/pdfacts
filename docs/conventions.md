@@ -1572,7 +1572,7 @@ only as far as the engines were measured to read alike:
      included) makes it not relaxed.
   2. In the written bytes of that dictionary, the key occurs at least twice
      with one identical raw spelling made only of plain name characters of
-     at most 127 raw bytes (after `/`, before decoding): every byte of that
+     at most 84 raw bytes (after `/`, before decoding): every byte of that
      spelling is in `0x21..0x7E` and none is `#` (`0x23`) — no `#xx` escape
      at all, and so no white-space byte or delimiter. Since there is no `#`,
      the raw spelling is the decoded key; any spelling with `#` (such as
@@ -1592,40 +1592,37 @@ only as far as the engines were measured to read alike:
        such as `1.5`, and no `N G R` reference at any depth — `+6 0 R`,
        `6 +0 R` and `6 -0 R` are recognised as references and refused, and
        a standalone `R` is refused);
-     - names of at most 127 raw bytes after `/`, every byte in `0x21..0x7E`
-       and none `#`;
+     - names of at most 84 raw bytes after `/`, every byte in `0x21..0x7E`
+       and none `#` (the same name rule as for the duplicated key and every
+       inner key);
      - `true`, `false` and `null`;
      - arrays and dictionaries built only of the above, whose inner keys
-       follow the same name rule.
+       follow the same name rule (at most 84 raw bytes after `/`, bytes in
+       `0x21..0x7E`, no `#`).
 
      Anything else keeps main's answer and `LimitUncheckedError` (where main
      raises it under `max_forms_per_page`): strings of every kind (literal
      `(...)` or hex `<...>`, valid or broken), reals, numbers of 8 or more
-     digits, references at any depth, and longer or `#`-escaped names, at any
-     depth and inside object streams too. References inside duplicated
-     values are never resolved or verified to decide relaxation (refusal
-     over verification, as for #169). Two further refusals bound what the
-     engines represent alike rather than what fits a parser buffer: raw CR
-     in a literal string is kept by PDFium while QPDF gives LF (hence no
-     strings at all); and 10-digit `/Rotate 4294967400` (a multiple of 360)
-     turns by 90 in PDFium and by 0 in QPDF while 8-digit `16777217` in
-     `/Rect` is 16777216 in PDFium (hence at most 7 digits, well inside exact
-     integer range). Every refusal simply leaves the duplicate counted as a
-     mis-read, giving main's answer.
-
-  A duplicated key whose values name font dictionaries (85-to-127-byte keys
-  among them) meets one further bound: where the duplicated key's raw body is
-  longer than 84 raw bytes and a duplicated value is a dictionary with a
-  `/Type /Font` entry, the duplicate is refused. PDFium's content `Tf` operand
-  keeps at most 254 raw bytes after `/`, while a name of `N` bytes written as
-  `#xx` escapes in a `Tf` operand has `3*N` raw bytes after `/`: at `N` of 85
-  (`3*85 = 255 > 254`) a plain object key can still be selected by a
-  `Tf` operand that PDFium reads as a different name from QPDF (measured on
-  #195 task 165: 85 escaped `#46` bytes gave `A` in V1 and `C` in V2/V3 when
-  relaxed, whereas 84 escaped bytes fit and all three gave `C`; at 84 plain
-  bytes with a plain operand they agree too). The 127-byte bound stays for
-  other names; the 84-byte bound applies only where duplicated values are
-  font dictionaries.
+     digits, references at any depth, and names of more than 84 raw bytes or
+     containing `#`, at any depth and inside object streams too (a duplicated
+     `/Font` dictionary's 85-byte inner keys and a font dictionary without
+     `/Type` under an 85-byte duplicated key both keep counting). References
+     inside duplicated values are never resolved or verified to decide
+     relaxation (refusal over verification, as for #169). The name bound of
+     84 raw bytes matches the bound PDFium's content operand rules already
+     use: PDFium cuts a `Tf` (like a `Do` or `gs`) operand at 254 raw bytes
+     after `/`, and 84 bytes written as `#xx` escapes in an operand take
+     `3*84 = 252 <= 254` raw bytes, while 85 bytes take `3*85 = 255 > 254` and
+     can be cut so PDFium selects a different font from QPDF even when the
+     written key itself is plain (measured on #195 task 165: 85 escaped
+     `#46` bytes gave `A` in V1 and `C` in V2/V3 when relaxed, whereas 84
+     escaped bytes agreed and all three gave `C`). Two further refusals bound
+     what the engines represent alike: raw CR in a literal string is kept by
+     PDFium while QPDF gives LF (hence no strings at all); and 10-digit
+     `/Rotate 4294967400` (a multiple of 360) turns by 90 in PDFium and by 0
+     in QPDF while 8-digit `16777217` in `/Rect` is 16777216 in PDFium (hence
+     at most 7 digits, well inside exact integer range). Every refusal
+     simply leaves the duplicate counted as a mis-read, giving main's answer.
 
   Where those hold, the warning no longer counts as QPDF mis-reading an
   object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of

@@ -39,18 +39,19 @@ may break callers.
     `inspect()` `structure`/`active_content`, `decrypt()`'s mis-read check and
     `V2`/`V3` mis-read text) **only where an allowlist of tokens holds for the
     key and both values recursively**: the duplicated key has one identical
-    raw spelling of at most 127 raw bytes after `/` (bytes `0x21..0x7E` only,
+    raw spelling of at most 84 raw bytes after `/` (bytes `0x21..0x7E` only,
     no `#`), the containing dictionary is scannable from `<<` to `>>` into
     well-formed name/value pairs, and both values consist solely of integers
     with an optional `-` of at most 7 digits (no `+`, no real, no `N G R` ref
     at any depth), names of at most 127 raw bytes in `0x21..0x7E` without `#`,
     `true`/`false`/`null`, and arrays/dictionaries of these with keys of the
-    same rule. A duplicated key of 85..127 raw bytes naming `/Type /Font`
-    dictionaries also keeps counting (85 bytes written as `#xx` escapes in a
-    `Tf` operand take 255 raw bytes, over PDFium's 254-byte `Tf` operand
-    buffer, so the engines can select different fonts). Strings of any kind
+    same 84-byte rule — one 84-byte name bound for every name (duplicated key,
+    inner keys, name values), because PDFium cuts `Tf`/`Do`/`gs` operands at
+    254 raw bytes after `/` and 85 bytes written as `#xx` escapes take 255 raw
+    bytes (3*84 = 252 fits, 3*85 = 255 does not, even in a font dictionary
+    without `/Type` or an inner `/Font` key). Strings of any kind
     (literal or hex), reals, numbers of 8+ digits, any `#` escape in a key,
-    overlong names, references at any depth, signed references (`+6 0 R`),
+    names over 84 bytes, references at any depth, signed references (`+6 0 R`),
     standalone `R`, differently spelled keys and unparseable dictionaries
     keep main's answer and `LimitUncheckedError` under `max_forms_per_page`
     (measured counterexamples behind the refusal: literal raw CR kept by
