@@ -17,6 +17,7 @@ import pytest
 import pdfacts
 from pdfacts import (
     ClosedError,
+    DamagedFileError,
     EmptyInputError,
     EngineError,
     LimitExceededError,
@@ -24,7 +25,9 @@ from pdfacts import (
     LimitUncheckedError,
     Matrix,
     NotPdfError,
+    RecoveryFailedError,
     TextRules,
+    Unknown,
     UnknownReason,
 )
 from pdfacts.backends import pdfium as pdfium_backend
@@ -57,12 +60,15 @@ def page_file(
     resources: bytes = b"",
     annots: bytes = b"",
     catalog: bytes = b"",
+    fonts: bytes = b"/F1 5 0 R",
+    box: bytes = b"[0 0 400 300]",
     objects: dict[int, bytes] | None = None,
 ) -> bytes:
-    """One page of 400 x 300, object 4, whose content is object 3 and font /F1 object 5."""
+    """One page, object 4, of 400 x 300 unless `box` says otherwise, whose
+    content is object 3 and font /F1 object 5."""
     page = (
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 3 0 R"
-        b" /Resources << /Font << /F1 5 0 R >> " + resources + b" >>"
+        b"<< /Type /Page /Parent 2 0 R /MediaBox " + box + b" /Contents 3 0 R"
+        b" /Resources << /Font << " + fonts + b" >> " + resources + b" >>"
     )
     if annots:
         page += b" /Annots " + annots
@@ -157,20 +163,46 @@ def test_arguments_of_the_wrong_kind(call, given, error):
         call(encrypted(HELLO), **given)
 
 
+@every_entry
+def test_data_that_is_not_bytes(call):
+    with pytest.raises(TypeError):
+        call("%PDF-1.7")
+
+
+@decrypting
+def test_the_object_limit_holds_the_input(call, monkeypatch):
+    """Objects 1 to 6 and /Size 7: refused as open() refuses it, before
+    anything is written and before the encryption is looked at."""
+    monkeypatch.setattr(qpdf_backend, "rewrite_decrypted", failing(detail="written"))
+    with pytest.raises(LimitExceededError) as raised:
+        call(HELLO, limits=Limits(max_objects=6))
+    assert (raised.value.limit, raised.value.allowed, raised.value.found) == ("max_objects", 6, 7)
+
+
+@pytest.mark.parametrize("call", list(REWRITING.values()), ids=list(REWRITING))
+def test_a_file_qpdf_cannot_rebuild(call):
+    """A header and nothing else: no trailer to rebuild the file from."""
+    with pytest.raises(RecoveryFailedError) as raised:
+        call(b"%PDF-1.7\n")
+    assert raised.value.detail.startswith("QPDF cannot rebuild the file: ")
+
+
 @decrypting
 def test_an_object_limit_that_cannot_be_checked(call):
     with pytest.raises(LimitUncheckedError) as raised:
         call(JUNK + encrypted(HELLO), limits=Limits(max_objects=100))
-    assert raised.value.limit == "max_objects"
+    assert (raised.value.limit, raised.value.allowed) == ("max_objects", 100)
     assert raised.value.reason.reason is UnknownReason.UNREADABLE
+    assert raised.value.reason.detail.startswith("QPDF could not open the file: ")
 
 
 @decrypting
 def test_a_form_limit_that_cannot_be_checked(call):
     with pytest.raises(LimitUncheckedError) as raised:
         call(JUNK + encrypted(THREE_FORMS), limits=Limits(max_forms_per_page=10))
-    assert raised.value.limit == "max_forms_per_page"
+    assert (raised.value.limit, raised.value.allowed) == ("max_forms_per_page", 10)
     assert raised.value.reason.reason is UnknownReason.UNREADABLE
+    assert raised.value.reason.detail.startswith("QPDF could not open the file: ")
 
 
 @decrypting
@@ -294,9 +326,11 @@ LIGATURE_CMAP = (
 )
 LIGATURE = page_file(
     b"BT /F2 10 Tf 100 200 Td (BAB) Tj ET",
-    resources=b"/Font << /F1 5 0 R /F2 7 0 R >>",
+    fonts=b"/F1 5 0 R /F2 7 0 R",
     objects={7: FONT[:-2] + b" /ToUnicode 8 0 R >>", 8: stream(LIGATURE_CMAP)},
 )
+# The same glyphs in /F1, which has no /ToUnicode: three characters.
+NO_LIGATURE = page_file(b"BT /F1 10 Tf 100 200 Td (BAB) Tj ET")
 TEXT_READERS = [pdfacts.glyphs, pdfacts.words, pdfacts.lines]
 text_readers = pytest.mark.parametrize("read", TEXT_READERS, ids=["glyphs", "words", "lines"])
 
@@ -305,7 +339,8 @@ text_readers = pytest.mark.parametrize("read", TEXT_READERS, ids=["glyphs", "wor
 def test_v1_counts_the_characters_of_a_glyph_that_holds_several(read):
     """Three glyphs, B A B, and four characters: B, f, i, B."""
     with pdfacts.open(LIGATURE, limits=Limits(max_items_per_page=4)) as document:
-        read(document, 0, TextRules.V1)
+        found = [item.text for item in read(document, 0, TextRules.V1)]
+    assert found == (["B", "fi", "B"] if read is pdfacts.glyphs else ["BfiB"])
     with pdfacts.open(LIGATURE, limits=Limits(max_items_per_page=3)) as document:
         with pytest.raises(LimitExceededError) as raised:
             read(document, 0, TextRules.V1)
@@ -313,6 +348,22 @@ def test_v1_counts_the_characters_of_a_glyph_that_holds_several(read):
         "max_items_per_page",
         3,
         4,
+    )
+
+
+@text_readers
+def test_v1_counts_one_character_for_a_glyph_without_a_ligature(read):
+    """The control: three glyphs, B A B, three characters."""
+    with pdfacts.open(NO_LIGATURE, limits=Limits(max_items_per_page=3)) as document:
+        found = [item.text for item in read(document, 0, TextRules.V1)]
+    assert found == (["B", "A", "B"] if read is pdfacts.glyphs else ["BAB"])
+    with pdfacts.open(NO_LIGATURE, limits=Limits(max_items_per_page=2)) as document:
+        with pytest.raises(LimitExceededError) as raised:
+            read(document, 0, TextRules.V1)
+    assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
+        "max_items_per_page",
+        2,
+        3,
     )
 
 
@@ -348,8 +399,13 @@ def test_fields_do_not_count_against_the_item_limit():
     )
     with pdfacts.open(data, limits=Limits(max_items_per_page=1)) as document:
         assert [field.name for field in pdfacts.fields(document)] == ["a", "b", "c"]
-        with pytest.raises(LimitExceededError):
+        with pytest.raises(LimitExceededError) as raised:
             pdfacts.widgets(document, 0)
+    assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
+        "max_items_per_page",
+        1,
+        3,
+    )
 
 
 # --- Medium 3: EngineError, and the form count, through every reader ------------------
@@ -467,6 +523,25 @@ page_readers = pytest.mark.parametrize("read", list(PAGE_READERS.values()), ids=
 
 
 @page_readers
+def test_every_page_reader_refuses_a_page_without_a_visible_area(read):
+    with pdfacts.open(page_file(box=b"[0 0 400 0]")) as document:
+        with pytest.raises(DamagedFileError) as raised:
+            read(document, 0)
+    assert raised.value.detail == (
+        "page 0 has no visible area: media box (0.0, 0.0, 400.0, 0.0), crop box None"
+    )
+
+
+@page_readers
+def test_every_page_reader_meets_a_failure_of_pdfium_as_the_page_is_read(read, monkeypatch):
+    with pdfacts.open(HELLO) as document:
+        monkeypatch.setattr(pdfium_backend.PdfiumDocument, "visible_box", failing())
+        with pytest.raises(EngineError) as raised:
+            read(document, 0)
+    assert (raised.value.engine, raised.value.detail) == ("pdfium", "it failed")
+
+
+@page_readers
 def test_every_page_reader_refuses_a_page_of_too_many_forms(read):
     with pdfacts.open(THREE_FORMS, limits=Limits(max_forms_per_page=3)) as document:
         read(document, 0)
@@ -497,8 +572,12 @@ def test_every_page_reader_refuses_a_page_whose_forms_cannot_be_counted(read):
     with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document:
         with pytest.raises(LimitUncheckedError) as raised:
             read(document, 0)
-    assert raised.value.limit == "max_forms_per_page"
-    assert raised.value.reason.reason is UnknownReason.UNREADABLE
+    assert (raised.value.limit, raised.value.allowed) == ("max_forms_per_page", 10)
+    assert raised.value.reason == Unknown(
+        UnknownReason.UNREADABLE,
+        "QPDF cannot read a content stream of page 0, or warns that it misread an object of"
+        " the file, or reads a name without bytes in one",
+    )
 
 
 # --- Lower 4: arguments, closed documents, facts built by a caller --------------------
