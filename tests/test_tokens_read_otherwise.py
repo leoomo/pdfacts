@@ -17,7 +17,7 @@ import pytest
 import pdfacts
 from pdfacts import Unknown, UnknownReason
 from pdfacts.backends import qpdf as qpdf_backend
-from synthetic.builder import build, build_with_object_stream, stream
+from synthetic.builder import append_update, build, build_with_object_stream, stream
 
 DISAGREE = UnknownReason.ENGINES_DISAGREE
 UNREADABLE = UnknownReason.UNREADABLE
@@ -700,3 +700,224 @@ def test_220r2_empty_edit_session_refuses_same_way():
         session.apply()
     pattern = rf"writes a number of {len(num)} bytes, of which PDFium reads 256"
     assert re.search(pattern, raised.value.detail), raised.value.detail
+
+
+# --- Review round 3: spans from the latest cross-reference, and rule B in BI headers
+
+
+def uncertain_detail(obj_num: int, obj_gen: int, cause: str) -> str:
+    return f"object {obj_num} {obj_gen} cannot be checked for numbers and generations: {cause}"
+
+
+def test_220r3_leading_open_paren_does_not_hide_wrong_generation_ref():
+    # An unmatched '(' before %PDF- is outside every object's span; page object 4
+    # still writes /Contents 3 1 R while only 3 0 exists.
+    data = b"(" + content_pdf(b"BT /F1 20 Tf (Hi) Tj ET", b"3 1 R")
+    detail = ref_detail(4, 0, 3, 1, 0)
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings == (detail,)
+        assert document.pages[0].ref.object_number == expected
+        v1 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V1)
+        assert "".join(g.text for g in v1) == "Hi"
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2) == expected
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<< /Length 0 >>\nstream\nendstream",
+        stream(b"abc\nendstream\n("),
+    ],
+    ids=["empty-stream-no-eol", "payload-endstream-and-open-paren"],
+)
+def test_220r3_stream_data_cannot_blur_object_boundaries(body):
+    # Object 3's stream ends or pretends to end inside payload bytes; object 4's
+    # own xref span still holds `/Contents 5 1 R` and only `5 0 obj` exists.
+    hi = b"BT /F1 20 Tf (Hi) Tj ET"
+    objs = _standard_objects()
+    objs[5] = stream(hi)
+    objs[4] = objs[4].replace(b"5 0 R", b"5 1 R")
+    data = build({**objs, 3: body}, 1)
+    detail = ref_detail(4, 0, 5, 1, 0)
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        v1 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V1)
+        assert "".join(g.text for g in v1) == "Hi"
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2) == expected
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3) == expected
+
+
+def test_220r3_literal_text_with_endstream_and_ref_stays_known():
+    literal = b"hi\nendstream\n3 1 R"
+    content = b"BT /F1 20 Tf (" + literal + b") Tj ET"
+    data = content_pdf(content, b"3 0 R")
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+        for rules in (pdfacts.TextRules.V1, pdfacts.TextRules.V2, pdfacts.TextRules.V3):
+            found = pdfacts.glyphs(document, 0, rules=rules)
+            assert isinstance(found, tuple), (rules, found)
+            assert len(found) == len(literal)
+
+
+def test_220r3_incremental_update_fixing_page_ref_is_not_refused():
+    hi = b"BT /F1 20 Tf (Hi) Tj ET"
+    objs = _standard_objects()
+    objs[5] = stream(hi)
+    objs[4] = objs[4].replace(b"5 0 R", b"5 1 R")
+    data = append_update(build(objs, 1), {4: _standard_objects()[4]}, 1)
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+        for rules in (pdfacts.TextRules.V1, pdfacts.TextRules.V2, pdfacts.TextRules.V3):
+            found = pdfacts.glyphs(document, 0, rules=rules)
+            assert isinstance(found, tuple), (rules, found)
+            assert "".join(g.text for g in found) == "Hi"
+
+
+@pytest.mark.parametrize("pre", [b"", b"("], ids=["plain", "leading-open-paren"])
+def test_220r3_form_resources_wrong_generation_refused(pre):
+    from test_form_limit import form, page_file
+
+    font = b" /Font << /F1 9 0 R >>"
+    res = b"<< /XObject << /F 6 0 R /G 13 0 R >>" + font + b" >>"
+    objects = {
+        6: form(b"/G Do", b"10 1 R"),
+        9: _standard_objects()[9],
+        10: b"<< /XObject << /G 12 0 R >>" + font + b" >>",
+    }
+    for num, char in ((12, b"A"), (13, b"B")):
+        objects[num] = form(b"BT /F1 12 Tf 10 10 Td (" + char + b") Tj ET", b"<<" + font + b" >>")
+    data = pre + page_file(b"/F Do", res, objects)
+    detail = ref_detail(6, 0, 10, 1, 0)
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert detail in document.warnings
+        v1 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V1)
+        assert isinstance(v1, tuple) and [g.text for g in v1] == ["A"]
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2) == expected
+        assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3) == expected
+
+
+def test_220r3_rule_b_long_number_in_inline_image_header_containers():
+    num = b"0" * 255 + b"1"  # 256 bytes > PDFium's 255-byte content limit
+    assert len(num) == 256
+    hi = b"BT /F1 20 Tf (Hi) Tj ET"
+    expected = Unknown(UNREADABLE, _LONG_CONTENT_DETAIL)
+    for header in (
+        b"/W 1 /H 1 /CS /G /BPC 8 /D [0 " + num + b"]",
+        b"/W 1 /H 1 /CS /G /BPC 8 /DP << /K " + num + b" >>",
+    ):
+        data = content_pdf(b"BI " + header + b" ID \x01 EI " + hi)
+        with pdfacts.open(data) as document:
+            assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2) == expected
+            assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3) == expected
+            v1 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V1)
+            assert "".join(g.text for g in v1) == "Hi"
+
+
+def test_220r3_rule_b_inline_image_binary_data_not_scanned_as_operands():
+    # 256 ASCII zeros inside the image's binary data is data, not a number operand.
+    hi = b"BT /F1 20 Tf (Hi) Tj ET"
+    content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID " + b"0" * 256 + b" EI " + hi
+    with pdfacts.open(content_pdf(content)) as document:
+        v2 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2)
+        assert isinstance(v2, tuple), v2
+
+
+@pytest.mark.parametrize(
+    ("body", "cause"),
+    [
+        (b"<< /A (never closed", "unclosed string"),
+        (b"<< /A [1 2 >>", "unbalanced array or dictionary delimiters"),
+    ],
+)
+def test_220r3_uncertain_syntax_spans_are_refused(body, cause):
+    # Unreferenced object 20 is still named in use by the latest cross-reference.
+    data = build({**_standard_objects(), 20: body}, 1)
+    detail = uncertain_detail(20, 0, cause)
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        assert document.pages[0].ref.object_number == expected
+
+
+def test_220r3_header_mismatch_span_is_refused():
+    data = build({**_standard_objects(), 20: b"<< /A 1 >>"}, 1)
+    # Point object 20's cross-reference entry at object 1's `1 0 obj` header:
+    # `20 0 obj` is required there, `1 0 obj` is written.
+    start20 = data.index(b"\n20 0 obj\n") + 1
+    start1 = data.index(b"\n1 0 obj\n") + 1
+    needle = b"%010d 00000 n " % start20
+    assert needle in data
+    data = data.replace(needle, b"%010d 00000 n " % start1)
+    detail = uncertain_detail(20, 0, "no matching n g obj header at its cross-reference offset")
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
+
+
+def test_220r3_span_ending_before_endobj_is_refused():
+    # Blank out object 20's `endobj` keyword without moving any byte or xref offset:
+    # object 20's span then ends before `stream` or `endobj` is seen.
+    data = build({**_standard_objects(), 20: b"<< /A 1 >>"}, 1)
+    marker = b"<< /A 1 >>\nendobj"
+    assert marker in data
+    data = data.replace(marker, b"<< /A 1 >>\n      ")
+    detail = uncertain_detail(20, 0, "span ends before stream or endobj")
+    with pdfacts.open(data) as document:
+        assert document.warnings[0] == detail
+        assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
+
+
+def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
+    # Streams of the form `<< /Length 3 >>\nstream\nxyzendstream`: `endstream` is
+    # not preceded by an EOL, so a scanner that searches past `stream` for EOL +
+    # `endstream` scans to EOF per object. Rule A must stay inside each span and
+    # stop at `stream`.
+    real_syntax_tokens = getattr(qpdf_backend, "_syntax_tokens", None)
+    real_span_tokens = getattr(qpdf_backend, "_span_tokens", None)
+    real_eol_endstream = getattr(qpdf_backend, "_SY_ENDSTREAM_EOL_RE", None)
+
+    def examined(n_streams: int) -> int:
+        windows: list[int] = []
+
+        def counted_syntax_tokens(data, start, end):
+            windows.append(end - start)
+            yield from real_syntax_tokens(data, start, end)
+
+        def counted_span_tokens(data, start, end):
+            windows.append(end - start)
+            yield from real_span_tokens(data, start, end)
+
+        class EolEndstreamSpy:
+            def search(self, string, pos=0, endpos=None):
+                stop = len(string) if endpos is None else endpos
+                windows.append(stop - pos)
+                if endpos is None:
+                    return real_eol_endstream.search(string, pos)
+                return real_eol_endstream.search(string, pos, endpos)
+
+        monkeypatch.setattr(qpdf_backend, "_syntax_tokens", counted_syntax_tokens, raising=False)
+        monkeypatch.setattr(qpdf_backend, "_span_tokens", counted_span_tokens, raising=False)
+        if real_eol_endstream is not None:
+            monkeypatch.setattr(
+                qpdf_backend, "_SY_ENDSTREAM_EOL_RE", EolEndstreamSpy(), raising=False
+            )
+        objs = _standard_objects()
+        for i in range(n_streams):
+            objs[30 + i] = b"<< /Length 3 >>\nstream\nxyzendstream"
+        with pdfacts.open(build(objs, 1)) as document:
+            _ = document.page_count
+        monkeypatch.undo()
+        return sum(windows)
+
+    w10 = examined(10)
+    w20 = examined(20)
+    w40 = examined(40)
+    assert w10 > 0
+    # Disjoint per-object spans give sum ~ N * object_size, so w40 / w10 <= 4
+    # (and slightly less when fixed file parts are added). Quadratic gives ~16.
+    assert w40 <= 4.5 * w10, (w10, w20, w40)
+    assert w20 <= 2.3 * w10, (w10, w20, w40)
