@@ -416,15 +416,17 @@ def test_a_size_that_is_no_float(rules, matrix, detail):
 
 
 @pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
-def test_a_size_beyond_float_with_long_content_numbers_is_rule_b_unknown(rules):
-    # Numbers of 309 bytes in Tm exceed rule B's 255-byte content limit (#220):
-    # the whole V2/V3 text is unknown `unreadable`.
+def test_a_size_beyond_float_with_long_content_numbers_is_rule_a_unknown(rules):
+    # Numbers of 309 bytes (>256) in raw content stream bytes are caught by the
+    # linear raw number-run scan (#220 round 9) before rule B -> `engines-disagree`.
     num = digits(b"15", 307)
     matrix = b".1 .1 -%s %s" % (num, num)
     data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
+    # The first matrix number has a glued `-` sign, so its number run is len(num) + 1 bytes.
     expected = Unknown(
-        UnknownReason.UNREADABLE,
-        "the content writes a number of more than 255 bytes, of which PDFium reads 255",
+        UnknownReason.ENGINES_DISAGREE,
+        f"the file writes a number of {len(num) + 1} bytes in its raw bytes, "
+        "of which PDFium reads 256",
     )
     with pdfacts.open(data) as document:
         assert glyphs(document, 0, rules=rules) == expected
@@ -445,7 +447,12 @@ def test_a_step_beyond_a_float_begins_a_line(rules):
         b" /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>"
     )
     data = page_file(show, objects=objects)
-    detail = f"object 5 0 writes a number of {len(w_num)} bytes, of which PDFium reads 256"
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    # Several >256-byte runs exist in the file; pin rule A Unknown and its raw-run format.
     with pdfacts.open(data) as document:
-        assert glyphs(document, 0, rules=rules) == expected
+        found = glyphs(document, 0, rules=rules)
+        assert isinstance(found, Unknown) and found.reason is UnknownReason.ENGINES_DISAGREE
+        prefix = "the file writes a number of "
+        suffix = " bytes in its raw bytes, of which PDFium reads 256"
+        assert found.detail.startswith(prefix) and found.detail.endswith(suffix)
+        digits_part = found.detail[len(prefix) : len(found.detail) - len(suffix)]
+        assert digits_part.isdigit() and int(digits_part) > 256

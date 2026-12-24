@@ -539,14 +539,12 @@ def test_an_image_whose_size_says_where_it_ends_costs_nothing(image):
 )
 def test_another_image_leaves_the_colours_unknown(image):
     if image.startswith(b"BI /IM true /W " + b"0" * 256):
-        # Header number over 255 bytes in content -> rule B (#220) unknown text.
-        expected = Unknown(
-            UNREADABLE,
-            "the content writes a number of more than 255 bytes, of which PDFium reads 255",
-        )
+        # Header number run of 259 digits (>256) in content: raw rule A scan (#220 r9).
         with pdfacts.open(file(b"1 0 0 rg " + image + TEXT)) as document:
-            assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
-            assert pdfacts.glyphs(document, 0, rules=TextRules.V3) == expected
+            u = document.pages[0].ref.object_number
+            assert isinstance(u, Unknown) and u.reason is UnknownReason.ENGINES_DISAGREE
+            for r in (TextRules.V2, TextRules.V3):
+                assert pdfacts.glyphs(document, 0, rules=r) == u
         return
     assert reasons(file(b"1 0 0 rg " + image + TEXT)) == {UNREADABLE}
 
@@ -574,13 +572,11 @@ def test_an_image_pdfium_ends_before_qpdf_does():
     assert reasons(file(content_key, objects=drawn)) == {UNREADABLE}
     long_w = b"/W " + b"0" * 256 + b"112"
     content_long = b"BI " + long_w + b" /H 1 /IM true ID Z EI /Y Do [ \x01 EI /X Do"
-    expected_b = Unknown(
-        UnknownReason.UNREADABLE,
-        "the content writes a number of more than 255 bytes, of which PDFium reads 255",
-    )
     with pdfacts.open(file(content_long, objects=drawn)) as document:
-        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected_b
-        assert pdfacts.glyphs(document, 0, rules=TextRules.V3) == expected_b
+        u = document.pages[0].ref.object_number
+        assert isinstance(u, Unknown) and u.reason is UnknownReason.ENGINES_DISAGREE
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == u
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V3) == u
     names = {3: resources(b"/XObject << /Y 8 0 R /Y#FF 7 0 R >>"), **drawn}
     for after in (b"%", b"("):
         content = b"BI /W 1 /H 1 /D [1 0]ID" + after + b"Z EI /Y\xff Do"

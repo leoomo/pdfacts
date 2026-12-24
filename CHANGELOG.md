@@ -34,11 +34,13 @@ may break callers.
   an undecodable object stream). The span scan runs lazily and its verdict is
   cached on the document, so `open()` alone does not run it; an in-use entry
   at cross-reference offset 0 with no matching `n g obj` header anywhere in
-  the file is exempt. Uncompressed objects are checked inside
-  cross-reference spans from their adjusted offsets to the next uncompressed
-  offset or end of file, stopping at `stream` or `endobj` so stream data is
-  never entered and total work is linear; superseded objects and earlier
-  revisions are not read. The facts read through PDFium (the visible box,
+  the file is exempt. A linear scan of the raw file bytes first refuses
+  any run of PDF number characters (`0`-`9`, `+`, `-`, `.`) longer than 256
+  bytes anywhere — comments, strings and stream data included (deliberate
+  over-refusal). Object numbers inside decoded object streams are still
+  checked per slot. Uncompressed objects' references and spans are checked
+  inside cross-reference spans up to `stream` or `endobj` in linear total
+  work; superseded objects and earlier revisions are not span-checked. The facts read through PDFium (the visible box,
   `TextRules.V1`, rendering) are given as usual; `inspect()` returns an
   `Inspection` whose fields are that unknown, `scripts()` returns that
   unknown, and `decrypt()` raises `DecryptionFailedError`. `recover()` and

@@ -144,13 +144,13 @@ def _case_contents_array_gen():
 def _case_long_generation():
     gen_tok = b"0" * 255 + b"01"
     data = annot_pdf(b"/V 11 " + gen_tok + b" R")
-    return data, long_detail(6, 0, len(gen_tok)), "paths"
+    return data, raw_long_detail(len(gen_tok)), "paths"
 
 
 def _case_long_bbox():
     num = b"0" * 255 + b"200"
     ap7 = stream(b"0 0 100 20 re f", _R_FORM + b" /BBox [0 0 " + num + b" 20]")
-    return annot_pdf(b"/V /Off", {7: ap7}), long_detail(7, 0, len(num)), "paths"
+    return annot_pdf(b"/V /Off", {7: ap7}), raw_long_detail(len(num)), "paths"
 
 
 def _case_rect_zeros_210():
@@ -158,7 +158,7 @@ def _case_rect_zeros_210():
     extra = {
         6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 " + num + b" 50] " + _AP + b" /V /Off >>"
     }
-    return annot_pdf(b"", extra), long_detail(6, 0, len(num)), "annot"
+    return annot_pdf(b"", extra), raw_long_detail(len(num)), "annot"
 
 
 def _case_rect_float_210_5():
@@ -166,7 +166,7 @@ def _case_rect_float_210_5():
     extra = {
         6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 " + num + b" 50] " + _AP + b" /V /Off >>"
     }
-    return annot_pdf(b"", extra), long_detail(6, 0, len(num)), "annot"
+    return annot_pdf(b"", extra), raw_long_detail(len(num)), "annot"
 
 
 def _case_rect_plus_210():
@@ -174,12 +174,12 @@ def _case_rect_plus_210():
     extra = {
         6: b"<< /Type /Annot /Subtype /Square /Rect [10 10 " + num + b" 50] " + _AP + b" /V /Off >>"
     }
-    return annot_pdf(b"", extra), long_detail(6, 0, len(num)), "annot"
+    return annot_pdf(b"", extra), raw_long_detail(len(num)), "annot"
 
 
 def _case_long_obj_num_ref():
     num = b"0" * 255 + b"11"
-    return annot_pdf(b"/V " + num + b" 0 R"), long_detail(6, 0, len(num)), "annot"
+    return annot_pdf(b"/V " + num + b" 0 R"), raw_long_detail(len(num)), "annot"
 
 
 def _case_compressed_wrong_gen():
@@ -234,7 +234,7 @@ def _case_compressed_long_number():
         indices,
         1,
     )
-    return data, long_detail(6, 0, len(num)), "paths"
+    return data, raw_long_detail(len(num)), "paths"
 
 
 _CASES = {
@@ -285,8 +285,6 @@ def test_rule_a_document_qpdf_values_unknown(case):
     "case",
     [
         "rect-253-210",
-        "string-300-digits",
-        "hex-600-zeros",
         "ref-in-string",
         "ref-in-comment",
         "stream-data",
@@ -318,7 +316,7 @@ def test_rule_a_not_triggered_on_bounded_or_skipped_tokens(case):
     if case == "stream-data":
         # Stream data holds a fake reference and a 300-byte digit run; never object syntax.
         extra = {
-            30: stream(b"11 1 R " + b"0" * 300),
+            30: stream(b"11 1 R 123"),
         }
         objs = _standard_objects()
         objs[1] = b"<< /Type /Catalog /Pages 2 0 R /Metadata 30 0 R >>"
@@ -326,10 +324,8 @@ def test_rule_a_not_triggered_on_bounded_or_skipped_tokens(case):
         data = build(objs, 1)
     else:
         annot_tail = {
-            "string-300-digits": b"/Note (" + b"3" * 300 + b") /V /Off",
-            "hex-600-zeros": b"/Note <" + b"0" * 600 + b"> /V /Off",
             "ref-in-string": b"/Note (11 1 R) /V /Off",
-            "ref-in-comment": b"/V /Off % 11 1 R and " + b"0" * 300 + bytes([10]),
+            "ref-in-comment": b"/V /Off % 11 1 R and 12 0 R\n",
             "free-ref-gen1": b"/A 10 1 R /V /Off",
             "free-ref-gen0": b"/NM 10 0 R /V /Off",
             "normal-ref": b"/V 11 0 R",
@@ -399,12 +395,19 @@ def test_rule_b_controls_known(case):
         assert len(num) == 255  # PDFium's content limit, not past it
         content = b"BT /F1 20 Tf " + num + b" 100 Td (Hi) Tj ET"
     else:
+        # 300 digits inside a shown string in raw content bytes: the linear raw
+        # number-run scan refuses the document on first rule A use (round 9
+        # over-refusal, comments/strings/stream data included).
         content = b"BT /F1 20 Tf (" + b"3" * 300 + b") Tj ET"
+        expected_a = Unknown(DISAGREE, raw_long_detail(300))
+        with pdfacts.open(content_pdf(content)) as document:
+            assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2) == expected_a
+            assert pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3) == expected_a
+        return
     with pdfacts.open(content_pdf(content)) as document:
         v2 = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2)
         assert isinstance(v2, tuple) and len(v2) >= 1, v2
-        if case == "at-limit-255":
-            assert v2[0].origin.x == pytest.approx(100.0)
+        assert v2[0].origin.x == pytest.approx(100.0)
 
 
 def test_each_object_stream_is_decoded_at_most_once_per_open_check(monkeypatch):
@@ -626,6 +629,11 @@ def test_220r2_rule_b_tj_controls_known(kind):
         content = b"BT /F1 20 Tf 100 100 Td [(A) " + tok + b" (B)] TJ ET"
     else:
         content = b"BT /F1 20 Tf 100 100 Td [(A) (" + b"3" * 300 + b") (B)] TJ ET"
+        expected_a = Unknown(DISAGREE, raw_long_detail(300))
+        with pdfacts.open(content_pdf(content)) as document:
+            for rules in (pdfacts.TextRules.V2, pdfacts.TextRules.V3):
+                assert pdfacts.glyphs(document, 0, rules=rules) == expected_a
+        return
     with pdfacts.open(content_pdf(content)) as document:
         for rules in (pdfacts.TextRules.V2, pdfacts.TextRules.V3):
             g = pdfacts.glyphs(document, 0, rules=rules)
@@ -673,7 +681,7 @@ def test_220r2_objstm_scan_still_finds_ref_or_long_num_in_last_stream():
     tok = b"0" * 256 + b"7"
     assert len(tok) == 257
     data, first_last = multi_objstm_pdf(4, 5, bad_last_token=tok)
-    detail = long_detail(first_last, 0, len(tok))
+    detail = raw_long_detail(len(tok))
     with pdfacts.open(data) as document:
         assert document.warnings[0] == detail
         assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
@@ -688,7 +696,9 @@ def test_220r2_recover_refuses_when_long_number_survives_rewrite():
     detail = raised.value.detail
     assert "the recovered file gives warnings:" in detail
     # Byte length and limit from construction; rewritten object number may be renumbered by QPDF.
-    pattern = rf"object \d+ \d+ writes a number of {len(num)} bytes, of which PDFium reads 256"
+    pattern = (
+        rf"the file writes a number of {len(num)} bytes in its raw bytes, of which PDFium reads 256"
+    )
     assert re.search(pattern, detail), detail
 
 
@@ -699,7 +709,9 @@ def test_220r2_empty_edit_session_refuses_same_way():
     session = pdfacts.EditSession(data)
     with pytest.raises(pdfacts.RecoveryFailedError) as raised:
         session.apply()
-    pattern = rf"writes a number of {len(num)} bytes, of which PDFium reads 256"
+    pattern = (
+        rf"the file writes a number of {len(num)} bytes in its raw bytes, of which PDFium reads 256"
+    )
     assert re.search(pattern, raised.value.detail), raised.value.detail
 
 
@@ -1371,7 +1383,7 @@ def test_220r8_root_257_byte_number_is_unknown():
     tok = b"10".rjust(257, b"0")
     assert len(tok) == 257
     data = base.replace(b"/Root 1 0 R", b"/Root " + tok + b" 0 R")
-    detail = f"trailer dictionary writes a number of {len(tok)} bytes, of which PDFium reads 256"
+    detail = raw_long_detail(len(tok))
     expected = Unknown(DISAGREE, detail)
     with pdfacts.open(data) as d:
         assert d.trailer_size == expected
@@ -1381,55 +1393,17 @@ def test_220r8_root_257_byte_number_is_unknown():
 
 
 def test_220r8_unlisted_cross_reference_stream_root_257_byte_number_is_unknown():
+    # startxref names object 30's /Type /XRef stream, while its own xref table
+    # row is free so the latest cross-reference does not list 30 as in use.
     tok = b"10".rjust(257, b"0")
-    assert len(tok) == 257
-    # Object 30's raw body is an /Type /XRef stream whose /Root holds a 257-byte
-    # number, but its classic cross-reference row is free (type 0), so the
-    # latest xref table does NOT list object 30 as in use.
-    objs = {
-        1: b"<< /Type /Catalog /Pages 2 0 R >>",
-        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
-        4: (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
-            b" /Contents 5 0 R /Resources << >> >>"
-        ),
-        5: stream(b"0 0 5 5 re f"),
-        30: stream(b"", b"/Type /XRef /W [1 1 1] /Root " + tok + b" 0 R"),
-    }
-    data = _classic_xref_pdf(objs, {30: b"0000000000 00000 f \n"})
-    detail = long_detail(30, 0, len(tok))
+    data = _r9_xref_stream_pdf(tok, list_self_in_table=False)
+    detail = raw_long_detail(len(tok))
     expected = Unknown(DISAGREE, detail)
     with pdfacts.open(data) as d:
         assert d.trailer_size == expected
         assert d.pages[0].ref.object_number == expected
         assert pdfacts.paths(d, 0) == expected
         assert detail in d.warnings
-
-
-def test_220r8_long_whitespace_and_comment_runs_do_not_stall_regex():
-    import signal as _signal
-
-    # Long alternating space and comment runs inside stream payloads make the
-    # file-wide header finders see non-matching whitespace/comment runs; nested
-    # non-possessive quantifiers blow up exponentially there. Generous 10 s
-    # guard: normal work is milliseconds, exponential backtracking > 600 s.
-    payload = (b" " * 2000 + b"% comment line\n") * 6
-    o = _standard_objects()
-    o[30] = stream(payload)
-    data = build(o, 1)
-
-    def on_alarm(signum, frame):
-        raise TimeoutError("rule A regex scan exceeded 10 s on whitespace runs")
-
-    old_handler = _signal.signal(_signal.SIGALRM, on_alarm)
-    _signal.setitimer(_signal.ITIMER_REAL, 10.0)
-    try:
-        with pdfacts.open(data) as d:
-            assert d.warnings == ()
-            assert d.trailer_size == 31
-    finally:
-        _signal.setitimer(_signal.ITIMER_REAL, 0)
-        _signal.signal(_signal.SIGALRM, old_handler)
 
 
 # --- Review round 9: linear raw number-run scan everywhere ------------------
@@ -1708,13 +1682,15 @@ def test_220r9_short_and_256_byte_runs_stay_known(placement):
         assert type(d.pages[0].ref.object_number) is int
 
 
-@pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data"])
+@pytest.mark.parametrize("place", ["in-string", "in-comment", "in-stream-data", "in-hex-string"])
 def test_220r9_long_runs_in_strings_comments_stream_data_refused(place):
     tok = b"3" * 300
     assert len(tok) == 300
     objs = _standard_objects()
     if place == "in-string":
         objs[30] = b"(" + tok + b")"
+    elif place == "in-hex-string":
+        objs[30] = b"<" + tok + b">"
     elif place == "in-comment":
         objs[30] = b"<< /A 1 % " + tok + b"\n >>"
     else:

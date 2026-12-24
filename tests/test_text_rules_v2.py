@@ -201,7 +201,10 @@ def test_a_box_beyond_what_a_float_holds_at_a_known_origin():
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+X /FirstChar 65 /LastChar 65"
         b" /Widths [" + w_num + b"] /FontDescriptor 9 0 R >>"
     )
-    detail = f"object 10 0 writes a number of {len(w_num)} bytes, of which PDFium reads 256"
+    detail = (
+        f"the file writes a number of {len(w_num)} bytes in its raw bytes, "
+        "of which PDFium reads 256"
+    )
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(
         page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font})

@@ -255,7 +255,9 @@ def test_an_ascent_above_zero_that_is_not_above_the_descent_leaves_the_box_unkno
         {10: SIMPLE, 11: descriptor(b"/Ascent " + tiny + b" /Descent 0")},
         b"BT /F2 10 Tf 0 0 Td (A) Tj ET",
     )
-    detail = f"object 11 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+    detail = (
+        f"the file writes a number of {len(tiny)} bytes in its raw bytes, of which PDFium reads 256"
+    )
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected

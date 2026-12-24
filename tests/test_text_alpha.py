@@ -1110,7 +1110,9 @@ def test_a_real_below_the_float_range_is_unreadable_on_the_range():
         extgstate=b"/G 6 0 R",
         objects={6: b"<< /Type /ExtGState /ca " + num + b" >>"},
     )
-    detail = f"object 6 0 writes a number of {len(num)} bytes, of which PDFium reads 256"
+    detail = (
+        f"the file writes a number of {len(num)} bytes in its raw bytes, of which PDFium reads 256"
+    )
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
             UnknownReason.ENGINES_DISAGREE, detail
@@ -1332,9 +1334,9 @@ def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
             ),
             8: b"<< /Type /ExtGState /ca " + inner + b" >>",
         }
-        obj_num = 10 if len(outer) > 256 else 8
         detail = (
-            f"object {obj_num} 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+            f"the file writes a number of {len(tiny)} bytes in its raw bytes, "
+            "of which PDFium reads 256"
         )
         with pdfacts.open(build(objects, 1)) as document:
             assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
@@ -1368,7 +1370,9 @@ def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
             9: b"<< /Type /ExtGState /ca .51 >>",
         },
     )
-    detail = f"object 6 0 writes a number of {len(tiny)} bytes, of which PDFium reads 256"
+    detail = (
+        f"the file writes a number of {len(tiny)} bytes in its raw bytes, of which PDFium reads 256"
+    )
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
             UnknownReason.ENGINES_DISAGREE, detail

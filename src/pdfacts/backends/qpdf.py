@@ -1944,112 +1944,14 @@ _RULE_A_UNCHECKED = object()
 _SY_ANY_OBJ_HEADER_RE = re.compile(
     rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
     + rb"([0-9]+)"
-    + _SY_WS_OR_COMMENT_1
+    + rb"[\x00\x09\x0a\x0c\x0d\x20]+"
     + rb"([0-9]+)"
-    + _SY_WS_OR_COMMENT_1
+    + rb"[\x00\x09\x0a\x0c\x0d\x20]+"
     + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
 )
-_SY_FILE_OBJ_HEADER_RE = re.compile(
-    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
-    + rb"([0-9]{1,20})"
-    + _SY_WS_OR_COMMENT_1
-    + rb"([0-9]{1,20})"
-    + _SY_WS_OR_COMMENT_1
-    + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
-)
-_SY_TRAILER_KW_RE = re.compile(
-    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}%]))"
-    + rb"trailer(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%])"
-)
-
-
-def _check_trailer_and_unlisted_xref_dicts(
-    data: bytes,
-    scanned_starts: set[int],
-    note: Callable[[tuple[int, int], str], None],
-) -> None:
-    """Rule A's number-length check (>256-byte tokens) on the newest classic
-    trailer dictionary and on cross-reference stream dictionaries not in the
-    latest table's uncompressed in-use spans (so listed ones are already
-    scanned by their span, and unlisted ones — or older unlisted copies — are
-    covered here). Stops at `stream` so stream data is never read; bounds each
-    unlisted object by the next object header, keeping total work linear."""
-    n_file = len(data)
-    # Newest classic `trailer` keyword: last one, its dictionary ends before the
-    # following startxref (or end of file).
-    tms_iter = list(_SY_TRAILER_KW_RE.finditer(data))
-    if tms_iter:
-        t_start = tms_iter[-1].end()
-        sx = data.find(b"startxref", t_start)
-        bound = sx if sx != -1 else n_file
-        stack: list[bytes] = []
-        started = False
-        long_bytes: int | None = None
-        for kind, s, e in _span_tokens(data, t_start, bound):
-            if kind == -1:
-                break
-            if kind == 0:
-                tok = data[s:e]
-                if tok in (b"<<", b"["):
-                    stack.append(tok)
-                    started = True
-                elif tok == b">>":
-                    if not stack or stack[-1] != b"<<":
-                        break
-                    stack.pop()
-                    if started and not stack:
-                        break
-                elif tok == b"]":
-                    if not stack or stack[-1] != b"[":
-                        break
-                    stack.pop()
-            elif kind == 1 and e - s > 256 and long_bytes is None:
-                long_bytes = e - s
-        if long_bytes is not None:
-            note(
-                (0, 0),
-                "trailer dictionary writes a number of "
-                f"{long_bytes} bytes, of which PDFium reads 256",
-            )
-
-    headers = [
-        (m.start(), m.end(), int(m.group(1)), int(m.group(2)))
-        for m in _SY_FILE_OBJ_HEADER_RE.finditer(data)
-    ]
-    for idx, (hs, he, onum, ogen) in enumerate(headers):
-        if hs in scanned_starts or onum == 0:
-            continue
-        bound_end = headers[idx + 1][0] if idx + 1 < len(headers) else n_file
-        stack = []
-        is_xref = False
-        prev_type = False
-        long_bytes = None
-        for kind, s, e in _span_tokens(data, he, bound_end):
-            if kind == -1:
-                break
-            if kind == 0:
-                tok = data[s:e]
-                if tok in (b"<<", b"["):
-                    stack.append(tok)
-                elif tok == b">>":
-                    if not stack or stack[-1] != b"<<":
-                        break
-                    stack.pop()
-                elif tok == b"]":
-                    if not stack or stack[-1] != b"[":
-                        break
-                    stack.pop()
-                if prev_type and tok == b"/XRef":
-                    is_xref = True
-                prev_type = tok == b"/Type"
-                continue
-            if kind == 1 and e - s > 256 and long_bytes is None:
-                long_bytes = e - s
-            prev_type = False
-            if kind == 2 and not stack and data[s:e] in (b"stream", b"endobj"):
-                break
-        if is_xref and long_bytes is not None:
-            note((onum, ogen), _long_finding(onum, ogen, long_bytes))
+# Raw number-run scan (#220 round 9): a single linear C pass for any run of
+# PDF number characters ('0'-'9', '+', '-', '.') longer than PDFium's 256 bytes.
+_RAW_LONG_RUN_RE = re.compile(rb"[0-9+\-.]{257,}")
 
 
 def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
@@ -2346,11 +2248,17 @@ def _tokens_read_otherwise(
     *,
     bad_pdf_header: bool = False,
 ) -> str | None:
-    """Rule A (#220, lazy): the earliest object (by `(number, generation)`)
-    the latest cross-reference names as in use whose syntax writes a number of
-    more than 256 bytes or a reference `n g R` (integer tokens, any sign or
-    leading zeros) whose number the cross-reference holds at other generations
-    and not `g`, or whose object span is uncertain; None when none.
+    """Rule A (#220, lazy): refuse the document (`engines-disagree` detail) if
+    either its raw bytes anywhere hold a numeric run of more than 256 bytes
+    (digits, `+`, `-` or `.`, in comments, strings and stream data included,
+    found in one linear C regex pass — over-refusal accepted, never a wrong
+    known value), or an object the latest cross-reference names as in use
+    writes a reference `n g R` whose number the cross-reference holds at
+    another generation and not `g`, or an object or compressed-object span is
+    uncertain; None when none. Object streams' decoded slots are also checked
+    for >256-byte numbers (numbers compressed inside object streams are not in
+    the raw bytes); strings, hex strings, names and comments are skipped by
+    that syntax tokenizer.
 
     Uncompressed objects are scanned inside their cross-reference spans: from
     the entry's byte offset (adjusted by the header position as QPDF adjusts
@@ -2366,6 +2274,13 @@ def _tokens_read_otherwise(
     next is decoded. Strings, hex strings, names and comments are skipped by
     the tokenizer. Free cross-reference entries (type 0) are not held objects
     (both engines read a reference to them as null)."""
+    raw_run = _RAW_LONG_RUN_RE.search(data)
+    if raw_run is not None:
+        run_len = raw_run.end() - raw_run.start()
+        return (
+            f"the file writes a number of {run_len} bytes in its raw bytes, "
+            "of which PDFium reads 256"
+        )
     # Origin start checked at <= 1023 separately from the version spelling
     # (full _HEADER match over data, no endpos cut); rejected when QPDF warns.
     heading = _HEADER.search(data)
@@ -2419,8 +2334,6 @@ def _tokens_read_otherwise(
     def note(key: tuple[int, int], detail: str) -> None:
         nonlocal best
         best = _keep_earlier(best, key, detail)
-
-    _check_trailer_and_unlisted_xref_dicts(data, set(type1_starts), note)
 
     for onum, ogen, start in uncompressed:
         if start < 0 or start >= n_file:
