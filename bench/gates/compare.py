@@ -1,7 +1,7 @@
 """Compare gate receipts: what each platform read, and whether it agrees.
 
-Takes two or more receipts that one gate wrote (m1.py, m4a.py, m4b.py,
-m5a.py or m5b.py, named in the receipt), refuses those that would not answer the question
+Takes two or more receipts that one gate wrote (m1.py, m4a.py, m4b.py, m5a.py,
+m5b.py or damage.py, named in the receipt), refuses those that would not answer the question
 (partial, another gate, other engines, another commit, no file), prints the
 numbers of each receipt and one table over the files of all receipts
 together, and says with its exit status whether every cell is identical.
@@ -111,6 +111,17 @@ GATES = {
             ("session", ("session",)),
         ),
         failed=("pages_unknown", str, "pages whose facts are unknown as a whole"),
+    ),
+    "damage": Gate(
+        counts=(("variant_count", "damaged files"), ("opened_count", "opened")),
+        digests=("made", "facts", "pixels"),
+        columns=(
+            ("the files made", ("variant_count", "made")),
+            ("what was read", ("opened_count", "calls", "facts", "failed")),
+            ("the pixels rendered", ("pixels",)),
+        ),
+        failed=("failed", str, "faults"),
+        tallies=("calls",),
     ),
 }
 

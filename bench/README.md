@@ -136,7 +136,7 @@ installed the font policy. What is there:
 | --- | --- |
 | `digest.py` | SHA-256 over int, float and str values; the module states the encoding |
 | `gates/m1.py` | reads the corpus and writes one receipt: per file a geometry digest, a glyph digest, counts, warnings |
-| `gates/compare.py` | compares two or more receipts of one gate, the M1, the M4a, the M4b, the M5a or the M5b gate, prints one table per file and column: identical, differs, missing, error |
+| `gates/compare.py` | compares two or more receipts of one gate, the M1, the M4a, the M4b, the M5a, the M5b or the damage gate, prints one table per file and column: identical, differs, missing, error |
 | `gates/m2.py`, `gates/m2_referee.py` | the M2 gate: the widgets and fields of the corpus, against a referee that reads the dictionaries with pikepdf |
 | `gates/m3.py` | the M3 gate: the paths and images of the corpus, read twice, their numbers against PDFium's own |
 | `gates/m4a.py` | the M4a gate: the glyphs, words and lines of the corpus, digested for comparing platforms, their characters against PDFium's own count, and what the rule set leaves out or may get wrong, counted |
@@ -145,6 +145,7 @@ installed the font policy. What is there:
 | `gates/m5a.py` | the M5a gate: what `pdfacts.inspect()` finds, checked with pikepdf; the encrypted files decrypted, and read and written by pypdf and PyMuPDF; faults introduced into the results of `decrypt()` and `recover()` |
 | `gates/m5b.py` | the M5b gate: the annotations other than widgets and the words and lines of `TextRules.V3` of the corpus, digested for comparing platforms; per file an EditSession with `Decrypt` alone and one with `Rewrite` alone, each compared with the function it replaces |
 | `gates/general.py` | the general gate: every file of `general.csv` in a process of its own, with a wall time and a memory limit, read through the public interface; per function the pages known and unknown, the time and a digest |
+| `gates/damage.py` | the gate of damaged files: files made from the small corpus files and from `tests/synthetic`, broken by a seed, each read in a child process by every public reader, `recover()`, `decrypt()` and an edit session, without limits and with small ones, and every reader again after its deadline; per source the counts of what was given and raised, a digest of the facts and one of the pixels rendered |
 
 The M2, M3, M4a, M4b, M5a and M5b gates take the same `--commit`, `--out`,
 `--only` and `--corpus` as the M1 gate and refuse a run on the same grounds;
@@ -193,7 +194,7 @@ never a warning text.
 python3 bench/gates/run.py m1
 ```
 
-`run.py` takes the gate, `m1`, `m4a`, `m4b`, `m5a` or `m5b`, and runs
+`run.py` takes the gate, `m1`, `m4a`, `m4b`, `m5a`, `m5b` or `damage`, and runs
 `bench/gates/<gate>.py` on
 macOS natively (in a fresh copy of the working tree) and in the Linux arm64
 and Linux x86_64 containers of `tools/checks.py`, all three over the same
@@ -300,6 +301,22 @@ whose gate fails leaves `run.py` no receipt to compare:
 
 ```bash
 uv run python bench/gates/compare.py bench/out/m5b-darwin-arm64.json bench/out/m5b-linux-arm64.json bench/out/m5b-linux-amd64.json
+```
+
+For the damage gate, `python3 bench/gates/run.py damage` writes
+`damage-darwin-arm64.json`, `damage-linux-arm64.json` and
+`damage-linux-amd64.json`: 600 files of seed 1. No damaged file is stored;
+`uv run --locked python bench/gates/damage.py --variant N --write PATH` makes
+file N again. The gate exits 1 when a call
+raises what is not a `PdfactsError`, when a reader answers after its deadline,
+and when a child ends before its answer, takes more than 120 seconds over a
+file or more than 2 GiB. A pass says that these files found no fault, not that
+none exists. The comparison has a column for the files made, one for what was
+read, and one for the pixels rendered, which are no facts and are compared
+apart:
+
+```bash
+uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/out/damage-linux-arm64.json bench/out/damage-linux-amd64.json
 ```
 
 ### The general gate
