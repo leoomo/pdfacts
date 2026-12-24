@@ -30,6 +30,8 @@ from pdfium_handles import watch
 from synthetic import cases
 from synthetic.builder import build, stream
 
+pytestmark = pytest.mark.usefixtures("started")
+
 # The box PDFium uses for a page without any media box: US letter.
 LETTER = (0.0, 0.0, 612.0, 792.0)
 
