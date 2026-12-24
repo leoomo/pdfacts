@@ -32,6 +32,18 @@ may break callers.
   as far. A page is not read (`EngineError`) where the fonts cannot be set back.
   `render()` of a page whose pattern or annotation appearance draws text in such
   a font can still differ from one rendering to the next ("Fonts", #241).
+- `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
+  warns while it reads the content" and "QPDF warns that it mis-read an object
+  of the file", the one a page that makes QPDF warn of its content, or mis-read
+  an object, gives no longer depends on what was read before. A page QPDF warns
+  of while it is read is read again: where QPDF warns again, as it does of the
+  content and of the streams it decodes, the page says that QPDF warns while it
+  reads the content, every time; where it does not, as of an object it reads
+  once, the page says that QPDF mis-read an object wherever QPDF has warned of
+  one. Before, the first read of such a page said the first, every later one the
+  second (#242). A page whose only warning is given once, of an object QPDF does
+  not mis-read, still depends on whether another page mis-read one (#244). The
+  reason, and which pages are unknown, are unchanged.
 
 ## 0.3.0 (2026-12-24)
 
