@@ -206,7 +206,7 @@ A milestone builds only the parts of the skeleton that its own features call.
 | widget references | M2 | form reader |
 | references for other annotations | M5b | annotation reader |
 | content-stream interpretation for text, on QPDF's tokens: the walk of the content in `backends/qpdf.py`, the text state in `backends/content_text.py`, the fonts in `backends/fonts.py` with Adobe's data in `backends/adobe_fonts.py` | M4b | `glyphs()` with `TextRules.V2` (F2); `words()` and `lines()` with it (F3) |
-| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet (rule 6) |
+| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet, as nothing calls it (AGENTS.md, "Build what is called") |
 
 Form filling is the feature the skeleton is measured against. It needs
 appearance generation, font embedding and, for signed files, incremental

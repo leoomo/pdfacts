@@ -127,9 +127,9 @@ may break callers.
     `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
     while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
     `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
-    lacks /Length key`, trailer warnings and any extra text still count as
-    mis-reads, and `max_forms_per_page` raises `LimitUncheckedError` wherever
-    it did before. `recover()` still fails on any warning on its rebuilt file.
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
