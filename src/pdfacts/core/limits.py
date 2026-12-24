@@ -43,14 +43,16 @@ class Limits:
       together. No more items are taken from an engine than the limit and
       one, though it may have read all of them. `fields()` does not count.
     - `max_forms_per_page`: Content streams PDFium parses for one page: each
-      form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
-      the normal appearances of each annotation, whose /Annots is read whole
-      for it. Counted by QPDF before PDFium loads the page, since the parsing
-      is one engine call that cannot be stopped. The count is QPDF's reading:
-      where the engines read a file differently it can differ from what
-      PDFium parses, and a Type 3 font without /Resources of its own is
-      counted once for each form that selects it. When QPDF cannot count
-      them, the page is refused with LimitUncheckedError.
+      form each time it is drawn, patterns, soft masks, the glyph procedures
+      of Type 3 fonts, the normal appearances of each annotation, whose
+      /Annots is read whole for it. Counted by QPDF before PDFium loads the
+      page, since the parsing is one engine call that cannot be stopped. The
+      count is an estimate from QPDF's reading: where the engines read a file
+      differently it can differ from what PDFium parses, and the glyph
+      procedures of a Type 3 font can be counted again where they are drawn
+      with other inherited resources or by a form drawn more than once, so
+      the count can depend on the order of the drawing (#266). When QPDF
+      cannot count them, the page is refused with LimitUncheckedError.
     """
 
     max_bytes: int | None = None
