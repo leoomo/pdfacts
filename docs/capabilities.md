@@ -175,10 +175,15 @@ records the run changes documents only.
 ### Cost of `written_as` on `paths()` in round 5, measured (2026-12-24, commit `4dc04c8`)
 
 Round 5 replaces deeper reference/generation verification with bounded refusals
-(Lead's refuse-over-verify decision). **Budget note:** the earlier 1.48× budget
-for `paths()` over `main` is NOT met by round 5 either — measured ratios below
-are 1.61–1.63 by the paired doc command and 1.67 from the simultaneous three-way
-means on a shared loaded host (round 4 measured 1.63–1.65 on the same command).
+(Lead's refuse-over-verify decision). **Lead's cost decision (round 6, 2026-12-24):**
+the reviewer profiled this code and found no simple, safe way down to about 1.48×
+(the time is in operand checks and token handling), so Lead accepts **about 1.7
+times `main` for `paths()`** as the documented price of `written_as`, with
+considerable per-file variation (per-file numbers and profile figures below).
+No further optimization is pursued on this branch. Measured aggregate ratios
+below were 1.61–1.63 by the paired doc command and 1.67 from the simultaneous
+three-way means on a shared loaded host (round 4 measured 1.63–1.65 on the same
+command).
 Baselines pinned by literal commit: current `origin/main`
 `bfcf512afede54828c1063269b55a662ead7da92` (which commit
 `4dc04c890caa4d48640fedab9bfe811e1894bf1b` contains via merge `cec6409`) and
@@ -191,28 +196,60 @@ Files: the same 171 files (all 171 SHA-256 verified against manifests, 168 open,
 1,566 pages). Timer: identical per-page `process_time()` around `paths(d, i)`
 after geometry as below.
 
-Price of the round-5 refusals on the corpus (measured per subpath on all 171
-files): **0 known `written_as` values become `Unknown` because of rule (1) and
-0 because of rule (2)** — 0 on the forms corpus and 0 on the general corpus
-(both verified directly between `0af342a` and `4dc04c8` and by counterfactual
-runs with only one of (1)/(2) active). All `written_as` counts are unchanged
-from `9c6e7fc` and `0af342a` on both corpora (forms: `rectangle-operator`
-38,017, `segments` 32,499, `unreadable` 488; general: `rectangle-operator`
-10,928, `segments` 24,873, `unreadable` 8,604, `engines-disagree` 22). Pre-existing
-facts and warnings differ from `main` `bfcf512` on **0** files/pages. On 22,000
-seeded fuzz page contents (4,400 constructed files, fresh child processes), 0
-pre-existing fields differ from `main` and `written_as` is identical to `0af342a`
-(0 known→Unknown, 0 Unknown→known, 0 known→different-known).
+Price of the round-5 refusals on the corpus and fields actually compared: on
+the corpus (`main` `bfcf512` vs branch), the fields compared for equality were
+`paths` (all fields other than `written_as`), `images`, `glyphs` with V1, V2 and
+V3, `annotations`, `widgets` (per page), `fields`, `document.warnings` and
+Python warnings — **0 differences on those fields** (all 171 files, 168 open,
+and input SHA-256 hashes checked against the manifests). `written_as` was
+compared separately on all subpaths with **`Unknown` by reason only** (known
+values by their `SubpathSource` value; `Unknown` detail strings not compared):
+0 known values became `Unknown` because of rule (1) and 0 because of rule (2)
+(0 on the forms corpus, 0 on the general corpus; also checked with only one of
+(1)/(2) active). `written_as` counts by reason/value were unchanged from
+`9c6e7fc` and `0af342a`: forms `rectangle-operator` 38,017, `segments` 32,499,
+`unreadable` 488; general `rectangle-operator` 10,928, `segments` 24,873,
+`unreadable` 8,604, `engines-disagree` 22. On the 22,000 seeded fuzz page
+contents (4,400 constructed files, fresh child processes), the fields compared
+were `paths` (fields other than `written_as`), `images`, `glyphs` V2 and
+warnings — **0 differences on those fields** from `main` (input hashes matched)
+— and `written_as` labels (again with `Unknown` by reason alone) were identical
+to `0af342a` (0 known→Unknown, 0 Unknown→known, 0 known→different-known).
+
+**Round-6 corpus check** (the object-stream-container filter refusal added in
+round 6, measured on the same 171 hash-verified files): 0 differences on those
+pre-existing fields from `main` `bfcf512` or from round-5 commit `f13e4a1`, and
+0 `written_as` label changes from round 5 (0 known→Unknown on either corpus; all
+`written_as` counts above unchanged). Full suite run on the round-6 code
+and test changes: 6,963 passed (re-run on the final tree; see report for result).
+
+Per-file variation and profile (reviewer task-156 measurements on
+`bfcf512` → `f13e4a1`, five-run median of the summed per-page `process_time`
+around `paths()` after geometry for each file):
+- Form `53_Buergergeld_Arbeitsbescheinigung.pdf` (6 pages): **56.57 → 95.42 ms**
+  (56.6 → 95.4 ms, about 1.69×). A separate `cProfile` run attributed about
+  56 ms to page walks and about 25 ms to 121 appearance walks, including about
+  32 ms in `_rawvalue`.
+- General file `tex-1301.3781v3.pdf` (12 pages): **42.53 → 88.80 ms**
+  (42.5 → 88.8 ms, about 2.09×). 64 of 67 profiled walk ms were in
+  `_paint_subpaths`, chiefly token handling and operand checks; fresh view
+  opening took under 1 ms per file.
+The reviewer tried an in-memory fast path for ordinary references with fallback
+and hoisting object type constants, with no material gain over eight paired
+runs — hence Lead's decision above to document ~1.7× and stop optimizing.
 
 The exact command for the first two runs (`BASE_SRC` set to the pinned
 `main` worktree's `src`; `NEW_SRC` set to this branch's `src`; the same command
-with `BASE_SRC` set to `9c6e7fc`'s `src` gave `round5 / round3`):
+with `BASE_SRC` set to `9c6e7fc`'s `src` gave `round5 / round3`). Here
+`GENERAL_DIR` is the **parent directory that holds `general.csv` and `general/`**
+(the script opens `<GENERAL_DIR>/general.csv` and files under `<GENERAL_DIR>/general/`),
+and `FORMS_DIR` is the directory holding the 104 forms PDFs:
 
 ```bash
 BASE_SRC=<main-worktree>/src \
 NEW_SRC=<branch-worktree>/src \
 FORMS_DIR=<forms-directory> \
-GENERAL_DIR=<general-corpus-directory> \
+GENERAL_DIR=<parent-directory-of-general.csv-and-general> \
 uv run python - <<'EOF'
 import csv
 import importlib.metadata
@@ -368,11 +405,11 @@ reviewer measured ~3.5% upside on real corpus walks for extra shared-index state
 
 `Subpath.written_as` (#169) adds QPDF subpath walks after colours and the
 pattern check, made for page content and each drawn appearance that has paths.
-`images()` runs none of these walks. On 2026-12-24 the maintainer's coordinator
-had accepted about 1.48 times `main` for `paths()` with correctness kept first.
-Round 4's correctness checks (decode-reference identity, raw name byte checks
-and retiring non-clean walk views) add cost: the measured cost on this shared,
-loaded host is now **about 1.63 to 1.65 times `main`**, above the 1.48 budget.
+`images()` runs none of these walks. Lead's decision (round 6, 2026-12-24)
+accepts **about 1.7 times `main`** for `paths()` as the documented price of
+`written_as` (see the round-5 section above for ratios, per-file variation and
+profile breakdown). Below are the historical round-4 measured runs (measured at
+about 1.63 to 1.65 times `main` on this shared, loaded host at that time).
 No check was dropped to lower it; correctness stayed first.
 
 Measured on branch commit `1b052850f065e416c26d06364484137ee01e74a0`
@@ -405,7 +442,7 @@ is written into the repository):
 BASE_SRC=<main-worktree>/src \
 NEW_SRC=<branch-worktree>/src \
 FORMS_DIR=<forms-directory> \
-GENERAL_DIR=<general-corpus-directory> \
+GENERAL_DIR=<parent-directory-of-general.csv-and-general> \
 uv run python - <<'EOF'
 import csv
 import importlib.metadata

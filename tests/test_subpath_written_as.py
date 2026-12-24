@@ -1982,3 +1982,226 @@ def test_r5_6_opened_line_sweep_leaves_no_input_unclosed_after_close():
 
     assert hit_count >= 15, f"only {hit_count} lines of _opened were hit by sweep"
     assert not failures, f"unclosed inputs after close() on _opened lines: {failures[:10]}"
+
+
+# --- Round 6 (review task 156: ObjStm container filter, _opened close priority) ---
+
+
+def _r6_tiff_objstm_file(pv: bytes) -> bytes:
+    """Reviewer task 156 repro 1 construction verbatim (TIFF body in ObjStm 7)."""
+    from synthetic.builder import build_with_object_stream
+
+    f = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Resources 6 0 R /Contents 5 0 R >>"
+        ),
+        5: stream(b"/X Do"),
+        10: b"2",
+        11: stream(b"0 0 m 7 0 l 7 9 l 0 9 l h f", f),
+        12: stream(b"0 0 5 5 re f", f),
+    }
+    a = b"6 0 %\n << /XObject << /X 11 0 R >> >> %"
+    raw = bytes((c - d) % 256 for c, d in zip(a, b"\0" * 5 + a, strict=False))
+    raw += b"\n<< /XObject << /X 12 0 R >> >> "
+    raw = raw.ljust((len(raw) + 4) // 5 * 5)
+    obj = stream(
+        zlib.compress(raw),
+        b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode "
+        b"/DecodeParms << /Columns %d /Colors 5 /Predictor " % (len(raw) // 5) + pv + b" >>",
+    )
+    data = build_with_object_stream(objs, [(6, b" " * 300)], {6: 0}, 1)
+    i = data.index(b"7 0 obj\n") + len(b"7 0 obj\n")
+    j = data.index(b"\nendobj", i)
+    return data[:i] + obj.ljust(j - i) + data[j:]
+
+
+@pytest.mark.parametrize("pv", [b"10 1 R", b"10 0 R"], ids=["gen-1-mismatch", "gen-0-indirect-ref"])
+def test_r6_1_objstm_container_indirect_predictor_refuses_walk(pv):
+    # Reviewer task 156 repro 1 construction verbatim. Direct-only rule refuses
+    # any indirect ref in ObjStm /DecodeParms (no reference following, no gen checks).
+    data = _r6_tiff_objstm_file(pv)
+    with pdfacts.open(data) as d:
+        x = pdfacts.paths(d, 0)[0].subpaths[0]
+        # PDFium draws form 11's segment to (7, 0) from construction.
+        assert x.segments[1].end.x == pytest.approx(7.0)
+        assert isinstance(x.written_as, Unknown), f"expected Unknown, got known {x.written_as}"
+        assert x.written_as.reason is UnknownReason.UNREADABLE, x.written_as
+
+
+@pytest.mark.parametrize(
+    "parms",
+    [
+        b"<< /Predictor 1 >>",
+        b"",
+    ],
+    ids=["direct-predictor-1", "no-decode-parms"],
+)
+def test_r6_1_objstm_container_direct_filter_controls_known(parms):
+    # Direct /DecodeParms << /Predictor 1 >> (names/numbers/dict, no refs) with plain
+    # Flate body holding object 6 = << /XObject << /X 11 0 R >> >> -> form 11 (segments).
+    import zlib as _zlib
+
+    obj_body = b"<< /XObject << /X 11 0 R >> >>"
+    head = b"6 0 "
+    assert len(head) == 4  # /First 4
+    extra = b"/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode"
+    if parms:
+        extra += b" /DecodeParms " + parms
+    stm_bytes = stream(_zlib.compress(head + obj_body), extra)
+    f = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Resources 6 0 R /Contents 5 0 R >>"
+        ),
+        5: stream(b"/X Do"),
+        11: stream(b"0 0 m 7 0 l 7 9 l 0 9 l h f", f),
+        12: stream(b"0 0 5 5 re f", f),
+    }
+    data = _build_clean_objstm_container_file(objs, stm_bytes)
+    with pdfacts.open(data) as d:
+        x = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert x.segments[1].end.x == pytest.approx(7.0)
+        assert x.written_as is S, x.written_as
+
+
+def _build_clean_objstm_container_file(uncompressed_objs, objstm_stream_obj: bytes) -> bytes:
+    """Byte-level file with object 6 at slot 0 of object stream 7 (from construction)."""
+    import struct as _struct
+
+    header = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
+    out = bytearray(header)
+    where = {}
+    for num in sorted(uncompressed_objs):
+        where[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, uncompressed_objs[num])
+    where[7] = len(out)
+    # object 6 in ObjStm slot 0 (objstm_stream_obj built for body '6 0 ' + object 6)
+    out += b"7 0 obj\n" + objstm_stream_obj + b"\nendobj\n"
+    at = len(out)
+    where[8] = at
+    size = 13
+    rows = []
+    for num in range(size):
+        if num in where:
+            rows.append(_struct.pack(">BIH", 1, where[num], 0))
+        elif num == 6:
+            rows.append(_struct.pack(">BIH", 2, 7, 0))
+        else:
+            rows.append(_struct.pack(">BIH", 0, 0, 65535 if num == 0 else 0))
+    table = b"".join(rows)
+    out += b"8 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d >>\nstream\n" % (
+        size,
+        len(table),
+    )
+    out += table + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % at
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    "exc", [KeyboardInterrupt, MemoryError, AssertionError], ids=["ctrl-c", "memory", "assertion"]
+)
+def test_r6_2_opened_cleanup_propagates_interrupts_memory_and_programming_errors(exc):
+    """_opened called directly: close_each raising exc during cleanup must not be swallowed."""
+    real = qpdf_backend._Input.close
+    seen = []
+
+    def once(self):
+        if not seen:
+            seen.append(self)
+            raise exc("boom")
+        real(self)
+
+    srcs = []
+    from unittest.mock import patch as _patch
+
+    with _patch.object(qpdf_backend._Input, "close", once):
+        with pytest.raises(exc):
+            qpdf_backend._opened(
+                b"x" * 1024 + page_file(b"0 0 5 5 re f"),
+                None,
+                srcs,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+    assert len(seen) == 1
+    assert all(s.closed for s in srcs), "input left open after close_each retried"
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, MemoryError], ids=["ctrl-c", "memory"])
+def test_r6_2_pdfacts_open_failure_cleanup_interrupts_win_over_document(exc):
+    # Reviewer repro verbatim for KeyboardInterrupt, plus MemoryError per closing.py priority.
+    real = qpdf_backend._Input.close
+    seen = []
+
+    def once(self):
+        if not seen:
+            seen.append(self)
+            raise exc("boom")
+        real(self)
+
+    holder = []
+    from unittest.mock import patch as _patch
+
+    try:
+        with _patch.object(qpdf_backend._Input, "close", once):
+            with pytest.raises(exc):
+                holder.append(pdfacts.open(b"x" * 1024 + page_file(b"0 0 5 5 re f")))
+    finally:
+        for d in holder:
+            d.close()
+    assert len(seen) == 1
+
+
+def test_r6_2_expected_engine_close_failure_in_open_cleanup_still_suppressed():
+    real = qpdf_backend._Input.close
+    seen = []
+
+    def once(self):
+        if not seen:
+            seen.append(self)
+            raise pikepdf.PdfError("expected engine close failure")
+        real(self)
+
+    from unittest.mock import patch as _patch
+
+    with _patch.object(qpdf_backend._Input, "close", once):
+        with pdfacts.open(b"x" * 1024 + page_file(b"0 0 5 5 re f")) as d:
+            assert len(seen) == 1
+            assert isinstance(d.object_count, Unknown)  # original QPDF failure reported as before
+            assert d.pages[0].geometry.visible_box is not None
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, MemoryError], ids=["ctrl-c", "memory"])
+def test_r6_2_paths_optional_open_cleanup_interrupts_win_over_unreadable(exc):
+    """Optional open in paths(): open failure + close error -> exc propagates."""
+    from unittest.mock import patch as _patch
+
+    data = page_file(b"0 0 5 5 re f")
+    with pdfacts.open(data) as d:
+        real_close = qpdf_backend._Input.close
+        seen = []
+
+        def once(self):
+            if not seen:
+                seen.append(self)
+                raise exc("close interrupt during optional open cleanup")
+            real_close(self)
+
+        with (
+            _patch.object(qpdf_backend._Input, "close", once),
+            _patch.object(
+                qpdf_backend.pikepdf, "open", side_effect=pikepdf.PdfError("walk open failed")
+            ),
+        ):
+            with pytest.raises(exc):
+                pdfacts.paths(d, 0)
+        # After patch removed, document closes cleanly:
+        d.close()
+        assert seen, "close_each never called _Input.close during failed optional open cleanup"

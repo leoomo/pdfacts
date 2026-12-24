@@ -581,7 +581,10 @@ against the file's raw bytes and QPDF's reading of those direct values). Any
 indirect reference anywhere inside them, at any depth — and any other value
 such as `null`, a string or a boolean — refuses the walk without following
 references and without generation checks; an inline `/DecodeParms`
-dictionary such as `<< /Predictor 1 >>` is direct and stays known. Neither a Pattern colour space with
+dictionary such as `<< /Predictor 1 >>` is direct and stays known. The same
+direct-only check applies to `/Filter` and `/DecodeParms` of every object
+stream container before its header or any compressed entry in it is trusted
+(a container that is itself compressed or fails the check refuses the walk). Neither a Pattern colour space with
 a base nor a pattern whose colour QPDF does not read as PDFium reports refuses
 the walk. A move alone still refuses it. A path whose construction would hold
 more than 20,000 subpaths in the walk's temporary list of one path's subpaths

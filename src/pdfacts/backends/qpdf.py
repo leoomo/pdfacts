@@ -177,6 +177,19 @@ def _translated() -> Iterator[None]:
         raise EngineFailure(FailureKind.OTHER, str(error)) from error
 
 
+def _close_expected_only(*closables: object) -> None:
+    """Close after a failed open, suppressing only expected engine close failures.
+
+    Priority follows backends/closing.py: close_each tries each closable and
+    puts MemoryError and non-Exception interrupts (KeyboardInterrupt) first.
+    Only pikepdf.PdfError and EngineFailure are suppressed here, so interrupts,
+    MemoryError and programming errors propagate over the failed open."""
+    try:
+        close_each(*closables)
+    except (pikepdf.PdfError, EngineFailure):
+        pass
+
+
 def _opened(
     data: bytes, password: str | None, sources: list[_Input], **options: bool
 ) -> pikepdf.Pdf:
@@ -259,10 +272,7 @@ def _opened(
             + ([source] if source is not None else [])
             + [s for s in sources if id(s) not in have]
         )
-        try:
-            close_each(*items)
-        except BaseException:
-            pass
+        _close_expected_only(*items)
         raise
 
 
@@ -5035,6 +5045,18 @@ class _RawObjects:
             stm = self.view.get_object((stm_num, 0))
             if not isinstance(stm, pikepdf.Stream):
                 raise _CannotCount("an object stream's xref entry names a non-stream")
+            # Round 6: check the object stream CONTAINER's own /Filter and
+            # /DecodeParms with the same raw, direct-only rule before trusting
+            # its decoded header or any entry from it (no reference following,
+            # no generation checks; container itself must be uncompressed).
+            if self._table is None:
+                self._table = self.view.get_xref_table()
+            c_entry = self._table.get(stm.objgen)
+            if c_entry is None or c_entry.type != 1 or stm.objgen != (stm_num, 0):
+                raise _CannotCount(
+                    "an object stream container is not an uncompressed stream object"
+                )
+            _check_decode_refs(stm, self)
             n = _integer(stm.get("/N"))
             first = _integer(stm.get("/First"))
             if n is None or first is None or not (0 <= n <= 1_000_000) or first < 0:

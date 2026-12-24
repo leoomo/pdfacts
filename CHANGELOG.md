@@ -92,7 +92,9 @@ may break callers.
   lacks four closed line edges, a `Do` or resource name with any byte outside
   `0x21`..`0x7E` literal or `#XX` escaped, or any indirect reference at any
   depth (or non-direct value) in `/Filter` or `/DecodeParms` — while a direct
-  inline `/DecodeParms` dictionary such as `<< /Predictor 1 >>` stays known.
+  inline `/DecodeParms` dictionary such as `<< /Predictor 1 >>` stays known
+  (object stream containers' own `/Filter` and `/DecodeParms` are checked by
+  that same direct-only rule before a compressed entry is trusted).
   While a retired walk view failed to close with `pikepdf.PdfError` or an
   engine failure, `written_as` stays unknown without opening new walk views
   until it closes at a later call or `close()`; `MemoryError` and programming
