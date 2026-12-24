@@ -1,0 +1,399 @@
+"""#276: silent engine substitutions must not reach facts as known values.
+
+Decisions of the Lead on issue #276:
+- Rotation (R-0): documented page check rule of conventions (:664) applies;
+  a /Rotate that is not an integer multiple of 90 (such as (90) or 45) counts
+  as 0, with known page ref on cross-check pass. No PageGeometry code change.
+- Paths (P-whole): paths() gives whole-page Unknown invalid-in-file when QPDF's
+  reading of the content finds an operator with operands of wrong type or
+  count, over page content, Do forms (depth <= 40) and selected normal
+  appearance streams. images() is unaffected. Type/count only, no ranges.
+- V1 omissions: PDFium-only V1 behaviours documented as pure additions.
+
+Files are built with the byte-level builder (synthetic.builder). Expected
+values come from construction and the documented rule (AGENTS.md, rule 2).
+Synthetic test inputs only.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import pdfacts
+from pdfacts import DisplayColour, Unknown, UnknownReason
+from synthetic.builder import PageSpec, build, document, stream
+
+_W_FAULT = Unknown(UnknownReason.INVALID, "w with operands ISO 32000-1 does not allow")
+_RG_FAULT = Unknown(UnknownReason.INVALID, "rg with operands ISO 32000-1 does not allow")
+
+
+def _page_pdf(
+    content: bytes,
+    *,
+    page_extra: bytes = b"",
+    resources: bytes = b"<< >>",
+    objects: dict[int, bytes] | None = None,
+) -> bytes:
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources "
+                + resources
+                + b" /Contents 4 0 R"
+                + page_extra
+                + b" >>"
+            ),
+            4: stream(content),
+            **(objects or {}),
+        },
+        1,
+    )
+
+
+def _form_stream(body: bytes, resources: bytes = b"<< >>") -> bytes:
+    return stream(body, b"/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Resources " + resources)
+
+
+# --- 1. Rotation R-0: documented rule pins (no code change) ---------------------
+
+
+@pytest.mark.parametrize("rotate", [b"45", b"(90)"], ids=["Rotate-45", "Rotate-string-90"])
+def test_rotation_non_multiple_and_non_integer_pin_documented_zero(rotate: bytes):
+    # Construction writes /Rotate 45 (or (90)) on a 200x120 MediaBox page; by
+    # conventions' page check rule a value that is not a multiple of 90 (and a
+    # string is not a multiple of 90) counts as 0, and PDFium's page rotation
+    # is 0 here so the cross-check agrees: known ref, rotation int 0.
+    data = document([PageSpec(b"/MediaBox [0 0 200 120] /Rotate " + rotate, b"")])
+    with pdfacts.open(data) as doc:
+        page = doc.pages[0]
+        rot = page.geometry.rotation
+        obj_number = page.ref.object_number
+        unit = page.geometry.user_unit
+        dw = list(doc.warnings)
+    assert rot == 0 and type(rot) is int, rot
+    assert isinstance(obj_number, int) and not isinstance(obj_number, bool), obj_number
+    assert not isinstance(unit, Unknown), unit
+    assert dw == [], dw
+
+
+# --- 2. Paths P-whole: red-first malformed/incomplete operand tests -------------
+
+
+def test_issue_276_verbatim_construction_paths_unknown_images_and_v2():
+    # Verbatim construction of issue #276: in content order `0 1 rg` (incomplete)
+    # precedes `(3) w` (string operand for w), so paths() refuses with the rg
+    # detail. No images are drawn, so images() stays (); /Absent Tf still makes
+    # V2 text invalid-in-file while V1's omissions are documented.
+    data = document(
+        [
+            PageSpec(
+                b"/MediaBox [0 0 80 120] /Rotate 45",
+                b"1 0 0 rg 0 1 rg (3) w 1 1 3 3 re B BT /Absent 14 Tf 10 10 Td (A) Tj ET",
+            )
+        ]
+    )
+    with pdfacts.open(data) as doc:
+        dw0 = list(doc.warnings)
+        paths = pdfacts.paths(doc, 0)
+        images = pdfacts.images(doc, 0)
+        v1 = pdfacts.glyphs(doc, 0, rules="v1")
+        v2 = pdfacts.glyphs(doc, 0, rules="v2")
+        dw1 = list(doc.warnings)
+    assert dw0 == [] and dw1 == [], (dw0, dw1)
+    assert paths == _RG_FAULT, paths
+    assert images == (), images
+    assert isinstance(v1, tuple) and len(v1) == 1 and v1[0].text == "A" and v1[0].size == 14.0, v1
+    assert v2 == Unknown(UnknownReason.INVALID, "Tf names a font the resources do not hold"), v2
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"(3) w 1 1 3 3 re S", id="string-w"),
+        pytest.param(b"1 2 w 1 1 3 3 re S", id="two-numbers-w"),
+        pytest.param(b"/W w 1 1 3 3 re S", id="name-w"),
+    ],
+)
+def test_path_malformed_line_width_gives_unknown_invalid(content: bytes):
+    data = _page_pdf(content)
+    with pdfacts.open(data) as doc:
+        r1 = pdfacts.paths(doc, 0)
+        r2 = pdfacts.paths(doc, 0)
+    assert r1 == r2 == _W_FAULT, r1
+
+
+@pytest.mark.parametrize(
+    "content, line_width, fill_colour",
+    [
+        pytest.param(b"2 w 1 1 3 3 re S", 2.0, None, id="valid-w-2"),
+        pytest.param(b"0.5 w 1 1 3 3 re S", 0.5, None, id="valid-w-real"),
+        pytest.param(
+            b"1 0 0 rg 0 1 0 rg 1 1 3 3 re f",
+            None,
+            DisplayColour(red=0, green=255, blue=0, alpha=255),
+            id="valid-rg-green",
+        ),
+    ],
+)
+def test_path_clean_line_width_and_colour_controls(content, line_width, fill_colour):
+    data = _page_pdf(content)
+    with pdfacts.open(data) as doc:
+        r = pdfacts.paths(doc, 0)
+    assert isinstance(r, tuple) and len(r) == 1, r
+    if line_width is not None:
+        assert r[0].line_width == line_width, r[0].line_width
+    if fill_colour is not None:
+        assert r[0].fill_colour == fill_colour, r[0].fill_colour
+
+
+def test_path_incomplete_fill_and_stroke_colour_give_unknown_invalid():
+    with pdfacts.open(_page_pdf(b"1 0 0 rg 0 1 rg 1 1 3 3 re f")) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == _RG_FAULT, got
+    rg2 = Unknown(UnknownReason.INVALID, "RG with operands ISO 32000-1 does not allow")
+    with pdfacts.open(_page_pdf(b"1 0 RG 1 1 3 3 re S")) as doc:
+        got2 = pdfacts.paths(doc, 0)
+    assert got2 == rg2, got2
+
+
+def test_path_negative_width_not_refused_by_operand_type_count_check():
+    # Lead's rule: type and count only, NO value ranges and no `w >= 0` check.
+    # Whatever existing rule gives for -2 w (line width -2 or invalid-in-file
+    # width), it must not be our operand type/count fault detail.
+    with pdfacts.open(_page_pdf(b"-2 w 1 1 3 3 re S")) as doc:
+        r = pdfacts.paths(doc, 0)
+    assert not (isinstance(r, Unknown) and r.detail == _W_FAULT.detail), r
+
+
+def test_images_unaffected_by_malformed_path_operand_on_same_page():
+    # 2x1 DeviceGray image (2 bytes data) drawn by /Im Do on a page that also
+    # has malformed `(3) w`: paths() is Unknown invalid-in-file, while images()
+    # keeps the constructed 2x1 image (and is stable across call orders).
+    raw_img = b"\x00\xff"
+    data = _page_pdf(
+        b"(3) w q 20 0 0 20 10 10 cm /Im Do Q",
+        resources=b"<< /XObject << /Im 10 0 R >> >>",
+        objects={
+            10: stream(
+                raw_img,
+                b"/Type /XObject /Subtype /Image /Width 2 /Height 1"
+                b" /ColorSpace /DeviceGray /BitsPerComponent 8",
+            )
+        },
+    )
+    with pdfacts.open(data) as doc:
+        paths = pdfacts.paths(doc, 0)
+        im1 = pdfacts.images(doc, 0)
+        im2 = pdfacts.images(doc, 0)
+    assert paths == _W_FAULT, paths
+    assert im1 == im2
+    assert isinstance(im1, tuple) and len(im1) == 1, im1
+    assert im1[0].pixel_width == 2 and im1[0].pixel_height == 1, im1[0]
+
+
+@pytest.mark.parametrize(
+    "content, detail",
+    [
+        pytest.param(
+            b"/X J 0 0 2 2 re S", "J with operands ISO 32000-1 does not allow", id="J-name"
+        ),
+        pytest.param(
+            b"0 1 j 0 0 2 2 re S", "j with operands ISO 32000-1 does not allow", id="j-count"
+        ),
+        pytest.param(
+            b"(10) M 0 0 2 2 re S", "M with operands ISO 32000-1 does not allow", id="M-string"
+        ),
+        pytest.param(
+            b"[1 2] (0) d 0 0 2 2 re S",
+            "d with operands ISO 32000-1 does not allow",
+            id="d-bad-phase",
+        ),
+        pytest.param(
+            b"0.1 0.2 g 0 0 2 2 re f", "g with operands ISO 32000-1 does not allow", id="g-count"
+        ),
+        pytest.param(
+            b"/G G 0 0 2 2 re f", "G with operands ISO 32000-1 does not allow", id="G-name"
+        ),
+        pytest.param(
+            b"0 1 0 1 RG 0 0 2 2 re S", "RG with operands ISO 32000-1 does not allow", id="RG-count"
+        ),
+        pytest.param(
+            b"0 1 k 0 0 2 2 re f", "k with operands ISO 32000-1 does not allow", id="k-count"
+        ),
+        pytest.param(
+            b"(DeviceRGB) cs", "cs with operands ISO 32000-1 does not allow", id="cs-string"
+        ),
+        pytest.param(b"/A /B CS", "CS with operands ISO 32000-1 does not allow", id="CS-count"),
+        pytest.param(b"(x) sc", "sc with operands ISO 32000-1 does not allow", id="sc-string"),
+        pytest.param(b"/P SC", "SC with operands ISO 32000-1 does not allow", id="SC-name"),
+        pytest.param(
+            b"0 1 2 3 4 /P scn", "scn with operands ISO 32000-1 does not allow", id="scn-too-many"
+        ),
+        pytest.param(b"0 0 m 10 l", "l with operands ISO 32000-1 does not allow", id="l-count"),
+        pytest.param(b"(0) 0 m", "m with operands ISO 32000-1 does not allow", id="m-string"),
+        pytest.param(b"0 0 0 0 0 c", "c with operands ISO 32000-1 does not allow", id="c-count"),
+        pytest.param(b"0 1 2 v", "v with operands ISO 32000-1 does not allow", id="v-count"),
+        pytest.param(b"0 1 2 y", "y with operands ISO 32000-1 does not allow", id="y-count"),
+        pytest.param(b"0 0 10 re", "re with operands ISO 32000-1 does not allow", id="re-count"),
+        pytest.param(
+            b"1 h 0 0 2 2 re S", "h with operands ISO 32000-1 does not allow", id="h-operand"
+        ),
+        pytest.param(b"1 q Q", "q with operands ISO 32000-1 does not allow", id="q-operand"),
+        pytest.param(b"0 Q", "Q with operands ISO 32000-1 does not allow", id="Q-operand"),
+        pytest.param(b"1 S", "S with operands ISO 32000-1 does not allow", id="S-operand"),
+        pytest.param(b"1 f", "f with operands ISO 32000-1 does not allow", id="f-operand"),
+        pytest.param(b"1 n", "n with operands ISO 32000-1 does not allow", id="n-operand"),
+    ],
+)
+def test_path_operator_type_count_allowlist(content: bytes, detail: str):
+    data = _page_pdf(content)
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == Unknown(UnknownReason.INVALID, detail), got
+
+
+def test_clean_operators_used_validly_still_give_known_paths():
+    # Valid uses of every signature group in one content: numbers and integers
+    # as written, no ranges applied by this check (colours 0..1 valid anyway).
+    content = (
+        b"q 2 w 0 J 1 j 10 M [3 1] 0 d 0.2 g 0.3 G 0.1 0.2 0.3 rg 0.4 0.5 0.6 RG "
+        b"0.1 0.2 0.3 0.4 k 0.5 0.6 0.7 0.8 K /DeviceRGB cs 0.1 0.2 0.3 sc "
+        b"/DeviceGray CS 0.4 SC 0 0 m 5 5 l 1 1 2 2 3 3 c 1 2 3 4 v 4 3 2 1 y "
+        b"0 0 3 3 re h Q "
+        b"0 0 2 2 re S 0 0 2 2 re f 0 0 2 2 re B 0 0 2 2 re n"
+    )
+    data = _page_pdf(content)
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert isinstance(got, tuple), got
+
+
+def test_path_fault_inside_drawn_do_form_and_nested_form():
+    # Page content `q /X1 Do Q` is clean; form 10 draws form 11 via its own
+    # /Resources, and form 11 holds `(3) w`.
+    data = _page_pdf(
+        b"q /X1 Do Q",
+        resources=b"<< /XObject << /X1 10 0 R >> >>",
+        objects={
+            10: _form_stream(b"0 0 2 2 re f /X2 Do", b"<< /XObject << /X2 11 0 R >> >>"),
+            11: _form_stream(b"(3) w 0 0 2 2 re S"),
+        },
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+        imgs = pdfacts.images(doc, 0)
+    assert got == _W_FAULT, got
+    assert imgs == (), imgs
+
+
+def test_path_fault_in_selected_normal_appearance_only():
+    # Two widgets: object 6 selects /On stream 7 (which has `(3) w`) via /AS /On;
+    # object 8 has /AP /N states with clean /Off stream 10 and malformed /On
+    # stream 7-like object 11 but /AS /Off, so paths() reads its /Off stream 10
+    # and must not refuse for the unselected /On 11.
+    data = _page_pdf(
+        b"",
+        page_extra=b" /Annots [6 0 R]",
+        objects={
+            6: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [10 10 20 20]"
+                b" /AP << /N << /On 7 0 R /Off 12 0 R >> >> /AS /On >>"
+            ),
+            7: _form_stream(b"(3) w 0 0 2 2 re S"),
+            12: _form_stream(b"0 0 1 1 re f"),
+        },
+    )
+    with pdfacts.open(data) as doc:
+        got = pdfacts.paths(doc, 0)
+    assert got == _W_FAULT, got
+
+    data_off = _page_pdf(
+        b"",
+        page_extra=b" /Annots [8 0 R]",
+        objects={
+            8: (
+                b"<< /Type /Annot /Subtype /Widget /Rect [10 10 20 20]"
+                b" /AP << /N << /On 11 0 R /Off 12 0 R >> >> /AS /Off >>"
+            ),
+            11: _form_stream(b"(3) w 0 0 2 2 re S"),
+            12: _form_stream(b"0 0 1 1 re f"),
+        },
+    )
+    with pdfacts.open(data_off) as doc:
+        got_off = pdfacts.paths(doc, 0)
+    assert isinstance(got_off, tuple), got_off
+    assert not (isinstance(got_off, Unknown) and got_off.detail == _W_FAULT.detail), got_off
+
+
+def test_path_scan_warnings_kept_out_of_document_warnings():
+    # `(3) w` after a stray-# name `/X#zz` makes QPDF emit a `name with stray #`
+    # warning inside the path operand scan's own view. Those warnings must not
+    # reach Document.warnings, and the answer must be identical across calls.
+    data = _page_pdf(b"/X#zz w (3) w 1 1 3 3 re S")
+    with pdfacts.open(data) as doc:
+        pdfacts.images(doc, 0)
+        after_images = list(doc.warnings)
+        r1 = pdfacts.paths(doc, 0)
+        r2 = pdfacts.paths(doc, 0)
+        after_paths = list(doc.warnings)
+    assert after_paths == after_images, (after_images, after_paths)
+    assert r1 == r2 == _W_FAULT, (r1, r2)
+
+
+# --- 3. V1 omissions pins (V1 itself unchanged; measured values) ----------------
+
+
+def _v1_page(content: bytes) -> bytes:
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Resources << /Font << /F1 9 0 R >> >> /Contents 4 0 R >>"
+            ),
+            4: stream(content),
+            9: font,
+        },
+        1,
+    )
+
+
+def test_v1_absent_font_omission_pin():
+    data = _v1_page(b"BT /Absent 14 Tf 10 10 Td (A) Tj ET")
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules="v1")
+        dw = list(doc.warnings)
+    assert isinstance(v1, tuple) and len(v1) == 1, v1
+    assert (v1[0].text, v1[0].size, v1[0].render_mode) == ("A", 14.0, 0), v1[0]
+    assert dw == [], dw
+
+
+def test_v1_out_of_range_integer_tr_omission_pin():
+    data = _v1_page(b"BT /F1 14 Tf 3 Tr (A) Tj 19 Tr (B) Tj ET")
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules="v1")
+        dw = list(doc.warnings)
+    assert isinstance(v1, tuple) and len(v1) == 2, v1
+    assert [(g.text, g.render_mode) for g in v1] == [("A", 3), ("B", 3)], v1
+    assert dw == [], dw
+
+
+def test_v1_non_integer_tr_operand_omission_pin():
+    # Measured on PDFium 161.0.8216.0 V1: `(3) Tr` resets PDFium's render mode
+    # to 0 (so "B" gets render_mode 0 after "A" had 3), silently; V2/V3 refuse
+    # whole-page with invalid-in-file.
+    data = _v1_page(b"BT /F1 14 Tf 3 Tr (A) Tj (3) Tr (B) Tj ET")
+    with pdfacts.open(data) as doc:
+        v1 = pdfacts.glyphs(doc, 0, rules="v1")
+        v2 = pdfacts.glyphs(doc, 0, rules="v2")
+        v3 = pdfacts.glyphs(doc, 0, rules="v3")
+        dw = list(doc.warnings)
+    assert isinstance(v1, tuple) and len(v1) == 2, v1
+    assert [(g.text, g.render_mode) for g in v1] == [("A", 3), ("B", 0)], v1
+    assert dw == [], dw
+    want = Unknown(UnknownReason.INVALID, "Tr with operands ISO 32000-1 does not allow")
+    assert v2 == want and v3 == want, (v2, v3)
