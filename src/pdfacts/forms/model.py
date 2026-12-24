@@ -91,8 +91,7 @@ class Field:
     - `value`, `default_value`: The `/V` and the `/DV`: a string for a text, a
       tuple of strings for a combo box or a list box, a Name for a check box or
       a radio button. None where there is none; unknown, `not-read`, for a
-      signature and for a text written as a stream; unknown, `unreadable`,
-      for `value` where QPDF fails to read `/V`.
+      signature and for a text written as a stream.
     - `options`: The `/Opt` of a combo box or a list box. None where there is
       none, and for other types.
     - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
