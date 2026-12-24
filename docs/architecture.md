@@ -167,8 +167,8 @@ otherwise from the same glyphs. Other rules are a new member.
 
 Not covered:
 
-- modules, names that are not in `pdfacts.__all__`, and whatever begins with an
-  underscore;
+- modules, names that are not in `pdfacts.__all__`, and whatever else begins
+  with an underscore; `__version__` is in `__all__` and is covered;
 - the texts of messages, warnings and details, and `repr()`;
 - the cause and context of an error, and what the frames of its traceback
   hold;
