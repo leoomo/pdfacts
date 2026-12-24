@@ -3,18 +3,26 @@
     python examples/read_untrusted.py FILE
 
 The engines are native code, which a crafted file can crash or keep busy. So a
-child reads the file, with a time and a memory it cannot go beyond, and the
-parent takes nothing from a child that did not end well. The child runs as the
-same user: this guards against a crash and against a flood, not against a file
-that takes the child over (SECURITY.md).
+child reads the file, for a limited time, and the parent takes nothing from a
+child that did not end well, and no more than REPLY bytes from one that did.
+
+On Linux the child also limits its own memory. macOS does not hold that limit:
+there, limit the memory of the child from outside, or this script does not
+bound it. The child runs as the same user: this guards against a crash and a
+flood, not against a file that takes the child over (SECURITY.md).
 """
 
 import json
+import signal
 import subprocess
 import sys
+import threading
+from pathlib import Path
 
 SECONDS = 60
 MEMORY = 2 * 2**30
+FILE = 20 * 2**20
+REPLY = 16 * 2**20
 
 
 def child() -> None:
@@ -22,12 +30,13 @@ def child() -> None:
     if sys.platform == "linux":
         import resource
 
-        # macOS takes this limit and does not hold it.
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        memory = MEMORY if hard == resource.RLIM_INFINITY else min(MEMORY, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     import pdfacts
 
     limits = pdfacts.Limits(
-        max_bytes=20 * 2**20,
+        max_bytes=FILE,
         max_pages=500,
         max_objects=100_000,
         max_items_per_page=50_000,
@@ -36,7 +45,8 @@ def child() -> None:
     )
     pages = []
     try:
-        with pdfacts.open(sys.stdin.buffer.read(), limits=limits) as document:
+        # One byte more than allowed is enough for open() to refuse the file.
+        with pdfacts.open(sys.stdin.buffer.read(FILE + 1), limits=limits) as document:
             for page in document.pages:
                 words = pdfacts.words(document, page.index, rules=pdfacts.TextRules.V3)
                 if isinstance(words, pdfacts.Unknown):
@@ -52,24 +62,57 @@ def child() -> None:
         print(json.dumps({"pages": pages}))
 
 
-def words_of(data: bytes) -> dict:
-    """What the child says of the file; {"error": ...} where it did not end well."""
-    try:
-        ended = subprocess.run(
-            [sys.executable, __file__, "--child"], input=data, capture_output=True, timeout=SECONDS
-        )
-    except subprocess.TimeoutExpired:
+def words_of(path: Path) -> dict:
+    """What the child says of the file; {"error": ...} where it did not end well.
+
+    The process that calls this must not wait for children elsewhere, as a
+    handler of SIGCHLD may: the status of this child would be lost.
+    """
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        raise RuntimeError("SIGCHLD is ignored, so no child's status can be known")
+    if not path.is_file():  # a pipe or a device may never end
+        return {"error": "not a regular file"}
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        process.kill()
+
+    with (
+        path.open("rb") as file,
+        subprocess.Popen(
+            [sys.executable, __file__, "--child"],
+            stdin=file,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as process,
+    ):
+        timer = threading.Timer(SECONDS, stop)
+        timer.start()
+        try:
+            reply = process.stdout.read(REPLY + 1)
+            if len(reply) > REPLY:
+                process.kill()
+            status = process.wait()
+        finally:
+            timer.cancel()
+            process.kill()
+    if late.is_set():
         return {"error": f"took longer than {SECONDS} seconds"}
-    if ended.returncode != 0:
-        return {"error": f"ended with status {ended.returncode}"}
-    return json.loads(ended.stdout)
+    if len(reply) > REPLY:
+        return {"error": f"answered with more than {REPLY} bytes"}
+    if status != 0:
+        return {"error": f"ended with status {status}"}
+    try:
+        return json.loads(reply)
+    except ValueError:
+        return {"error": "answered with something else than JSON"}
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--child"]:
         child()
     elif len(sys.argv) == 2:
-        with open(sys.argv[1], "rb") as file:
-            print(json.dumps(words_of(file.read()), ensure_ascii=False, indent=2))
+        print(json.dumps(words_of(Path(sys.argv[1])), ensure_ascii=False, indent=2))
     else:
         sys.exit(__doc__)

@@ -25,15 +25,23 @@ class Limits:
       LimitUncheckedError.
     - `deadline_seconds`: Seconds from the start of open() or recover().
       open() checks it before each page is read; recover() once the file is
-      rebuilt and once the result is checked.
+      rebuilt and once the result is checked. Later it is checked before a
+      page is loaded and when a reader begins, also for a page already given.
+      A step that runs is not ended.
     - `max_render_pixels`: Pixels of one rendering, counted from the region
       and the scale; checked before the engine is called. Memory grows with
       the square of the scale, and a running engine call cannot be stopped.
-    - `max_items_per_page`: Entries of a page's /Annots; checked before any is
-      read.
+    - `max_items_per_page`: What one reader reads of one page. For
+      `annotations()` and `widgets()` the entries of /Annots, checked before
+      any is read. For `glyphs()`, `words()` and `lines()` the glyphs, white
+      space among them. For `paths()` and `images()` the entries of /Annots, and
+      on their own the paths and images of the content and the appearances
+      together. Reading stops at the first item beyond it. `fields()` does
+      not count.
     - `max_forms_per_page`: Content streams PDFium parses for one page: each
       form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
-      the normal appearances of each annotation. Counted by QPDF before PDFium
+      the normal appearances of each annotation, whose /Annots is read whole
+      for it. Counted by QPDF before PDFium
       loads the page, since the parsing is one engine call that cannot be
       stopped. When QPDF cannot count them, the page is refused with
       LimitUncheckedError.

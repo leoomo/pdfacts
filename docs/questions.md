@@ -7,19 +7,23 @@ file. A test runs every one of them.
 ## Which text rules do I use?
 
 `TextRules.V3` for new code. It reads the codes the content shows, white space
-included, and puts text of every direction into words and lines. `TextRules.V2` has
-the same glyphs, and words and lines of the upright text alone. `TextRules.V1` reads
-PDFium's characters; it stays the default so that the values of a caller who already
-uses it do not change, and it is the slowest of the three.
+included, and puts text of every direction into words and lines, where the place of a
+glyph is known. `TextRules.V2` reads the same glyphs from the same codes, but makes
+words and lines of the upright text alone; so `hyphen`, which looks at the rest of a
+line, can differ on turned text. `TextRules.V1` reads PDFium's characters; it stays the
+default so that the values of a caller who already uses it do not change.
 
 ```python
 with pdfacts.open(data) as document:
-    for line in pdfacts.lines(document, 0, rules=pdfacts.TextRules.V3):
-        print(line.text)
+    lines = pdfacts.lines(document, 0, rules=pdfacts.TextRules.V3)
+    if not isinstance(lines, pdfacts.Unknown):
+        for line in lines:
+            print(line.text)
 ```
 
 On the project's 104 forms, `lines()` with `V2` took two thirds of the processor
-time of `V1` (0.68 of its sum; macOS arm64, 2026-12-24). `V2` and `V3` leave the
+time of `V1` (0.65 of its sum; macOS arm64, 2026-12-24); the time of `V3` was not
+measured. `V2` and `V3` leave the
 whole page unknown where they do not read one of its fonts; `V1` then still gives
 what PDFium makes of it.
 
@@ -48,15 +52,15 @@ Decide by `reason`, which is part of the interface. `detail` is written for peop
 pdfacts gives user space, the coordinates written in the file: the origin is at the
 bottom left as a rule, y grows upwards, and neither the rotation of the page nor its
 crop box is applied. Many libraries give the page as it is shown, with y growing
-downwards from the top left. `geometry` has the matrix from the one to the other;
-`user_unit` says how many 1/72 inch one unit is.
+downwards from the top left. `geometry.to_display` applies the rotation and the box and
+leaves y growing upwards; subtract from `height` to turn it. `user_unit` says how many 1/72 inch one unit is.
 
 ```python
 with pdfacts.open(data) as document:
     geometry = document.pages[0].geometry
     corner = pdfacts.Point(geometry.visible_box.x0, geometry.visible_box.y0)
-    shown = geometry.to_display.apply(corner)  # origin at the bottom left, as shown
-    print(shown.x, geometry.height - shown.y, geometry.user_unit)  # from the top left
+    shown = geometry.to_display.apply(corner)  # from the bottom left, y upwards
+    print(shown.x, geometry.height - shown.y, geometry.user_unit)  # y downwards
 ```
 
 ## The file does not open
@@ -83,8 +87,9 @@ else:
 
 In a process of their own, with limits, a time and a memory: a crafted file can crash
 an engine, and no `except` catches that.
-[`examples/read_untrusted.py`](../examples/read_untrusted.py) does it in the standard
-library alone, and [SECURITY.md](../SECURITY.md) says what remains.
+[`examples/read_untrusted.py`](../examples/read_untrusted.py) does it with the standard
+library alone, but for the memory on macOS, which has to be limited from outside.
+[SECURITY.md](../SECURITY.md) says what remains.
 
 ## Threads or processes?
 
@@ -95,20 +100,25 @@ there; a document cannot be sent, its facts can. Use the start method `spawn` or
 
 ## The page has no words, though I see text
 
-Look at the glyphs first. Where there are some, the text is turned as the page is
-shown, and `V1` and `V2` leave it out of words and lines: use `TextRules.V3`. Where
-there are none, the page shows a picture of text, as a scan does. pdfacts does no
-OCR. Such a page has images and no glyphs; a scan with a text layer has glyphs that paint
-nothing, of render mode 3.
+Look at the glyphs first. Where there are none, the page may show a picture of text,
+as a scan does, or draw its letters as paths; pdfacts does no OCR. Where there are
+some, the text may be turned as the page is shown, which `V1` and `V2` leave out of
+words and lines: use `TextRules.V3`. It may also be white space alone, or glyphs whose
+place is unknown, which are in no word. A scan with a text layer often has glyphs that
+paint nothing, of render mode 3.
 
 ```python
 with pdfacts.open(data) as document:
-    glyphs = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V2)
+    glyphs = pdfacts.glyphs(document, 0, rules=pdfacts.TextRules.V3)
     images = pdfacts.images(document, 0)
-    if glyphs == () and images:
-        print("a picture alone")
-    elif not isinstance(glyphs, pdfacts.Unknown):
+    if isinstance(glyphs, pdfacts.Unknown):
+        print("the text is not known:", glyphs.reason, glyphs.detail)
+    elif glyphs:
         print(sum(glyph.render_mode == 3 for glyph in glyphs), "of", len(glyphs), "invisible")
+    elif isinstance(images, pdfacts.Unknown):
+        print("no text, the images are not known:", images.reason, images.detail)
+    else:
+        print("no text,", len(images), "images")
 ```
 
 ## What does pdfacts not do?

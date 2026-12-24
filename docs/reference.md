@@ -2,7 +2,8 @@
 
 Written by `tools/reference.py` from the docstrings, which `help()` shows as well;
 edit those and not this file. What the values mean across names, their spaces,
-limits and reasons, is in [conventions.md](conventions.md).
+limits and reasons, is in [conventions.md](conventions.md). The fields after `_: KW_ONLY` are
+given by name.
 
 - [Open a file](#open-a-file)
 - [A page](#a-page)
@@ -183,6 +184,7 @@ caller's to limit.
 
 ```python
 class PageGeometry:
+    _: KW_ONLY
     index: int
     visible_box: Rect
     rotation: int
@@ -238,6 +240,7 @@ Display space to user space.
 
 ```python
 class PageRef:
+    _: KW_ONLY
     page_index: int
     object_number: int | Unknown
     generation: int | Unknown
@@ -253,6 +256,7 @@ Which page: its index, and its object in the file when that is known.
 
 ```python
 class Bitmap:
+    _: KW_ONLY
     width: int
     height: int
     row_length: int
@@ -307,7 +311,8 @@ class Unknown:
 A value that could not be determined, and why.
 
 It has no truth value: `if value:` raises TypeError. Test it with
-`isinstance(value, pdfacts.Unknown)`.
+`isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
+detail are.
 
 - `reason`: An `UnknownReason`, for programs.
 - `detail`: What happened, for people; not to be parsed, and empty where
@@ -415,13 +420,15 @@ The rule sets of `glyphs()`, `words()` and `lines()`.
   the white space.
 - `V2`: The codes the page's content shows, white space included, read on
   QPDF's tokens.
-- `V3`: The glyphs of V2, and words and lines that take the rotated ones too,
-  each line holding one direction.
+- `V3`: The glyphs of V2 but for `hyphen`, which depends on the lines, and
+  words and lines that take the rotated ones too, each line holding one
+  direction.
 
 ### Glyph
 
 ```python
 class Glyph:
+    _: KW_ONLY
     ref: GlyphRef
     text: str | Unknown
     origin: Point | Unknown
@@ -431,8 +438,12 @@ class Glyph:
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
-    fill_alpha: float | None | Unknown = Unknown(reason=<UnknownReason.NOT_READ: 'not-read'>, detail="the glyph's rule set does not read the alphas")
-    stroke_alpha: float | None | Unknown = Unknown(reason=<UnknownReason.NOT_READ: 'not-read'>, detail="the glyph's rule set does not read the alphas")
+    fill_alpha: float | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "the glyph's rule set does not read the alphas"
+    )
+    stroke_alpha: float | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "the glyph's rule set does not read the alphas"
+    )
 ```
 
 What one place of a page's text draws: a character PDFium reads from the
@@ -468,6 +479,7 @@ content, or several it gives at one origin, a ligature it expanded.
 
 ```python
 class GlyphRef:
+    _: KW_ONLY
     page_index: int
     glyph_index: int
     rules: TextRules
@@ -487,6 +499,7 @@ glyphs have the same references, which say V2; V3 never stands here.
 
 ```python
 class Word:
+    _: KW_ONLY
     page_index: int
     glyphs: tuple[int, ...]
     text: str | Unknown
@@ -506,6 +519,7 @@ Glyphs of one line with no space between them.
 
 ```python
 class Line:
+    _: KW_ONLY
     page_index: int
     words: tuple[int, ...]
     text: str | Unknown
@@ -543,6 +557,7 @@ The terminal fields of the document, depth first from /AcroForm /Fields.
 
 ```python
 class Widget:
+    _: KW_ONLY
     ref: AnnotationRef
     rect: Rect | Unknown
     annotation_flags: int | Unknown
@@ -572,10 +587,14 @@ One widget of a page: an annotation that belongs to a field.
   None where they are absent.
 - `border`: The `/BS`. None where it has neither a width nor a style.
 
+Where the engines disagree on the widget, every fact but its place in
+/Annots is unknown, `engines-disagree`, also one the file does not have.
+
 ### Field
 
 ```python
 class Field:
+    _: KW_ONLY
     ref: FieldRef
     name: str | Unknown
     partial_names: tuple[str, ...] | Unknown
@@ -607,7 +626,7 @@ inherited from the fields above it where its own dictionary has none.
   none, and for other types.
 - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
-`Unknown` compares by value, so two unknown refs are equal; group widgets
+Two unknown refs with the same reason and detail are equal; group widgets
 by `field.ref` only where its `object_number` is an int.
 
 #### Field.written_name
@@ -625,6 +644,7 @@ is known.
 
 ```python
 class FieldRef:
+    _: KW_ONLY
     object_number: int | None | Unknown
     generation: int | None | Unknown
     path: tuple[int, ...] | None | Unknown
@@ -721,6 +741,7 @@ writes them. Or why they are unknown.
 
 ```python
 class Annotation:
+    _: KW_ONLY
     ref: AnnotationRef
     rect: Rect | Unknown
     annotation_flags: int | Unknown
@@ -749,12 +770,13 @@ too, with the form's view of it besides.
   is absent or refers to nothing, unknown where it is no reference to a
   dictionary.
 
-`Unknown` compares by value, so two unknown values are equal.
+Two unknown values with the same reason and detail are equal.
 
 ### AnnotationAppearance
 
 ```python
 class AnnotationAppearance:
+    _: KW_ONLY
     ref: ObjectRef
     bbox: Rect | Unknown | None = None
     matrix: Matrix | Unknown | None = None
@@ -772,6 +794,7 @@ The appearance an annotation's /AP selects, as the file writes it.
 
 ```python
 class AnnotationRef:
+    _: KW_ONLY
     page_index: int
     annotation_index: int
     kind: str
@@ -810,6 +833,7 @@ The images the page places, in drawing order; or why they are unknown.
 
 ```python
 class Path:
+    _: KW_ONLY
     ref: GraphicRef
     subpaths: tuple[Subpath, ...] | Unknown
     fill: FillRule | None | Unknown
@@ -844,9 +868,9 @@ A path the page draws, in user space.
 ```python
 class Subpath:
     segments: tuple[Segment, ...]
-    shape: ShapeKind
-    rect: Rect | None
-    quad: Quad | None
+    shape: ShapeKind = field(init=False)
+    rect: Rect | None = field(init=False)
+    quad: Quad | None = field(init=False)
 ```
 
 A move, the segments that follow it, and the shape they make.
@@ -1002,6 +1026,7 @@ lies outside the range.
 
 ```python
 class Image:
+    _: KW_ONLY
     ref: GraphicRef
     corners: Quad | Unknown
     pixel_width: int | Unknown
@@ -1052,6 +1077,7 @@ Pattern is not among them: an image's colour space is never a pattern
 
 ```python
 class GraphicRef:
+    _: KW_ONLY
     page_index: int
     annotation: AnnotationRef | None
     drawing_index: int
@@ -1098,6 +1124,7 @@ One that does not fit what the scripts before it left is unknown,
 
 ```python
 class Inspection:
+    _: KW_ONLY
     size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
@@ -1124,6 +1151,7 @@ What pdfacts reads of a file's structure and its active content, through QPDF.
 
 ```python
 class ObjectCounts:
+    _: KW_ONLY
     total: int
     streams: int
     object_streams: int
@@ -1143,6 +1171,7 @@ The objects QPDF reads, and of them each kind.
 
 ```python
 class PageContents:
+    _: KW_ONLY
     page_index: int
     ref: ObjectRef
     form: ContentsForm
@@ -1184,6 +1213,7 @@ How a page writes /Contents.
 
 ```python
 class Contents:
+    _: KW_ONLY
     streams: tuple[ContentsStream, ...]
     others: int
 ```
@@ -1198,6 +1228,7 @@ What a /Contents names: its streams, and its entries that are none.
 
 ```python
 class ContentsStream:
+    _: KW_ONLY
     ref: ObjectRef
     length: int | Unknown
     length_indirect: bool
@@ -1214,6 +1245,7 @@ A stream of a page's /Contents and the /Length its dictionary writes.
 
 ```python
 class Encryption:
+    _: KW_ONLY
     ref: ObjectRef | None
     filter: Name | None | Unknown
     sub_filter: Name | None | Unknown
@@ -1288,6 +1320,7 @@ How strings, streams or embedded files are encrypted (ISO 32000-2, 7.6).
 
 ```python
 class CryptFilter:
+    _: KW_ONLY
     name: Name | Unknown
     cfm: Name | None | Unknown
 ```
@@ -1303,6 +1336,7 @@ A crypt filter of the encryption dictionary's /CF, as written.
 
 ```python
 class Permissions:
+    _: KW_ONLY
     print: bool
     modify: bool
     copy: bool
@@ -1332,6 +1366,7 @@ others are None.
 
 ```python
 class ActiveContent:
+    _: KW_ONLY
     actions: tuple[Action, ...] | Unknown
     sequences: tuple[tuple[int, ...], ...] | Unknown
     triggers: tuple[ActionTrigger, ...] | Unknown
@@ -1363,6 +1398,7 @@ into `sequences` and `actions`, the entries of `sequences` into
 
 ```python
 class ActionTrigger:
+    _: KW_ONLY
     place: ActionPlace
     owner: ObjectRef
     page_index: int | None
@@ -1416,6 +1452,7 @@ Where an entry names an action to run (ISO 32000-2, 12.6.3).
 
 ```python
 class Action:
+    _: KW_ONLY
     kind: Name | None | Unknown
     ref: ObjectRef
     next: int | None
@@ -1439,6 +1476,7 @@ An action dictionary, or a stream read as its dictionary.
 
 ```python
 class Script:
+    _: KW_ONLY
     action_index: int
     ref: ObjectRef | None
     script: str | Unknown
@@ -1458,6 +1496,7 @@ The script of one action of kind `JavaScript`.
 
 ```python
 class EmbeddedFile:
+    _: KW_ONLY
     specification: ObjectRef
     streams: int
 ```
@@ -1472,6 +1511,7 @@ A file specification whose /EF names its embedded file streams.
 
 ```python
 class ObjectRef:
+    _: KW_ONLY
     object_number: int
     generation: int
 ```
@@ -1555,6 +1595,7 @@ unencrypted with its strings and streams still encrypted
 
 ```python
 class Recovery:
+    _: KW_ONLY
     data: bytes
     page_count: int
     warnings: tuple[str, ...]
@@ -1621,6 +1662,7 @@ content. A signature of the input no longer matches the bytes.
 
 ```python
 class Decryption:
+    _: KW_ONLY
     data: bytes
     page_count: int
 ```
@@ -1686,6 +1728,7 @@ QPDF writes the file anew without its encryption (decrypt()'s operation).
 
 ```python
 class Edited:
+    _: KW_ONLY
     data: bytes
     page_count: int
     warnings: tuple[str, ...]
@@ -1703,6 +1746,7 @@ A file written by the edit session, checked against its operations.
 
 ```python
 class Limits:
+    _: KW_ONLY
     max_bytes: int | None = None
     max_pages: int | None = None
     max_objects: int | None = None
@@ -1724,15 +1768,23 @@ None means no limit. Each is checked as early as it can be.
   LimitUncheckedError.
 - `deadline_seconds`: Seconds from the start of open() or recover().
   open() checks it before each page is read; recover() once the file is
-  rebuilt and once the result is checked.
+  rebuilt and once the result is checked. Later it is checked before a
+  page is loaded and when a reader begins, also for a page already given.
+  A step that runs is not ended.
 - `max_render_pixels`: Pixels of one rendering, counted from the region
   and the scale; checked before the engine is called. Memory grows with
   the square of the scale, and a running engine call cannot be stopped.
-- `max_items_per_page`: Entries of a page's /Annots; checked before any is
-  read.
+- `max_items_per_page`: What one reader reads of one page. For
+  `annotations()` and `widgets()` the entries of /Annots, checked before
+  any is read. For `glyphs()`, `words()` and `lines()` the glyphs, white
+  space among them. For `paths()` and `images()` the entries of /Annots, and
+  on their own the paths and images of the content and the appearances
+  together. Reading stops at the first item beyond it. `fields()` does
+  not count.
 - `max_forms_per_page`: Content streams PDFium parses for one page: each
   form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
-  the normal appearances of each annotation. Counted by QPDF before PDFium
+  the normal appearances of each annotation, whose /Annots is read whole
+  for it. Counted by QPDF before PDFium
   loads the page, since the parsing is one engine call that cannot be
   stopped. When QPDF cannot count them, the page is refused with
   LimitUncheckedError.
@@ -2040,6 +2092,7 @@ start it.
 
 ```python
 class EngineInfo:
+    _: KW_ONLY
     pdfacts: str
     pypdfium2: str
     pdfium: str

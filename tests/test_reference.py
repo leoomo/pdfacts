@@ -33,6 +33,19 @@ def test_every_exported_name_stands_in_one_section():
     assert sorted(listed) == sorted(pdfacts.__all__)
 
 
+def test_the_tool_refuses_a_name_without_a_section(monkeypatch):
+    monkeypatch.setattr(pdfacts, "Novel", pdfacts.Point, raising=False)
+    monkeypatch.setattr(pdfacts, "__all__", [*pdfacts.__all__, "Novel"])
+    with pytest.raises(SystemExit, match="Novel"):
+        reference.main(["--check"])
+
+
+def test_a_class_says_which_fields_are_given_by_name():
+    shown = {name: reference._shape(name, getattr(pdfacts, name)) for name in ("Limits", "Point")}
+    assert shown["Limits"].splitlines()[1] == "    _: KW_ONLY"
+    assert "KW_ONLY" not in shown["Point"]
+
+
 @pytest.mark.parametrize("kind", FACTS, ids=lambda kind: kind.__name__)
 def test_the_docstring_of_a_fact_names_every_field(kind):
     """As `name`, in the list of its class or, for an inherited field, of the class it is from."""

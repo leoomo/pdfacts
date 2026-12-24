@@ -96,7 +96,7 @@ class Field:
       none, and for other types.
     - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
-    `Unknown` compares by value, so two unknown refs are equal; group widgets
+    Two unknown refs with the same reason and detail are equal; group widgets
     by `field.ref` only where its `object_number` is an int.
     """
 
@@ -168,6 +168,9 @@ class Widget(Annotation):
     - `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
       None where they are absent.
     - `border`: The `/BS`. None where it has neither a width nor a style.
+
+    Where the engines disagree on the widget, every fact but its place in
+    /Annots is unknown, `engines-disagree`, also one the file does not have.
     """
 
     field: Field | Unknown

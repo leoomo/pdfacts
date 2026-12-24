@@ -14,8 +14,9 @@ class TextRules(StrEnum):
       the white space.
     - `V2`: The codes the page's content shows, white space included, read on
       QPDF's tokens.
-    - `V3`: The glyphs of V2, and words and lines that take the rotated ones too,
-      each line holding one direction.
+    - `V3`: The glyphs of V2 but for `hyphen`, which depends on the lines, and
+      words and lines that take the rotated ones too, each line holding one
+      direction.
     """
 
     V1 = "v1"

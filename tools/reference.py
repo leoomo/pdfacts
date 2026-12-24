@@ -123,10 +123,15 @@ SECTIONS: dict[str, tuple[str, ...]] = {
 
 def reference() -> str:
     """The whole text of docs/reference.md."""
+    listed = [name for names in SECTIONS.values() for name in names]
+    if sorted(listed) != sorted(pdfacts.__all__):
+        odd = sorted({*listed} ^ {*pdfacts.__all__}) or "a name twice"
+        raise SystemExit(f"SECTIONS and pdfacts.__all__ differ: {odd}")
     parts = [
         "# Reference\n\nWritten by `tools/reference.py` from the docstrings, which `help()` shows"
         " as well;\nedit those and not this file. What the values mean across names, their"
-        " spaces,\nlimits and reasons, is in [conventions.md](conventions.md).\n"
+        " spaces,\nlimits and reasons, is in [conventions.md](conventions.md). The fields after"
+        " `_: KW_ONLY` are\ngiven by name.\n"
     ]
     parts += [f"- [{title}](#{_anchor(title)})" for title in SECTIONS]
     for title, names in SECTIONS.items():
@@ -186,9 +191,13 @@ def _shape(name: str, kind: type) -> str:
         ).replace("'", '"')
     if dataclasses.is_dataclass(kind):
         fields = [
-            f"    {field.name}: {_annotation(field.type)}{_default(field.default)}"
+            f"    {field.name}: {_annotation(field.type)}"
+            + (_default(field.default) if field.init else " = field(init=False)")
             for field in dataclasses.fields(kind)
         ]
+        by_name = [field.name for field in dataclasses.fields(kind) if field.kw_only]
+        if by_name:  # as a dataclass writes it: what follows is given by name only
+            fields.insert(len(fields) - len(by_name), "    _: KW_ONLY")
         return "\n".join([f"class {name}:", *(fields or ["    pass"])])
     if issubclass(kind, Exception):
         held = [
@@ -236,6 +245,9 @@ def _default(value: object) -> str:
         return f" = {type(value).__name__}.{value.name}"
     if isinstance(value, str):
         return f' = "{value}"'
+    if isinstance(value, pdfacts.Unknown):
+        # In three lines, as ruff formats it: with a field before it, it does not fit in one.
+        return f' = Unknown(\n        UnknownReason.{value.reason.name}, "{value.detail}"\n    )'
     return f" = {value!r}"
 
 

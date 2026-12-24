@@ -58,7 +58,7 @@ class Annotation:
       is absent or refers to nothing, unknown where it is no reference to a
       dictionary.
 
-    `Unknown` compares by value, so two unknown values are equal.
+    Two unknown values with the same reason and detail are equal.
     """
 
     ref: AnnotationRef

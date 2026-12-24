@@ -32,7 +32,8 @@ class Unknown:
     """A value that could not be determined, and why.
 
     It has no truth value: `if value:` raises TypeError. Test it with
-    `isinstance(value, pdfacts.Unknown)`.
+    `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
+    detail are.
 
     - `reason`: An `UnknownReason`, for programs.
     - `detail`: What happened, for people; not to be parsed, and empty where

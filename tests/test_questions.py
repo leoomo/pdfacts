@@ -4,7 +4,9 @@ The file they read is the one of test_readme_examples.py; what they print is
 compared with what it was built from.
 """
 
+import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,13 +24,23 @@ QUESTIONS = (ROOT / "docs" / "questions.md").read_text(encoding="utf-8")
 BLOCKS = re.findall(r"^```python\n(.*?)^```$", QUESTIONS, flags=re.DOTALL | re.MULTILINE)
 WORDS = [*TEXT.split(), TURNED]
 
-# A picture alone, a picture with invisible text, and text without a font.
+# A picture alone, a picture with invisible text, text without a font, and a page
+# whose /Annots is not an array.
 SCAN = build({**OBJECTS, 4: stream(b"q 200 0 0 100 0 0 cm /Im Do Q")}, 1)
 LAYER = build({**OBJECTS, 4: stream(b"/Im Do BT 3 Tr /F1 10 Tf 20 60 Td (ab) Tj ET")}, 1)
 NO_FONT = build({**OBJECTS, 4: stream(b"BT (ab) Tj ET")}, 1)
+NO_ANNOTATIONS = build(
+    {
+        **OBJECTS,
+        3: re.sub(rb"/Annots \[[^]]*\]", b"/Annots 12", OBJECTS[3]),
+        4: stream(b"/Im Do"),
+    },
+    1,
+)
 
 RUNS = [
     ("line.text", DATA, f"{TEXT}\n{TURNED}\n"),
+    ("line.text", NO_FONT, ""),
     ("the page is not known:", DATA, "".join(f"{word}\n" for word in WORDS)),
     (
         "the page is not known:",
@@ -41,9 +53,20 @@ RUNS = [
     ("geometry.to_display.apply", DATA, f"{float(PAGE[2])} 0.0 1.0\n"),
     ("a password is needed", DATA, "1 None\n"),
     ("a password is needed", encrypt(DATA, user="user", owner="owner"), "a password is needed\n"),
-    ("a picture alone", SCAN, "a picture alone\n"),
-    ("a picture alone", LAYER, "2 of 2 invisible\n"),
-    ("a picture alone", DATA, f"0 of {len(TEXT + TURNED)} invisible\n"),
+    ("invisible", SCAN, "no text, 1 images\n"),
+    ("invisible", LAYER, "2 of 2 invisible\n"),
+    ("invisible", DATA, f"0 of {len(TEXT + TURNED)} invisible\n"),
+    (
+        "invisible",
+        NO_FONT,
+        "the text is not known: invalid-in-file"
+        " the content shows text before Tf or gs sets a font\n",
+    ),
+    (
+        "invisible",
+        NO_ANNOTATIONS,
+        "no text, the images are not known: invalid-in-file /Annots is not an array\n",
+    ),
 ]
 
 
@@ -105,17 +128,57 @@ def test_a_file_from_a_stranger(data, expected, tmp_path):
     [
         ("os.kill(os.getpid(), 11)", "ended with status -11"),
         ("print('{'); sys.exit(1)", "ended with status 1"),
+        ("print('{'); sys.exit()", "answered with something else than JSON"),
         ("time.sleep(60)", "took longer than 3 seconds"),
+        ("sys.stdout.close(); os.close(1); time.sleep(60)", "took longer than 3 seconds"),
+        ("print('x' * 2000); sys.exit()", "answered with more than 1000 bytes"),
+        ("print('x' * 10**6); time.sleep(60)", "answered with more than 1000 bytes"),
+        ("sys.stderr.write('x' * 10**6); sys.exit(1)", "ended with status 1"),
     ],
+    ids=["crash", "status", "no JSON", "late", "late and silent", "long", "longer", "errors"],
 )
 def test_a_child_that_does_not_end_well_gives_nothing(body, error, tmp_path):
     text = EXAMPLE.read_text(encoding="utf-8").replace("SECONDS = 60", "SECONDS = 3")
+    text = text.replace("REPLY = 16 * 2**20", "REPLY = 1000")
     text = text.replace(
         "    limits = pdfacts.Limits(", f"    import os, time; {body}\n    limits = dict("
     )
     (tmp_path / "script.py").write_text(text, encoding="utf-8")
     (tmp_path / "file.pdf").write_bytes(DATA)
     assert example(tmp_path / "file.pdf", tmp_path / "script.py") == {"error": error}
+
+
+def test_a_file_beyond_the_size_is_not_read_whole(tmp_path):
+    with (tmp_path / "file.pdf").open("wb") as file:
+        file.write(DATA)
+        file.truncate(2**34)  # sparse: 16 GiB, more than the child may hold on Linux
+    assert example(tmp_path / "file.pdf") == {"error": "LimitExceededError"}
+
+
+def test_what_is_no_file_is_not_waited_for(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    assert example(tmp_path / "pipe") == {"error": "not a regular file"}
+    assert example(tmp_path / "absent") == {"error": "not a regular file"}
+
+
+def test_no_status_no_answer(tmp_path):
+    """With SIGCHLD ignored, a child that failed looks like one that did not."""
+    (tmp_path / "file.pdf").write_bytes(DATA)
+    code = (
+        "import pathlib, runpy, signal, sys\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        "words_of = runpy.run_path(sys.argv[1])['words_of']\n"
+        "words_of(pathlib.Path(sys.argv[2]))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, EXAMPLE, tmp_path / "file.pdf"],
+        capture_output=True,
+        text=True,
+        timeout=100,
+    )
+    assert done.returncode == 1
+    assert done.stdout == ""
+    assert "RuntimeError: SIGCHLD is ignored" in done.stderr
 
 
 def test_what_the_text_says_of_turned_text():
@@ -125,3 +188,14 @@ def test_what_the_text_says_of_turned_text():
             assert pdfacts.glyphs(document, 0, rules=rules)
             assert pdfacts.words(document, 0, rules=rules) == ()
         assert pdfacts.words(document, 0) == pdfacts.words(document, 0, rules="v1")
+
+
+def test_what_the_text_says_of_hyphens():
+    """V2 and V3 have the same glyphs but for `hyphen`: the page is shown upside down."""
+    turned = build({**OBJECTS, 4: stream(b"BT /F1 10 Tf 20 60 Td (a-) Tj ET")}, 1)
+    with pdfacts.open(turned) as document:
+        v2 = pdfacts.glyphs(document, 0, rules="v2")
+        v3 = pdfacts.glyphs(document, 0, rules="v3")
+    assert [(one.text, one.hyphen) for one in v2] == [("a", False), ("-", False)]
+    assert [(one.text, one.hyphen) for one in v3] == [("a", False), ("-", True)]
+    assert [dataclasses.replace(one, hyphen=False) for one in v3] == list(v2)
