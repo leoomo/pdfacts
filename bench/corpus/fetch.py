@@ -1,7 +1,10 @@
-"""Fetch the corpus files named in manifest.csv and verify them.
+"""Fetch the corpus files named in a manifest and verify them.
 
-Files are written to bench/corpus/files/, which is not committed. Every file
-ends in exactly one state:
+The default manifest is manifest.csv; its files are written to
+bench/corpus/files/. Every manifest is a CSV of the same shape and its files
+are written to a folder of its own beside it, named by the manifest's stem
+(general.csv fetches into bench/corpus/general/); none is committed. Every
+file ends in exactly one state:
 
   ok             present, SHA-256 equals the manifest
   changed        the source now serves different bytes; kept as NAME.changed
@@ -30,6 +33,8 @@ How the script behaves towards the hosts:
 
 Usage:
   python bench/corpus/fetch.py                  verify what is present, fetch the rest
+  python bench/corpus/fetch.py --manifest P     read the manifest P (default manifest.csv;
+                                                general.csv fetches into general/)
   python bench/corpus/fetch.py --verify-only    no network access
   python bench/corpus/fetch.py --from DIR       copy matching files from a local folder
   python bench/corpus/fetch.py --only ID ...    restrict to some manifest ids
@@ -48,13 +53,23 @@ import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "manifest.csv"
-FILES = HERE / "files"
+
+
+def files_folder(manifest: Path) -> Path:
+    """The folder a manifest's files are kept in, next to the manifest:
+    manifest.csv's files stay in files/, every other manifest gets a folder
+    of its own, named by the stem."""
+    if manifest.name == MANIFEST.name:
+        return manifest.parent / "files"
+    return manifest.parent / manifest.stem
+
+
 # Several publishers require automated clients to identify themselves.
 ROBOTS_AGENT = "pdfacts-corpus-fetch"
 USER_AGENT = f"{ROBOTS_AGENT}/0.3 (checks published forms against recorded hashes)"
@@ -261,15 +276,17 @@ def check_source(
     return "ok", ""
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--check-sources", action="store_true")
     parser.add_argument("--from", dest="local", type=Path)
     parser.add_argument("--only", nargs="*", default=[])
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    with MANIFEST.open(encoding="utf-8", newline="") as handle:
+    manifest = args.manifest if args.manifest.is_absolute() else (Path.cwd() / args.manifest)
+    with manifest.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     if args.only:
         rows = [row for row in rows if row["id"] in set(args.only)]
@@ -287,11 +304,12 @@ def main() -> int:
         print(f"{len(rows)} sources: {summary}")
         return 0 if set(counts) <= {"ok", "skipped"} else 1
 
-    FILES.mkdir(exist_ok=True)
+    files = files_folder(manifest)
+    files.mkdir(exist_ok=True)
     for row in rows:
         state, note = process(
             row,
-            files=FILES,
+            files=files,
             local=args.local,
             network=not args.verify_only,
             pacer=pacer,

@@ -373,9 +373,15 @@ class QpdfDocument:
         # (page_content_text) and dropped at close(), so that the fonts held
         # are those of one page, not those of the document (_PageFonts).
         self._fonts: dict[tuple[int, int], Font] = {}
-        # The input, for the view that is not the text reader's (_QuietView).
+        # The input, for the views opened after open(): the text's and the
+        # quiet ones (_QuietView).
         self._data = data
         self._password = password
+        # The view the text of pages is read from, opened at the first read;
+        # with all it opened that is not closed yet, each view before its input
+        # (_text_view).
+        self._text_reader: pikepdf.Pdf | None = None
+        self._text_unclosed: list[pikepdf.Pdf | _Input] = []
         # One for the document, opened at the first read, closed with it.
         self._quiet_view = _QuietView(data, password)
         self._colour_view = _QuietView(data, password)
@@ -405,9 +411,7 @@ class QpdfDocument:
                 # Walked now, so that what QPDF changed is among the warnings
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
-                as_written = _page_objects_as_written(unwalked)
-                table = unwalked.get_xref_table()
-                objects_as_written = _objects_as_written(unwalked, table)
+                as_written, table, objects_as_written = _prepared(unwalked)
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -1032,55 +1036,131 @@ class QpdfDocument:
         self._check_open()
         objgen = self._annotated_page(index)
         with _translated():
-            page = self._unwalked.get_object(objgen)
-            resources = _inherited(page, "/Resources")
-            top = _Context(resources, ("page",), resources, ("page",))
             self.warnings()
             misread = self._misread()
-            read = self._read_page_text(page, top, objgen, cap)
-            if isinstance(read, ContentText):
-                return read
-            lost = ContentText(
-                (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
-            )
-            machine, colours, said = read
-            if not said:
-                if misread or self._misread():
-                    return lost
-                return ContentText(
-                    tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
-                )
-            # The first read is not kept while the page is read again.
-            del read, machine, colours, said
-            # QPDF warns of the content and of the streams it decodes each time it
-            # reads them, but of some objects once, as it first reads them: the
-            # page is read again, and what QPDF says again it says on every later
-            # read. A page that makes QPDF warn of its content, or mis-read an
-            # object, gives the same detail whichever page was read first (#242).
-            # A page whose only warning is given once, of an object it does not
-            # mis-read, says that QPDF mis-read an object where QPDF has warned of
-            # one on another page, and otherwise that it warns while it reads the
-            # content (#244).
-            again = self._read_page_text(page, top, objgen, cap)
-            if isinstance(again, ContentText):
-                return again
-            if again[2]:
-                return ContentText(
-                    (), False, ("unreadable", "QPDF warns while it reads the content")
-                )
+            view = self._text_view()
+            # Taken away while the page is read, and given back only where the
+            # read ended with the view as clean as before: a read that is broken
+            # off, or that heard a warning QPDF does not repeat, closes it.
+            self._text_reader = None
+            kept = False
+            try:
+                answer, kept = self._text_answer(view, objgen, cap, misread)
+            finally:
+                if kept:
+                    self._text_reader = view
+                else:
+                    self._close_text_view()
+            return answer
+
+    def _text_answer(
+        self, view: pikepdf.Pdf, objgen: tuple[int, int], cap: int | None, misread: bool
+    ) -> tuple[ContentText, bool]:
+        """The page's text for page_content_text(), read from `view`, and whether
+        the view can be read from again: whether every object it resolved read
+        without a warning QPDF gives once."""
+        read, said = self._read_page_text(view, objgen, cap)
+        if isinstance(read, ContentText):
+            return read, not said
+        lost = ContentText(
+            (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
+        )
+        if not said:
             if misread or self._misread():
-                return lost
-            return ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
+                return lost, True
+            machine, colours = read
+            known = ContentText(
+                tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
+            )
+            return known, True
+        # The first read is not kept while the page is read again. The warnings
+        # are counted, not only told apart: what QPDF says once of an object can
+        # be in the words it says again of a stream on every read.
+        first = Counter(said)
+        del read, said
+        # QPDF warns of the content and of the streams it decodes each time it
+        # reads them, but of an object once, as it first resolves it, and gives
+        # what it made of it from then on without a word. The page is read
+        # again: what QPDF says again it says on every read. Where it does not
+        # say all of it again, the view holds an object it warned of: the view
+        # is closed, with the fonts read from it, which may have read clean only
+        # because the object was resolved before, and the next page is read from
+        # a new view, where the object warns again for any page that resolves
+        # it. So a page gives the same answer whichever pages, and readers, came
+        # before (#242, #244).
+        again, said = self._read_page_text(view, objgen, cap)
+        if isinstance(again, ContentText):
+            return again, False
+        clean = not first - Counter(said)
+        # Of what QPDF said once, the page's own warnings decide, not those of
+        # pages read before it.
+        if not said and not all(map(_countable, first)):
+            return lost, clean
+        content = ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
+        return content, clean
+
+    def _text_view(self) -> pikepdf.Pdf:
+        """The view the text of pages is read from: one of its own, so that no
+        other reader resolves an object of it first, and a warning QPDF gives
+        once of an object is heard by the text that needs the object. Closed
+        where the text heard a warning QPDF does not repeat (page_content_text)."""
+        if self._text_reader is None:
+            # What a broken-off preparation or close left is closed first.
+            self._close_text_view()
+            before = len(self._text_unclosed)
+            view = _opened(
+                self._data,
+                self._password,
+                self._text_unclosed,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            self._text_unclosed.insert(before, view)
+            _prepared(view)
+            # What QPDF says of the file as it opens and is prepared, the view
+            # the values come from said too.
+            view.get_warnings()
+            self._text_reader = view
+        return self._text_reader
+
+    def _close_text_view(self) -> None:
+        """Close the text's view, and forget the fonts read from it; the next
+        page opens another. An engine's error in closing changes no answer; what
+        an interrupt kept from being closed stays listed, for the next close."""
+        self._text_reader = None
+        self._fonts = {}
+        if self._text_unclosed:
+            with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                close_each(*self._text_unclosed)
+            self._text_unclosed = []
 
     def _read_page_text(
-        self, page: pikepdf.Object, top: _Context, objgen: tuple[int, int], cap: int | None
-    ) -> ContentText | tuple[TextMachine, _Colours, list[str]]:
-        """One read of the page's text for page_content_text(): the answer where
-        the read ends early, or the machine, the colours and what QPDF warned of."""
+        self, view: pikepdf.Pdf, objgen: tuple[int, int], cap: int | None
+    ) -> tuple[ContentText | tuple[TextMachine, _Colours], list[str]]:
+        """One read of the page's text from `view` for page_content_text(): the
+        answer where the read ends early, or the machine and the colours; and
+        what QPDF warned of while the page was read, the read's end too."""
+        said: list[str] = []
+        try:
+            page = view.get_object(objgen)
+            resources = _inherited(page, "/Resources")
+            top = _Context(resources, ("page",), resources, ("page",))
+            return self._read_text_of(view, page, top, objgen, cap, said), said
+        finally:
+            self._heard(said, view)
+
+    def _read_text_of(
+        self,
+        view: pikepdf.Pdf,
+        page: pikepdf.Object,
+        top: _Context,
+        objgen: tuple[int, int],
+        cap: int | None,
+        said: list[str],
+    ) -> ContentText | tuple[TextMachine, _Colours]:
         joined = _ParsedStreams(self._compressed())
         machine = TextMachine(cap)
-        said: list[str] = []
-        fonts = _PageFonts(self._fonts, lambda: self._heard(said), self._unwalked)
+        fonts = _PageFonts(self._fonts, lambda: self._heard(said, view), view)
         states = _States(self._quiet_view, objgen)
         colours = _Colours(self._compressed())
         try:
@@ -1103,20 +1183,20 @@ class QpdfDocument:
                         False,
                         ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
                     )
-            self._heard(said)
+            self._heard(said, view)
             said += [str(message) for message in joined._scratch.get_warnings()]
             if fonts.heard and not said:
                 said.append("a font was read while QPDF warned")
-            return machine, colours, said
+            return machine, colours
         finally:
             # However the page ended, the document keeps the fonts it used.
             self._fonts = fonts.kept
 
-    def _heard(self, said: list[str] | None = None) -> bool:
-        """Whether QPDF gave a warning since its queue was last drained, about
-        anything; the queue is drained into the collected warnings, and into
-        `said` where it is given."""
-        fresh = [str(message) for message in self._unwalked.get_warnings()]
+    def _heard(self, said: list[str] | None = None, view: pikepdf.Pdf | None = None) -> bool:
+        """Whether QPDF gave a warning since the queue of `view`, the unwalked
+        one unless given, was last drained, about anything; the queue is
+        drained into the collected warnings, and into `said` where it is given."""
+        fresh = [str(message) for message in (view or self._unwalked).get_warnings()]
         for message in fresh:
             if message not in self._known_warnings:
                 self._warnings.append(message)
@@ -1216,9 +1296,14 @@ class QpdfDocument:
                     self._quiet_view,
                     self._colour_view,
                     self._annotation_view,
+                    *self._text_unclosed,
                     *self._sources,
                 )
+            self._text_unclosed = []
         finally:
+            self._text_reader = None
+            # What the text's view is made of stays listed until it was closed:
+            # a further call closes it, and a view is freed at most once.
             self._fonts.clear()
             self._quiet_view.forget()
             self._colour_view.forget()
@@ -1671,6 +1756,23 @@ def _encryption_dictionary(obj: object) -> bool:
     return ("/O" in obj and "/U" in obj) or any(
         key in obj for key in ("/Recipients", "/CF", "/StmF", "/StrF", "/V")
     )
+
+
+def _prepared(
+    view: pikepdf.Pdf,
+) -> tuple[
+    tuple[tuple[int, int] | None, ...] | None, Mapping[tuple[int, int], pikepdf.XrefEntry], bool
+]:
+    """What open() reads of the view the values come from: the page objects as
+    the file lists them, the cross-reference, and whether the compressed objects
+    are as written. Reading them resolves the page tree and the object streams
+    in an order of its own, and what QPDF makes of an object can depend on what
+    it resolved before: a stream whose /N is in another object stream reads
+    only once that one is read (measured, QPDF 12.4.4). So a view the text is
+    read from is prepared the same way (QpdfDocument._text_view)."""
+    as_written = _page_objects_as_written(view)
+    table = view.get_xref_table()
+    return as_written, table, _objects_as_written(view, table)
 
 
 def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, ...] | None:

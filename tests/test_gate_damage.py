@@ -14,6 +14,7 @@ import hashlib
 import json
 import random
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -352,7 +353,7 @@ def test_memory_that_is_held_in_one_call_is_seen_from_outside(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("where", ["read", "digests"])
-def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path, where):
+def test_memory_that_is_taken_and_given_back(tmp_path, where):
     """The largest size counts, though no one looks at the moment it is reached."""
     (tmp_path / "small.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'bench' / 'gates')!r})\n"
@@ -373,10 +374,23 @@ def test_memory_that_is_taken_and_given_back(monkeypatch, tmp_path, where):
         "damage.MEMORY = damage.peak() + (50 << 20)\n"
         "sys.exit(damage.child(argparse.Namespace(corpus=None, seed=1)))\n"
     )
-    monkeypatch.setattr(damage, "__file__", str(tmp_path / "small.py"))
-    arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"))
-    results = damage.read_variants(arguments, "a", [0])
-    assert results[0]["failed"] == [f"took more than {damage.MEMORY} bytes"]
+    # The child is started from a small process of its own, not from pytest: on
+    # Linux a child's peak can include the memory of its parent's address space
+    # before exec, so the 200 MiB would not pass pytest's size (#255).
+    (tmp_path / "parent.py").write_text(
+        f"import sys; sys.path.insert(0, {str(ROOT / 'bench' / 'gates')!r})\n"
+        "import argparse, json, damage\n"
+        "from pathlib import Path\n"
+        f"damage.__file__ = {str(tmp_path / 'small.py')!r}\n"
+        "arguments = argparse.Namespace(seed=1, corpus=Path('nowhere'))\n"
+        "print(json.dumps(damage.read_variants(arguments, 'a', [0])))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, str(tmp_path / "parent.py")], capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr
+    results = json.loads(done.stdout.splitlines()[-1])
+    assert results["0"]["failed"] == [f"took more than {damage.MEMORY} bytes"]
 
 
 def corpus_of(folder: Path, monkeypatch) -> Path:

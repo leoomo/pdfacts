@@ -1,6 +1,6 @@
 # Questions
 
-What callers of pdfacts meet, each with code that runs. The blocks continue the
+What callers of pdfacts meet, most of it with code that runs. The blocks continue the
 quick start of the [README](../README.md#quick-start): `data` holds the bytes of a
 file. A test runs every one of them.
 
@@ -24,7 +24,8 @@ with pdfacts.open(data) as document:
 On the project's 104 forms, `lines()` with `V2` or `V3` takes two thirds of the
 processor time of `V1` (0.66 and 0.67 of its sum; macOS arm64, 2026-12-24). `V2` and `V3` leave the
 whole page unknown where they do not read one of its fonts; `V1` then still gives
-what PDFium makes of it.
+what PDFium makes of it, unless it fails on that page too, for example where a form
+lies deeper than PDFium reads forms.
 
 ## What do I do with `Unknown`?
 
@@ -92,8 +93,8 @@ library alone, but for the memory on macOS, which has to be limited from outside
 
 ## Threads or processes?
 
-Threads may share a document, and are no faster: one engine call runs at a time in a
-process. To use several processors, send the bytes to several processes and open them
+Threads may share a document, but one engine call runs at a time in a process, so
+threads do not run the engines' work in parallel. To use several processors, send the bytes to several processes and open them
 there; a document cannot be sent, its facts can. Use the start method `spawn` or
 `forkserver` ("Process-wide constraints" in [architecture.md](architecture.md)).
 

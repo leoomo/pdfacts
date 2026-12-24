@@ -19,7 +19,7 @@ on. Three states are used throughout:
 | Fonts installed on the host are ignored (`FONT_POLICY_EMBEDDED_ONLY`) | proven | `tests/test_runtime.py`; the M1 gate: the glyph data of all 104 corpus files identical on macOS arm64, Linux arm64 and Linux x86_64 |
 | Opening a document, classification of the input, limits (`open`, `Document`, `Limits`) | proven | `tests/test_open.py`, `tests/test_limits.py`; all 104 corpus files open |
 | Page geometry (`PAGE_GEOMETRY`) | proven | `tests/test_pages.py`, including where PDFium draws a rectangle of known position |
-| Object numbers of pages (`OBJECT_NUMBERS`), `UserUnit` (`USER_UNIT`) | proven | `tests/test_pages.py`; on the corpus both engines agree on all 467 pages |
+| Object numbers of pages (`OBJECT_NUMBERS`), `UserUnit` (`USER_UNIT`) | proven | `tests/test_pages.py`; on the corpus, the pages of both engines correspond on all 467 pages (visible box and rotation). Both values are QPDF's: PDFium exposes neither |
 | Rendering a page or a region (`RENDERING`) | proven | `tests/test_render.py`; the first pages of five corpus files gave the same bytes on macOS arm64, Linux arm64 and Linux x86_64 |
 | Form fields and widgets (`FORMS`) | proven | `tests/test_forms.py`; on the corpus, 7934 widgets in 75 files with the run-time check passing on all of them, and 6960 terminal fields in 75 files; the M2 gate |
 | Paths and images (`GRAPHICS`) | proven | `tests/test_graphics_reader.py`, `tests/test_graphics_shapes.py`, `tests/test_graphics_cases.py`; on the corpus, 63472 paths and 1884 images on 467 pages, their numbers equal to PDFium's own for every page's content and every annotation's appearance; the M3 gate |
@@ -434,9 +434,9 @@ Every platform reported pypdfium2 5.13.0, PDFium 153.0.7999.0, pikepdf
 10.14.0, QPDF 12.4.1 and the font policy embedded-only. The gate reads the
 annotations other than widgets and the words and lines of `TextRules.V3` of
 every page, digests each fact kind over the file — the digests hold no value
-and no text of a document — and applies per file an `EditSession` with
-`Decrypt` alone and one with `Rewrite` alone, comparing each with the
-function it replaces. This closes the gap the M5b record left when B1 to B4
+and no text of a document — and applies to each file one `EditSession`:
+`Decrypt` alone to the 14 encrypted files, `Rewrite` alone to the other 90,
+comparing each with the function it replaces. This closes the gap the M5b record left when B1 to B4
 were merged on one platform's runs (#146): the three-platform identity of
 the new facts, proven the way M4b proved V2's.
 
@@ -626,3 +626,55 @@ A corpus that depends on addresses stays reproducible only as long as the
 publishers keep the files. Five entries were lost that way between collection
 and this check. The durable copy of the corpus is kept privately by the
 maintainer.
+
+## The general corpus: what pdfacts gives beyond official German forms
+
+The second corpus is `bench/corpus/general.csv`, public files from outside
+official German forms in the nine categories of issue #194. Each row names
+its size, SHA-256, page count, the licence or terms its publisher's page
+states and that page, the password where the source publishes one, and the
+whole-file error the file is expected to give (`expect`). Files are fetched
+with `fetch.py --manifest bench/corpus/general.csv` into
+`bench/corpus/general/` and never committed. The gate, `bench/gates/
+general.py`, reads each file in a process of its own with a wall time limit
+that ends a child that hangs (120 s plus 3 s per page, the same on every
+platform) and a memory limit, and receipts are compared with
+`bench/gates/general_compare.py`; how to run it on the three platforms is
+in [bench/README.md](../bench/README.md#the-general-gate).
+
+What V1 leaves out beside V2 is tracked in
+[#211](https://github.com/leoomo/pdfacts/issues/211) and is not described
+here. The table below is written by `bench/gates/general_table.py` from the
+manifest and the receipts of a run, so no number is copied by hand.
+
+<!-- general-corpus-table:start -->
+| Category | Listed | Read | Bytes listed | Pages | Glyphs V2 | Words V2 | Lines V2 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| forms of other countries | 8 | 8 | 904,367 | 16 | 54,731 | 12,565 | 5,722 |
+| scientific papers made with TeX | 8 | 8 | 6,151,375 | 156 | 524,445 | 99,439 | 15,215 |
+| Chinese, Japanese and Korean | 5 | 5 | 340,044 | 9 | 2,039 | 102 | 83 |
+| Arabic | 5 | 5 | 329,740 | 12 | 23,964 | 4,732 | 1,817 |
+| Greek and Cyrillic | 5 | 5 | 1,117,462 | 25 | 69,645 | 13,453 | 4,815 |
+| scans | 13 | 13 | 24,239,773 | 355 | 350,674 | 65,322 | 19,497 |
+| slides and drawings with many paths | 7 | 7 | 12,863,523 | 135 | 39,172 | 6,582 | 3,003 |
+| tagged reports with annotations and links | 5 | 5 | 10,731,085 | 383 | 1,001,798 | 152,002 | 20,476 |
+| encrypted, damaged or unusual files of public test suites | 11 | 8 | 159,861 | 8 | 170 | 26 | 9 |
+| together | 67 | 64 | 56,837,230 | 1,099 | 2,066,638 | 354,223 | 70,637 |
+
+### Pages whose V2 text is unknown
+
+Counted once per function; glyphs, words and lines of `TextRules.V2` told apart:
+
+| Reason and detail | Pages (glyphs V2) | Pages (words V2) | Pages (lines V2) |
+| --- | --- | --- | --- |
+| unreadable QPDF warns that it mis-read an object of the file | 16 | 16 | 16 |
+| not-read pdfacts does not read the CMap /Identity-V | 2 | 2 | 2 |
+| not-read pdfacts does not read the CMap /UniJIS-UCS2-H | 1 | 1 | 1 |
+| not-read pdfacts does not read the CMap /UniJIS-UTF16-V | 1 | 1 | 1 |
+
+Files that gave their expected whole-file error:
+
+- `test-encrypted-attachment.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
+- `test-scan-bad.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
+- `test-xref-missing.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
+<!-- general-corpus-table:end -->

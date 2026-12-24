@@ -1,6 +1,6 @@
 [project]
 name = "pdfacts"
-version = "0.3.0"
+version = "0.4.0.dev0"
 description = "Structured, verifiable facts from PDF files: text, paths, images, annotations and forms with explicit geometry."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -40,6 +40,7 @@ bench = [
     "pypdf==7.4.2",
 ]
 dev = [
+    "mypy==2.5.0",
     "numpy==2.5.3",
     "pytest>=8.3",
     "ruff>=0.8",
@@ -60,6 +61,7 @@ include = [
     "/tools",
     "/docs",
     "/bench",
+    "/examples",
     "/README.md",
     "/ROADMAP.md",
     "/THIRD_PARTY.md",

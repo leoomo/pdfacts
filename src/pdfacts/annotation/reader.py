@@ -5,8 +5,10 @@ dictionary is read through QPDF; the colour is as written, for PDFium's
 colour interface does not answer /C (measured, 2026-10-09).
 """
 
-from __future__ import annotations
-
+# No `from __future__ import annotations` here: this module defines a function
+# of that name, and a type checker takes the future import for the export
+# (#252). The public signature is written as strings, as the future import
+# would make it, so that docs/reference.md shows it as it is written.
 from pdfacts.annotation.model import Annotation, AnnotationAppearance
 from pdfacts.backends.protocols import (
     AnnotationEntry,
@@ -30,7 +32,7 @@ _DISAGREE = UnknownReason.ENGINES_DISAGREE
 _LOST = Unknown(_UNREADABLE, "QPDF warns that it mis-read an object of the file")
 
 
-def annotations(document: Document, page_index: int) -> tuple[Annotation, ...] | Unknown:
+def annotations(document: "Document", page_index: int) -> "tuple[Annotation, ...] | Unknown":
     """The annotations of the page other than widgets, in /Annots order.
 
     Each with its place and object, its rectangle and flags, and its
