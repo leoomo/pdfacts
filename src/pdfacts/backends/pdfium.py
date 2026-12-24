@@ -6,6 +6,7 @@ The only module allowed to import pypdfium2.
 from __future__ import annotations
 
 import ctypes
+import itertools
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -91,6 +92,82 @@ def install_font_policy(policy: str) -> None:
     _FONT_INFOS.append(info)
     pdfium_c.FPDF_SetSystemFontInfo(ctypes.byref(info))
     _font_policy_installed = True
+
+
+# PDFium stands two variable fonts of its own in for every font that is neither
+# embedded nor one of the standard 14: one without serifs, one with. The process
+# shares them. Drawing a glyph sets their weight and width and leaves them so;
+# the box of a glyph, and the widths of a font without /Widths, are taken from
+# them as they stand (core/fxge/cfx_face.cpp, AdjustVariationParams, on the
+# branch chromium/8216; issue #241).
+#
+# This file has a glyph in each. Its /FontWeight and its width 0 give a font the
+# weight and width it has in a new process: PDFium takes four fifths of the
+# weight for serifs, and width 0 for the font's own. An engine upgrade has to
+# find the weights again; tests/test_text_substitutes.py tells when.
+_SUBSTITUTES = (("Sans", 32, 469), ("Serif", 34, 375))
+
+
+def _substitutes_file() -> tuple[bytes, bytes]:
+    """The file before and after the slant, ten digits that stand in one place."""
+    content = b"BT /Sans 1 Tf (H) Tj /Serif 1 Tf (H) Tj ET"
+    fonts = " ".join(f"/{name} {4 + n} 0 R" for n, (name, _, _) in enumerate(_SUBSTITUTES))
+    bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 7 0 R "
+        f"/Resources << /Font << {fonts} >> >> >>".encode(),
+        *(
+            f"<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 72 /LastChar 72 "
+            f"/Widths [0] /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor "
+            f"/FontName /{name} /Flags {flags} /FontWeight {weight} /ItalicAngle 6 0 R "
+            f"/Ascent 900 /Descent -200 /CapHeight 700 /FontBBox [0 -200 1000 900] >> >>".encode()
+            for name, flags, weight in _SUBSTITUTES
+        ),
+        b"-##########",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+    ]
+    data = b"%PDF-1.7\n"
+    entries = [b"0000000000 65535 f \n"]
+    for number, body in enumerate(bodies, start=1):
+        entries.append(b"%010d 00000 n \n" % len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"xref\n0 %d\n%s" % (len(entries), b"".join(entries))
+    trailer = b"trailer\n<< /Size %d /Root 1 0 R >>\n" % len(entries)
+    data += table + trailer + b"startxref\n%d\n%%%%EOF\n" % len(data)
+    before, after = data.split(b"##########")
+    return before, after
+
+
+_BEFORE_SLANT, _AFTER_SLANT = _substitutes_file()
+# PDFium keeps the outline it made for a weight, a width and a slant while a font
+# that uses it is open, and then sets nothing. A slant of its own each time makes
+# it set the font. It does not change the weight or the width.
+_SLANTS = itertools.cycle(range(1, 2**31))
+
+
+def _reset_substitutes() -> None:
+    """Give PDFium's two variable fonts the weight and width of a new process.
+
+    Called before every page is loaded: a page's glyphs are measured then. Any
+    code in the process may have drawn since, also without pdfacts.
+    """
+    data = b"%s%010d%s" % (_BEFORE_SLANT, next(_SLANTS), _AFTER_SLANT)
+    document = pypdfium2.PdfDocument(data)
+    try:
+        page = document[0]
+        try:
+            for number in range(len(_SUBSTITUTES)):
+                shown = pdfium_c.FPDFPage_GetObject(page.raw, number)
+                font = pdfium_c.FPDFTextObj_GetFont(shown)
+                if not pdfium_c.FPDFFont_GetGlyphPath(font, ord("H"), 1.0):
+                    raise EngineFailure(
+                        FailureKind.OTHER, "PDFium could not reset its substitute fonts"
+                    )
+        finally:
+            page.close()
+    finally:
+        document.close()
 
 
 # The most pixels a side of a rendered page may have: PDFium takes it as a C int.
@@ -358,6 +435,7 @@ class PdfiumDocument:
         count = self.page_count()
         _check_index(index, count)
         with _translated():
+            _reset_substitutes()
             page = self._document[index]
             try:
                 return read(page)
@@ -380,6 +458,7 @@ class PdfiumDocument:
                         f"{_ERROR_NAMES.get(code, 'error')} (code {code})",
                     )
                 self._drawing = pypdfium2.PdfDocument(raw)
+            _reset_substitutes()
             page = self._drawing[index]
             try:
                 return read(page)

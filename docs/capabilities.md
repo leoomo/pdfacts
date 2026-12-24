@@ -519,6 +519,7 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Page boxes | `FPDF_GetPageBoundingBox` resolves inheritance; `FPDFPage_GetMediaBox` does not |
 | UserUnit | no accessor |
 | Fonts that are not embedded | taken from the host unless a font handler is installed that ignores it |
+| The two variable fonts that stand in for others (2026-12-24) | shared by the process and left with the weight and width of the glyph drawn last, which changes the boxes read afterwards, and the widths of a font without `/Widths`: a 24 pt `H` in Verdana, not embedded, was 14.83 pt wide in a new process and 14.40 to 21.24 pt after other files were rendered. pdfacts sets them back before each page (0.17 ms), but for `N` and `Ñ` of the font without serifs, whose own widths stay a thousandth of the font size below those of a new process |
 | Truncated files | fail to load |
 | Saving | keeps encryption; not usable for repair |
 | Threads | calls must not run concurrently |
