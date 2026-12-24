@@ -61,9 +61,13 @@ class AppearanceStream:
     Absent, failed and value are kept apart while reading: an entry that is null or a
     dangling reference read as null without warning is absent and gives no item; a
     reading that failed gives `Unknown` with reason `unreadable` and never a known `ref`.
-    Two states naming one failed object both give `unreadable`. Where an entry of
-    `/Annots` fails so that an `AnnotationRef` with its subtype name cannot be made,
-    `appearances()` gives one whole-call `Unknown` (`unreadable`) instead of items.
+    Two states naming one failed object both give `unreadable`. Where QPDF gives
+    any warning while planning the page's appearances (page, ancestors, `/Annots`,
+    entries, `/AP` or object streams), every planned item of that page is given
+    one failed row (`kind`, `state`, `ref`, `bbox`, `matrix` None, `data` unknown
+    `unreadable`). Where an entry of `/Annots` fails so that an `AnnotationRef`
+    with its subtype name cannot be made, `appearances()` gives one whole-call
+    `Unknown` (`unreadable`) instead of items.
     `max_bytes` bounds the decoded stream data read in one call: each distinct
     stream object is read and charged against the budget once, and every item
     naming it shares its bytes. With `/N` and `/R` naming one 3-byte stream and

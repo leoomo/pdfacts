@@ -388,6 +388,8 @@ class QpdfDocument:
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
+        self._hdr_origin_ready = False
+        self._hdr_origin: int | None = None
         self._closed = False
 
     @classmethod
@@ -615,6 +617,40 @@ class QpdfDocument:
             return _ANNOT_QUIET_SPENT
         return found
 
+    def _annot_header_origin(self) -> int | None:
+        """Origin QPDF accepted for `%PDF-` offsets on this file, or None to refuse.
+
+        Opened in one tiny QPDF view of its own (cached once per document) so
+        QPDF's open-time `"can't find PDF header"` warning is heard even though
+        `_QuietView` discards open warnings. Computed independently of what any
+        earlier reader drained from `_unwalked` or `_walked`."""
+        self._check_open()
+        if self._hdr_origin_ready:
+            return self._hdr_origin
+        sources: list = []
+        view = None
+        origin: int | None = None
+        try:
+            view = _opened(
+                self._data,
+                self._password,
+                sources,
+                attempt_recovery=False,
+                inherit_page_attributes=False,
+            )
+            open_warnings = [str(m) for m in view.get_warnings()]
+            origin = _pdf_header_offset(self._data, open_warnings)
+        except (pikepdf.PasswordError, pikepdf.PdfError):
+            origin = None
+        finally:
+            closables = ([view] if view is not None else []) + list(sources)
+            if closables:
+                with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                    close_each(*closables)
+        self._hdr_origin_ready = True
+        self._hdr_origin = origin
+        return origin
+
     def appearance_streams(
         self, index: int, max_bytes: int, check_items: Callable[[int], None]
     ) -> tuple[AppearanceStreamRow, ...] | str:
@@ -630,7 +666,9 @@ class QpdfDocument:
         quiet = _QuietView(self._data, self._password)
         try:
             with _translated():
-                planned = _plan_page_segments(quiet, page_objgen, self._data)
+                planned = _plan_page_segments(
+                    quiet, page_objgen, self._data, self._annot_header_origin()
+                )
             if isinstance(planned, _ApFailed):
                 return planned.detail
             places, holder_plans, total_items = planned
@@ -2930,6 +2968,7 @@ class _QuietView:
         self._unclosed: list[pikepdf.Pdf | _Input] = []
         self._kept: dict[object, object] = {}
         self.openings = 0
+        self.warned_steps = 0
 
     def read(self, key, function, *, warned_apart: bool = False):
         """What the step `key` gives: _UNREAD where it fails or QPDF warns,
@@ -2958,6 +2997,7 @@ class _QuietView:
                 self.close()
             raise
         if warned:
+            self.warned_steps += 1
             self.close()
         self._kept[key] = value
         if not warned:
@@ -5101,12 +5141,22 @@ def _raw_obj_body_start(data: bytes, offset: int, objgen: tuple[int, int]) -> in
     return _r_ws(data, after, end)
 
 
-def _pdf_header_offset(data: bytes) -> int | None:
-    """Byte position of the `%PDF-x.y` header QPDF counts offsets from (the same
-    window as _revisions/classified at :1361/:1537), or None where none is there
-    (a prefix we cannot account for -> refuse raw binding, never guess)."""
-    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
-    return None if heading is None else heading.start()
+_AUTO_HEADER = object()
+
+
+def _pdf_header_offset(data: bytes, qpdf_open_warnings: Sequence[str] = ()) -> int | None:
+    """Origin QPDF used for xref offsets, or None where raw spans must refuse.
+
+    QPDF's header start must be at most byte 1023 and QPDF must not have warned
+    `"can't find PDF header"` when opening. The start bound `<= 1023` is applied
+    to the match's start separately from the version spelling, so versions such
+    as `%PDF-001.7` that QPDF accepts at 1023 are accepted here too."""
+    if any("can't find PDF header" in w for w in qpdf_open_warnings):
+        return None
+    heading = _HEADER.search(data)
+    if heading is None or heading.start() > 1023:
+        return None
+    return heading.start()
 
 
 def _take_view_warnings(view: pikepdf.Pdf, out: list[str]) -> list[str]:
@@ -5283,7 +5333,7 @@ def _raw_value_span(
     if ent is None:
         return None
     if ent.type == 1:
-        if ent.offset is None or header is None:
+        if ent.offset is None or not isinstance(header, int):
             return None
         body = _raw_obj_body_start(data, header + int(ent.offset), og)
         if body is None:
@@ -5318,6 +5368,7 @@ def _raw_annots_element_spans(
     annots: pikepdf.Array,
     page_objgen: tuple[int, int],
     warnings_out: list[str] | None = None,
+    header: object = _AUTO_HEADER,
 ) -> tuple[bytes, list[tuple[int, int]]] | None:
     """(buffer, element spans) of each top-level `/Annots` element in raw written
     bytes, or None when raw `/Annots` cannot be bound to `annots` unambiguously.
@@ -5336,9 +5387,9 @@ def _raw_annots_element_spans(
             xref = pdf.get_xref_table()
         except pikepdf.PdfError:
             return None
-        header = _pdf_header_offset(data)
+        header_pos = _pdf_header_offset(data) if header is _AUTO_HEADER else header
         cache: dict = {}
-        page_raw = _raw_value_span(pdf, data, xref, page_objgen, header, cache, out_warnings)
+        page_raw = _raw_value_span(pdf, data, xref, page_objgen, header_pos, cache, out_warnings)
         if page_raw is None:
             return None
         src_page, ps, pe = page_raw
@@ -5374,7 +5425,7 @@ def _raw_annots_element_spans(
             aog = (int(annots.objgen[0]), int(annots.objgen[1]))
             if _raw_ref_token(src_page, vs, ve) != aog:
                 return None
-            arr_raw = _raw_value_span(pdf, data, xref, aog, header, cache, out_warnings)
+            arr_raw = _raw_value_span(pdf, data, xref, aog, header_pos, cache, out_warnings)
             if arr_raw is None:
                 return None
             buf, s, e = arr_raw
@@ -5396,13 +5447,17 @@ def _raw_annots_element_spans(
         _take_view_warnings(pdf, out_warnings)
 
 
-def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes) -> tuple:
+def _ap_places_step(
+    view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes, header: int | None
+) -> tuple:
     """(canonical holder, entry holder, canonical key) per /Annots place; page warnings apart."""
     page = view.get_object(page_objgen)
     annots = page.get("/Annots") if isinstance(page, (pikepdf.Dictionary, pikepdf.Stream)) else None
-    view.get_warnings()  # page-level warnings (e.g. an unrelated stray-# key) are not any entry's
+    heard_page = bool(
+        view.get_warnings()
+    )  # page/ancestor warnings count in planning too (task-177)
     if not isinstance(annots, pikepdf.Array):
-        return ("places", ()), False
+        return ("places", ()), heard_page
     if annots.is_indirect:
         arr_base = (int(annots.objgen[0]), int(annots.objgen[1]))
         arr_keys: tuple[str | int, ...] = ()
@@ -5427,12 +5482,12 @@ def _ap_places_step(view: pikepdf.Pdf, page_objgen: tuple[int, int], data: bytes
     # _QuietView.read(warned_apart=True) closes and discards this view before any
     # entry is read (#243/task-170: entries are never read from a view whose
     # warnings were drained).
-    heard_before_raw = bool(view.get_warnings())
+    heard_before_raw = heard_page or bool(view.get_warnings())
     raw_warnings: list[str] = []
     spans_info = (
         None
         if all(og is not None for _p, og in raw_entries)
-        else _raw_annots_element_spans(view, data, annots, page_objgen, raw_warnings)
+        else _raw_annots_element_spans(view, data, annots, page_objgen, raw_warnings, header)
     )
     _take_view_warnings(view, raw_warnings)
     heard = heard_before_raw or bool(raw_warnings)
@@ -5460,9 +5515,10 @@ def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tupl
     so they are never counted as warnings of this annotation entry.
     """
     base, keys = holder
+    pre_warned = False
     if keys:
         pk = _ap_parent_path(view, holder)
-        view.get_warnings()
+        pre_warned = bool(view.get_warnings())
         node = None
         if pk is not None:
             parent, last = pk
@@ -5477,14 +5533,14 @@ def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tupl
                 node = None
     else:
         node = view.get_object(base)
+        pre_warned = bool(view.get_warnings())
     entry = _annotation_entry(0, node, subtypes)
-    heard = bool(view.get_warnings())
+    heard = pre_warned or bool(view.get_warnings())
     return ("entry", (entry, heard)), heard
 
 
 def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
     pk = _ap_parent_path(view, holder)
-    view.get_warnings()  # ancestor warnings (page, /Annots, annotation) are not /AP's
     value = None
     if pk is not None:
         parent, key = pk
@@ -5499,7 +5555,6 @@ def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
 
 def _ap_kind_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
     pk = _ap_parent_path(view, holder)
-    view.get_warnings()  # ancestor warnings (page, annotation, /AP) are not this kind's
     value = None
     if pk is not None:
         parent, key = pk
@@ -5553,7 +5608,8 @@ def _ap_state_values_step(view: pikepdf.Pdf, holder: _Holder, keys: tuple) -> tu
     first_warn: int | None = None
     with pikepdf.explicit_conversion():
         for idx, key_bytes in enumerate(keys):
-            view.get_warnings()
+            if view.get_warnings():
+                any_warned = True
             pdf_failed = False
             try:
                 v = holding.get(_name_of(key_bytes))
@@ -5572,7 +5628,8 @@ def _ap_state_values_step(view: pikepdf.Pdf, holder: _Holder, keys: tuple) -> tu
             else:
                 tri = _AP_FAIL_STATE
             tris.append(tri)
-    view.get_warnings()
+    if view.get_warnings():
+        any_warned = True
     return ("vals", (tuple(tris), first_warn)), any_warned
 
 
@@ -5584,7 +5641,6 @@ def _ap_state_one_value_step(view: pikepdf.Pdf, holder: _Holder, key_bytes: byte
     shared with a sibling's reading. Null and dangling values give "absent".
     """
     holding = _ap_path(view, holder)
-    view.get_warnings()  # ancestor warnings (page, /AP, states dict) are not this key's
     if not isinstance(holding, pikepdf.Dictionary):
         return ("absent", None)
     with pikepdf.explicit_conversion():
@@ -5678,7 +5734,10 @@ def _kind_segment(
 
 
 def _plan_page_segments(
-    quiet: _QuietView, page_objgen: tuple[int, int], data: bytes
+    quiet: _QuietView,
+    page_objgen: tuple[int, int],
+    data: bytes,
+    header_origin: int | None,
 ) -> tuple[tuple, dict, int] | _ApFailed:
     """(places, holder_plans, total_items) or _ApFailed for whole-call failure.
 
@@ -5698,10 +5757,11 @@ def _plan_page_segments(
     and the very same `segments` tuple. Groups are planned in canonical key
     order (`repr` of content/object keys, never array positions).
     """
+    warned_at_start = quiet.warned_steps
     pres = _ap_read(
         quiet,
         ("ap_places", page_objgen),
-        lambda view, o=page_objgen, d=data: _ap_places_step(view, o, d),
+        lambda view, o=page_objgen, d=data, h=header_origin: _ap_places_step(view, o, d, h),
         warned_apart=True,
     )
     if isinstance(pres, _ApValue) and pres.tag == "unbound":
@@ -5782,6 +5842,20 @@ def _plan_page_segments(
     for canon, (_entry, segs) in holder_plans.items():
         if segs is not None:
             total_items += len(members[canon]) * sum(_seg_count(seg) for seg in segs)
+    if quiet.warned_steps != warned_at_start:
+        # Task-177 rule (same rule as #243): ANY warning QPDF gives while planning
+        # this page's appearances (page, ancestors, /Annots, entries, /AP, object
+        # streams — wherever QPDF resolves an object stream as a whole) leaves
+        # every planned appearance item with the documented failed row, never
+        # some entries known by per-object attribution that cannot be exact.
+        # Item counts (and `annotation` refs per place) stay unchanged.
+        for canon, (entry, segs) in list(holder_plans.items()):
+            if segs is not None:
+                n_items = sum(_seg_count(seg) for seg in segs)
+                holder_plans[canon] = (
+                    entry,
+                    tuple(_Seg(None, "fixed", (None, _AP_FAIL_UNREAD)) for _ in range(n_items)),
+                )
     return tuple(places), holder_plans, total_items
 
 

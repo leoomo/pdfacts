@@ -793,9 +793,15 @@ failed entry (one QPDF warns of while reading it) cannot give an `AnnotationRef`
 with its subtype name — the entry itself resolved to null or a non-dictionary
 with a warning, or its `/Subtype` failed with a warning — `appearances()` gives
 one whole-call `Unknown` with reason `unreadable`, never `()` and never only
-the other entries' items. Where an entry warned but its subtype name was still
-read, that entry gives one item with `kind` None, `data` unknown `unreadable`
-and `ref`, `bbox` and `matrix` None. The deadline `deadline_seconds` is checked
+the other entries' items. Where QPDF gives **any warning while planning the
+page's appearances** (during planning steps that resolve the page, its
+ancestors, `/Annots`, annotation entries, `/AP` or object streams — including
+an entry's or `/AP`'s warning emitted while a shared object stream or ancestor
+is resolved, where per-object attribution is not exact), every planned
+appearance item of that page is given the documented failed row: `kind` None,
+`state` None, `ref`, `bbox` and `matrix` None, and `data` unknown `unreadable`
+(detail saying QPDF warns while an appearance stream is read). Its `annotation`
+and item count follow the planned holders and `/Annots` places. The deadline `deadline_seconds` is checked
 before returning items even when the page was already loaded (`LimitExceededError`).
 
 - `annotation` is the `AnnotationRef` of the annotation, with the object
@@ -869,14 +875,15 @@ before returning items even when the page was already loaded (`LimitExceededErro
   listed, that kind gives one item with `data` unknown, `unreadable`. A stream
   whose own step warns is unknown, `unreadable` for every item naming it (with
   `ref`, `bbox` and `matrix` None), while a stream whose step stayed silent
-  keeps its bytes. Warnings of the ancestor path on the way to a target (the
-  page, `/Annots`, the annotation dictionary, `/AP` and the states
-  dictionary's own dictionary bytes) are drained and kept apart from the
-  target step's own warnings on every view, first or reopened: a warning of
-  the page never makes a clean sibling state fail, never gives an unwritten
-  or `null` `/N`, `/R` or `/D` entry or `null` state an item, and never takes a
-  stream's `ref` or `/BBox` or `/Matrix` away. These warnings stay in the
-  quiet views and cost no other fact of the page.
+  keeps its bytes. Planning steps and stream-data steps are separate for warnings: as
+  stated above, ANY warning QPDF gives during planning (resolving the page, its
+  ancestors, `/Annots`, entries, `/AP` or object streams while making plans)
+  gives the documented failed row to every planned item of the page — warnings
+  of ancestors or shared object streams are not kept apart to keep sibling
+  entries known, because QPDF resolves an object stream as a whole. Only once
+  planning has finished without a planning warning are rows kept clean; warnings
+  of later stream-data steps then affect only the rows naming that stream.
+  These warnings stay in the quiet views and cost no other fact of the page.
 - Nothing is inferred from a step that was not run. Wherever the eight quiet
   views of the call run out, whether while planning entries or while reading
   stream data, `appearances()` as a whole gives one `Unknown` with reason
@@ -914,8 +921,7 @@ before returning items even when the page was already loaded (`LimitExceededErro
   `<num> <gen> obj` at that spot and PDF white space and `%` comments as
   separators and never searching ahead, or from a Flate or unfiltered object
   stream without a predictor whose header entry for that object index holds
-  that object number. The `%PDF-` header is found by QPDF's header search
-  window; where no header is found there, raw spans are unbound. Where raw byte spans
+  that object number. The header origin is accepted only when the `%PDF-` header starts at byte 1023 or earlier (bounded by start offset, independent of version spelling, so e.g. `%PDF-001.7` at 1023 is accepted) and QPDF did not warn `can't find PDF header` on open; otherwise raw spans are unbound. Where raw byte spans
   cannot be read or bound unambiguously and a direct entry needs one,
   planning never falls back to array positions: `appearances()` gives one
   whole-call `Unknown` with reason `unreadable` whose detail says the written
