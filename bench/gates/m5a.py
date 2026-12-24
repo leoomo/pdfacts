@@ -172,7 +172,7 @@ def contents_part(found: pdfacts.Inspection, pdf: pikepdf.Pdf) -> tuple[dict, li
     written = contents_written(pdf)
     for page, read in zip(found.pages, written, strict=True):
         forms[page.form.value] += 1
-        named = found.contents[page.contents]
+        named = found.contents[page.contents_index]
         given = (
             page.form.value,
             [_objgen(stream.ref) for stream in named.streams],
@@ -351,9 +351,9 @@ def actions_failed(pdf: pikepdf.Pdf, content: object) -> list[str]:
             else:
                 triggers.append(index)
     for action in actions:
-        if action.next is None:
+        if action.next_index is None:
             continue
-        sequence = content.sequences[action.next]
+        sequence = content.sequences[action.next_index]
         named.update(sequence)
         wanted = [actions[index] for index in sequence]
         for values in _following(pdf, action):
@@ -446,7 +446,7 @@ def findings_part(found: pdfacts.Inspection, pdf: pikepdf.Pdf) -> tuple[dict, li
     failed += xfa_failed(content, pdf)
     for index, embedded in enumerate(content.embedded_files):
         counts["embedded files"] += 1
-        streams = [_objgen(ref) for ref in content.embedded_streams[embedded.streams]]
+        streams = [_objgen(ref) for ref in content.embedded_streams[embedded.streams_index]]
         written = pdf.get_object(_objgen(embedded.specification))
         if not any(
             isinstance(item, pikepdf.Dictionary)

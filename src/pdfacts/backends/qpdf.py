@@ -302,9 +302,7 @@ def _check_index(index: int, count: int) -> None:
     if not isinstance(index, int) or isinstance(index, bool):
         raise TypeError(f"a page index is an int, not {type(index).__name__}")
     if not 0 <= index < count:
-        # A very long int cannot be written out (sys.set_int_max_str_digits).
-        shown = str(index) if index.bit_length() <= 64 else f"of {index.bit_length()} bits"
-        raise IndexError(f"page index {shown} is outside the {count} pages")
+        raise IndexError(f"page index {index} is outside the {count} pages")
 
 
 class _Input(io.BytesIO):

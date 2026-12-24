@@ -112,7 +112,9 @@ def contents(
     index: int, number: int, form: ContentsForm, named: int = 0, array=None
 ) -> PageContents:
     """The page at `index`, object `number`, its /Contents at `named` of Inspection.contents."""
-    return PageContents(page_index=index, ref=ref(number), form=form, array=array, contents=named)
+    return PageContents(
+        page_index=index, ref=ref(number), form=form, array=array, contents_index=named
+    )
 
 
 def named(*streams: ContentsStream, others: int = 0) -> Contents:
@@ -300,7 +302,7 @@ def test_more_objects_of_another_generation():
     found = inspected(data)
     content = found.active_content
     assert content.xfa == (ref(5, 2),)
-    assert content.embedded_files == (EmbeddedFile(specification=ref(6, 3), streams=0),)
+    assert content.embedded_files == (EmbeddedFile(specification=ref(6, 3), streams_index=0),)
     assert content.embedded_streams == ((ref(7, 4),),)
     assert found.pages[0].array == ref(8, 5)
 
@@ -1105,7 +1107,7 @@ def test_pages_qpdf_found_otherwise():
     )
     assert (content.actions, content.sequences, content.triggers) == (unknown,) * 3
     assert content.xfa == (ref(5),)
-    assert content.embedded_files == (EmbeddedFile(specification=ref(6), streams=0),)
+    assert content.embedded_files == (EmbeddedFile(specification=ref(6), streams_index=0),)
     assert content.embedded_streams == ((ref(7),),)
     assert isinstance(found.objects, ObjectCounts)
 
@@ -1154,10 +1156,10 @@ def test_the_active_content():
     latin = Name(raw=b"Caf\xe9", text="Caf\xe9", encoding=NameEncoding.LATIN1)
     assert found == ActiveContent(
         actions=(
-            Action(kind=name("JavaScript"), ref=ref(4), next=0),
-            Action(kind=name("URI"), ref=ref(5), next=None),
-            Action(kind=name("GoTo"), ref=ref(7), next=None),
-            Action(kind=latin, ref=ref(8), next=None),
+            Action(kind=name("JavaScript"), ref=ref(4), next_index=0),
+            Action(kind=name("URI"), ref=ref(5), next_index=None),
+            Action(kind=name("GoTo"), ref=ref(7), next_index=None),
+            Action(kind=latin, ref=ref(8), next_index=None),
         ),
         sequences=((1,),),
         triggers=(
@@ -1179,7 +1181,7 @@ def test_the_active_content():
             ),
         ),
         xfa=(ref(11),),
-        embedded_files=(EmbeddedFile(specification=ref(9), streams=0),),
+        embedded_files=(EmbeddedFile(specification=ref(9), streams_index=0),),
         embedded_streams=((ref(10),),),
     )
 
@@ -1344,7 +1346,7 @@ def test_a_kind_that_is_no_name(written, kind):
     """/OpenAction's action, its /S a string, or absent: listed, its kind
     unknown, invalid, or none."""
     found = inspected(one_page(b" /OpenAction << " + written + b" >>")).active_content
-    assert found.actions == (Action(kind=kind, ref=ref(1), next=None),)
+    assert found.actions == (Action(kind=kind, ref=ref(1), next_index=None),)
 
 
 def test_the_indices_of_sequences_and_streams():
@@ -1362,7 +1364,7 @@ def test_the_indices_of_sequences_and_streams():
     }
     entries = b" /OpenAction 4 0 R /Names << /JavaScript << /Names [(b) 6 0 R] >> >>"
     found = inspected(one_page(entries, objects=objects)).active_content
-    assert [(one.ref, one.next) for one in found.actions] == [
+    assert [(one.ref, one.next_index) for one in found.actions] == [
         (ref(4), 0),
         (ref(5), None),
         (ref(6), 1),
@@ -1370,8 +1372,8 @@ def test_the_indices_of_sequences_and_streams():
     ]
     assert found.sequences == ((1,), (3,))
     assert found.embedded_files == (
-        EmbeddedFile(specification=ref(8), streams=0),
-        EmbeddedFile(specification=ref(10), streams=1),
+        EmbeddedFile(specification=ref(8), streams_index=0),
+        EmbeddedFile(specification=ref(10), streams_index=1),
     )
     assert found.embedded_streams == ((ref(9),), (ref(11),))
 
@@ -1552,7 +1554,7 @@ def test_the_values_are_frozen():
     values += [found.encryption.permissions, found.encryption.crypt_filters[0], ref(1)]
     values += [
         NOTHING,
-        Action(kind=None, ref=ref(1), next=None),
+        Action(kind=None, ref=ref(1), next_index=None),
         ActionTrigger(
             place=ActionPlace.DOCUMENT,
             owner=ref(1),
@@ -1561,7 +1563,7 @@ def test_the_values_are_frozen():
             event="OpenAction",
             action_index=0,
         ),
-        EmbeddedFile(specification=ref(1), streams=0),
+        EmbeddedFile(specification=ref(1), streams_index=0),
     ]
     for value in values:
         field = dataclasses.fields(value)[0].name

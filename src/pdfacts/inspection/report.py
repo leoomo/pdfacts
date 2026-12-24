@@ -107,7 +107,7 @@ class PageContents:
       against PDFium as a PageRef's is ("Object identity").
     - `form`: The `ContentsForm` of its `/Contents`.
     - `array`: The object of an indirect array; None otherwise.
-    - `contents`: What `/Contents` names, as an index into
+    - `contents_index`: What `/Contents` names, as an index into
       `Inspection.contents`. Pages whose `/Contents` is the same stream or the
       same indirect array give the same index.
     """
@@ -116,7 +116,7 @@ class PageContents:
     ref: ObjectRef
     form: ContentsForm
     array: ObjectRef | None
-    contents: int
+    contents_index: int
 
     def __post_init__(self) -> None:
         _check_count("page_index", self.page_index)
@@ -126,7 +126,7 @@ class PageContents:
             raise ValueError("array is an ObjectRef exactly where the form is an indirect array")
         if self.array is not None:
             _check_type("array", self.array, ObjectRef)
-        _check_count("contents", self.contents)
+        _check_count("contents_index", self.contents_index)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -398,9 +398,11 @@ class Inspection:
             for index, page in enumerate(self.pages):
                 if page.page_index != index:
                     raise ValueError(f"the page at {index} gives the index {page.page_index}")
-                if page.contents >= len(self.contents):
-                    raise ValueError(f"the page at {index} names contents {page.contents} of none")
-                named = self.contents[page.contents]
+                if page.contents_index >= len(self.contents):
+                    raise ValueError(
+                        f"the page at {index} names contents {page.contents_index} of none"
+                    )
+                named = self.contents[page.contents_index]
                 shape = _SHAPES.get(page.form)
                 if shape is not None and (len(named.streams), named.others) != shape:
                     raise ValueError(
@@ -415,14 +417,14 @@ class Inspection:
                 elif page.form is ContentsForm.STREAM:
                     key = named.streams[0].ref
                 if key in listed:
-                    if listed[key] != page.contents:
+                    if listed[key] != page.contents_index:
                         raise ValueError("pages that name one stream or array give one index")
-                elif page.contents != len(listed):
+                elif page.contents_index != len(listed):
                     raise ValueError(
                         "contents are in the order the pages first name them, each once"
                     )
                 else:
-                    listed[key] = page.contents
+                    listed[key] = page.contents_index
             if len(listed) != len(self.contents):
                 raise ValueError("every contents is named by a page")
         if self.encryption is not None:
@@ -562,7 +564,7 @@ def _pages(
                 ref=_ref(objgen),
                 form=_FORMS[one.form],
                 array=None if one.array_object is None else _ref(one.array_object),
-                contents=listed[key],
+                contents_index=listed[key],
             )
         )
     return tuple(pages), tuple(contents)

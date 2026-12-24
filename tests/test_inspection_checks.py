@@ -56,7 +56,9 @@ def contents(
     index: int, number: int, form: ContentsForm, named: int = 0, array=None
 ) -> PageContents:
     """The page at `index`, object `number`, its /Contents at `named` of Inspection.contents."""
-    return PageContents(page_index=index, ref=ref(number), form=form, array=array, contents=named)
+    return PageContents(
+        page_index=index, ref=ref(number), form=form, array=array, contents_index=named
+    )
 
 
 def named(*streams: ContentsStream, others: int = 0) -> Contents:
@@ -225,11 +227,11 @@ CHECKS = {
         TypeError,
     ),
     "a form of no ContentsForm": (
-        lambda: PageContents(page_index=0, ref=ref(3), form="banana", array=None, contents=0),
+        lambda: PageContents(page_index=0, ref=ref(3), form="banana", array=None, contents_index=0),
         ValueError,
     ),
     "a page's ref no ObjectRef": (
-        lambda: PageContents(page_index=0, ref=3, form=ContentsForm.ABSENT, array=None, contents=0),
+        lambda: PageContents(page_index=0, ref=3, form=ContentsForm.ABSENT, array=None, contents_index=0),
         TypeError,
     ),
     "a count below 0": (lambda: counts(0, -1, 0), ValueError),
@@ -279,25 +281,25 @@ CHECKS = {
     ),
     "bits 3 to 6 no bools": (lambda: dataclasses.replace(ALLOWED, copy=1), TypeError),
     "bits 9 to 12 no bools": (lambda: dataclasses.replace(ALLOWED, fill_forms=1), TypeError),
-    "bytes for a kind": (lambda: Action(kind=b"URI", ref=ref(1), next=None), TypeError),
-    "an action's ref no ObjectRef": (lambda: Action(kind=None, ref=1, next=None), TypeError),
-    "a next below 0": (lambda: Action(kind=None, ref=ref(1), next=-1), ValueError),
-    "a bool for a next": (lambda: Action(kind=None, ref=ref(1), next=True), TypeError),
-    "a str for a next": (lambda: Action(kind=None, ref=ref(1), next="0"), TypeError),
+    "bytes for a kind": (lambda: Action(kind=b"URI", ref=ref(1), next_index=None), TypeError),
+    "an action's ref no ObjectRef": (lambda: Action(kind=None, ref=1, next_index=None), TypeError),
+    "a next below 0": (lambda: Action(kind=None, ref=ref(1), next_index=-1), ValueError),
+    "a bool for a next": (lambda: Action(kind=None, ref=ref(1), next_index=True), TypeError),
+    "a str for a next": (lambda: Action(kind=None, ref=ref(1), next_index="0"), TypeError),
     "an action's fields a list": (
-        lambda: Action(kind=None, ref=ref(1), next=None, fields=["a"]),
+        lambda: Action(kind=None, ref=ref(1), next_index=None, fields=["a"]),
         TypeError,
     ),
     "an action's fields with a number": (
-        lambda: Action(kind=None, ref=ref(1), next=None, fields=(3,)),
+        lambda: Action(kind=None, ref=ref(1), next_index=None, fields=(3,)),
         TypeError,
     ),
     "an action's flags a bool": (
-        lambda: Action(kind=None, ref=ref(1), next=None, flags=True),
+        lambda: Action(kind=None, ref=ref(1), next_index=None, flags=True),
         TypeError,
     ),
     "an action's flags a string": (
-        lambda: Action(kind=None, ref=ref(1), next=None, flags="1"),
+        lambda: Action(kind=None, ref=ref(1), next_index=None, flags="1"),
         TypeError,
     ),
     "an owner no ObjectRef": (
@@ -328,7 +330,7 @@ CHECKS = {
     ),
     "bytes for an event": (lambda: trigger(ActionPlace.DOCUMENT, event=b"A"), TypeError),
     "an embedded file's streams below 0": (
-        lambda: EmbeddedFile(specification=ref(9), streams=-1),
+        lambda: EmbeddedFile(specification=ref(9), streams_index=-1),
         ValueError,
     ),
     "a list for the actions": (lambda: active(actions=[]), TypeError),
@@ -400,7 +402,7 @@ CHECKS = {
     "XFA streams no ObjectRefs": (lambda: active(xfa=((11, 0),)), TypeError),
     "embedded streams no ObjectRefs": (
         lambda: active(
-            embedded_files=(EmbeddedFile(specification=ref(9), streams=0),),
+            embedded_files=(EmbeddedFile(specification=ref(9), streams_index=0),),
             embedded_streams=(((10, 0),),),
         ),
         TypeError,
@@ -427,26 +429,28 @@ CHECKS = {
         ValueError,
     ),
     "an embedded file's specification no ObjectRef": (
-        lambda: EmbeddedFile(specification=9, streams=0),
+        lambda: EmbeddedFile(specification=9, streams_index=0),
         TypeError,
     ),
     "a next beyond the sequences": (
-        lambda: active(actions=(Action(kind=None, ref=ref(1), next=0),)),
+        lambda: active(actions=(Action(kind=None, ref=ref(1), next_index=0),)),
         ValueError,
     ),
     "a sequence beyond the actions": (lambda: active(sequences=((0,),)), ValueError),
     "a bool for a sequence's index": (
         lambda: active(
-            actions=(Action(kind=None, ref=ref(1), next=None),) * 2, sequences=((True,),)
+            actions=(Action(kind=None, ref=ref(1), next_index=None),) * 2, sequences=((True,),)
         ),
         TypeError,
     ),
     "a sequence's index below 0": (
-        lambda: active(actions=(Action(kind=None, ref=ref(1), next=None),), sequences=((-1,),)),
+        lambda: active(
+            actions=(Action(kind=None, ref=ref(1), next_index=None),), sequences=((-1,),)
+        ),
         ValueError,
     ),
     "a sequence no tuple": (
-        lambda: active(actions=(Action(kind=None, ref=ref(1), next=None),), sequences=([0],)),
+        lambda: active(actions=(Action(kind=None, ref=ref(1), next_index=None),), sequences=([0],)),
         TypeError,
     ),
     "an entry of the name tree with a page": (
@@ -462,7 +466,7 @@ CHECKS = {
         ValueError,
     ),
     "an embedded file beyond its streams": (
-        lambda: active(embedded_files=(EmbeddedFile(specification=ref(1), streams=0),)),
+        lambda: active(embedded_files=(EmbeddedFile(specification=ref(1), streams_index=0),)),
         ValueError,
     ),
     "actions unknown, sequences not": (

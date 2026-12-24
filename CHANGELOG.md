@@ -33,7 +33,10 @@ may break callers.
 - `Inspection.size` is now `Inspection.trailer_size`, the name
   `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now
   `ActionTrigger.action_index`, the name `Script.action_index` gives the same
-  index (#287).
+  index. Every other field that holds an index into another list now ends in
+  `_index` as well: `Action.next` is `Action.next_index`,
+  `EmbeddedFile.streams` is `EmbeddedFile.streams_index`, and
+  `PageContents.contents` is `PageContents.contents_index` (#287).
 - A page index too long to write out (over 4300 digits) raises `IndexError`
   like any other index outside the pages, no longer `ValueError`. `AnnotationRef`
   accepts a subclass of `str` as `kind`, and `FieldRef` a subclass of `tuple` or
