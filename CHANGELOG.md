@@ -30,6 +30,9 @@ may break callers.
 
 ### Fixed
 
+- The sdist includes `examples/`, which `docs/questions.md` links to and its
+  tests read; 17 of them failed in the unpacked sdist. The checks now run
+  those tests from the unpacked sdist (#258).
 - A build from the repository between releases has a version of its own,
   `0.4.0.dev0`, in `__version__` and `engine_info().pdfacts`. It reported
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by

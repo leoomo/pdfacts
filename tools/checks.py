@@ -13,7 +13,8 @@ These are the checks that decide whether a change may be merged:
                                     type-check a caller of every reader against it with
                                     mypy --strict
   sdist                             unpack the built sdist, install from it into a fresh
-                                    environment and collect its tests
+                                    environment, collect its tests and run those
+                                    that read the documents and the examples
 
 A failing check does not stop the checks after it, so one run shows every
 problem.
@@ -71,6 +72,9 @@ SCRATCH = "{scratch}"
 # AGENTS.md, and the lock is for work in the repository. In a worktree, .git is
 # a file too.
 NOT_IN_SDIST = {"CLAUDE.md", "uv.lock", ".git"}
+# The tests the sdist step runs from the unpacked archive: those that read the
+# README, the documents and the examples.
+SDIST_RUN = ("test_questions.py", "test_readme.py", "test_readme_examples.py")
 PLATFORM_REPORT = (
     "import platform, sys; "
     "print(platform.platform()); print(platform.machine()); print(sys.version.split()[0])"
@@ -192,12 +196,14 @@ def check_wheel(checkout: Path, scratch: Path) -> bool:
 
 def check_sdist(checkout: Path, scratch: Path) -> bool:
     """Unpack the sdist built into scratch/dist into a fresh directory,
-    install from it into a fresh environment and collect its tests.
+    install from it into a fresh environment, collect its tests and run
+    those that read the documents and the examples.
 
-    The tests are collected, not run: they are the ones the step "tests" ran,
-    and what can go wrong here is a file that the sdist lacks. A file that a
-    test imports is missed when the tests are collected; the files of the root,
-    which some tests read while they run, are looked for by name.
+    Most tests are collected, not run: they are the ones the step "tests"
+    ran, and what can go wrong here is a file that the sdist lacks. A file
+    that a test imports is missed when the tests are collected; the files and
+    the directories of the root are looked for by name, and the tests that
+    read the documents and the examples are run (#258).
     """
     sdists = sorted((scratch / "dist").glob("pdfacts-*.tar.gz"))
     if len(sdists) != 1:
@@ -209,7 +215,16 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
     with tarfile.open(sdists[0]) as archive:
         archive.extractall(source, filter="data")
     unpacked = next(p for p in source.iterdir() if p.is_dir())
-    missing = {p.name for p in checkout.iterdir() if p.is_file()} - NOT_IN_SDIST
+    if (checkout / ".git").exists():
+        # --in-place in a developer's checkout: what git would commit, so that
+        # ignored build products such as dist/ are not looked for.
+        names = {name.split("/", 1)[0] for name in files_to_copy(checkout)}
+        root = {n for n in names if (checkout / n).is_file() or not n.startswith(".")}
+    else:
+        # The copy holds what git would commit, so its directories that are
+        # not hidden are those git tracks.
+        root = {p.name for p in checkout.iterdir() if p.is_file() or not p.name.startswith(".")}
+    missing = root - NOT_IN_SDIST
     missing -= {p.name for p in unpacked.iterdir()}
     if missing:
         print("the sdist lacks " + ", ".join(sorted(missing)))
@@ -242,7 +257,11 @@ def check_sdist(checkout: Path, scratch: Path) -> bool:
         return False
     # Without the name of each test, which are thousands.
     print(result.stdout.splitlines()[-1])
-    return True
+    # The tests that read the documents and the examples by their paths.
+    reading = [str(Path("tests") / name) for name in SDIST_RUN]
+    return _run(
+        [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", *reading], cwd=unpacked
+    )
 
 
 def steps() -> tuple[Step, ...]:
