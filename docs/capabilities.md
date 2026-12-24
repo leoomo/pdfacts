@@ -495,6 +495,38 @@ V2 is 1.146, at most the 1.5 the gate allows, the median of the ratios per file 
 The first run, on f8a6b19, gave 1.580 and failed; #234 took out work that was done for
 each glyph and is the same for all glyphs of a string.
 
+## Damaged files: gate
+
+Run on 2026-12-24 with `bench/gates/run.py damage` on commit
+`22bf5ccf89401360250953d67a7a1b3f2618cfc1`, seed 1, with the engines of release
+0.3.0. 600 files were made from 126 sources: the 51 corpus files of at most
+300 KB and twelve constructed ones, each as it is and with its streams written
+out. Every public reader, `recover()`, `decrypt()` and an edit session ran on
+each, without limits and with small ones, and every reader again after its
+deadline: 22,297 calls on every platform. These files are synthetic test
+inputs, made by the gate; they stand in for no real document.
+
+| Check | Result |
+| --- | --- |
+| calls that raised what is not a `PdfactsError` | none on any platform |
+| readers that answered after their deadline, opens a deadline changed | none |
+| children ended by a signal, over 120 s on a file, over 2 GiB | none |
+| files opened | 295 of 600 |
+| the answers | 11,976 given; 6,468 `LimitExceededError`, 1,523 `DamagedFileError`, 452 `RecoveryFailedError`, 260 `NotEncryptedError`, 101 `DecryptionFailedError`, 55 `LimitUncheckedError`; 954 unknown `unreadable`, 484 `invalid-in-file`, 24 `not-read` |
+| the same counts on all three platforms | yes |
+| seconds | 70.3 macOS arm64, 56.5 Linux arm64, 147.9 Linux x86_64 |
+
+| Compared on all three platforms | Sources identical |
+| --- | --- |
+| the files made | 126 of 126 |
+| what was read | 125 of 126 |
+| the pixels rendered | 123 of 126 |
+
+What was read differs for one decompressed form, whose damage made a TrueType
+font declared as Type 1; the pixels rendered differ for that form and two
+others ("Across platforms" below). A pass says that these files found no fault,
+not that none exists.
+
 ## What the engines provide
 
 Measured before the first implementation, on 109 files (104 official German
@@ -560,6 +592,8 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Glyphs with host fonts ignored | identical for all 104 forms, compared at 0.001 pt |
 | Unrounded values, Linux arm64 against Linux x86_64 | glyph, path and widget digests identical for all 104 forms |
 | Unrounded values, macOS against Linux | paths and widgets identical for all 104 forms; glyphs, with host fonts ignored, identical for all 104 forms (M1 gate, 2026-09-29) |
+| A font declared Type 1 whose program is TrueType (2026-12-24) | `TextRules.V1` gives other boxes on macOS than on Linux. In a corpus form with `/Subtype /TrueType` written as `/Type1` or `/MMType1`, 60 of the 676 glyphs of page 1 differ, the left edge of a space by 0.001 em; the origins are the same, Linux arm64 and Linux x86_64 agree, `TextRules.V2` is not affected. The rendering of that page differs in 191 of 31,439 pixels, by up to 93 of 255. Found by the damage gate, where one damaged form has such a font |
+| Rendering at a low resolution, Linux arm64 against Linux x86_64 (2026-12-24) | the pixels of two damaged forms of the damage gate differ, the facts do not: on page 1 of one, 20 of 31,439 pixels by at most 24 of 255 |
 
 ## Corpus
 
