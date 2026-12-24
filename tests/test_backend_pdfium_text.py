@@ -18,6 +18,8 @@ from pdfacts.backends.protocols import EngineFailure, PageText, TextCharacter, T
 from synthetic.builder import build, stream
 from synthetic.rtl import letters, rtl_file
 
+pytestmark = pytest.mark.usefixtures("started")
+
 WIDTHS = b"[" + b" ".join([b"1000"] * 95) + b"]"
 FONT = (
     b"<< /Type /Font /Subtype /TrueType /BaseFont /Gate /FirstChar 32 /LastChar 126"

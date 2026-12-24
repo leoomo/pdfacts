@@ -1009,42 +1009,63 @@ class QpdfDocument:
             self.warnings()
             misread = self._misread()
             view = self._text_view()
-            read, said = self._read_page_text(view, objgen, cap)
-            if isinstance(read, ContentText):
-                if said:
+            # Taken away while the page is read, and given back only where the
+            # read ended with the view as clean as before: a read that is broken
+            # off, or that heard a warning QPDF does not repeat, closes it.
+            self._text_reader = None
+            kept = False
+            try:
+                answer, kept = self._text_answer(view, objgen, cap, misread)
+            finally:
+                if kept:
+                    self._text_reader = view
+                else:
                     self._close_text_view()
-                return read
-            lost = ContentText(
-                (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
+            return answer
+
+    def _text_answer(
+        self, view: pikepdf.Pdf, objgen: tuple[int, int], cap: int | None, misread: bool
+    ) -> tuple[ContentText, bool]:
+        """The page's text for page_content_text(), read from `view`, and whether
+        the view can be read from again: whether every object it resolved read
+        without a warning QPDF gives once."""
+        read, said = self._read_page_text(view, objgen, cap)
+        if isinstance(read, ContentText):
+            return read, not said
+        lost = ContentText(
+            (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
+        )
+        if not said:
+            if misread or self._misread():
+                return lost, True
+            machine, colours = read
+            known = ContentText(
+                tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
             )
-            if not said:
-                if misread or self._misread():
-                    return lost
-                machine, colours = read
-                return ContentText(
-                    tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
-                )
-            # The first read is not kept while the page is read again.
-            first = set(said)
-            del read, said
-            # QPDF warns of the content and of the streams it decodes each time it
-            # reads them, but of an object once, as it first resolves it, and
-            # gives what it made of it from then on without a word. The page is
-            # read again: what QPDF says again it says on every read. Where it
-            # does not say all of it again, the view holds an object it warned
-            # of, and the next page is read from a new view, where the object
-            # warns again for any page that resolves it. So a page gives the same
-            # answer whichever pages, and readers, came before (#242, #244).
-            again, said = self._read_page_text(view, objgen, cap)
-            if isinstance(again, ContentText) or first - set(said):
-                self._close_text_view()
-            if isinstance(again, ContentText):
-                return again
-            # Of what QPDF said once, the page's own warnings decide, not those
-            # of pages read before it.
-            if not said and not all(map(_countable, first)):
-                return lost
-            return ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
+            return known, True
+        # The first read is not kept while the page is read again.
+        first = set(said)
+        del read, said
+        # QPDF warns of the content and of the streams it decodes each time it
+        # reads them, but of an object once, as it first resolves it, and gives
+        # what it made of it from then on without a word. The page is read
+        # again: what QPDF says again it says on every read. Where it does not
+        # say all of it again, the view holds an object it warned of: the view
+        # is closed, with the fonts read from it, which may have read clean only
+        # because the object was resolved before, and the next page is read from
+        # a new view, where the object warns again for any page that resolves
+        # it. So a page gives the same answer whichever pages, and readers, came
+        # before (#242, #244).
+        again, said = self._read_page_text(view, objgen, cap)
+        if isinstance(again, ContentText):
+            return again, False
+        clean = not first - set(said)
+        # Of what QPDF said once, the page's own warnings decide, not those of
+        # pages read before it.
+        if not said and not all(map(_countable, first)):
+            return lost, clean
+        content = ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
+        return content, clean
 
     def _text_view(self) -> pikepdf.Pdf:
         """The view the text of pages is read from: one of its own, so that no
@@ -1052,6 +1073,8 @@ class QpdfDocument:
         once of an object is heard by the text that needs the object. Closed
         where the text heard a warning QPDF does not repeat (page_content_text)."""
         if self._text_reader is None:
+            # What a broken-off preparation or close left is closed first.
+            self._close_text_view()
             before = len(self._text_unclosed)
             view = _opened(
                 self._data,
@@ -1069,12 +1092,15 @@ class QpdfDocument:
         return self._text_reader
 
     def _close_text_view(self) -> None:
-        """Close the text's view; the next page opens another. An engine's error
-        in closing changes no answer."""
+        """Close the text's view, and forget the fonts read from it; the next
+        page opens another. An engine's error in closing changes no answer; what
+        an interrupt kept from being closed stays listed, for the next close."""
         self._text_reader = None
-        unclosed, self._text_unclosed = self._text_unclosed, []
-        with suppress(pikepdf.PasswordError, pikepdf.PdfError):
-            close_each(*unclosed)
+        self._fonts = {}
+        if self._text_unclosed:
+            with suppress(pikepdf.PasswordError, pikepdf.PdfError):
+                close_each(*self._text_unclosed)
+            self._text_unclosed = []
 
     def _read_page_text(
         self, view: pikepdf.Pdf, objgen: tuple[int, int], cap: int | None

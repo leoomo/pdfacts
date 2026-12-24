@@ -643,7 +643,20 @@ def test_a_warning_given_once_while_a_font_was_read_leaves_the_next_page_unreada
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
         Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),
     ]
-    assert len(font_reads) == 2
+    # Each page reads the font twice, in a view of its own: the first page's view, and the font
+    # read from it, are gone once QPDF warned of the stream there (#244).
+    assert len(font_reads) == 4
+
+
+def test_a_font_whose_object_warned_once_is_not_kept_from_the_second_read():
+    # Review of #244: the second read of the first page read the font clean, for its /ToUnicode
+    # was resolved by the first; kept, it let the next page and later reads skip the warning.
+    show = b"BT /F1 10 Tf (A) Tj ET"
+    data = at_offset_0(pages([show, show], objects={5: WITH_TO_UNICODE, 7: stream(CMAP)}), 7)
+    reads = [(0, TextRules.V2), (1, TextRules.V2), (0, TextRules.V3), (0, TextRules.V2)]
+    with pdfacts.open(data) as document:
+        answers = [pdfacts.glyphs(document, index, rules=rules) for index, rules in reads]
+    assert answers == [CONTENT_WARNS] * 4
 
 
 @pytest.mark.parametrize(
@@ -806,6 +819,62 @@ def test_a_view_of_the_text_that_heard_a_warning_once_is_closed(monkeypatch):
         # once the page had read it, for it heard the warning.
         assert len(inputs) == 4
         assert [one.closed for one in inputs] == [False, False, True, True]
+    assert all(one.closed for one in inputs)
+
+
+def interrupt_at(monkeypatch, name: str, call: int) -> None:
+    """A KeyboardInterrupt from the `call`-th call of `name` in the QPDF backend."""
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    real = getattr(qpdf_backend, name)
+    calls = 0
+
+    def interrupting(*given, **options):
+        nonlocal calls
+        calls += 1
+        if calls == call:
+            raise KeyboardInterrupt
+        return real(*given, **options)
+
+    monkeypatch.setattr(qpdf_backend, name, interrupting)
+
+
+def test_a_read_broken_off_leaves_no_view_whose_warnings_were_heard(monkeypatch):
+    # Review of #244: broken off as the second read begins, after the first heard the warning,
+    # the view was read again by the next call, which heard nothing.
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        with monkeypatch.context() as patched:
+            interrupt_at(patched, "_read_text", 2)
+            with pytest.raises(KeyboardInterrupt):
+                pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == CONTENT_WARNS
+
+
+@pytest.mark.parametrize("times", [1, 3])
+def test_a_close_of_the_view_broken_off_is_finished_by_the_next(monkeypatch, times):
+    # Review of #244: the inputs of a view whose close was broken off stay listed, and repeated
+    # interrupts do not pile up views.
+    from pdfacts.backends import qpdf as qpdf_backend
+
+    inputs = []
+    real = qpdf_backend._opened
+
+    def opened(data, password, into, **options):
+        view = real(data, password, into, **options)
+        inputs.append(into[-1])
+        return view
+
+    monkeypatch.setattr(qpdf_backend, "_opened", opened)
+    with pdfacts.open(object_at_offset_0_drawn_by(1)) as document:
+        for _ in range(times):
+            with monkeypatch.context() as patched:
+                interrupt_at(patched, "close_each", 1)
+                with pytest.raises(KeyboardInterrupt):
+                    pdfacts.glyphs(document, 0, rules=TextRules.V2)
+            # The view and its input, not yet closed, still listed.
+            assert len(document._qpdf._text_unclosed) == 2
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == CONTENT_WARNS
+        assert document._qpdf._text_unclosed == []
     assert all(one.closed for one in inputs)
 
 
