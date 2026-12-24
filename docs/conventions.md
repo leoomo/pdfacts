@@ -1517,12 +1517,8 @@ parse more, which PDFium was measured to make where it loads them all. Where a
 glyph procedure of such a font holds `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`
 among its bytes, in a comment or a string too, it may make PDFium parse another
 stream, and the page is refused with `LimitUncheckedError`; any other procedure
-parses itself only and counts 1. Where a stream the count reads holds the byte
-0x80 or 0xFF, which PDFium reads as white space and QPDF as part of a token,
-and the resources it uses or falls back on hold a form, a Type 3 font, a soft
-mask group or a tiling pattern, the page is refused with `LimitUncheckedError`
-too, wherever the byte stands, in a string or a comment as well (read in
-PDFium's source and measured, 2026-12-24).
+parses itself only and counts 1 (read in PDFium's source and measured,
+2026-12-24).
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance the page's, a
@@ -1537,7 +1533,10 @@ a stream's dictionary at `/Resources`, at a group of names and at `/AP`, not
 at an `/ExtGState` or a font; taking it everywhere counts the same or more,
 never less. A page's resources are inherited through the page tree, and the
 parts of `/Contents` are read as one stream. The name an operator uses is
-taken next to it, as PDFium takes it. Where PDFium parses less, the count is an
+taken next to it, as PDFium takes it, and the bytes 0x80 and 0xFF, which PDFium
+reads as white space and QPDF as part of a token, are read as white space: a
+name ends at one, and an operator is told after one (read in PDFium's source
+and measured, 2026-12-24). Where PDFium parses less, the count is an
 upper bound. PDFium parses only the appearance it selects.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
