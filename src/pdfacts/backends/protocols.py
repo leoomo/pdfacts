@@ -538,6 +538,8 @@ class TextReader(Protocol):
 
     def page_text(self, index: int, cap: int | None) -> PageText: ...
 
+    def page_text_paints(self, index: int) -> tuple[TextPaint, ...] | None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class ContentGlyph:
@@ -565,11 +567,41 @@ class ContentGlyph:
     heights_invalid: str | None
     # As Tr sets it; ISO 32000-1 allows 0 to 7.
     render_mode: int
+    # /BaseFont of the font as written, without the slash; None where it has
+    # none, the (reason, detail) of the Unknown where it is no name.
+    font_name: bytes | tuple[str, str] | None
     # The nonstroking and the stroking alpha, each times that of the groups the
     # content is drawn in (ISO 32000-1, 8.4.5, 11.6.6), not yet rounded to a
     # float; the (reason, detail) of the Unknown where it cannot be known.
     fill_alpha: Decimal | tuple[str, str]
     stroke_alpha: Decimal | tuple[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ColoursUsed:
+    """What the content sets that may be a pattern colour, for
+    ContentTextReader.text_uses_pattern."""
+
+    # Whether scn or SCN takes a name, or cs or CS takes /Pattern; None where
+    # PDFium may read a name or a form that is drawn otherwise than QPDF.
+    pattern: bool | None
+    # The other names cs and CS take, each once and in content order, with the
+    # keys of the resources it is looked up in.
+    spaces: tuple[tuple[bytes, tuple, tuple], ...]
+    # The contents that are read, each once: a form's object number and
+    # generation, None for the page's own; and for each of its inline images
+    # where its data begins in the content and how long it is.
+    contents: tuple[tuple[tuple[int, int] | None, tuple[tuple[int, int], ...]], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TextPaint:
+    """What PDFium makes of one operator that shows text."""
+
+    # Where the text begins, in user space, and the fill colour as DrawnPath
+    # has it; None where PDFium does not say.
+    origin: tuple[float, float] | None
+    fill_colour: tuple[int, int, int, int] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,12 +618,19 @@ class ContentText:
     # Set when codes beyond `cap` were left out.
     stopped: bool
     unread: tuple[str, str] | None
+    # For each operator that shows a string that is not empty, in content
+    # order: the index in `glyphs` of its first code, and where it begins, in
+    # user space. A string of half a two-byte code shows none.
+    shows: tuple[tuple[int, float, float], ...] = ()
+    colours: ColoursUsed = ColoursUsed(False, ())
 
 
 class ContentTextReader(Protocol):
     """The text pdfacts reads from a page's content itself (TextRules.V2)."""
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText: ...
+
+    def text_uses_pattern(self, index: int, used: ColoursUsed) -> bool | None: ...
 
 
 class AnnotationViewer(Protocol):

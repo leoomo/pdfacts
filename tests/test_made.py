@@ -181,6 +181,7 @@ def content_glyph(matrix) -> ContentGlyph:
         descent=-0.2,
         heights_invalid=None,
         render_mode=0,
+        font_name=b"Helvetica",
         fill_alpha=1.0,
         stroke_alpha=1.0,
     )
@@ -292,6 +293,7 @@ def test_a_glyph_is_the_same_whatever_was_shown_before_it(seed):
             render_mode=rng.choice([0, 1, 2, 3, 9]),
             fill_alpha=rng.choice(alphas),
             stroke_alpha=rng.choice(alphas),
+            font_name=rng.choice([b"One", b"Two", None, ("invalid-in-file", "no name")]),
         )
         for _ in range(300)
     ]
