@@ -667,11 +667,10 @@ Counted once per function; glyphs, words and lines of `TextRules.V2` told apart:
 
 | Reason and detail | Pages (glyphs V2) | Pages (words V2) | Pages (lines V2) |
 | --- | --- | --- | --- |
-| unreadable QPDF warns while it reads the content | 16 | 0 | 0 |
+| unreadable QPDF warns that it mis-read an object of the file | 16 | 16 | 16 |
 | not-read pdfacts does not read the CMap /Identity-V | 2 | 2 | 2 |
 | not-read pdfacts does not read the CMap /UniJIS-UCS2-H | 1 | 1 | 1 |
 | not-read pdfacts does not read the CMap /UniJIS-UTF16-V | 1 | 1 | 1 |
-| unreadable QPDF warns that it mis-read an object of the file | 0 | 16 | 16 |
 
 Files that gave their expected whole-file error:
 
