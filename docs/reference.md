@@ -843,6 +843,110 @@ The appearance an annotation's /AP selects, as the file writes it.
 - `matrix`: Its `/Matrix`. None where the stream has none; unknown where it
   is not six finite numbers.
 
+### appearances
+
+```python
+appearances(
+    document: Document,
+    page_index: int,
+    max_bytes: int,
+) -> tuple[AppearanceStream, ...] | Unknown
+```
+
+The appearance streams the /AP of each annotation of the page names.
+
+Order: /Annots, then N, R, D, then the state names in byte order; widgets
+included. `max_bytes` (an int of at least 0, never a bool) bounds the
+decoded stream data read in one call, each distinct stream object counted
+once: items naming the same stream share its data (with `/N` and `/R`
+naming one 3-byte stream and `max_bytes=3`, both items have those three
+bytes in `data`). Which steps read streams and how the budget is spent do
+not depend on the order of `/Annots`. Where the page's list of annotations
+is unknown it gives the same `Unknown` as `annotations()`: an `Unknown` of
+QPDF's file values or of the page's object number is forwarded unchanged
+(its reason and detail are kept, so its reason can be `invalid-in-file` or
+`engines-disagree`); `invalid-in-file` is given where `/Annots` is not an
+array (and QPDF has lost no value), `engines-disagree` where QPDF and PDFium
+count different entries, and `unreadable` where QPDF has warned that it
+misread an object of the file. It also gives `Unknown` with reason
+`unreadable` where an entry of `/Annots` fails so that an `AnnotationRef`
+with its subtype name cannot be made, where the written bytes of `/Annots`
+cannot be bound unambiguously to its entries (their byte spans are never
+taken by array position), or where the eight quiet views of the call run
+out (detail saying the views are spent); `/AP` itself is read only in quiet
+views.
+The deadline (`deadline_seconds`) is also checked on a page already loaded.
+
+### AppearanceStream
+
+```python
+class AppearanceStream:
+    _: KW_ONLY
+    annotation: AnnotationRef
+    kind: AppearanceKind | None
+    state: Name | None
+    ref: ObjectRef | None
+    bbox: Rect | None | Unknown
+    matrix: Matrix | None | Unknown
+    data: bytes | Unknown
+```
+
+One appearance stream (or one failed appearance entry) of an annotation's /AP.
+
+- `annotation`: the `AnnotationRef` of the annotation the item belongs to.
+- `kind`: the `/AP` entry (`AppearanceKind.NORMAL`, `ROLLOVER` or `DOWN`), or None
+  where `/AP` or the entry itself was no kind or failed before its kind was read.
+- `state`: the `Name` of the state in a states dictionary, also where that state
+  entry is not a stream or failed, or None for a stream directly under `/N`, `/R`
+  or `/D` and where no state is named. An empty state key `/` is a `Name` with
+  `raw=b''` (not None); a state key with no bytes (holding a null byte, as
+  `/A#00B`) gives None.
+- `ref`: the `ObjectRef` of the stream, or None where no stream is named, the
+  object is not a stream, or QPDF's reading step of the stream failed (warned
+  or raised). Never a reference from a failed step. Kept where only `data`
+  decoding failed or `max_bytes` was exceeded.
+- `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream
+  is named or QPDF's reading step failed. None whenever `ref` is None, and
+  kept where only `data` is `Unknown`. An absent `/BBox` on a stream whose
+  reading step stayed silent gives None with `ref` known.
+- `matrix`: the stream's `/Matrix` (`Matrix` or `Unknown`), or None where no
+  stream is named or QPDF's reading step failed. None whenever `ref` is None,
+  and kept where only `data` is `Unknown`. An absent `/Matrix` on a stream
+  whose reading step stayed silent gives None with `ref` known.
+- `data`: the decoded stream bytes, or `Unknown` (`unreadable` where reading
+  or decoding failed, `invalid-in-file` where the entry is not an appearance
+  stream, or `not-read` where it exceeds the bound or has a filter or `/F`
+  pdfacts does not read under the bound).
+
+Absent, failed and value are kept apart while reading: an entry that is null or a
+dangling reference read as null without warning is absent and gives no item; a
+reading that failed gives `Unknown` with reason `unreadable` and never a known `ref`.
+Two states naming one failed object both give `unreadable`. Where QPDF gives
+any warning while planning the page's appearances (page, ancestors, `/Annots`,
+entries, `/AP` or object streams), every planned item of that page is given
+one failed row (`kind`, `state`, `ref`, `bbox`, `matrix` None, `data` unknown
+`unreadable`). Where an entry of `/Annots` fails so that an `AnnotationRef`
+with its subtype name cannot be made, `appearances()` gives one whole-call
+`Unknown` (`unreadable`) instead of items.
+`max_bytes` bounds the decoded stream data read in one call: each distinct
+stream object is read and charged against the budget once, and every item
+naming it shares its bytes. With `/N` and `/R` naming one 3-byte stream and
+`max_bytes=3`, both items give all three bytes in `data` and the budget is
+then spent (for Flate, decoded to at most one byte more than the remaining
+bound). It is not a bound on the sum of `data` lengths over all items, on
+compressed input size, or on all decompression work.
+
+### AppearanceKind
+
+```python
+class AppearanceKind(StrEnum):
+    NORMAL = "N"
+    ROLLOVER = "R"
+    DOWN = "D"
+```
+
+Which /AP entry a stream is written under: /N, /R or /D.
+
 ### AnnotationRef
 
 ```python
@@ -1183,7 +1287,7 @@ in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
 
-Raises TypeError, ValueError for a negative max_bytes, and the errors of
+Raises TypeError, ValueError for a negative max_script_bytes, and the errors of
 inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
@@ -1191,7 +1295,7 @@ inspect() (docs/conventions.md, "Errors").
 ```python
 class Inspection:
     _: KW_ONLY
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -1202,7 +1306,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
+- `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages
@@ -1242,7 +1346,7 @@ class PageContents:
     ref: ObjectRef
     form: ContentsForm
     array: ObjectRef | None
-    contents: int
+    contents_index: int
 ```
 
 What a page writes in /Contents.
@@ -1252,7 +1356,7 @@ What a page writes in /Contents.
   against PDFium as a PageRef's is ("Object identity").
 - `form`: The `ContentsForm` of its `/Contents`.
 - `array`: The object of an indirect array; None otherwise.
-- `contents`: What `/Contents` names, as an index into
+- `contents_index`: What `/Contents` names, as an index into
   `Inspection.contents`. Pages whose `/Contents` is the same stream or the
   same indirect array give the same index.
 
@@ -1443,9 +1547,9 @@ class ActiveContent:
 
 A file's actions, the entries that name them, its XFA and its embedded files.
 
-Every index points into its list: Action.next and ActionTrigger.action
+Every index points into its list: Action.next_index and ActionTrigger.action_index
 into `sequences` and `actions`, the entries of `sequences` into
-`actions`, EmbeddedFile.streams into `embedded_streams`.
+`actions`, EmbeddedFile.streams_index into `embedded_streams`.
 
 - `actions`: Every action, each once, in the order docs/conventions.md
   states.
@@ -1470,7 +1574,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 ```
 
 An entry that names an action to run.
@@ -1486,7 +1590,7 @@ An entry that names an action to run.
   page alone for PAGE; None otherwise.
 - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
   None for an entry of the name tree, whose key is a string.
-- `action`: The action the entry names, as an index into
+- `action_index`: The action the entry names, as an index into
   ActiveContent.actions.
 
 ### ActionPlace
@@ -1521,7 +1625,7 @@ class Action:
     _: KW_ONLY
     kind: Name | None | Unknown
     ref: ObjectRef
-    next: int | None
+    next_index: int | None
     fields: tuple[str | ObjectRef, ...] | None | Unknown = None
     flags: int | None | Unknown = None
 ```
@@ -1531,7 +1635,7 @@ An action dictionary, or a stream read as its dictionary.
 - `kind`: /S; None where absent; unknown, invalid, where it is no name.
 - `ref`: The object the dictionary is written in: its own, or the one that
   holds it.
-- `next`: The actions its /Next names, as an index into
+- `next_index`: The actions its /Next names, as an index into
   ActiveContent.sequences; None where /Next names none.
 - `fields`: The /Fields of an action of kind ResetForm or SubmitForm, as
   written: a string for each string, the ObjectRef for each reference.
@@ -1564,13 +1668,13 @@ The script of one action of kind `JavaScript`.
 class EmbeddedFile:
     _: KW_ONLY
     specification: ObjectRef
-    streams: int
+    streams_index: int
 ```
 
 A file specification whose /EF names its embedded file streams.
 
 - `specification`: The object the file specification is written in.
-- `streams`: The streams its /EF names, as an index into
+- `streams_index`: The streams its /EF names, as an index into
   ActiveContent.embedded_streams.
 
 ### ObjectRef
