@@ -4766,6 +4766,7 @@ _RAW_SKIP_RE = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)*")
 _RAW_TOKEN_RE = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
 _RAW_NAME_RE = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
 _RAW_HASH_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_RAW_BAD_NAME_BYTE_RE = re.compile(rb"[^\x21-\x7e]")
 _RAW_DIGITS_RE = re.compile(rb"\d+")
 
 
@@ -4789,7 +4790,7 @@ def _rawname(buf: bytes, pos: int) -> tuple[bytes, int]:
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
     end = m.end() if m is not None else pos + 1
-    if any(b < 0x21 or b > 0x7E for b in body):
+    if _RAW_BAD_NAME_BYTE_RE.search(body) is not None:
         raise _CannotCount("a literal byte outside printable ASCII in a name of the raw dictionary")
     if b"#" in body:
         # Only well-formed '#XX' pairs decode (PDF 1.7 7.2.2); a stray '#' stays.
@@ -5267,8 +5268,16 @@ def _check_decode_refs(stream: pikepdf.Stream, raw_objs: _RawObjects) -> None:
     if not stream.is_indirect:
         raise _CannotCount("a decoded content stream that is not an indirect object")
     written = raw_objs.dict_at(stream.objgen)
-    _check_written_value(written.get(b"/Filter"), stream.get("/Filter"), raw_objs)
-    _check_written_value(written.get(b"/DecodeParms"), stream.get("/DecodeParms"), raw_objs)
+    # QPDF's stream dictionary is parsed from these same raw bytes and QPDF
+    # never adds /Filter or /DecodeParms entries (it only drops them after
+    # filtering), so a key absent from the raw dict is None in QPDF too and
+    # needs no pybind .get() call.
+    raw_f = written.get(b"/Filter")
+    if raw_f is not None:
+        _check_written_value(raw_f, stream.get("/Filter"), raw_objs)
+    raw_dp = written.get(b"/DecodeParms")
+    if raw_dp is not None:
+        _check_written_value(raw_dp, stream.get("/DecodeParms"), raw_objs)
 
 
 def _paint_subpaths(
