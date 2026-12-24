@@ -759,6 +759,7 @@ def test_it_implements_the_object_reader():
         "cross_reference_count",
         "page_object",
         "parsed_streams",
+        "parsed_content",
         "warnings",
         "close",
     }
