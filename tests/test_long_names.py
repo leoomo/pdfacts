@@ -198,6 +198,61 @@ def test_the_colour_after_a_colour_space_name_pdfium_cuts_is_unknown(length):
     assert isinstance(found[0].fill_colour, Unknown)
 
 
+GREEN_PATTERN = stream(
+    b"0 1 0 rg 0 0 10 10 re f",
+    b"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10"
+    b" /Resources << >>",
+)
+
+
+def rendered_at(data: bytes, x: int, y: int) -> tuple[int, int, int]:
+    """PDFium's colour at (x, y) of the page, in points from the bottom left."""
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(data)
+    try:
+        image = document[0].render().to_pil().convert("RGB")
+        return image.getpixel((x, image.height - 1 - y))
+    finally:
+        document.close()
+
+
+@pytest.mark.parametrize("length", [255, 256])
+def test_the_colour_after_a_form_name_pdfium_cuts_is_unknown(length):
+    """The cut key names a form that fills with a green tiling pattern, the
+    whole key a form that fills with grey. PDFium paints green; QPDF finds
+    the grey form, which sets no pattern, and the grey PDFium does not paint
+    would be given as known (before #291). The colour is unknown."""
+    grey = stream(b"0.5 g 0 0 50 50 re f", FORM)
+    green = stream(
+        b"/Pattern cs /P scn 0 0 50 50 re f",
+        FORM + b" /Resources << /Pattern << /P 12 0 R >> >>",
+    )
+    resources = b"<< /XObject << " + cut(length) + b" 11 0 R " + name(length) + b" 10 0 R >> >>"
+    data = page(name(length) + b" Do", resources, {10: grey, 11: green, 12: GREEN_PATTERN})
+    assert rendered_at(data, 25, 25) == (0, 255, 0)
+    with pdfacts.open(data) as document:
+        found = pdfacts.paths(document, 0)
+    assert len(found) == 1
+    assert isinstance(found[0].fill_colour, Unknown)
+
+
+@pytest.mark.parametrize("length", [255, 256])
+def test_the_stroke_after_a_stroke_colour_space_name_pdfium_cuts_is_unknown(length):
+    """As for cs, with CS, SC and a stroke: the cut key names the Pattern
+    colour space, the whole key DeviceRGB. The stroke colour is unknown."""
+    resources = (
+        b"<< /ColorSpace << " + cut(length) + b" /Pattern " + name(length) + b" /DeviceRGB >>"
+        b" /Pattern << /P 10 0 R >> >>"
+    )
+    content = name(length) + b" CS 1 0 0 SC 10 w 0 25 m 50 25 l S"
+    data = page(content, resources, {10: PATTERN})
+    with pdfacts.open(data) as document:
+        found = pdfacts.paths(document, 0)
+    assert len(found) == 1
+    assert isinstance(found[0].stroke_colour, Unknown)
+
+
 def test_the_colour_after_a_colour_space_name_of_254_bytes_is_read():
     """Of 254 bytes both engines find the key: DeviceRGB, red."""
     data = page(
