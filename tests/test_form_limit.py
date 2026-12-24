@@ -990,6 +990,7 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
 # the font (#266).
 FILL = b"0 0 100 100 re f"
 STATE = b"<< /SMask << /S /Luminosity /G 64 0 R >> >>"
+TRUETYPE_FONT = b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"
 
 
 def unnamed() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
@@ -1019,6 +1020,94 @@ def test_an_operand_pdfium_may_take_as_a_name_leaves_the_page_unchecked(name):
     """Where the resources hold what the operator would make PDFium parse."""
     content, resources, objects = unnamed()[name]
     unchecked(page_file(content, resources, objects))
+
+
+def cut_short() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
+    """Name: the page's content and resources, and the objects, where the name
+    of Do or gs may be one PDFium cuts short: it keeps 254 bytes of a name
+    operand (the review of #271, measured with PDFium 161.0.8216.0: with 255
+    bytes of F, PDFium draws the form of 254, which the count missed)."""
+    form_f = {20: form(FILL)}
+    mask = {64: stream(b"/Fx Do", GROUP), 10: LINE}
+    f254 = b"<< /XObject << /" + b"F" * 254 + b" 20 0 R >> >>"
+    return {
+        "a Do name of 255 bytes": (b"/" + b"F" * 255 + b" Do", f254, form_f),
+        "a Do name of 254 bytes": (b"/" + b"F" * 254 + b" Do", f254, form_f),
+        "a Do name of 85 bytes written with #": (
+            b"/" + b"#46" * 85 + b" Do",
+            b"<< /XObject << /" + b"F" * 85 + b" 20 0 R >> >>",
+            form_f,
+        ),
+        "a gs name of 254 bytes": (
+            b"/" + b"G" * 254 + b" gs " + FILL,
+            b"<< /ExtGState << /" + b"G" * 254 + b" " + STATE + b" >> >>",
+            mask,
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(cut_short()))
+def test_a_name_pdfium_may_cut_short_leaves_the_page_unchecked(name):
+    content, resources, objects = cut_short()[name]
+    unchecked(page_file(content, resources, objects))
+
+
+@pytest.mark.parametrize(
+    "content, key",
+    [
+        (b"/" + b"F" * 253 + b" Do", b"F" * 253),
+        (b"/" + b"F" * 85 + b" Do", b"F" * 85),
+        (b"/" + b"#46" * 84 + b" Do", b"F" * 84),
+    ],
+    ids=["253 bytes", "85 bytes without #", "84 bytes written with #"],
+)
+def test_a_name_pdfium_keeps_whole_is_counted(content, key):
+    data = page_file(
+        content + b" " + content, b"<< /XObject << /" + key + b" 20 0 R >> >>", {20: form(FILL)}
+    )
+    counted(data, 2)
+
+
+@pytest.mark.parametrize("key", [b"SMas", b"SMaskX", b"SMasdf"])
+@pytest.mark.parametrize("operand", [b"/G1", b"(G1)"])
+def test_a_key_pdfium_takes_as_smask_leaves_the_page_unchecked(key, operand):
+    """PDFium takes an /ExtGState key by its first four bytes (the review of
+    #271, measured: the group hides the square as under /SMask)."""
+    resources = SOFT_MASK.replace(b"SMask", key)
+    unchecked(
+        page_file(operand + b" gs " + FILL, resources, {64: stream(b"/Fx Do", GROUP), 10: LINE})
+    )
+
+
+def test_a_mask_key_pdfium_does_not_take_as_smask_is_counted():
+    """/Mask: PDFium draws the square (10,000 dark bytes), the group is not parsed."""
+    resources = SOFT_MASK.replace(b"SMask", b"Mask")
+    data = page_file(b"/G1 gs " + FILL, resources, {64: stream(b"/Fx Do", GROUP), 10: LINE})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_a_font_key_that_is_no_utf8_leaves_the_count_as_it_is():
+    """The review's case: /#FF, which pikepdf gives with surrogate escapes; a
+    TrueType font under it, and no operand that is no name."""
+    data = page_file(b"q Q", b"<< /Font << /#FF 20 0 R >> >>", {20: TRUETYPE_FONT})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+@pytest.mark.parametrize("operand", [b"/#FF", b"(x)"])
+def test_a_group_key_that_is_no_utf8_is_read(operand):
+    """A form under /#FF: drawn by its name, and refused where the operand of
+    Do is no name, as under any other key."""
+    data = page_file(
+        operand + b" Do " + operand + b" Do", b"<< /XObject << /#FF 20 0 R >> >>", {20: form(FILL)}
+    )
+    if operand == b"/#FF":
+        counted(data, 2)
+    else:
+        unchecked(data)
 
 
 def harmless() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:

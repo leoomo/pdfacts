@@ -2374,15 +2374,39 @@ def _read_otherwise(value: object, compressed: frozenset[int]) -> None:
             raise _CannotCount("an object stream holds what PDFium reads as a stream")
 
 
-# The operators whose name PDFium may take from an operand that is none, and
-# why a page where one may make it parse a stream is not counted.
+# The operators whose name PDFium may read otherwise than QPDF, from an
+# operand that is none or a name it cuts short, and why a page where one may
+# make it parse a stream is not counted.
 _UNNAMED_OPS = frozenset(("Do", "gs"))
-_UNNAMED = "an operand PDFium may take as a name, though it is none"
+_UNNAMED = "an operand PDFium may take as another name, or as one though it is none"
+# PDFium keeps at most 254 bytes of a name operand (measured, the review of
+# #271; the word buffer of CPDF_StreamParser,
+# core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216, line 293). A name
+# written with 254 bytes or more may be cut short; so may one of 85 bytes or
+# more where the stream writes a #, as three bytes may write one.
+_NAME_KEPT = 254
+_NAME_ESCAPED = 85
+# PDFium takes a key of an /ExtGState by its first four bytes, so any key
+# that begins with SMas sets the soft mask (ProcessExtGS,
+# core/fpdfapi/page/cpdf_allstates.cpp, line 110).
+_SMAS = "an /ExtGState key PDFium takes as /SMask, other than /SMask, holds a group"
 
 
 def _members(group) -> list:
-    """The values of a group of names, a dictionary or a stream's (_dict_of)."""
-    return [group.get(key) for key in group.keys()] if group is not None else []
+    """The values of a group of names, a dictionary or a stream's (_dict_of).
+    values(), not get() with each key: a key that is no UTF-8 comes with
+    surrogate escapes, and get() refuses it (measured, issue G1)."""
+    return list(group.values()) if group is not None else []
+
+
+def _masks(state) -> list[tuple[str, object]]:
+    """The entries of `state` PDFium takes as /SMask whose value has a group."""
+    found = []
+    for key, value in state.items() if state is not None else ():
+        mask = _dict_of(value)
+        if key[1:5] == "SMas" and mask is not None and mask.get("/G") is not None:
+            found.append((key, value))
+    return found
 
 
 class _Context:
@@ -2706,6 +2730,8 @@ class _ParsedStreams:
             elif operator == "gs":
                 state, _ = context.lookup("/ExtGState", name)
                 state = _dict_of(state)
+                if any(key != "/SMask" for key, _ in _masks(state)):
+                    raise _CannotCount(_SMAS)
                 mask = state.get("/SMask") if state is not None else None
                 mask = _dict_of(mask)
                 group = mask.get("/G") if mask is not None else None
@@ -2749,6 +2775,17 @@ class _ParsedStreams:
             return self._instructions[key]
         found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
         unnamed: set[str] = set()
+        escapes: list[bool] = []
+
+        def may_be_cut(length: int) -> bool:
+            """Whether PDFium may cut short a name with `length` bytes."""
+            if length >= _NAME_KEPT:
+                return True
+            if length < _NAME_ESCAPED:
+                return False
+            if not escapes:
+                escapes.append(b"#" in owner.read_bytes())
+            return escapes[0]
 
         def read(op: str | None, operands: list, count: int) -> None:
             if op is None:
@@ -2763,6 +2800,8 @@ class _ParsedStreams:
                     unnamed.add(op)
                 return
             name = _content_name(operands[-at])
+            if op in _UNNAMED_OPS and may_be_cut(len(_name_bytes(name) or b"")):
+                unnamed.add(op)
             place = (op, bytes(name))
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
@@ -2776,8 +2815,8 @@ class _ParsedStreams:
     @staticmethod
     def _refuse_unnamed(operators: frozenset[str], context: _Context) -> None:
         """Refuse to count where an operator in `operators`, whose name is not
-        a name, may make PDFium parse a form or a soft mask group in
-        `context` (#271).
+        a name or may be cut short (_NAME_KEPT), may make PDFium parse a form
+        or a soft mask group in `context` (#271).
 
         PDFium takes the name of Do and gs with GetString
         (core/fpdfapi/page/cpdf_streamcontentparser.cpp, chromium/8216, lines
@@ -2786,8 +2825,9 @@ class _ParsedStreams:
         dictionary, null or no operand give the empty name, which PDFium was
         measured to find nothing for. Each is refused all the same, which can
         only refuse more, where the names PDFium looks in hold what it would
-        parse: a form for Do, a soft mask's group for gs. scn and SCN take a
-        pattern by a name only (lines 1159-1203). Tf and the font a gs
+        parse: a form for Do, a soft mask's group for gs, under any key PDFium
+        takes as /SMask (_masks). scn and SCN take a pattern by a name only
+        (lines 1159-1203); sh, BDC and DP make PDFium parse no stream. Tf and the font a gs
         selects make PDFium load Type 3 glyphs, which count where the page
         can reach the font, whatever names it (#266).
         """
@@ -2797,11 +2837,10 @@ class _ParsedStreams:
             for value in _members(context.group("/XObject"))
         ):
             raise _CannotCount(_UNNAMED)
-        if "gs" in operators:
-            for state in map(_dict_of, _members(context.group("/ExtGState"))):
-                mask = _dict_of(state.get("/SMask")) if state is not None else None
-                if mask is not None and mask.get("/G") is not None:
-                    raise _CannotCount(_UNNAMED)
+        if "gs" in operators and any(
+            _masks(_dict_of(state)) for state in _members(context.group("/ExtGState"))
+        ):
+            raise _CannotCount(_UNNAMED)
 
     def _first(self, key) -> bool:
         """Whether `key` is met for the first time."""

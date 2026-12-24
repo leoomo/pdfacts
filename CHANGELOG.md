@@ -34,7 +34,10 @@ may break callers.
   `Do` and `gs`, so `(F) Do` draws the form F, which the count left out. A
   page where `Do` or `gs` has no name operand, and the resources it looks in
   hold a form, or a soft mask group of an `/ExtGState`, is now refused with
-  `LimitUncheckedError` (#271).
+  `LimitUncheckedError`; so is one where that name may be one PDFium cuts
+  short, as it keeps 254 bytes of a name, and one whose `/ExtGState` holds a
+  group under a key other than `/SMask` that begins with `SMas`, which PDFium
+  takes as `/SMask` (#271).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
