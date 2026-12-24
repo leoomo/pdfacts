@@ -977,3 +977,88 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
         annots=b"[60 0 R]",
     )
     counted(data, 2)
+
+
+# --- #271: an operand PDFium takes as a name though it is none ------------------------
+
+# PDFium takes the name of Do, Tf and gs with CPDF_StreamContentParser::GetString
+# (core/fpdfapi/page/cpdf_streamcontentparser.cpp, chromium/8216, lines 538-561),
+# which gives a string's bytes and a boolean's word as well (measured with PDFium
+# 161.0.8216.0: (F) Do, <46> Do and true Do draw the form named F or true). scn
+# and SCN take a pattern by a name only (lines 1159-1203; measured).
+FILL = b"0 0 100 100 re f"
+GLYPH_TYPE3 = TYPE3 % b""
+STATE = b"<< /SMask << /S /Luminosity /G 64 0 R >> >>"
+
+
+def unnamed() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
+    """Name: the page's content and resources, and the objects, where an
+    operator whose name is no name may make PDFium parse a stream."""
+    form_f = {20: form(FILL)}
+    t3 = {62: stream(b"100 0 0 0 100 100 d1 " + FILL), 66: EMPTY, 63: GLYPH_TYPE3}
+    mask = {64: stream(b"/Fx Do", GROUP), 10: LINE}
+    return {
+        "a string Do": (b"(F) Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
+        # PDFium reads a stream's dictionary as a group of names.
+        "a string Do, its /XObject a stream": (
+            b"(F) Do",
+            b"<< /XObject 21 0 R >>",
+            {**form_f, 21: stream(b"", b"/F 20 0 R")},
+        ),
+        "a hex string Do": (b"<46> Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
+        "a boolean Do": (b"true Do", b"<< /XObject << /true 20 0 R >> >>", form_f),
+        "a number Do": (b"12 Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
+        "a Do without operands": (b"Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
+        "a string Tf": (b"BT (T3) 12 Tf (a) Tj ET", b"<< /Font << /T3 63 0 R >> >>", t3),
+        "a boolean Tf": (b"BT true 12 Tf (a) Tj ET", b"<< /Font << /true 63 0 R >> >>", t3),
+        "a Tf with one operand": (b"BT 12 Tf (a) Tj ET", b"<< /Font << /T3 63 0 R >> >>", t3),
+        "a string gs": (b"(G1) gs " + FILL, b"<< /ExtGState << /G1 %s >> >>" % STATE, mask),
+        "a boolean gs": (b"true gs " + FILL, b"<< /ExtGState << /true %s >> >>" % STATE, mask),
+    }
+
+
+EMPTY = stream(b"100 0 0 0 100 100 d1")
+
+
+@pytest.mark.parametrize("name", list(unnamed()))
+def test_an_operand_pdfium_may_take_as_a_name_leaves_the_page_unchecked(name):
+    """Where the resources hold what the operator would make PDFium parse."""
+    content, resources, objects = unnamed()[name]
+    unchecked(page_file(content, resources, objects))
+
+
+def harmless() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
+    """Name: the content and resources of form A, which the page draws twice,
+    and the objects, where such an operator can make PDFium parse nothing."""
+    truetype = b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"
+    return {
+        "a string Do, and no form": (
+            b"(I) Do",
+            b"<< /XObject << /I 11 0 R >> >>",
+            {11: stream(b"\x00", IMAGE)},
+        ),
+        "a string Tf, and no Type 3 font": (
+            b"BT (TT) 12 Tf (a) Tj ET",
+            b"<< /Font << /TT 63 0 R >> >>",
+            {63: truetype},
+        ),
+        "a string gs, and no soft mask": (
+            b"(G1) gs",
+            b"<< /ExtGState << /G1 << /LW 2 >> >> >>",
+            {},
+        ),
+        "a string scn, which PDFium takes as no pattern": (
+            b"/Pattern cs (P1) scn " + FILL,
+            b"<< /Pattern << /P1 61 0 R >> >>",
+            {61: stream(FILL, PATTERN), 10: LINE},
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(harmless()))
+def test_an_operand_that_can_make_pdfium_parse_nothing_is_counted(name):
+    content, resources, objects = harmless()[name]
+    data = page_file(
+        b"/A Do /A Do", b"<< /XObject << /A 20 0 R >> >>", {20: form(content, resources), **objects}
+    )
+    counted(data, 2)

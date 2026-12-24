@@ -2374,6 +2374,17 @@ def _read_otherwise(value: object, compressed: frozenset[int]) -> None:
             raise _CannotCount("an object stream holds what PDFium reads as a stream")
 
 
+# The operators whose name PDFium may take from an operand that is none, and
+# why a page where one may make it parse a stream is not counted.
+_UNNAMED_OPS = frozenset(("Do", "Tf", "gs"))
+_UNNAMED = "an operand PDFium may take as a name, though it is none"
+
+
+def _members(group) -> list:
+    """The values of a group of names, a dictionary or a stream's (_dict_of)."""
+    return [group.get(key) for key in group.keys()] if group is not None else []
+
+
 class _Context:
     """Where a stream's names are looked up, as PDFium looks them up.
 
@@ -2415,6 +2426,17 @@ class _Context:
         if len(self._lookups) < _KEPT_NAMES:
             self._lookups[cache_key] = (found, holder)
         return found, holder
+
+    def group(self, kind: str) -> pikepdf.Dictionary | None:
+        """The group of names of `kind` that lookup looks in."""
+        resources = _dict_of(self.resources)
+        dictionary = _dict_of(resources.get(kind) if resources is not None else None)
+        if dictionary is not None:
+            return dictionary
+        if self.fallback is not None and self.fallback_key != self.key:
+            fallback = _dict_of(self.fallback)
+            return _dict_of(fallback.get(kind) if fallback is not None else None)
+        return None
 
     def _lookup(self, kind: str, name: pikepdf.Name) -> tuple[object, tuple | None]:
         resources = _dict_of(self.resources)
@@ -2616,6 +2638,9 @@ class _ParsedStreams:
         self._scratch = pikepdf.new()
         self._compressed = compressed
         self._instructions: dict[tuple[int, int], dict] = {}
+        # For each stream _read reads, the operators of those it reads whose
+        # name is not a name (_refuse_unnamed).
+        self._unnamed: dict[tuple[int, int] | None, frozenset[str]] = {}
         self._counted: dict[tuple, int] = {}
         # Patterns, soft mask groups and Type 3 fonts already counted, and
         # where each font was counted.
@@ -2665,7 +2690,9 @@ class _ParsedStreams:
     def _content(self, owner, key, context: _Context, depth: int) -> int:
         """What parsing `owner` at `depth` makes PDFium parse besides it."""
         total = 0
-        for (operator, _), (name, times) in self._read(owner, key).items():
+        found = self._read(owner, key)
+        self._refuse_unnamed(self._unnamed[key], context)
+        for (operator, _), (name, times) in found.items():
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
@@ -2721,6 +2748,7 @@ class _ParsedStreams:
         if key is not None and key in self._instructions:
             return self._instructions[key]
         found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
+        unnamed: set[str] = set()
 
         def read(op: str | None, operands: list, count: int) -> None:
             if op is None:
@@ -2731,6 +2759,8 @@ class _ParsedStreams:
             # last operand of Do, gs and scn, the one before the size of Tf.
             at = 2 if op == "Tf" else 1
             if count < at or not isinstance(operands[-at], pikepdf.Name):
+                if op in _UNNAMED_OPS:
+                    unnamed.add(op)
                 return
             name = _content_name(operands[-at])
             place = (op, bytes(name))
@@ -2738,9 +2768,55 @@ class _ParsedStreams:
             found[place] = (first, times + 1)
 
         _parse_content(owner, read, _PARSE_OPS_MAP)
+        self._unnamed[key] = frozenset(unnamed)
         if key is not None:
             self._instructions[key] = found
         return found
+
+    @staticmethod
+    def _refuse_unnamed(operators: frozenset[str], context: _Context) -> None:
+        """Refuse to count where an operator in `operators`, whose name is not
+        a name, may make PDFium parse a stream in `context` (#271).
+
+        PDFium takes the name of Do, Tf and gs with GetString
+        (core/fpdfapi/page/cpdf_streamcontentparser.cpp, chromium/8216, lines
+        538-561, called at 821, 999 and 1244): a string gives its bytes and a
+        boolean its word, as a name would (measured); a number, an array, a
+        dictionary, null or no operand give the empty name, which PDFium was
+        measured to find nothing for. Each is refused all the same, which can
+        only refuse more, where the names PDFium looks in hold what it would
+        parse: a form for Do, a Type 3 font for Tf, and for gs a soft mask's
+        group or a key whose first four bytes are Font, which selects a font
+        (cpdf_allstates.cpp, lines 46 and 81-90). scn and SCN take a pattern by
+        a name only (lines 1159-1203).
+        """
+        if "Do" in operators and any(
+            isinstance(value, (pikepdf.Stream, pikepdf.Dictionary))
+            and _subtype_is(value.get("/Subtype"), b"Form")
+            for value in _members(context.group("/XObject"))
+        ):
+            raise _CannotCount(_UNNAMED)
+        type3 = any(
+            _subtype_is(font.get("/Subtype"), b"Type3")
+            for font in map(_dict_of, _members(context.group("/Font")))
+            if font is not None
+        )
+        if "Tf" in operators and type3:
+            raise _CannotCount(_UNNAMED)
+        if "gs" in operators:
+            for state in map(_dict_of, _members(context.group("/ExtGState"))):
+                mask = _dict_of(state.get("/SMask")) if state is not None else None
+                if mask is not None and mask.get("/G") is not None:
+                    raise _CannotCount(_UNNAMED)
+                if (
+                    type3
+                    and state is not None
+                    and any(
+                        _key_bytes(entry) is None or _key_bytes(entry)[:4] == b"Font"
+                        for entry in state.keys()
+                    )
+                ):
+                    raise _CannotCount(_UNNAMED)
 
     def _first(self, key) -> bool:
         """Whether `key` is met for the first time."""
