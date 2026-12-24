@@ -678,3 +678,47 @@ Files that gave their expected whole-file error:
 - `test-scan-bad.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
 - `test-xref-missing.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
 <!-- general-corpus-table:end -->
+
+### Cost of `paths()` and `images()` after sharing view preparation (#277, measured 2026-12-24)
+
+Branch `graphics/fresh-view-preparation` at `dc29471` (main `5ebf8bc` merged;
+`main` `5ebf8bc` already contains #243's merge `3d2f860`, so `main` and the
+#243 baseline are the same code). Method: file bytes read before opening,
+per-page `time.process_time()` around `pdfacts.paths(d, i)` and
+`pdfacts.images(d, i)` separately after touching `d.pages[i].geometry`, run in
+sequential child processes (one Python process at a time) from `git archive
+5ebf8bc src` vs branch `src` (`pdfacts.__file__` asserted). Host: shared and
+loaded (load1 median 7.39, range 4.27–40.31 in the ABA run), so absolute CPU
+seconds varied run to run; only interleaved ratios are meaningful. Two
+independent paired designs agreed:
+
+- 5 alternating rounds × 12 slices (168 files that open): ratio of median
+  round-sum CPU branch/main `paths` 0.727, `images` 0.722, combined 0.724
+  (median per-round combined ratio 0.765); forms combined ratio of medians
+  0.896, general combined 0.630.
+- Drift-corrected A B A interleaving (3 cycles × 8 slices, roles swapped on
+  odd cycles; 168 files): mean combined branch/main ratio `paths` 0.776,
+  `images` 0.777 (forms mean combined 0.927, general mean combined 0.689).
+  This recovers part of #243's cost (in an earlier interleaved round pre-#243
+  `3d2f860^1` measured 44.64 s vs `main` 73.25 s combined CPU), not all of it.
+
+Equality with `main` `5ebf8bc` and order independence on all 171
+SHA-256-verified-manifest corpus files (104 forms opened 104, 67 general
+opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
+
+- `paths()` and `images()` on every page (1,566 pages): branch order PI vs
+  `main` PI: **0 differing files**; branch IP vs `main` IP: **0**; branch PI
+  vs branch IP: **0**; repeated `paths` in branch PIP vs branch PI (normalized
+  repeated run): **0**.
+- Every public reader (`paths`, `images`, `glyphs` V1/V2/V3, `words` V1/V2,
+  `lines` V1, `annotations`, `widgets`, `fields`, `inspect`, `trailer_size`)
+  on page 0 of every file plus document readers, in orders A, reversed B and
+  rotated C: `main` vs branch is **0 differing files in every order**
+  (`main_A=br_A`, `main_B=br_B`, `main_C=br_C`). `br_A` vs `br_B` differs on one
+  file (`general` id 48, `annotations` and `widgets`) — **identical to
+  `main_A` vs `main_B` on `main` itself** (a pre-existing order dependence on
+  `main`); branch's values in A and B equal `main`'s in A and B exactly.
+- `tests/test_graphics_read_order.py` and the other #243 test files are
+  unchanged and pass. Full suite on commit `dc29471` (code-identical tree):
+  7,043 passed.
+
