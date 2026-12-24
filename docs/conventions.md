@@ -785,8 +785,15 @@ An unknown or an error that only reading an annotation's own entries or
 selecting its appearance would meet in `annotations()` is not shared.
 `/AP` and its streams are read in quiet views of this call, and their warnings
 do not enter the document's warnings. The entries come from the `/Annots` list
-already checked above; where reading an entry itself fails, the call never gives
-an empty tuple in place of the entries it could not list.
+already checked above; a failed `/Annots` listing never gives `()`. Where a
+failed entry (one QPDF warns of while reading it) cannot give an `AnnotationRef`
+with its subtype name — the entry itself resolved to null or a non-dictionary
+with a warning, or its `/Subtype` failed with a warning — `appearances()` gives
+one whole-call `Unknown` with reason `unreadable`, never `()` and never only
+the other entries' items. Where an entry warned but its subtype name was still
+read, that entry gives one item with `kind` None, `data` unknown `unreadable`
+and `ref`, `bbox` and `matrix` None. The deadline `deadline_seconds` is checked
+before returning items even when the page was already loaded (`LimitExceededError`).
 
 - `annotation` is the `AnnotationRef` of the annotation, with the object
   number and generation QPDF reads. For a non-widget it equals the reference
@@ -815,9 +822,14 @@ an empty tuple in place of the entries it could not list.
   read by the same stream and filter rules as `scripts()`. A stream that
   several items name is read, held and counted once. One that does not fit
   what is left, or has another filter, a predictor or `/F`, is unknown,
-  `not-read`, and later streams are still read where they fit. Damaged or
-  truncated Flate data is unknown, `unreadable`. Filter caches live only
-  inside the view that made them and are discarded with that view.
+  `not-read`, and later streams are still read where they fit. The bound is
+  on the decoded bytes given out in `data` across items (Flate is decoded to
+  at most one byte beyond what is left per stream), not on compressed input
+  size, and is spent in canonical stream object-number order so it too does
+  not depend on `/Annots` order. Damaged or truncated Flate data is unknown,
+  `unreadable` in `data` while `ref`, `bbox` and `matrix` stay (the stream's
+  own QPDF step stayed silent). Filter caches live only inside the view
+  that made them and are discarded with that view.
 - Absent, failed and value are three separate outcomes of every reading in
   this path, never two. Absent means the entry is not written, is `null`, or
   is a dangling reference that QPDF reads as null without warning; an absent
@@ -835,10 +847,15 @@ an empty tuple in place of the entries it could not list.
   read in a view that warned is given as known. Each `/AP` and each stream is
   read in its own quiet step, and a step whose view warns is thrown away with
   its view. A states dictionary's names are listed in one quiet step and its
-  values in another; in the values step each entry's warnings are drained
-  before the next entry is read, and if any entry warned the view is closed
-  after its values are kept, so no entry's warning is credited to a sibling
-  and no later step reuses a view in which an object's warning was spent.
+  values are read after that; two states naming the same failed object both
+  give `unreadable`, and a genuine `null` or dangling sibling stays absent
+  without giving that failure to a neighbour. Values are first attempted in
+  one shared step with warnings drained per entry (clean states cost one
+  view); entries up to the first warning were read in a view with no prior
+  warning and keep those results, and each key after the first warning is
+  read again in its own quiet step in sorted key order, so a failed object
+  warns afresh for each sibling naming it and clean or `null` keys share one
+  warning-free view. No step reuses a view in which an earlier step warned.
   Where `/AP` warns on reading, that `/AP` gives one item with `data`
   unknown, `unreadable`. Where a states dictionary warns while its names are
   listed, that kind gives one item with `data` unknown, `unreadable`. A stream
@@ -851,8 +868,13 @@ an empty tuple in place of the entries it could not list.
   stream data, `appearances()` as a whole gives one `Unknown` with reason
   `unreadable` whose detail says that the quiet views for this call are spent
   (no item is made up with a kind not read, and no already-read item is kept
-  beside unrun ones). The same `/Annots` orders give the same whole-call
-  unknown, and repeated calls on a document give it again.
+  beside unrun ones). Planning and stream-reading steps run in one canonical
+  sequence independent of `/Annots` order (holders in canonical holder order,
+  distinct candidate streams once each in object-number order), and rows are
+  placed back in `/Annots` order afterwards. Permuting `/Annots` therefore
+  never changes what any step reads or whether views run out: it permutes the
+  items accordingly, gives the same whole-call unknown where views run out,
+  and repeated calls on a document give the same answer.
 - `max_items_per_page` bounds the number of items, and is checked before any
   item is built or any stream data is read (unless the views-spent `Unknown`
   of the call was already reached while counting). Shared states entries are
@@ -1241,7 +1263,7 @@ What each entry raises (measured, 2026-10-06):
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `inspect()` |
-| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `max_items_per_page`; `EngineError` |
+| `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; `EngineError` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
 | `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a colour that is no `Colour`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `object_count`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |

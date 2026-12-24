@@ -29,11 +29,17 @@ may break callers.
 
 - `appearances()` (still unreleased above, #192): absent, failed and value are
   distinct in every step of its reading; a failed reading is never taken for
-  absence (`null` and dangling entries stay absent) or for a known reference,
-  and failed items give no `ref`, `/BBox` or `/Matrix`. When the call's quiet
-  views run out or an entry of `/Annots` cannot be listed, `appearances()`
-  gives one whole-call `Unknown` (`unreadable`) instead of partial or invented
-  items ("Annotations").
+  absence (`null` and dangling entries stay absent, also when they follow a
+  failed sibling; two states naming one failed object both give `unreadable`)
+  or for a known reference, and failed items give no `ref`, `/BBox` or `/Matrix`
+  (a stream whose QPDF step stayed silent keeps them when only `data` decoding
+  fails or `max_bytes` refuses its data). When the call's quiet views run out,
+  an entry of `/Annots` cannot be listed, or a failed entry cannot give an
+  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
+  `Unknown` (`unreadable`) instead of `()`, partial or invented items.
+  Planning and stream steps and the `max_bytes` budget order do not depend on
+  `/Annots` order (`deadline_seconds` check and `max_bytes` docstrings stated
+  explicitly in docs) ("Annotations").
 
 ### Fixed
 

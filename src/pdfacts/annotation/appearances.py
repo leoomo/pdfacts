@@ -40,17 +40,29 @@ class AppearanceStream:
       entry is not a stream or failed, or None for a stream directly under `/N`, `/R`
       or `/D` and where no state is named.
     - `ref`: the `ObjectRef` of the stream, or None where no stream is named, the
-      object is not a stream, or the reading failed. Never a reference from a failed read.
-    - `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream is
-      named or its reading failed. None whenever `ref` is None.
+      object is not a stream, or QPDF's reading step of the stream failed (warned
+      or raised). Never a reference from a failed step. Kept where only `data`
+      decoding failed or `max_bytes` was exceeded.
+    - `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream
+      is named or QPDF's reading step failed. None whenever `ref` is None, and
+      kept where only `data` is `Unknown`.
     - `matrix`: the stream's `/Matrix` (`Matrix` or `Unknown`), or None where no
-      stream is named or its reading failed. None whenever `ref` is None.
-    - `data`: the stream's bytes read and decoded under `max_bytes`, or `Unknown`
-      with the reason and detail (`unreadable`, `invalid-in-file` or `not-read`).
+      stream is named or QPDF's reading step failed. None whenever `ref` is None,
+      and kept where only `data` is `Unknown`.
+    - `data`: the decoded stream bytes, or `Unknown` (`unreadable` where reading
+      or decoding failed, `invalid-in-file` where the entry is not an appearance
+      stream, or `not-read` where it exceeds the bound or has a filter or `/F`
+      pdfacts does not read under the bound).
 
     Absent, failed and value are kept apart while reading: an entry that is null or a
     dangling reference read as null without warning is absent and gives no item; a
     reading that failed gives `Unknown` with reason `unreadable` and never a known `ref`.
+    Two states naming one failed object both give `unreadable`. Where an entry of
+    `/Annots` fails so that an `AnnotationRef` with its subtype name cannot be made,
+    `appearances()` gives one whole-call `Unknown` (`unreadable`) instead of items.
+    `max_bytes` bounds the total decoded bytes given out in `data` across the call
+    (for Flate, decoded to at most one byte more than the remaining bound); it is not
+    a bound on the compressed input size or on all decompression work.
     """
 
     annotation: AnnotationRef
@@ -159,11 +171,15 @@ def appearances(
     """The appearance streams the /AP of each annotation of the page names.
 
     Order: /Annots, then N, R, D, then the state names in byte order; widgets
-    included. All data read in the call together is bounded by `max_bytes`
-    (an int of at least 0, never a bool). Unknown where the page's list of
-    annotations is unknown or where the eight quiet views of the call run
-    out (reason `unreadable`, detail saying the views are spent); /AP itself
-    is read only in quiet views.
+    included. All decoded stream data given in `data` together is bounded by
+    `max_bytes` (an int of at least 0, never a bool, a bound on decoded bytes
+    returned rather than on compressed input size). Which steps read streams
+    and how the bound is shared do not depend on the order of /Annots. Unknown
+    with reason `unreadable` where the page's list of annotations is unknown,
+    where an entry of /Annots fails so that an `AnnotationRef` with its subtype
+    name cannot be made, or where the eight quiet views of the call run out
+    (detail saying the views are spent); /AP itself is read only in quiet views.
+    The deadline (`deadline_seconds`) is also checked on a page already loaded.
     """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
