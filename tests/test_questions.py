@@ -53,17 +53,17 @@ RUNS = [
     ("geometry.to_display.apply", DATA, f"{float(PAGE[2])} 0.0 1.0\n"),
     ("a password is needed", DATA, "1 None\n"),
     ("a password is needed", encrypt(DATA, user="user", owner="owner"), "a password is needed\n"),
-    ("invisible", SCAN, "no text, 1 images\n"),
-    ("invisible", LAYER, "2 of 2 invisible\n"),
-    ("invisible", DATA, f"0 of {len(TEXT + TURNED)} invisible\n"),
+    ("in render mode 3", SCAN, "no text, 1 images\n"),
+    ("in render mode 3", LAYER, "2 of 2 in render mode 3\n"),
+    ("in render mode 3", DATA, f"0 of {len(TEXT + TURNED)} in render mode 3\n"),
     (
-        "invisible",
+        "in render mode 3",
         NO_FONT,
         "the text is not known: invalid-in-file"
         " the content shows text before Tf or gs sets a font\n",
     ),
     (
-        "invisible",
+        "in render mode 3",
         NO_ANNOTATIONS,
         "no text, the images are not known: invalid-in-file /Annots is not an array\n",
     ),
@@ -128,14 +128,27 @@ def test_a_file_from_a_stranger(data, expected, tmp_path):
     [
         ("os.kill(os.getpid(), 11)", "ended with status -11"),
         ("print('{'); sys.exit(1)", "ended with status 1"),
-        ("print('{'); sys.exit()", "answered with something else than JSON"),
+        ("print('{'); sys.exit()", "answered with something else"),
+        ("print('null'); sys.exit()", "answered with something else"),
+        ("print('[' * 900); sys.exit()", "answered with something else"),
         ("time.sleep(60)", "took longer than 3 seconds"),
         ("sys.stdout.close(); os.close(1); time.sleep(60)", "took longer than 3 seconds"),
         ("print('x' * 2000); sys.exit()", "answered with more than 1000 bytes"),
         ("print('x' * 10**6); time.sleep(60)", "answered with more than 1000 bytes"),
         ("sys.stderr.write('x' * 10**6); sys.exit(1)", "ended with status 1"),
     ],
-    ids=["crash", "status", "no JSON", "late", "late and silent", "long", "longer", "errors"],
+    ids=[
+        "crash",
+        "status",
+        "no JSON",
+        "null",
+        "deep",
+        "late",
+        "late and silent",
+        "long",
+        "longer",
+        "errors",
+    ],
 )
 def test_a_child_that_does_not_end_well_gives_nothing(body, error, tmp_path):
     text = EXAMPLE.read_text(encoding="utf-8").replace("SECONDS = 60", "SECONDS = 3")
@@ -158,7 +171,7 @@ def test_a_file_beyond_the_size_is_not_read_whole(tmp_path):
 def test_what_is_no_file_is_not_waited_for(tmp_path):
     os.mkfifo(tmp_path / "pipe")
     assert example(tmp_path / "pipe") == {"error": "not a regular file"}
-    assert example(tmp_path / "absent") == {"error": "not a regular file"}
+    assert example(Path("/dev/zero")) == {"error": "not a regular file"}
 
 
 def test_no_status_no_answer(tmp_path):

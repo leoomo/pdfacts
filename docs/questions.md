@@ -114,7 +114,8 @@ with pdfacts.open(data) as document:
     if isinstance(glyphs, pdfacts.Unknown):
         print("the text is not known:", glyphs.reason, glyphs.detail)
     elif glyphs:
-        print(sum(glyph.render_mode == 3 for glyph in glyphs), "of", len(glyphs), "invisible")
+        hidden = sum(glyph.render_mode == 3 for glyph in glyphs)
+        print(hidden, "of", len(glyphs), "in render mode 3")
     elif isinstance(images, pdfacts.Unknown):
         print("no text, the images are not known:", images.reason, images.detail)
     else:

@@ -13,7 +13,9 @@ flood, not against a file that takes the child over (SECURITY.md).
 """
 
 import json
+import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -70,23 +72,23 @@ def words_of(path: Path) -> dict:
     """
     if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
         raise RuntimeError("SIGCHLD is ignored, so no child's status can be known")
-    if not path.is_file():  # a pipe or a device may never end
-        return {"error": "not a regular file"}
     late = threading.Event()
 
     def stop() -> None:
         late.set()
         process.kill()
 
-    with (
-        path.open("rb") as file,
-        subprocess.Popen(
+    # Without O_NONBLOCK, opening a pipe waits for its writer.
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):  # it may never end
+            return {"error": "not a regular file"}
+        process = subprocess.Popen(
             [sys.executable, __file__, "--child"],
             stdin=file,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-        ) as process,
-    ):
+        )
+    with process:
         timer = threading.Timer(SECONDS, stop)
         timer.start()
         try:
@@ -104,9 +106,10 @@ def words_of(path: Path) -> dict:
     if status != 0:
         return {"error": f"ended with status {status}"}
     try:
-        return json.loads(reply)
-    except ValueError:
-        return {"error": "answered with something else than JSON"}
+        said = json.loads(reply)
+    except (ValueError, RecursionError):
+        said = None
+    return said if isinstance(said, dict) else {"error": "answered with something else"}
 
 
 if __name__ == "__main__":

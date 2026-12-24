@@ -1776,17 +1776,18 @@ None means no limit. Each is checked as early as it can be.
   the square of the scale, and a running engine call cannot be stopped.
 - `max_items_per_page`: What one reader reads of one page. For
   `annotations()` and `widgets()` the entries of /Annots, checked before
-  any is read. For `glyphs()`, `words()` and `lines()` the glyphs, white
-  space among them. For `paths()` and `images()` the entries of /Annots, and
+  any is read. For `glyphs()`, `words()` and `lines()` what the content
+  shows, white space among it: the characters PDFium makes of it with
+  `TextRules.V1`, of which one glyph can hold several, the codes with
+  `V2` and `V3`. For `paths()` and `images()` the entries of /Annots, and
   on their own the paths and images of the content and the appearances
-  together. Reading stops at the first item beyond it. `fields()` does
-  not count.
+  together. No more items are taken from an engine than the limit and
+  one, though it may have read all of them. `fields()` does not count.
 - `max_forms_per_page`: Content streams PDFium parses for one page: each
   form each time it is drawn, patterns, soft masks and Type 3 glyphs once,
   the normal appearances of each annotation, whose /Annots is read whole
-  for it. Counted by QPDF before PDFium
-  loads the page, since the parsing is one engine call that cannot be
-  stopped. When QPDF cannot count them, the page is refused with
+  for it. Counted by QPDF before PDFium loads the page, since the parsing
+  is one engine call that cannot be stopped. When QPDF cannot count them, the page is refused with
   LimitUncheckedError.
 
 ## Errors
