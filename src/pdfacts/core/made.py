@@ -14,9 +14,27 @@ M4b.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from dataclasses import fields
 from typing import Any
 
 from pdfacts.core.geometry import Point, Quad, Rect
+
+
+def maker[T](kind: type[T]) -> Callable[..., T]:
+    """What made() does, for a kind a page has thousands of: a function that takes
+    the value of every field in the order `kind` states them. It writes to the
+    slots themselves, for which object.__setattr__ looks by name each time."""
+    slots = [kind.__dict__[field.name].__set__ for field in fields(kind)]  # type: ignore[arg-type]
+    new = object.__new__
+
+    def make(*values: Any) -> T:
+        fact = new(kind)
+        for put, value in zip(slots, values, strict=True):
+            put(fact, value)
+        return fact
+
+    return make
 
 
 def made[T](kind: type[T], /, **values: Any) -> T:
@@ -34,6 +52,10 @@ def _finite(value: float, name: str) -> float:
     return value + 0.0  # turns -0.0 into 0.0, as the constructor does
 
 
+_new = object.__new__
+_put_x, _put_y = (Point.__dict__[name].__set__ for name in ("x", "y"))
+
+
 def point(x: float, y: float) -> Point:
     """Point(x, y) of two floats pdfacts computed."""
     return finite_point(_finite(x, "x"), _finite(y, "y"))
@@ -41,10 +63,10 @@ def point(x: float, y: float) -> Point:
 
 def finite_point(x: float, y: float) -> Point:
     """Point(x, y) of two floats the caller has found finite, which is not checked again."""
-    # As made() does it, without its loop: a glyph has five points.
-    fact = object.__new__(Point)
-    object.__setattr__(fact, "x", x + 0.0)  # turns -0.0 into 0.0, as _finite does
-    object.__setattr__(fact, "y", y + 0.0)
+    # As a maker does it, without its loop: a glyph has five points.
+    fact = _new(Point)
+    _put_x(fact, x + 0.0)  # turns -0.0 into 0.0, as _finite does
+    _put_y(fact, y + 0.0)
     return fact
 
 
@@ -56,6 +78,5 @@ def rect(x0: float, y0: float, x1: float, y1: float) -> Rect:
     return made(Rect, x0=min(x0, x1), y0=min(y0, y1), x1=max(x0, x1), y1=max(y0, y1))
 
 
-def quad(p1: Point, p2: Point, p3: Point, p4: Point) -> Quad:
-    """Quad(p1, p2, p3, p4) of four points pdfacts made."""
-    return made(Quad, p1=p1, p2=p2, p3=p3, p4=p4)
+# Quad(p1, p2, p3, p4) of four points pdfacts made.
+quad = maker(Quad)

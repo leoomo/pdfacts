@@ -119,7 +119,8 @@ def words_and_lines(
     LINE or more either way, or along by LINE or more either way, begins a
     new line; along by SPACE or more forward ends a word; a smaller step, or
     a step back, keeps the glyph in the word. A glyph of white space ends a
-    word and is in none, and moves the pen like any glyph. A line without a
+    word and is in none, and moves the pen like any glyph. A step that is beyond
+    what a float holds begins a new line. A line without a
     word is none.
     """
     lines: list[list[list[int]]] = []
@@ -127,42 +128,49 @@ def words_and_lines(
     spaces: list[list[Point]] = []
     # The direction the line being built holds (V3); unused before it begins.
     held: float | None = None
-    pen: Point | None = None
+    pen: tuple[float, float] | None = None
     turned = rules is TextRules.V3
     for glyph in glyphs:
-        if (not turned and glyph.upright is not True) or isinstance(glyph.box, Unknown):
+        box = glyph.box
+        if (not turned and glyph.upright is not True) or isinstance(box, Unknown):
             continue
-        assert not isinstance(glyph.origin, Unknown)
-        assert not isinstance(glyph.size, Unknown) and not isinstance(glyph.direction, Unknown)
-        ux, uy = unit_of(glyph.direction)
+        origin, size, direction = glyph.origin, glyph.size, glyph.direction
+        assert not isinstance(origin, Unknown)
+        assert not isinstance(size, Unknown) and not isinstance(direction, Unknown)
+        x, y = origin.x, origin.y
+        ux, uy = unit_of(direction)
         if pen is None:
             lines.append([[]])
             spaces.append([])
-            held = glyph.direction
+            held = direction
         else:
-            dx, dy = glyph.origin.x - pen.x, glyph.origin.y - pen.y
-            step = (dx * ux + dy * uy) / glyph.size
-            off = (-dx * uy + dy * ux) / glyph.size
-            if abs(off) >= LINE or abs(step) >= LINE or (turned and _turned(glyph.direction, held)):
+            dx, dy = x - pen[0], y - pen[1]
+            step = (dx * ux + dy * uy) / size
+            off = (-dx * uy + dy * ux) / size
+            # Written so that a step beyond a float, infinite or no number, is no
+            # small one.
+            near = abs(off) < LINE and abs(step) < LINE
+            if not near or (turned and _turned(direction, held)):
                 lines.append([[]])
                 spaces.append([])
-                held = glyph.direction
+                held = direction
             elif step >= SPACE:
                 lines[-1].append([])
-        if isinstance(glyph.text, str) and glyph.text.isspace():
+        p1, p2, p3, p4 = box.p1, box.p2, box.p3, box.p4
+        text = glyph.text
+        if isinstance(text, str) and text.isspace():
             lines[-1].append([])
             if rules is not TextRules.V1:
-                spaces[-1].extend((glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4))
+                spaces[-1].extend((p1, p2, p3, p4))
         else:
             lines[-1][-1].append(glyph.ref.glyph_index)
-        x, y, box = glyph.origin.x, glyph.origin.y, glyph.box
         end = max(
-            (box.p1.x - x) * ux + (box.p1.y - y) * uy,
-            (box.p2.x - x) * ux + (box.p2.y - y) * uy,
-            (box.p3.x - x) * ux + (box.p3.y - y) * uy,
-            (box.p4.x - x) * ux + (box.p4.y - y) * uy,
+            (p1.x - x) * ux + (p1.y - y) * uy,
+            (p2.x - x) * ux + (p2.y - y) * uy,
+            (p3.x - x) * ux + (p3.y - y) * uy,
+            (p4.x - x) * ux + (p4.y - y) * uy,
         )
-        pen = point(x + end * ux, y + end * uy)
+        pen = (x + end * ux, y + end * uy)
     by_index = {glyph.ref.glyph_index: glyph for glyph in glyphs}
     marker = rules is TextRules.V1
     words: list[Word] = []
@@ -180,12 +188,9 @@ def words_and_lines(
 
 
 def _bounds(points: list[Point]) -> Rect:
-    return rect(
-        min(p.x for p in points),
-        min(p.y for p in points),
-        max(p.x for p in points),
-        max(p.y for p in points),
-    )
+    xs = [p.x for p in points]
+    ys = [p.y for p in points]
+    return rect(min(xs), min(ys), max(xs), max(ys))
 
 
 def _word(page_index: int, glyphs: list[Glyph], marker: bool) -> Word:
