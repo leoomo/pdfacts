@@ -121,7 +121,7 @@ def _path_operand_unknown(
     is never exempted by a pattern colour — except for an annotation scope
     whose annotation's facts are already unknown (`unknown_annotations`,
     the `/Annots` positions given an unknown placeholder by `_Out.unknown`),
-    where main's documented placeholder stands (review 221 blocking 2).
+    where that annotation's documented placeholder above stands (review 221).
     Then the first `invalid-in-file` fault that is not a colour-operator
     fault on a scope that sets a pattern colour (each annotation judged by
     its own appearance's `uses_pattern`, never the page's pattern flag)."""

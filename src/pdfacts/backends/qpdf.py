@@ -1273,15 +1273,16 @@ class QpdfDocument:
         other facts cannot change. Open/preparation warnings are drained
         before scanning, as in `_text_view`, and never added to
         `self._warnings`, so `Document.warnings` does not gain warnings from
-                Returns findings per scope that found a fault in a deterministic
-        order: page scope first (`appearance_index=None`), then each selected
-        normal appearance in `/Annots` order. A colour-operator fault is noted
-        without stopping the scope's walk, so a later non-colour fault in the
-        same scope is still found (the colour fault is reported first, in scan
-        order); only a non-colour fault stops the walk. Inside each scope an
-        exception in the scan makes it `unreadable` instead of reporting its
-        operand faults; warnings are drained and left to main's own answer,
-        never making the page unreadable (#276 point 4 narrowed).
+        this scan. Returns findings per scope that found a fault, in a
+        deterministic order: page scope first (`appearance_index=None`), then
+        each selected normal appearance in `/Annots` order. A colour-operator
+        fault is noted without stopping the scope's walk, so a later
+        non-colour fault in the same scope is still found (the colour fault is
+        reported first, in scan order); only a non-colour fault stops the
+        walk. Inside each scope an exception in the scan makes it `unreadable`
+        instead of reporting its operand faults; warnings are drained and
+        discarded locally, never making the page unreadable (#276 point 4
+        narrowed).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -3576,12 +3577,17 @@ _PATH_OPS_MAP = {op.encode("ascii"): op for op in _PATH_OPERANDS_OPS}
 # (same set as `_PATH_COLOUR_OPS` in graphics/reader.py; a test guards equality).
 _PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"))
 
-# Local equivalent of #266's `_PDFIUM_WHITE`, `_AS_SPACES` and `_as_pdfium_reads`
-# (commit 25e56ee, not yet merged on main at #276 round 2): PDFium reads 0x80
-# and 0xFF as white space where QPDF reads them as part of a word. Join with
-# #266's helper when #266 merges.
-_PDFIUM_WHITE = re.compile(rb"[\x80\xff]")
-_AS_SPACES = bytes.maketrans(b"\x80\xff", b"  ")
+# Bytes rewritten in the scan's copy of a stream (review 221 point 3 and
+# review 230 byte 0x0B): PDFium reads 0x80 and 0xFF as white space where QPDF
+# reads them as part of a word, and QPDF reads 0x0B as white space where PDFium
+# does not. Each is replaced without changing lengths: 0x80 and 0xFF by space
+# (as PDFium reads them), 0x0B by 0x01, which is white space for neither, so
+# QPDF does not split tokens at 0x0B either. Local equivalent of #266's
+# `_PDFIUM_WHITE`, `_AS_SPACES` and `_as_pdfium_reads` (commit 25e56ee, not yet
+# merged on main here): join with #266's helper when #266 merges and keep the
+# 0x0B -> 0x01 replacement on top.
+_SCAN_REWRITE_BYTES = re.compile(rb"[\x80\xff\x0b]")
+_SCAN_REWRITE_MAP = bytes.maketrans(b"\x80\xff\x0b", b"  \x01")
 
 # Detail of paths()'s Unknown(unreadable) when the operand scan itself raises
 # an exception and cannot check a scope (#276 point 4, exceptions only).
@@ -3589,13 +3595,13 @@ _PATH_SCAN_UNREAD_DETAIL = "QPDF cannot read the content to check path operands"
 
 
 def _as_pdfium_reads(owner: pikepdf.Stream, scratch: pikepdf.Pdf) -> pikepdf.Stream:
-    """`owner`, or where its decoded bytes hold 0x80 or 0xFF a stream of those
-    bytes with each of them a space, apart from the document. Smallest local
-    equivalent of #266's `_as_pdfium_reads` (to be joined when #266 merges)."""
+    """`owner`, or where its decoded bytes hold any of 0x80, 0xFF and 0x0B a
+    stream of those bytes with 0x80 and 0xFF replaced by space and 0x0B by
+    0x01, apart from the document (`_SCAN_REWRITE_MAP`)."""
     data = owner.read_bytes()
-    if _PDFIUM_WHITE.search(data) is None:
+    if _SCAN_REWRITE_BYTES.search(data) is None:
         return owner
-    return pikepdf.Stream(scratch, data.translate(_AS_SPACES))
+    return pikepdf.Stream(scratch, data.translate(_SCAN_REWRITE_MAP))
 
 
 def _pdfium_stream_for(

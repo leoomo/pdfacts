@@ -558,6 +558,23 @@ length of strings or comment lines). Such a copy of a stream is made at most
 once per `paths()` call in the scan's scratch document, however many times
 the form is drawn.
 
+A raw byte `0x0B` splits tokens for QPDF, which takes it for white space, where
+PDFium does not take it for white space. In the same copy for this scan, every
+`0x0B` byte is replaced by `0x01` as well, a byte that is white space for
+neither engine, so QPDF's parser on the copy does not split tokens at `0x0B`
+either. Byte lengths, string lengths and inline image offsets do not change.
+Where QPDF read two operands across `0x0B` — such as `3` and `w` in a stream
+writing `5 w 3`, then `0x0B`, then ` w 10 10 30 30 re B`, which QPDF reads as
+`3 w` while PDFium draws with line width 0 — the scan now finds `w` with
+operands it does not allow (there `w` with no number operand) and gives
+`Unknown` with reason `invalid-in-file` and detail `w with operands ISO
+32000-1 does not allow`. A `0x0B` byte right after `w` (`3 w` then `0x0B`)
+likewise joins `w` into another token in the copy, which the scan does not
+check — as PDFium also read no `w` there — and leaves the page's answer
+unchanged (line width stays 1.0 on `3 w` then `0x0B` then ` 10 10 30 30 re S`,
+measured on PDFium 161.0.8216.0). The colour rules for `0x0B` in this section
+are unchanged.
+
 The rule runs on **every page**, whatever `page_uses_pattern` answers
 (`True`, `False` or `None`). It covers the page's content (its `/Contents`
 parts joined with a space as PDFium joins them) and the form XObjects it draws
@@ -574,13 +591,13 @@ page's pattern flag) — a fault in one of the **colour operators** (`g`, `G`,
 `rg`, `RG`, `k`, `K`, `cs`, `CS`, `sc`, `SC`, `scn`, `SCN`) is **exempt**: the
 scan notes the first such fault of the scope and **continues past it**,
 stopping only at the first fault in a listed **non-colour** operator. An
-exempt colour fault keeps main's documented colour answer above (the colour
-rules speak only of colours) and is skipped when findings are read, so it
+exempt colour fault keeps the documented answer of the colour rules above
+(the colour rules speak only of colours) and is skipped when findings are read, so it
 never hides a later non-colour fault — whether later in the same scope or
 in a later scope. A fault in any non-colour listed operator — including line
 width `w`, `cm` or geometry `m`/`re` — gives whole-page `Unknown`
 `invalid-in-file` on every page, pattern or not, and on an annotation's
-scope whatever colour outcome main's pattern rules give that annotation.
+scope whatever colour outcome the pattern rules above give that annotation.
 On a scope that does not set a pattern colour, a colour-operator fault is
 not exempt, and the first fault in scan order of that scope applies.
 
@@ -591,8 +608,9 @@ drained before scanning, as in the text view, and every warning drained from
 it (and from its scratch streams) stays in local lists, never entering
 `Document.warnings` (`self._warnings`) or changing another fact. Warnings
 during the scan — a mis-read warning or a content parse warning included —
-are likewise drained and discarded locally and **leave the page to main's
-answer above**: a mis-read warning alone does not make the page's paths and
+are likewise drained and discarded locally and **leave the page to the
+answer the rules above give**: a mis-read warning alone does not make the
+page's paths and
 images unknown as a whole (the paragraph above in this section), and a
 content parse warning is not made a refusal here either (boundary below).
 **Only an exception in the scan** during that scope's scan (for example a
@@ -623,13 +641,13 @@ Two boundaries of this scan are stated explicitly and not closed here:
   `<< 1 n 5 w (3) w 10 10 30 30 re B`, where QPDF swallows the rest of the
   content into the unclosed dictionary while PDFium reads on — the scan
   sees no operand fault in the tokens QPDF did emit and discards the
-  warning, so `paths()` gives main's answer. That answer can hold a value
-  PDFium made from tokens QPDF swallowed (there a known rectangle with
-  `line_width` 0.0 and known black fill and stroke colours). Unlike an
-  object mis-read, **main has no rule of its own making line width or
-  geometry unknown on such a warning**. Making content warnings give
-  whole-page `Unknown` `unreadable` changes eight of main's tests that
-  pin known answers on malformed contents and is left to issue #297.
+  warning, so `paths()` gives the answer the rules above give. That answer
+  can hold a value PDFium made from tokens QPDF swallowed (there a known
+  rectangle with `line_width` 0.0 and known black fill and stroke colours).
+  Unlike an object mis-read, **no rule above makes line width or geometry
+  unknown on such a warning**. Making content warnings give whole-page
+  `Unknown` `unreadable` changes eight existing tests in the suite that pin
+  known answers on malformed contents and is left to issue #297.
 - **Inline image data ended early by QPDF:** QPDF ends an inline image's
   data at an `EI` token it reads while PDFium reads the data length its
   header declares. Where raw inline image data holds `EI` followed by

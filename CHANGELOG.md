@@ -165,8 +165,9 @@ may break callers.
   path operands (#276). On every page, a listed path operator with operands
   wrong in type or count gives whole-page `Unknown` with reason
   `invalid-in-file` (except a colour-operator fault on a scope that sets a
-  pattern colour, which keeps main's documented colour answer and does not
-  hide a later non-colour fault), and an exception in the operand scan itself
+  pattern colour, which keeps the documented colour-rules answer and does not
+  hide a later non-colour fault; a raw `0x0B` byte is kept from splitting
+  tokens for QPDF alone in the scan's copy), and an exception in the operand scan itself
   gives `Unknown` with reason `unreadable` (warnings alone leave main's
   answer; an annotation whose facts are already unknown keeps its
   placeholder); `images()` is unaffected. Content parse warnings such as an
