@@ -349,8 +349,10 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        encrypt_objgen: tuple[int, int] | None = None,
     ) -> None:
         # Use open(); this takes documents that are already open.
+        self._encrypt_objgen = encrypt_objgen
         self._walked = walked
         self._unwalked = unwalked
         self._sources = sources
@@ -391,8 +393,10 @@ class QpdfDocument:
         self._quiet_view = _QuietView(data, password)
         self._colour_view = _QuietView(data, password)
         # One more for the annotations, so that neither spends the views of the
-        # other. A name QPDF warns of and keeps is no reason to doubt a value.
-        self._annotation_view = _QuietView(data, password, _loses_a_value)
+        # other. A name QPDF warns of and keeps is no reason to doubt a value,
+        # nor is a relaxed uncompressed duplicate-key warning (#195).
+        self._dup_rules_cache: _DupKeyRules | None = None
+        self._annotation_view = _QuietView(data, password, self._loses_a_value)
         self._hdr_origin_ready = False
         self._hdr_origin: int | None = None
         self._closed = False
@@ -419,6 +423,12 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
+                encrypt_dict = unwalked.trailer.get("/Encrypt")
+                encrypt_objgen = (
+                    (int(encrypt_dict.objgen[0]), int(encrypt_dict.objgen[1]))
+                    if isinstance(encrypt_dict, pikepdf.Dictionary) and encrypt_dict.is_indirect
+                    else None
+                )
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -438,6 +448,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            encrypt_objgen=encrypt_objgen,
         )
 
     def page_count(self) -> int:
@@ -493,7 +504,7 @@ class QpdfDocument:
         """misread(), a stray # in a name apart: QPDF keeps such a name as it is
         written, and its bytes say what it is (_name_bytes)."""
         self._check_open()
-        return any(_loses_a_value(message) for message in self.warnings())
+        return any(self._loses_a_value(message) for message in self.warnings())
 
     def decrypted_otherwise(self) -> tuple[DecryptedOtherwise, ...]:
         """The objects the document refers to that QPDF and PDFium decrypt
@@ -773,7 +784,9 @@ class QpdfDocument:
                 )
             # Taken after the reading, so that they hold what it raised.
             warnings = tuple(str(message) for message in pdf.get_warnings())
-        if any(not _countable(message) for message in warnings):
+            rules = _DupKeyRules(pdf, self._data, self._encrypt_objgen)
+            misread = any(not rules.countable(m) for m in warnings)
+        if misread:
             return FileStructure(
                 misread=True,
                 objects=None,
@@ -825,7 +838,9 @@ class QpdfDocument:
             xfa = _xfa(pdf.Root)
             # Taken after the reading, so that they hold what it raised.
             warnings = tuple(str(message) for message in pdf.get_warnings())
-        if any(not _countable(message) for message in warnings):
+            rules = _DupKeyRules(pdf, self._data, self._encrypt_objgen)
+            misread = any(not rules.countable(m) for m in warnings)
+        if misread:
             return ActiveContent(
                 misread=True,
                 actions=None,
@@ -984,7 +999,7 @@ class QpdfDocument:
                     # Reading it can warn of an object of its own (C1).
                     self._heard(said, view)
                 rows.append((entry, rect, flags, selected, appearance, kept))
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             out = []
             for entry, rect, flags, selected, appearance, kept in rows:
                 if not entry.dictionary:
@@ -1048,7 +1063,7 @@ class QpdfDocument:
             counter = _ParsedStreams(self._compressed())
             found = _uses_pattern(lambda: counter._page_content(page), top, self._compressed())
             self._heard(said, view)
-            return None if any(not _countable(m) for m in said) else found
+            return None if any(not self._countable(m, view) for m in said) else found
 
     def page_painted(self, index: int, cap: int) -> tuple[Painted, ...] | None:
         """For each path PDFium makes of the page's content, in its order,
@@ -1075,7 +1090,7 @@ class QpdfDocument:
             # content or an object, means PDFium may read it otherwise (C1).
             heard = self._heard(said, view)
             scratch = counter._scratch.get_warnings()
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             if heard or scratch:
                 return None
             return None if misread else found
@@ -1104,7 +1119,7 @@ class QpdfDocument:
             if not isinstance(selected, pikepdf.Stream):
                 return None
             self._heard(said, view)
-            misread = any(not _countable(m) for m in said)
+            misread = any(not self._countable(m, view) for m in said)
             found = _painted(lambda: selected, top.drawing(selected), cap)
             heard = self._heard(said, view)
             if heard:
@@ -1263,7 +1278,7 @@ class QpdfDocument:
         clean = not first - Counter(said)
         # Of what QPDF said once, the page's own warnings decide, not those of
         # pages read before it.
-        if not said and not all(map(_countable, first)):
+        if not said and not all(self._countable(m, view) for m in first):
             return lost, clean
         content = ContentText((), False, ("unreadable", "QPDF warns while it reads the content"))
         return content, clean
@@ -1353,6 +1368,9 @@ class QpdfDocument:
                         ("unreadable", f"QPDF cannot read a stream the text needs: {error}"),
                     )
             self._heard(said, view)
+            # Main's unconditional collection: scratch content never holds an
+            # eligible file-object duplicate, and a key's printed text can
+            # contain an object marker such as `(object 1 0, offset 1)` (round 9).
             said += [str(message) for message in joined._scratch.get_warnings()]
             if fonts.heard and not said:
                 said.append("a font was read while QPDF warned")
@@ -1362,25 +1380,47 @@ class QpdfDocument:
             self._fonts = fonts.kept
 
     def _heard(self, said: list[str] | None = None, view: pikepdf.Pdf | None = None) -> bool:
-        """Whether QPDF gave a warning since the queue of `view`, the unwalked
-        one unless given, was last drained, about anything; the queue is
-        drained into the collected warnings, and into `said` where it is given."""
-        fresh = [str(message) for message in (view or self._unwalked).get_warnings()]
+        """Whether QPDF gave a warning that counts here since the queue of `view`
+        (the unwalked one unless given) was last drained; the queue is drained
+        into the collected warnings, and counted warnings into `said` where it
+        is given. A relaxed object-form duplicate-key warning
+        (_DupKeyRules.relaxed) is collected but does not count (#195)."""
+        qview = view or self._unwalked
+        fresh = [str(message) for message in qview.get_warnings()]
         for message in fresh:
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
+        rules = self._dup_rules_for(None)
+        counted = [message for message in fresh if not rules.relaxed(message)]
         if said is not None:
-            said.extend(fresh)
-        return bool(fresh)
+            said.extend(counted)
+        return bool(counted)
 
     def _misread(self) -> bool:
         """Whether QPDF's parser has warned that it mis-read an object of the file.
 
         Every warning so far counts, those of the walk in open() too, whether
-        or not the caller has asked for them (issues #62 and #201).
+        or not the caller has asked for them (issues #62 and #201), apart from
+        the relaxed duplicate-key warnings of #195 (_DupKeyRules.countable).
         """
-        return any(not _countable(message) for message in self.warnings())
+        rules = self._dup_rules_for(None)
+        return any(not rules.countable(message) for message in self.warnings())
+
+    def _dup_rules_for(self, view: pikepdf.Pdf | None = None) -> _DupKeyRules:
+        if view is None or view is self._unwalked:
+            if self._dup_rules_cache is None:
+                self._dup_rules_cache = _DupKeyRules(
+                    self._unwalked, self._data, self._encrypt_objgen
+                )
+            return self._dup_rules_cache
+        return _DupKeyRules(view, self._data, self._encrypt_objgen)
+
+    def _countable(self, message: str, view: pikepdf.Pdf | None = None) -> bool:
+        return self._dup_rules_for(view).countable(message)
+
+    def _loses_a_value(self, message: str) -> bool:
+        return self._dup_rules_for(None).loses_a_value(message)
 
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
@@ -1417,7 +1457,8 @@ class QpdfDocument:
             # 2026-10-01: a name with a #00). So a page counted at first can be
             # refused once another page was read (docs/conventions.md,
             # "Limits"). The corpus gives no warning.
-            if any(not _countable(message) for message in (*fresh, *self._warnings)):
+            rules = self._dup_rules_for(None)
+            if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
             return found
 
@@ -1477,6 +1518,7 @@ class QpdfDocument:
             self._quiet_view.forget()
             self._colour_view.forget()
             self._annotation_view.forget()
+            self._dup_rules_cache = None
             self._pairing_view = None
             self._pairing_said = None
             self._data = b""
@@ -2522,15 +2564,451 @@ _FORM_DEPTH = 40
 # so those stay countable; the corpus gives none of them.
 _MISREAD = re.compile(r"\(object \d+ \d+, offset \d+\)")
 _KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$")
+# Relaxed duplicate-key warnings (#195; maintainer consent of 2026-12-23, recorded
+# in #195). Each regex matches the whole warning string with fullmatch: nothing
+# before the input prefix and nothing after the fixed sentence is allowed, so an
+# extra text or another warning in the same string is not relaxed.
+_DUP_KEY_OBJECT = re.compile(
+    r"stream <input> \(object (\d+) (\d+), offset (\d+)\): "
+    r"dictionary has duplicated key /(.*); last occurrence overrides earlier ones",
+    re.DOTALL,
+)
+# The four keys of /Encrypt's own object that may be considered by the duplicate-key
+# relaxation (task-176 decision: the set is exactly these four; /O, /U, /V, /StmF,
+# /StrF and /CFM never relax on /Encrypt, even for integer values). The value
+# allowlist below applies on top: with integer-only duplicated values /R, /P and
+# /Length relax while /Filter (whose values are names) keeps counting.
+_ENCRYPT_LAST_KEYS = frozenset({"R", "P", "Length", "Filter"})
+
+# Raw lexical scanning for duplicate entries in written bytes (review 1-2, 5):
+# names stop on every byte QPDF or PDFium takes for white space, 0x80 and 0xFF
+# included, and on delimiters, so no byte PDFium splits a name on is inside a key.
+_RAW_WS = frozenset(b"\x00\t\n\x0c\r ")
+_RAW_NAME_STOP = frozenset(b"\x00\t\n\x0b\x0c\r \x80\xff()<>[]{}/%")
+_RAW_HEX = frozenset(b"0123456789abcdefABCDEF")
 
 
-def _countable(message: str) -> bool:
-    return _MISREAD.search(message) is None
+def _skip_raw_ws(data: bytes, i: int, end: int) -> int:
+    while i < end:
+        b = data[i]
+        if b in _RAW_WS:
+            i += 1
+        elif b == 0x25:  # %
+            i += 1
+            while i < end and data[i] not in (0x0D, 0x0A):
+                i += 1
+        else:
+            break
+    return i
 
 
-def _loses_a_value(message: str) -> bool:
-    """Whether QPDF mis-read an object so that a value of it may be lost."""
-    return not _countable(message) and _KEPT_NAME.search(message) is None
+def _literal_end(data: bytes, i: int, end: int) -> int | None:
+    """End after the `)` closing a literal string at `data[i] == '('`, None if open."""
+    depth = 1
+    i += 1
+    while i < end and depth:
+        b = data[i]
+        if b == 0x5C:  # backslash: escapes the next byte
+            i += 2
+            continue
+        if b == 0x28:
+            depth += 1
+        elif b == 0x29:
+            depth -= 1
+        i += 1
+    return i if depth == 0 and i <= end else None
+
+
+# PDFium 161.0.8216.0 token buffer (branch chromium/8216, read-only, BSD-3-Clause):
+# core/fpdfapi/parser/cpdf_syntax_parser.h:131 has word_buffer_ of 257 bytes and
+# Narrowest duplicated-value allowlist (#195 round-8 decision): relax only
+# uncompressed objects of a file whose PDF header starts at byte 0 (the shape
+# the corpus duplicate, /Length of image streams in general 48, needs).
+# Both duplicated values must be plain decimal integers with an optional `-`
+# and at most 7 digits (no `+`, no real, not part of an `N G R` reference).
+# Names, booleans, null, arrays and dictionaries as duplicated values are not
+# relaxed. The duplicated key itself is a non-empty plain name of 1..84 raw
+# bytes after `/` (bytes 0x21..0x7E, no `#`), and the object's value span has
+# bracket/dictionary nesting depth <= 32 (PDFium stops parsing nested
+# dictionaries before 128 levels and misreads 64 levels). Objects in object
+# streams and dictionaries in content streams never relax.
+_DUP_VALUE_NAME_RAW_MAX = 84
+_DUP_VALUE_INT_DIGITS_MAX = 7
+_DUP_VALUE_DEPTH_MAX = 32
+_INT_TOKEN_RE = re.compile(rb"[+-]?[0-9]+")
+
+
+def _decode_raw_name(raw: bytes) -> bytes | None:
+    """Bytes of a PDF name token body after `#xx` decoding, None if any `#` is
+    not followed by exactly two hex digits (stray #)."""
+    decoded = bytearray()
+    k = 0
+    n = len(raw)
+    while k < n:
+        c = raw[k]
+        if c == 0x23:  # #
+            h = raw[k + 1 : k + 3]
+            if len(h) != 2 or any(ch not in _RAW_HEX for ch in h):
+                return None
+            decoded.append(int(h, 16))
+            k += 3
+        else:
+            decoded.append(c)
+            k += 1
+    return bytes(decoded)
+
+
+def _safe_dup_name(body: bytes) -> bool:
+    """Non-empty name body (after `/`) within the key rule: 1 to 84 raw bytes,
+    each byte in 0x21..0x7E and none `#` (so raw bytes are the decoded name)."""
+    return 1 <= len(body) <= _DUP_VALUE_NAME_RAW_MAX and all(
+        0x21 <= b <= 0x7E and b != 0x23 for b in body
+    )
+
+
+def _value_at(data: bytes, i: int, end: int, depth: int = 0) -> tuple[int, bool] | None:
+    """After skipping white space, `(end, plain_int)` of one PDF value at `i`.
+
+    `plain_int` is True only when the value itself is one plain integer token
+    with an optional `-` and at most 7 ASCII digits (no `+`, no real, not an
+    `N G R` reference even with signed numbers). Names, booleans, null,
+    strings, arrays, dictionaries and every other token give False while
+    their whole well-formed byte span is still scanned so enclosing pairs
+    stay aligned. Values nested deeper than `_DUP_VALUE_DEPTH_MAX` give None.
+    None also where no well-formed value span ends before `end`."""
+    i = _skip_raw_ws(data, i, end)
+    if i >= end or depth > _DUP_VALUE_DEPTH_MAX:
+        return None
+    b = data[i]
+    if b == 0x2F:  # / name: never a duplicated value in this allowlist
+        j = i + 1
+        while j < end and data[j] not in _RAW_NAME_STOP:
+            j += 1
+        return (j, False)
+    if b == 0x28:  # ( literal string
+        e = _literal_end(data, i, end)
+        return None if e is None else (e, False)
+    if b == 0x3C:  # < hex string or << dictionary
+        if i + 1 < end and data[i + 1] == 0x3C:
+            pos = i + 2
+            while True:
+                pos = _skip_raw_ws(data, pos, end)
+                if pos >= end:
+                    return None
+                if data[pos : pos + 2] == b">>":
+                    return (pos + 2, False)
+                if data[pos] != 0x2F:
+                    return None
+                ke = pos + 1
+                while ke < end and data[ke] not in _RAW_NAME_STOP:
+                    ke += 1
+                res = _value_at(data, ke, end, depth + 1)
+                if res is None:
+                    return None
+                pos = res[0]
+        e = data.find(b">", i + 1, end)
+        return None if e == -1 else (e + 1, False)  # hex string
+    if b == 0x5B:  # [ array
+        pos = i + 1
+        while True:
+            pos = _skip_raw_ws(data, pos, end)
+            if pos >= end:
+                return None
+            if data[pos] == 0x5D:
+                return (pos + 1, False)
+            res = _value_at(data, pos, end, depth + 1)
+            if res is None:
+                return None
+            pos = res[0]
+    if b in (0x29, 0x3E, 0x5D):  # stray closer
+        return None
+    j = i
+    while j < end and data[j] not in _RAW_NAME_STOP:
+        j += 1
+    if j == i:
+        return None
+    tok = data[i:j]
+    if _INT_TOKEN_RE.fullmatch(tok):
+        # N G R with any signed/unsigned integer spelling is a reference, not int.
+        p2 = _skip_raw_ws(data, j, end)
+        j2 = p2
+        while j2 < end and data[j2] not in _RAW_NAME_STOP:
+            j2 += 1
+        tok2 = data[p2:j2]
+        if _INT_TOKEN_RE.fullmatch(tok2):
+            p3 = _skip_raw_ws(data, j2, end)
+            if (
+                p3 < end
+                and data[p3] == 0x52  # R
+                and (p3 + 1 == end or data[p3 + 1] in _RAW_NAME_STOP)
+            ):
+                return (p3 + 1, False)
+        digits = tok[1:] if tok.startswith(b"-") else tok
+        ok = not tok.startswith(b"+") and len(digits) <= _DUP_VALUE_INT_DIGITS_MAX
+        return (j, ok)
+    return (j, False)
+
+
+def _max_value_nesting_depth(data: bytes, s: int, e: int) -> int | None:
+    """Maximum depth of `<<`/`[` nesting inside `[s, e)` (0 for a flat span,
+    1 for one outer dictionary/array), skipping `%` comments, `(..)` strings
+    and `<..>` hex strings; None where nesting or strings are unbalanced or
+    the span does not end back at depth 0."""
+    depth = max_d = 0
+    i = s
+    while i < e:
+        b = data[i]
+        if b == 0x25:  # %
+            while i < e and data[i] not in (0x0D, 0x0A):
+                i += 1
+            continue
+        if b == 0x28:  # (
+            le = _literal_end(data, i, e)
+            if le is None or le > e:
+                return None
+            i = le
+            continue
+        if b == 0x3C:  # < or <<
+            if i + 1 < e and data[i + 1] == 0x3C:
+                depth += 1
+                if depth > max_d:
+                    max_d = depth
+                i += 2
+                continue
+            gt = data.find(b">", i + 1, e)
+            if gt == -1:
+                return None
+            i = gt + 1
+            continue
+        if b == 0x3E and i + 1 < e and data[i + 1] == 0x3E:  # >>
+            depth -= 1
+            if depth < 0:
+                return None
+            i += 2
+            continue
+        if b == 0x5B:  # [
+            depth += 1
+            if depth > max_d:
+                max_d = depth
+        elif b == 0x5D:  # ]
+            depth -= 1
+            if depth < 0:
+                return None
+        i += 1
+    return max_d if depth == 0 else None
+
+
+def _dict_pairs(data: bytes, s: int, e: int) -> list[tuple[bytes, bytes | None, bool]] | None:
+    """Top-level `(raw key body, decoded key, safe_direct)` of the dictionary
+    entries in `[s, e)` (inside `<<` and `>>`), None where the dictionary's
+    pairs cannot be scanned structurally. Per-pair allowlist checks are made
+    in `_pairs_ok` so unrelated keys never misalign the scan."""
+    pos = _skip_raw_ws(data, s, e)
+    pairs: list[tuple[bytes, bytes | None, bool]] = []
+    while pos < e:
+        if data[pos] != 0x2F:
+            return None
+        ks = pos + 1
+        ke = ks
+        while ke < e and data[ke] not in _RAW_NAME_STOP:
+            ke += 1
+        raw_key = data[ks:ke]
+        decoded = _decode_raw_name(raw_key)
+        res = _value_at(data, ke, e, 0)
+        if res is None:
+            return None
+        v_end, simple = res
+        pairs.append((raw_key, decoded, simple))
+        pos = _skip_raw_ws(data, v_end, e)
+    return pairs
+
+
+def _dict_end_at(data: bytes, i: int, end: int) -> int | None:
+    """End after `>>` of the outer dictionary starting at `<<` at `data[i]`."""
+    if data[i : i + 2] != b"<<":
+        return None
+    depth = 0
+    while i < end:
+        b = data[i]
+        if b == 0x25:  # %
+            i += 1
+            while i < end and data[i] not in (0x0D, 0x0A):
+                i += 1
+            continue
+        if b == 0x28:  # (
+            e = _literal_end(data, i, end)
+            if e is None:
+                return None
+            i = e
+            continue
+        if b == 0x3C and i + 1 < end and data[i + 1] == 0x3C:  # <<
+            depth += 1
+            i += 2
+            continue
+        if b == 0x3C:  # hex string
+            e = data.find(b">", i + 1, end)
+            if e == -1:
+                return None
+            i = e + 1
+            continue
+        if b == 0x3E and i + 1 < end and data[i + 1] == 0x3E:  # >>
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+            continue
+        i += 1
+    return None
+
+
+def _obj_header_end_at(data: bytes, offset: int, objnum: int, gen: int) -> int | None:
+    """End of `<num> <gen> obj` only at exact byte `offset`, with PDF white space
+    and `%` comments as separators; None on any mismatch. Never searches ahead
+    of `offset` (round 8 condition (b))."""
+    end = len(data)
+    p = offset
+    if p < 0 or p >= end:
+        return None
+    while p < end and 0x30 <= data[p] <= 0x39:
+        p += 1
+    if p - offset < 1 or p - offset > 20 or int(data[offset:p]) != objnum:
+        return None
+    q = _skip_raw_ws(data, p, end)
+    if q == p or q >= end:
+        return None
+    g0 = q
+    while q < end and 0x30 <= data[q] <= 0x39:
+        q += 1
+    if q - g0 < 1 or q - g0 > 20 or int(data[g0:q]) != gen:
+        return None
+    q2 = _skip_raw_ws(data, q, end)
+    if q2 == q or data[q2 : q2 + 3] != b"obj":
+        return None
+    after = q2 + 3
+    if after < end and data[after] not in _RAW_NAME_STOP:
+        return None
+    return after
+
+
+class _DupKeyRules:
+    """Which QPDF duplicate-key warnings relax for one QPDF view of a file (#195).
+
+    Round 8 narrows relaxation to uncompressed objects at header byte 0:
+    (a) the PDF header starts at byte 0 (any prefix keeps main's refusal);
+    (b) the object is a type-1 entry of the latest xref table and its exact
+        `N G obj` header stands at its xref offset (no search), with the
+        warned dictionary inside the value span `_value_at` verifies there;
+    (c) no object-stream entries (type 2) relax; (d) no content-stream warning
+        relaxes. Integer-only values, the non-empty 1..84 plain key rule,
+        nesting depth at most 32 and the four `/Encrypt` keys are kept.
+    """
+
+    def __init__(
+        self,
+        pdf: pikepdf.Pdf,
+        data: bytes,
+        encrypt_objgen: tuple[int, int] | None,
+    ) -> None:
+        self._pdf = pdf
+        self._data = data
+        self._encrypt_objgen = encrypt_objgen
+        self._header_at_zero = _HEADER.match(data) is not None
+        self._xref = None
+        self._obj_cache: dict[str, bool] = {}
+
+    def countable(self, message: str) -> bool:
+        """Not a mis-read of an object: not an (object N G, offset O) warning at
+        all, or a relaxed object-form duplicate-key warning."""
+        if _MISREAD.search(message) is None:
+            return True
+        return self.relaxed(message)
+
+    def loses_a_value(self, message: str) -> bool:
+        return not self.countable(message) and _KEPT_NAME.search(message) is None
+
+    def relaxed(self, message: str) -> bool:
+        """Whether this warning is a relaxed object-form duplicate-key warning.
+        Content-form warnings are never relaxed."""
+        mo = _DUP_KEY_OBJECT.fullmatch(message)
+        if mo is None:
+            return False
+        found = self._obj_cache.get(message)
+        if found is None:
+            found = self._object_ok(mo, message)
+            self._obj_cache[message] = found
+        return found
+
+    def _xref_table(self):
+        if self._xref is None:
+            self._xref = self._pdf.get_xref_table()
+        return self._xref
+
+    def _object_ok(self, mo: re.Match[str], message: str) -> bool:
+        objnum, gen, o = int(mo.group(1)), int(mo.group(2)), int(mo.group(3))
+        key_text = mo.group(4)
+        in_encrypt = self._encrypt_objgen is not None and (objnum, gen) == self._encrypt_objgen
+        if in_encrypt and key_text not in _ENCRYPT_LAST_KEYS:
+            return False
+        if not self._header_at_zero:
+            return False
+        entry = self._xref_table().get((objnum, gen))
+        if entry is None or entry.type != 1 or entry.offset is None:
+            return False
+        raw = self._data
+        body_start = _obj_header_end_at(raw, int(entry.offset), objnum, gen)
+        if body_start is None:
+            return False
+        # The whole object's value span from `body_start` must be well-formed
+        # with bracket/dictionary nesting depth <= 32; for a stream dictionary
+        # _value_at ends at its `>>` before opaque stream bytes.
+        vs = _skip_raw_ws(raw, body_start, len(raw))
+        vres = _value_at(raw, vs, len(raw))
+        if vres is None:
+            return False
+        vend = vres[0]
+        obj_d = _max_value_nesting_depth(raw, vs, vend)
+        if obj_d is None or obj_d > _DUP_VALUE_DEPTH_MAX:
+            return False
+        # QPDF's offset for a dictionary-key warning is the byte just after
+        # that dictionary's opening `<<`: check `<<` there, find its `>>`, and
+        # require that span to lie inside the verified value span.
+        dstart = o - 2
+        if dstart < vs or dstart >= len(raw) or raw[dstart:o] != b"<<":
+            return False
+        dend = _dict_end_at(raw, dstart, len(raw))
+        if dend is None or dend > vend:
+            return False
+        pairs = _dict_pairs(raw, dstart + 2, dend - 2)
+        if pairs is None:
+            return False
+        return self._pairs_ok(pairs, key_text)
+
+    def _pairs_ok(
+        self,
+        pairs: list[tuple[bytes, bytes | None, bool]],
+        key_text: str,
+    ) -> bool:
+        """Condition 3 (task-176 rule): the duplicated key is non-empty and
+        meets the 1..84 plain name rule, and every duplicated occurrence's
+        value is a plain integer of at most 7 digits with an optional `-`
+        (`simple` in `_value_at` holds only for those integers)."""
+        if "\ufffd" in key_text:
+            # QPDF's string replaced non-UTF-8 name bytes; cannot match bytes exactly.
+            return False
+        try:
+            want = key_text.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        matching = [(raw_k, simple) for raw_k, dec, simple in pairs if dec == want]
+        if len(matching) < 2:
+            return False
+        first_raw = matching[0][0]
+        if not _safe_dup_name(first_raw):
+            return False
+        for raw_k, simple in matching:
+            if raw_k != first_raw or not simple:
+                return False
+        return True
 
 
 class _CannotCount(Exception):
@@ -4401,8 +4879,8 @@ def _painted(
     pattern of another kind (_known_pattern), or a Pattern colour space with
     a base is selected; where QPDF reads an
     operator ISO 32000-1 does not know, or one with operands PDFium does not
-    take so, or the content or a form it draws holds a byte 0x0B or an
-    inline image, which the engines read otherwise; where a painting operator
+    take so, or the content or a form it draws holds a byte 0x0B outside a string
+    token or an inline image, which the engines read otherwise; where a painting operator
     ends a move alone, or a name may be longer than PDFium reads; and where
     QPDF reads more than `cap` paths.
     """
@@ -4511,6 +4989,70 @@ def _known_pattern(name: pikepdf.Name, operands, context: _Context) -> None:
     raise _CannotCount("a pattern whose colour PDFium reports otherwise")
 
 
+# Token boundaries for `BI` as an operator outside strings (never inside `/BI`).
+_VT_WS = frozenset(b"\x00\t\n\x0b\x0c\r \x80\xff")
+_VT_DELIMS = frozenset(b"()<>[]{}/%")
+_VT_BI_BEFORE = _VT_WS | frozenset(b"()<>[]{}%")
+_VT_BI_AFTER = _VT_WS | _VT_DELIMS
+_CR_OR_LF = re.compile(rb"[\r\n]")
+
+
+def _vtab_outside_string(owner: pikepdf.Stream) -> bool:
+    """Whether `owner` holds a raw 0x0B byte outside every string token's span.
+
+    One lexical pass over the decoded bytes with O(1) extra memory (no list of
+    spans): literal strings `(...)` (nested parentheses and escapes) and hex
+    strings `<...>` cover their raw bytes, while white space, operators, names
+    and `%` comments are outside them. A `BI` operator outside strings refuses:
+    strings in an inline image header never relax a `0x0B`, and an unfinished
+    `BI` (no ID/EI) keeps colours unknown (#195 review 3); complete inline
+    images already refuse in _paint. Streams that cannot be tokenized cleanly
+    answer True (nothing relaxed on unread bytes). Only runs when a raw 0x0B
+    byte is present at all.
+    """
+    data = owner.read_bytes()
+    if b"\x0b" not in data:
+        return False
+    n = len(data)
+    i = 0
+    while i < n:
+        b = data[i]
+        if b == 0x0B:
+            return True
+        if b == 0x28:  # (
+            e = _literal_end(data, i, n)
+            if e is None:
+                return True
+            i = e
+            continue
+        if b == 0x3C:  # < hex string, or << dictionary open
+            if i + 1 < n and data[i + 1] == 0x3C:
+                i += 2
+                continue
+            e = data.find(b">", i + 1)
+            if e == -1:
+                return True
+            i = e + 1
+            continue
+        if b == 0x25:  # % comment: a 0x0B in a comment is outside strings
+            m = _CR_OR_LF.search(data, i + 1)
+            e = m.start() if m is not None else n
+            if data.find(b"\x0b", i, e) != -1:
+                return True
+            i = e
+            continue
+        if (
+            b == 0x42  # B
+            and i + 1 < n
+            and data[i + 1] == 0x49  # I
+            and (i == 0 or data[i - 1] in _VT_BI_BEFORE)
+            and (i + 2 == n or data[i + 2] in _VT_BI_AFTER)
+        ):
+            return True
+        i += 1
+    return False
+
+
 def _paint(
     owner: pikepdf.Stream,
     context: _Context,
@@ -4526,8 +5068,12 @@ def _paint(
     in, from _ENTERED. _CannotCount where the engines
     may read the content otherwise, where a pattern of another kind than
     _known_pattern takes is set, and once `out` holds more than `cap` paths."""
-    if b"\x0b" in owner.read_bytes():
-        raise _CannotCount("a byte 0x0B, which QPDF takes for white space and PDFium not")
+    # Each stream (page's joined content, each form as drawn) is checked on its
+    # own string token spans: 0x0B inside a string is relaxed, outside it stays (#195).
+    if _vtab_outside_string(owner):
+        raise _CannotCount(
+            "a byte 0x0B outside a string token, which QPDF takes for white space and PDFium not"
+        )
     fill, stroke = state
     saved: list[tuple[Components | None, Components | None]] = []
     # The current point's move, and the path's first point once it has a
