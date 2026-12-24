@@ -1494,9 +1494,9 @@ annotations:
 
 - each form each time it is drawn, down to 40 levels below the content that
   draws it; one drawn deeper counts once and is not parsed;
-- a tiling pattern once, when first used, a soft mask group once for each
-  resources its names fall back on, and a Type 3 font for the codes PDFium
-  may load with it, as below;
+- a tiling pattern once, when first used, a soft mask group once per
+  fallback resource context, and a Type 3 font for the codes PDFium may load
+  with it, as below;
 - for each annotation, each stream of its normal appearance, hidden
   annotations too;
 - a page's content and an appearance each start their own 40 levels; a
@@ -1504,26 +1504,21 @@ annotations:
   too, which can only count more.
 
 Each of these that is counted once is counted once for the page, however
-often the forms that use it are drawn and in whatever order the page draws
-them, so the count does not depend on that order (#266).
+often the forms that use it are drawn; drawing them in another order, with the
+state each drawing inherits unchanged, does not change the count (#266).
 
-A Type 3 font counts each code PDFium may load with it as its largest glyph
-procedure, in any place it is selected; which procedure a code names is not
-looked at. PDFium loads a code once for the font and keeps it, and loads
-(read in its source and measured, 2026-12-24):
-
-- each code shown while the font is the font, also in a form, which takes the
-  font of what draws it;
-- codes 65 and 103 when the font is selected, by `Tf` or by an
-  `/ExtGState`'s `/Font`;
-- every code, with one parse more, when the font's `/FontBBox` is empty in
-  its units.
-
-A code counts four times where a glyph procedure of the font can select a
-font, itself or in a form it draws: PDFium may load the code again at each of
-four levels before it keeps it. Where another font is selected, the Type 3
-font is taken to stay, since PDFium keeps its font where the one selected
-fails to load.
+Count each distinct code shown with a Type 3 font, including in forms
+inheriting it, plus 65 and 103 on selection. If the scaled `/FontBBox` may
+truncate to all zeros, count 257 instead (256 codes plus one measured
+allowance). Charge each code the largest procedure across selection contexts,
+four times if a procedure or a form it draws can select a font. Allow for a
+failed `Tf` retaining the current font (read in PDFium's source and measured,
+2026-12-24). Where a Type 3 font can be selected or be the font, the page is
+refused with `LimitUncheckedError` unless every name that may select one — a
+`Tf` or `gs` operand, a key of the fonts, the first value of an
+`/ExtGState`'s `/Font` — is a name written in place, of bytes 0x21 to 0x7E,
+without a `#` and of fewer than 254 bytes (a key, whose spelling QPDF does not
+keep, fewer than 85), and no `/ExtGState` key but `/Font` begins with `Font`.
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance the page's, a
@@ -1539,8 +1534,7 @@ at an `/ExtGState` or a font; taking it everywhere counts the same or more,
 never less. A page's resources are inherited through the page tree, and the
 parts of `/Contents` are read as one stream. The name an operator uses is
 taken next to it, as PDFium takes it. Where PDFium parses less, the count is an
-upper bound: it parses only the glyphs it shows and the one appearance it
-selects.
+upper bound. PDFium parses only the appearance it selects.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
 streams failed, the engines read the encryption differently, the engines count
