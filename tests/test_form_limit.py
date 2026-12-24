@@ -1883,3 +1883,71 @@ def test_white_space_after_the_size_of_an_image_is_counted(after):
     """Only white space, as PDFium reads it, between the size and QPDF's EI."""
     content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a" + after + b"EI " + DRAW_TWICE
     counted(page_file(content, FX, BOX), 2)
+
+
+def shared_resources(resources: bytes, objects: dict[int, bytes], *, inherited=False) -> bytes:
+    """Three pages that share the resources, each drawing `q Q`: the indirect
+    object 30, or written in place in /Pages, which they inherit."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]"
+    pages = b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3"
+    if inherited:
+        pages += b" /Resources " + resources
+    else:
+        page += b" /Resources 30 0 R"
+        objects = {**objects, 30: resources}
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: pages + b" >>",
+            **{n: page + b" /Contents 6 0 R >>" for n in (3, 4, 5)},
+            6: stream(b"q Q"),
+            **objects,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    "inherited, owner", [(False, ("obj", (30, 0))), (True, ("obj", (2, 0), "/Resources"))]
+)
+def test_the_fonts_of_shared_resources_are_walked_once_and_count_on_every_page(
+    monkeypatch, inherited, owner
+):
+    """The Type 3 fonts of the resources pages share, an object or written in
+    place in one, are found once for the document; each page counts them,
+    the same as a walk of its own."""
+    walks = []
+    real = qpdf_backend._ParsedStreams._walk
+
+    def walk(self, resources, owner, reached):
+        walks.append(owner)
+        return real(self, resources, owner, reached)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "_walk", walk)
+    data = shared_resources(
+        b"<< /Font << /T 63 0 R /H 70 0 R >> /ExtGState << /G1 << /Font [63 0 R 12] >> >> >>",
+        {63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH, 70: b"<< /Type /Font >>"},
+        inherited=inherited,
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=ALL_CODES)) as document:
+        counts = [document._qpdf.parsed_streams(i) for i in range(3)]
+        assert document.warnings == ()
+    assert counts == [ALL_CODES] * 3
+    assert walks == [owner]
+
+
+def test_a_walk_that_refuses_is_walked_again_and_refuses_on_every_page(monkeypatch):
+    """A walk that refuses is not kept: each page that shares the resources
+    walks them and is refused."""
+    walks = []
+    real = qpdf_backend._ParsedStreams._walk
+
+    def walk(self, resources, owner, reached):
+        walks.append(owner)
+        return real(self, resources, owner, reached)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "_walk", walk)
+    data = shared_resources(b"<< /Font << /T\xff 63 0 R >> >>", {63: type3_font(resources=b"")})
+    with pdfacts.open(data) as document:
+        assert [document._qpdf.parsed_streams(i) for i in range(3)] == [None] * 3
+    assert walks == [("obj", (30, 0))] * 3
