@@ -40,8 +40,9 @@ may break callers.
   each time. 1 MiB of `q Q`, for one, took 200 MiB
   with `TextRules.V2`, and 1 MiB of `/X Do` took 11 seconds; now 7 MiB and less
   than one second (measured on macOS arm64, #212). Each glyph of `TextRules.V2`
-  and `V3` costs less work: `lines()` takes a tenth less processor time on the
-  project's forms, with the same values.
+  and `V3` costs less work, with the same values: on the project's forms `lines()`
+  takes 1.32 times the processor time of the reference engine, where the state
+  before took 1.58 (medians per file, #212, #234).
 - With `TextRules.V2` and `V3`, an inline image whose `EI` comes before its `ID`,
   an operand that holds an operator, as in `[1 0 R] TJ`, and an operator that is
   not UTF-8 leave the text of the page unknown, `invalid-in-file`. Before, they
@@ -160,6 +161,10 @@ may break callers.
   and does not say that it generated it; the character is left out, as those it
   calls generated are. Any other character of no text object that it does not
   call generated is still an error (#210).
+- `glyphs()`, `words()` and `lines()` no longer raise `ZeroDivisionError` where the
+  content has a text size of 0, or `ValueError` where a number it gives is beyond
+  what a float holds. What such a glyph has no extent or no place for is unknown,
+  `unreadable`, and it is in no word and no line (#235).
 - `typing.get_type_hints(Widget.__init__)` raised `NameError` (#206).
 - `widgets()` gives the `contents`, `colour` and `appearance` of each widget, by
   the rules of `annotations()`. Before, they were None for every widget, also
