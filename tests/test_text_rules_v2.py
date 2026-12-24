@@ -75,10 +75,10 @@ def v2(data: bytes, limits: Limits | None = None):
 
 
 def corners(glyph: Glyph) -> tuple[float, ...]:
-    assert isinstance(glyph.box, Quad)
+    assert isinstance(glyph.quad, Quad)
     return tuple(
         round(v, 6)
-        for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+        for p in (glyph.quad.p1, glyph.quad.p2, glyph.quad.p3, glyph.quad.p4)
         for v in (p.x, p.y)
     )
 
@@ -189,7 +189,7 @@ BEYOND = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float h
 
 def test_a_glyph_beyond_what_a_float_holds():
     found = v2(page(BIG + b" 0 0 1 0 0 cm " + BIG + b" 0 0 1 0 0 cm BT /F1 10 Tf (A) Tj ET"))
-    assert (found[0].origin, found[0].size, found[0].box) == (BEYOND, BEYOND, BEYOND)
+    assert (found[0].origin, found[0].size, found[0].quad) == (BEYOND, BEYOND, BEYOND)
     found = v2(page(b"BT /F1 " + BIG + b" Tf [(A) -" + BIG + b" (A)] TJ ET"))
     assert found[1].origin == BEYOND
 
@@ -228,9 +228,9 @@ def test_a_font_without_ascent_or_descent_and_one_whose_ascent_is_below():
             objects={10: without, 11: descriptor, 12: below},
         )
     )
-    assert found[0].box == Unknown(UnknownReason.UNREADABLE, "the font gives no ascent or descent")
+    assert found[0].quad == Unknown(UnknownReason.UNREADABLE, "the font gives no ascent or descent")
     # An /Ascent below the baseline, and no /FontBBox to take the top from.
-    assert found[1].box == Unknown(
+    assert found[1].quad == Unknown(
         UnknownReason.INVALID,
         "the font descriptor's /Ascent is not above the baseline, nor is the top of its /FontBBox",
     )

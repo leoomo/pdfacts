@@ -121,7 +121,7 @@ def test_each_revision_as_both_engines_read_it(options, revision):
     data = encrypt(PLAIN, user="", owner="o", **options)
     assert revisions(data) == (revision, revision)
     with pdfacts.open(data) as document:
-        assert not isinstance(document.object_count, Unknown)
+        assert not isinstance(document.trailer_size, Unknown)
 
 
 def test_the_owners_password():
@@ -151,7 +151,7 @@ def test_engines_that_disagree_on_the_encryption_leave_every_value_from_qpdf_unk
         "PDFium reads the file as encrypted, revision 4, QPDF as not encrypted",
     )
     with pdfacts.open(hidden()) as document:
-        assert document.object_count == reason
+        assert document.trailer_size == reason
         assert reason.detail in document.warnings
         assert document.pages[0].ref.object_number == reason
         assert document.page_count == 1
@@ -165,7 +165,7 @@ def test_engines_that_read_another_revision_leave_every_value_from_qpdf_unknown(
     data = listed_twice()
     assert revisions(data) == (6, 4)
     with pdfacts.open(data) as document:
-        assert document.object_count == reason
+        assert document.trailer_size == reason
 
 
 @pytest.mark.parametrize("password", ["u", "o"], ids=["the user's", "the owner's"])
@@ -176,7 +176,7 @@ def test_the_check_with_a_password_given(password):
     sizes = {int(size) for size in re.findall(rb"/Size (\d+)", data)}
     assert len(sizes) == 1
     with pdfacts.open(append_update(data, {sizes.pop(): b"42"}, 1), password=password) as document:
-        assert document.object_count == Unknown(
+        assert document.trailer_size == Unknown(
             UnknownReason.ENGINES_DISAGREE,
             "PDFium reads the file as encrypted, revision 4, QPDF as not encrypted",
         )
@@ -188,7 +188,7 @@ def test_qpdf_encrypted_and_pdfium_not():
     data = listed_twice(b"null")
     assert revisions(data) == (None, 4)
     with pdfacts.open(data) as document:
-        assert document.object_count == Unknown(
+        assert document.trailer_size == Unknown(
             UnknownReason.ENGINES_DISAGREE,
             "PDFium reads the file as not encrypted, QPDF as encrypted, revision 4",
         )
@@ -210,7 +210,7 @@ def test_the_encryption_compared_before_the_object_streams():
     assert b"/ObjStm" in data
     sizes = {int(size) for size in re.findall(rb"/Size (\d+)", data)}
     with pdfacts.open(append_update(data, {max(sizes): b"42"}, 1)) as document:
-        assert document.object_count == Unknown(
+        assert document.trailer_size == Unknown(
             UnknownReason.ENGINES_DISAGREE,
             "PDFium reads the file as encrypted, revision 4, QPDF as not encrypted",
         )

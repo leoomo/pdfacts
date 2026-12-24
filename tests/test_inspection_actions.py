@@ -234,7 +234,7 @@ def action_kwargs(kind):
     return {"kind": kind, "ref": ref(4), "next": None}
 
 
-# --- scripts(document, max_bytes) -------------------------------------------------
+# --- scripts(document, max_script_bytes) -------------------------------------------------
 
 
 def js_openaction(action_body: bytes, objects: dict[int, bytes] | None = None) -> bytes:
@@ -248,9 +248,9 @@ def js_openaction(action_body: bytes, objects: dict[int, bytes] | None = None) -
     return build(whole, 1)
 
 
-def one_script(data: bytes, max_bytes: int, password: str | None = None):
+def one_script(data: bytes, max_script_bytes: int, password: str | None = None):
     with pdfacts.open(data, password=password) as document:
-        found = pdfacts.scripts(document, max_bytes=max_bytes)
+        found = pdfacts.scripts(document, max_script_bytes=max_script_bytes)
     assert not isinstance(found, Unknown) and len(found) == 1, found
     return found[0]
 
@@ -288,7 +288,7 @@ def test_script_indices_and_only_javascript_actions():
     )
     with pdfacts.open(data) as document:
         report = pdfacts.inspect(document)
-        found = pdfacts.scripts(document, max_bytes=1000)
+        found = pdfacts.scripts(document, max_script_bytes=1000)
     assert not isinstance(found, Unknown)
     assert not isinstance(report.active_content, Unknown)
     actions = report.active_content.actions
@@ -333,7 +333,7 @@ def test_script_exactly_max_bytes_and_one_more(source):
     assert one_script(data, 5).script == "abcde"
     over = one_script(data, 4)
     assert over.script == BEYOND_BOUND
-    # A Flate stream whose compressed bytes exceed max_bytes still fits by decoded size.
+    # A Flate stream whose compressed bytes exceed max_script_bytes still fits by decoded size.
     if source == "flate-stream":
         assert len(zlib.compress(text_bytes)) > 5
 
@@ -378,23 +378,23 @@ def test_script_bytes_decoded_as_text_string(raw, expected_text):
 )
 def test_max_bytes_refuses_non_ints(wrong):
     with pdfacts.open(js_openaction(b"/JS (a)")) as document:
-        with pytest.raises(TypeError, match="max_bytes"):
-            pdfacts.scripts(document, max_bytes=wrong)
+        with pytest.raises(TypeError, match="max_script_bytes"):
+            pdfacts.scripts(document, max_script_bytes=wrong)
 
 
 def test_max_bytes_refuses_negative_missing_and_document_checked():
     data = js_openaction(b"/JS (a)")
     with pdfacts.open(data) as document:
-        with pytest.raises(ValueError, match="max_bytes"):
-            pdfacts.scripts(document, max_bytes=-1)
+        with pytest.raises(ValueError, match="max_script_bytes"):
+            pdfacts.scripts(document, max_script_bytes=-1)
         with pytest.raises(TypeError):
             pdfacts.scripts(document)
     with pytest.raises(TypeError, match="a document of pdfacts"):
-        pdfacts.scripts(b"not a document", max_bytes=10)
+        pdfacts.scripts(b"not a document", max_script_bytes=10)
     with pdfacts.open(data) as document:
         document.close()
         with pytest.raises(pdfacts.ClosedError):
-            pdfacts.scripts(document, max_bytes=10)
+            pdfacts.scripts(document, max_script_bytes=10)
 
 
 def test_max_bytes_is_given_by_name_only():
@@ -517,9 +517,9 @@ def test_script_missing_and_non_string_non_stream_js():
         assert s.ref is None
 
 
-def pdfacts_scripts_list(data: bytes, max_bytes: int):
+def pdfacts_scripts_list(data: bytes, max_script_bytes: int):
     with pdfacts.open(data) as document:
-        return pdfacts.scripts(document, max_bytes=max_bytes)
+        return pdfacts.scripts(document, max_script_bytes=max_script_bytes)
 
 
 def test_script_damaged_truncated_and_trailing_flate():
@@ -562,7 +562,7 @@ def test_a_damaged_script_does_not_cost_the_other_scripts():
         1,
     )
     with pdfacts.open(data) as document:
-        found = pdfacts.scripts(document, max_bytes=1000)
+        found = pdfacts.scripts(document, max_script_bytes=1000)
     assert not isinstance(found, Unknown) and len(found) == 2
     assert found[0].script == Unknown(UNREADABLE, SCRIPT_STREAM_UNREAD)
     assert found[1].script == "clean second script"
@@ -592,7 +592,7 @@ def test_scripts_whole_unknown_where_inspect_actions_unknown():
     )
     with pdfacts.open(misread_data) as document:
         report = pdfacts.inspect(document)
-        found = pdfacts.scripts(document, max_bytes=1000)
+        found = pdfacts.scripts(document, max_script_bytes=1000)
     assert isinstance(report.active_content, Unknown)
     assert found == report.active_content
     assert isinstance(found, Unknown) and found.reason is UNREADABLE
@@ -609,7 +609,7 @@ def test_scripts_whole_unknown_where_inspect_actions_unknown():
     )
     with pdfacts.open(pages_data) as document:
         report = pdfacts.inspect(document)
-        found = pdfacts.scripts(document, max_bytes=1000)
+        found = pdfacts.scripts(document, max_script_bytes=1000)
     assert not isinstance(report.active_content, Unknown)
     assert isinstance(report.active_content.actions, Unknown)
     assert found == report.active_content.actions
@@ -655,7 +655,7 @@ def test_encrypted_script_raw_bytes_decrypt_and_do_not_filter(aes):
         expected_refs.append(ref(int(script)))
 
     with pdfacts.open(enc_bytes, password="u") as document:
-        found = pdfacts.scripts(document, max_bytes=1000)
+        found = pdfacts.scripts(document, max_script_bytes=1000)
     assert not isinstance(found, Unknown) and len(found) == 2, found
     assert [s.script for s in found] == [text_flate, text_plain]
     assert [s.ref for s in found] == expected_refs
@@ -731,8 +731,8 @@ def test_the_bound_holds_for_all_scripts_together():
         {20: flate(b"abcdef"), 21: hexstr(b"xyz")},
     )
     with pdfacts.open(data) as document:
-        at_10 = [one.script for one in pdfacts.scripts(document, max_bytes=10)]
-        at_16 = [one.script for one in pdfacts.scripts(document, max_bytes=16)]
+        at_10 = [one.script for one in pdfacts.scripts(document, max_script_bytes=10)]
+        at_16 = [one.script for one in pdfacts.scripts(document, max_script_bytes=16)]
     # 5 of 10 are taken; 6 more do not fit, the 3 and the 2 after them do.
     assert at_10 == ["12345", BEYOND_BOUND, "xyz", "67"]
     assert at_16 == ["12345", "abcdef", "xyz", "67"]
@@ -757,7 +757,7 @@ def test_a_filter_written_otherwise(entries, script):
         NOT_READ, "the stream has a filter other than one /FlateDecode without a predictor"
     )
     with pdfacts.open(data) as document:
-        first, second = pdfacts.scripts(document, max_bytes=5 if script else 2)
+        first, second = pdfacts.scripts(document, max_script_bytes=5 if script else 2)
     assert first.script == (script or refused)
     # What is refused leaves the bound to the others.
     assert second.script == "ok"
@@ -794,7 +794,7 @@ def test_a_reference_is_given_whatever_it_names(written):
     )
     with pdfacts.open(data) as document:
         actions = pdfacts.inspect(document).active_content.actions
-        (script,) = pdfacts.scripts(document, max_bytes=9)
+        (script,) = pdfacts.scripts(document, max_script_bytes=9)
     assert actions[0].fields == (ref(20),)
     assert (script.ref, script.script) == (ref(20), Unknown(INVALID, JS_NOT_STRING_OR_STREAM))
 
@@ -814,14 +814,14 @@ def test_a_filter_name_many_streams_share_is_read_once(monkeypatch, written):
         },
     )
     with pdfacts.open(data) as document:
-        assert len(pdfacts.scripts(document, max_bytes=10)) == 9
+        assert len(pdfacts.scripts(document, max_script_bytes=10)) == 9
     assert len(calls) == 1
 
 
 def test_a_script_several_actions_name_counts_once():
     data = with_actions([b"/S /JavaScript /JS 20 0 R"] * 3, {20: flate(b"abcdef")})
     with pdfacts.open(data) as document:
-        found = pdfacts.scripts(document, max_bytes=6)
+        found = pdfacts.scripts(document, max_script_bytes=6)
     assert [(one.action_index, one.ref, one.script) for one in found] == [
         (n, ref(20), "abcdef") for n in range(3)
     ]
@@ -858,9 +858,9 @@ import pdfacts
 
 unit = 1 if sys.platform == "darwin" else 1024
 document = pdfacts.open(sys.stdin.buffer.read())
-pdfacts.scripts(document, max_bytes=1)
+pdfacts.scripts(document, max_script_bytes=1)
 before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-found = pdfacts.scripts(document, max_bytes=1000)
+found = pdfacts.scripts(document, max_script_bytes=1000)
 grown = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) * unit
 print(*{one.script.reason.value for one in found}, len(found), grown)
 """

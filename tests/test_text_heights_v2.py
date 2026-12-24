@@ -92,10 +92,10 @@ def composite(entries: bytes) -> Glyph:
 
 
 def corners(glyph: Glyph) -> tuple[float, ...]:
-    assert isinstance(glyph.box, Quad)
+    assert isinstance(glyph.quad, Quad)
     return tuple(
         round(v, 6)
-        for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+        for p in (glyph.quad.p1, glyph.quad.p2, glyph.quad.p3, glyph.quad.p4)
         for v in (p.x, p.y)
     )
 
@@ -175,7 +175,7 @@ def test_a_standard_font_takes_its_descent_from_afm_where_the_descriptor_gives_n
 def test_an_absent_ascent_is_not_the_top_of_the_font_box():
     # With the box's top of 700 as the ascent, the heights would be 700 and -200.
     glyph = simple(b"/Descent -200 /FontBBox [0 -200 1000 700]")
-    assert glyph.box == Unknown(UnknownReason.UNREADABLE, NO_HEIGHTS)
+    assert glyph.quad == Unknown(UnknownReason.UNREADABLE, NO_HEIGHTS)
     # What the font gives otherwise is read.
     assert (glyph.text, glyph.origin.x, glyph.size) == ("A", 0.0, 10.0)
 
@@ -212,7 +212,7 @@ def test_a_standard_fonts_absent_ascent_is_afms_not_the_top_of_the_font_box():
 )
 def test_an_ascent_at_or_below_zero_without_a_top_above_zero_leaves_the_box_unknown(entries):
     glyph = simple(entries)
-    assert glyph.box == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
+    assert glyph.quad == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
     # What the font gives otherwise is read.
     assert (glyph.text, glyph.origin.x, glyph.size) == ("A", 0.0, 10.0)
 
@@ -220,7 +220,7 @@ def test_an_ascent_at_or_below_zero_without_a_top_above_zero_leaves_the_box_unkn
 def test_the_box_of_every_glyph_of_the_font_is_unknown_and_that_of_no_other_font():
     objects = {10: SIMPLE, 11: descriptor(b"/Ascent 0 /Descent -200")}
     found = shown(objects, b"BT /F2 10 Tf 0 0 Td (AA) Tj /F1 10 Tf (A) Tj ET")
-    assert [g.box for g in found[:2]] == [Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)] * 2
+    assert [g.quad for g in found[:2]] == [Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)] * 2
     # Helvetica's A is 667 wide, and it starts where the two others end.
     assert corners(found[2]) == tuple(
         round(v, 6)
@@ -232,18 +232,18 @@ def test_the_box_of_every_glyph_of_the_font_is_unknown_and_that_of_no_other_font
 def test_an_ascent_at_or_below_zero_is_invalid_where_the_font_gives_no_descent_too():
     # No /Descent alone would leave the box unreadable; the /Ascent of 0 comes first.
     glyph = simple(b"/Ascent 0")
-    assert glyph.box == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
+    assert glyph.quad == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
     assert (glyph.text, glyph.origin.x, glyph.size) == ("A", 0.0, 10.0)
 
 
 def test_a_composite_font_without_a_top_above_zero_leaves_the_box_unknown():
     glyph = composite(b"/Ascent 0 /Descent -200")
-    assert glyph.box == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
+    assert glyph.quad == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
 
 
 def test_a_standard_font_whose_descriptor_gives_no_ascent_above_zero_takes_none_from_afm():
     found = shown({10: STANDARD, 11: descriptor(b"/Ascent 0")})
-    assert found[0].box == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
+    assert found[0].quad == Unknown(UnknownReason.INVALID, INVALID_HEIGHTS)
 
 
 # --- an /Ascent not above the descent -------------------------------------------------
@@ -259,6 +259,9 @@ def test_an_ascent_above_zero_that_is_not_above_the_descent_leaves_the_box_unkno
     expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
+
+
+# --- a Type 3 font --------------------------------------------------------------------
 
 
 def test_a_type3_font_takes_its_heights_from_its_font_box_whatever_a_descriptor_says():

@@ -1007,14 +1007,14 @@ def test_the_checks_catch_a_result_without_a_usable_size(monkeypatch):
     """The input's /Size as written, the result's taken away: the first QPDF
     document opened is the input's."""
     opened = []
-    count = qpdf_backend.QpdfDocument.object_count
+    count = qpdf_backend.QpdfDocument.trailer_size
 
-    def object_count(self):
+    def trailer_size(self):
         if self not in opened:
             opened.append(self)
         return count(self) if self is opened[0] else None
 
-    monkeypatch.setattr(qpdf_backend.QpdfDocument, "object_count", object_count)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "trailer_size", trailer_size)
     with pytest.raises(DecryptionFailedError, match="the decrypted file has no usable /Size"):
         pdfacts.decrypt(ENCRYPTED)
 

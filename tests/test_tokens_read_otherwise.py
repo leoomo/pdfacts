@@ -460,7 +460,7 @@ def test_rule_a_decrypt_refuses_and_recover_writes_qpdf_reading():
         assert len(document.pages) == 1
         box = document.pages[0].geometry.visible_box
         assert (box.x0, box.y0, box.x1, box.y1) == (0.0, 0.0, 600.0, 600.0)
-        assert type(document.object_count) is int
+        assert type(document.trailer_size) is int
 
 
 def multi_objstm_pdf(n_streams: int, per_stream: int, bad_last_token: bytes | None = None):

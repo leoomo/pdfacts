@@ -28,7 +28,7 @@ from pdfacts.backends.protocols import (
     Written,
 )
 from pdfacts.core import runtime
-from pdfacts.core.bitmap import Colour
+from pdfacts.core.bitmap import PixelFormat
 from pdfacts.core.document import Document, FeatureAccess, _deadline, _open, classified
 from pdfacts.core.errors import (
     DamagedFileError,
@@ -261,10 +261,10 @@ def _verify(source: Document, data: bytes, limits: Limits, deadline: Callable[[]
                 raise DecryptionFailedError(
                     detail=f"{which} gives warnings: {'; '.join(document.warnings)}"
                 )
-        object_count = result.object_count
-        if isinstance(object_count, Unknown):
+        trailer_size = result.trailer_size
+        if isinstance(trailer_size, Unknown):
             raise DecryptionFailedError(
-                detail=f"the decrypted file has no usable /Size: {object_count.detail}"
+                detail=f"the decrypted file has no usable /Size: {trailer_size.detail}"
             )
 
 
@@ -296,7 +296,9 @@ def _compare_page(source: Document, result: Document, index: int) -> None:
             )
     # At most CHECK_PIXELS pixels, each side far below what PDFium addresses.
     scale = _scale(before.geometry)
-    if after.render(scale, colour=Colour.RGB) != before.render(scale, colour=Colour.RGB):
+    if after.render(scale, pixel_format=PixelFormat.RGB) != before.render(
+        scale, pixel_format=PixelFormat.RGB
+    ):
         raise DecryptionFailedError(
             detail=f"PDFium renders page {index} otherwise in the decrypted file"
         )

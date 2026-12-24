@@ -46,7 +46,7 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
-from pdfacts.core.bitmap import Bitmap, Colour, checked_scale
+from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
 from pdfacts.core.errors import (
     HEADER_SEARCH_BYTES,
     ClosedError,
@@ -127,7 +127,7 @@ class Page(_InThisProcess):
         scale: float = 1.0,
         *,
         region: Rect | None = None,
-        colour: Colour | str = Colour.GREY,
+        pixel_format: PixelFormat | str = PixelFormat.GREY,
     ) -> Bitmap:
         """The page, or a region of it, as raw bytes.
 
@@ -149,7 +149,7 @@ class Page(_InThisProcess):
         """
         self._document._check_open()
         scale = checked_scale(scale)
-        colour = Colour(colour)
+        pixel_format = PixelFormat(pixel_format)
         width, height = self._geometry.width, self._geometry.height
         shown = self._shown(region)
         # The engine scales the whole page before it cuts the region out.
@@ -161,14 +161,14 @@ class Page(_InThisProcess):
             raise LimitExceededError(limit="max_render_pixels", allowed=allowed, found=pixels)
         crop = (shown.x0, shown.y0, width - shown.x1, height - shown.y1)
         raw = self._document._render(
-            self._geometry.index, scale=scale, crop=crop, rgb=colour is Colour.RGB
+            self._geometry.index, scale=scale, crop=crop, rgb=pixel_format is PixelFormat.RGB
         )
         return Bitmap(
             width=raw.width,
             height=raw.height,
             row_length=raw.row_length,
             channels=raw.channels,
-            colour=colour,
+            pixel_format=pixel_format,
             data=raw.data,
             scale=scale,
             display_region=shown,
@@ -410,7 +410,7 @@ class Document(_InThisProcess):
         self._rule_a_checked = opened.qpdf_unknown is not None or opened.qpdf is None
         self._rule_a_unknown: Unknown | None = None
         self._page_count = opened.page_count
-        self._object_count = opened.object_count
+        self._trailer_size = opened.trailer_size
         self._notes = list(opened.notes)
         # The same notes as a set: one note per page can come to thousands.
         self._noted = set(self._notes)
@@ -471,11 +471,11 @@ class Document(_InThisProcess):
         return self._rule_a_unknown
 
     @property
-    def object_count(self) -> int | Unknown:
+    def trailer_size(self) -> int | Unknown:
         """The /Size of the trailer, as QPDF reads it."""
         self._check_open()
         unknown = self._qpdf_unknown
-        return self._object_count if unknown is None else unknown
+        return self._trailer_size if unknown is None else unknown
 
     @property
     def warnings(self) -> tuple[str, ...]:
@@ -671,7 +671,7 @@ class _Opened:
         page_count: int,
         qpdf: QpdfDocument | None,
         qpdf_unknown: Unknown | None,
-        object_count: int | Unknown,
+        trailer_size: int | Unknown,
         notes: list[str],
         deadline: Callable[[], None],
         max_render_pixels: int | None,
@@ -684,7 +684,7 @@ class _Opened:
         self.qpdf = qpdf
         # Why every value from QPDF is unknown, when it is.
         self.qpdf_unknown = qpdf_unknown
-        self.object_count = object_count
+        self.trailer_size = trailer_size
         self.notes = notes
         self.deadline = deadline
         self.max_render_pixels = max_render_pixels
@@ -790,17 +790,17 @@ def _open(
                 # lazy rule A verdict is needed now (cached on QpdfDocument).
                 if (detail := _qpdf_call(qpdf.tokens_read_otherwise)) is not None:
                     qpdf_unknown = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
-            object_count = _object_count(qpdf, qpdf_unknown)
+            trailer_size = _trailer_size(qpdf, qpdf_unknown)
             if limits.max_objects is not None:
-                if isinstance(object_count, Unknown):
+                if isinstance(trailer_size, Unknown):
                     raise LimitUncheckedError(
-                        limit="max_objects", allowed=limits.max_objects, reason=object_count
+                        limit="max_objects", allowed=limits.max_objects, reason=trailer_size
                     )
                 # QPDF reads any object its cross-reference holds, whatever
                 # /Size says; the larger of the two is checked. The count is a
-                # number only where QPDF opened the file (_object_count).
+                # number only where QPDF opened the file (_trailer_size).
                 assert qpdf is not None
-                found = max(object_count, _qpdf_call(qpdf.cross_reference_count))
+                found = max(trailer_size, _qpdf_call(qpdf.cross_reference_count))
                 if found > limits.max_objects:
                     raise LimitExceededError(
                         limit="max_objects", allowed=limits.max_objects, found=found
@@ -819,7 +819,7 @@ def _open(
                     page_count=page_count,
                     qpdf=qpdf,
                     qpdf_unknown=qpdf_unknown,
-                    object_count=object_count,
+                    trailer_size=trailer_size,
                     notes=[qpdf_unknown.detail] if qpdf_unknown is not None else [],
                     deadline=deadline,
                     max_render_pixels=limits.max_render_pixels,
@@ -905,11 +905,11 @@ def _encrypted(revision: int | None) -> str:
     return "not encrypted" if revision is None else f"encrypted, revision {revision}"
 
 
-def _object_count(qpdf: QpdfDocument | None, unknown: Unknown | None) -> int | Unknown:
+def _trailer_size(qpdf: QpdfDocument | None, unknown: Unknown | None) -> int | Unknown:
     if unknown is not None:
         return unknown
     assert qpdf is not None
-    count = _qpdf_call(qpdf.object_count)
+    count = _qpdf_call(qpdf.trailer_size)
     if count is None:
         return Unknown(
             UnknownReason.INVALID, "the trailer has no /Size that is a whole number above 0"

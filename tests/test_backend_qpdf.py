@@ -507,7 +507,7 @@ def test_numbers_are_read_the_same_whatever_conversion_mode_the_caller_chose():
     try:
         with pikepdf.explicit_conversion():
             document_ = opened(case.data)
-            page, count = document_.page_object(0), document_.object_count()
+            page, count = document_.page_object(0), document_.trailer_size()
     finally:
         pikepdf.set_object_conversion_mode(previous)
     assert (page.user_unit, page.user_unit_invalid) == (2.5, False)
@@ -515,16 +515,16 @@ def test_numbers_are_read_the_same_whatever_conversion_mode_the_caller_chose():
     assert count == case.size
 
 
-def test_the_object_count_is_the_size_of_the_trailer():
+def test_the_trailer_size_is_the_size_of_the_trailer():
     for case in (cases.plain_page(), cases.three_pages()):
-        assert opened(case.data).object_count() == case.size
+        assert opened(case.data).trailer_size() == case.size
 
 
 @pytest.mark.parametrize("size", [b"0", b"-3"])
-def test_a_size_that_is_not_greater_than_zero_gives_no_object_count(size):
+def test_a_size_that_is_not_greater_than_zero_gives_no_trailer_size(size):
     data = cases.plain_page().data.replace(b"/Size 6 ", b"/Size " + size + b" ")
     assert data != cases.plain_page().data
-    assert opened(data).object_count() is None
+    assert opened(data).trailer_size() is None
 
 
 def test_an_intact_file_has_no_warnings():
@@ -593,7 +593,7 @@ def test_after_close_every_method_fails_and_close_can_be_repeated(monkeypatch):
     assert engine_closes[0] is not engine_closes[1]
     calls = [
         document_.page_count,
-        document_.object_count,
+        document_.trailer_size,
         document_.security_handler_revision,
         lambda: document_.page_object(0),
         document_.warnings,
@@ -735,7 +735,7 @@ def test_no_engine_type_leaves_the_backend():
         document_ = opened(case.data)
         results = [
             document_.page_count(),
-            document_.object_count(),
+            document_.trailer_size(),
             document_.page_object(0),
             document_.parsed_streams(0),
             document_.warnings(),
@@ -753,7 +753,7 @@ def test_it_implements_the_object_reader():
         "annotation_quiet",
         "field_tree",
         "page_count",
-        "object_count",
+        "trailer_size",
         "objects_as_written",
         "tokens_read_otherwise",
         "security_handler_revision",
