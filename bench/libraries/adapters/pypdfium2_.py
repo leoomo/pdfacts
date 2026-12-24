@@ -157,7 +157,12 @@ def time_open_pages(path: str, password: str | None) -> int:
 
 
 def time_fields(path: str, password: str | None) -> int:
-    """Widget annotations of every page after init_forms(), as PDFium reads them."""
+    """Widget annotations of every page after init_forms(), as PDFium reads them.
+
+    A negative FPDFPage_GetAnnotCount or a null FPDFPage_GetAnnot handle for an
+    index inside that count is a failure of the file (`Failed`), never zero
+    widgets and never a skipped annotation.
+    """
     doc = pypdfium2.PdfDocument(path, password=password)
     count = 0
     try:
@@ -165,14 +170,18 @@ def time_fields(path: str, password: str | None) -> int:
         for i in range(len(doc)):
             page = doc[i]
             try:
-                for j in range(c.FPDFPage_GetAnnotCount(page.raw)):
+                n_annots = c.FPDFPage_GetAnnotCount(page.raw)
+                if n_annots < 0:
+                    raise Failed(f"FPDFPage_GetAnnotCount returned {n_annots} on page {i}")
+                for j in range(n_annots):
                     annot = c.FPDFPage_GetAnnot(page.raw, j)
-                    if annot:
-                        try:
-                            if c.FPDFAnnot_GetSubtype(annot) == c.FPDF_ANNOT_WIDGET:
-                                count += 1
-                        finally:
-                            c.FPDFPage_CloseAnnot(annot)
+                    if not annot:
+                        raise Failed(f"FPDFPage_GetAnnot gave null on page {i} at {j}")
+                    try:
+                        if c.FPDFAnnot_GetSubtype(annot) == c.FPDF_ANNOT_WIDGET:
+                            count += 1
+                    finally:
+                        c.FPDFPage_CloseAnnot(annot)
             finally:
                 page.close()
     finally:

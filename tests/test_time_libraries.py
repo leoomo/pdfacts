@@ -7,9 +7,14 @@ imported here; child-process tests run small stdlib Python scripts.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
+import os
+import signal
+import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -467,3 +472,337 @@ def test_tables_puts_blank_line_between_task_sections():
     md = tl.tables(receipt)
     assert "### open" in md and "### fields" in md
     assert "\n\n### fields" in md
+
+
+# --- Review of bfff5ca: five blocking findings and process-group cleanup on Ctrl-C -----
+
+
+def test_measure_once_child_exiting_between_polls_held_to_wall_deadline():
+    # Reviewer repro: sleeps 40 ms (> 20 ms wall limit) and exits during the
+    # runner's 250 ms poll sleep.
+    cmd = [
+        sys.executable,
+        "-c",
+        "import time,json,resource; time.sleep(.04); x=bytearray(32*1024**2); "
+        'print(json.dumps({"value":1,"rss_bytes":resource.getrusage('
+        'resource.RUSAGE_SELF).ru_maxrss,"low level":False}))',
+    ]
+    lim = tl.Limits(wall_seconds=0.02, cpu_seconds=20, memory_bytes=1024 * MIB, poll_seconds=0.25)
+    for _ in range(3):
+        got = tl.measure_once(cmd, dict(os.environ), lim)
+        assert got == {"failed": "TimeoutError"}, got
+
+
+def test_measure_once_child_reported_peak_above_memory_limit_fails():
+    # Child's own RUSAGE_SELF peak is above 20 MiB; no runner poll sees it live
+    # because the child exits inside the 250 ms poll interval.
+    scale = 1 if sys.platform == "darwin" else 1024
+    code = (
+        "import time,json,resource,sys; time.sleep(.04); x=bytearray(32*1024**2); "
+        f"r=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*{scale}); "
+        'print(json.dumps({"value":1,"rss_bytes":r,"low level":False}))'
+    )
+    lim = tl.Limits(wall_seconds=10, cpu_seconds=20, memory_bytes=20 * MIB, poll_seconds=0.25)
+    got = tl.measure_once([sys.executable, "-c", code], dict(os.environ), lim)
+    assert got == {"failed": "MemoryLimit"}, got
+
+    # Even a purely reported peak above the limit fails, with real RSS tiny.
+    fake_peak = [
+        sys.executable,
+        "-c",
+        'import json; print(json.dumps({"value":1,"rss_bytes":40*1024**2,"low level":False}))',
+    ]
+    got_fake = tl.measure_once(fake_peak, dict(os.environ), lim)
+    assert got_fake == {"failed": "MemoryLimit"}, got_fake
+
+
+def test_measure_once_keyboard_interrupt_kills_process_group(tmp_path):
+    pidfile = tmp_path / "pids.json"
+    child_py = tmp_path / "spawner.py"
+    child_py.write_text(
+        "import json, os, subprocess, sys, time\n"
+        'gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
+        f"with open({str(pidfile)!r}, 'w') as f:\n"
+        "    json.dump([os.getpid(), gc.pid], f)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    def running(pid: int) -> bool:
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.strip()
+        return bool(out) and not out.startswith("Z")
+
+    def rss_hook(_pid: int) -> int:
+        deadline = time.monotonic() + 5.0
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    lim = tl.Limits(wall_seconds=25, cpu_seconds=20, memory_bytes=1024 * MIB, poll_seconds=0.05)
+    pids: list[int] = []
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            tl.measure_once([sys.executable, str(child_py)], dict(os.environ), lim, rss_of=rss_hook)
+        pids = json.loads(pidfile.read_text(encoding="utf-8"))
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and any(running(p) for p in pids):
+            time.sleep(0.05)
+        assert not any(running(p) for p in pids), (
+            f"processes still running: {[p for p in pids if running(p)]}"
+        )
+    finally:
+        if pidfile.exists():
+            for p in json.loads(pidfile.read_text(encoding="utf-8")):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+            if pids:
+                with contextlib.suppress(OSError):
+                    os.killpg(pids[0], signal.SIGKILL)
+
+
+def _extract_time_fields(fake_c, fake_pdfium, failed_cls):
+    adapter = LIBRARIES / "adapters" / "pypdfium2_.py"
+    tree = ast.parse(adapter.read_text(encoding="utf-8"))
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "time_fields"
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[]))
+    ns = {"c": fake_c, "pypdfium2": fake_pdfium, "Failed": failed_cls}
+    exec(compile(module, str(adapter), "exec"), ns)  # noqa: S102 - adapter function under test
+    return ns["time_fields"]
+
+
+def _stub_pdfium(raw_c):
+    state = {"doc_closed": False, "pages_closed": []}
+
+    class FakeDoc:
+        def __init__(self, path, password=None):
+            self.path = path
+
+        def init_forms(self):
+            pass
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            page = types.SimpleNamespace(raw=999, close=lambda: state["pages_closed"].append(index))
+            return page
+
+        def close(self):
+            state["doc_closed"] = True
+
+    fake_mod = types.SimpleNamespace(PdfDocument=FakeDoc)
+    return fake_mod, state
+
+
+@pytest.mark.parametrize(
+    ("count", "handles"),
+    [(-1, {}), (1, {0: None}), (1, {0: 0})],
+    ids=["negative-count", "null-handle-none", "null-handle-zero"],
+)
+def test_pypdfium2_time_fields_fails_on_negative_count_or_null_handle(monkeypatch, count, handles):
+    monkeypatch.syspath_prepend(str(LIBRARIES / "adapters"))
+    from asking import Failed
+
+    closed_annots = []
+
+    def get_annot(_raw, j):
+        return handles.get(j)
+
+    raw_c = types.SimpleNamespace(
+        FPDF_ANNOT_WIDGET=20,
+        FPDFPage_GetAnnotCount=lambda _raw: count,
+        FPDFPage_GetAnnot=get_annot,
+        FPDFAnnot_GetSubtype=lambda _a: 20,
+        FPDFPage_CloseAnnot=lambda a: closed_annots.append(a),
+    )
+    fake_mod, state = _stub_pdfium(raw_c)
+    fn = _extract_time_fields(raw_c, fake_mod, Failed)
+    with pytest.raises(Failed):
+        fn("constructed.pdf", None)
+    assert state["pages_closed"] == [0] and state["doc_closed"] is True
+
+
+def test_pypdfium2_time_fields_control_counts_and_closes_valid_handles(monkeypatch):
+    monkeypatch.syspath_prepend(str(LIBRARIES / "adapters"))
+    from asking import Failed
+
+    handles = {0: 101, 1: 102, 2: 103}
+    subtypes = {101: 20, 102: 7, 103: 20}
+    closed = []
+    raw_c = types.SimpleNamespace(
+        FPDF_ANNOT_WIDGET=20,
+        FPDFPage_GetAnnotCount=lambda _raw: 3,
+        FPDFPage_GetAnnot=lambda _raw, j: handles[j],
+        FPDFAnnot_GetSubtype=lambda a: subtypes[a],
+        FPDFPage_CloseAnnot=lambda a: closed.append(a),
+    )
+    fake_mod, state = _stub_pdfium(raw_c)
+    fn = _extract_time_fields(raw_c, fake_mod, Failed)
+    assert fn("constructed.pdf", None) == 2
+    assert closed == [101, 102, 103]
+    assert state["pages_closed"] == [0] and state["doc_closed"] is True
+
+    # Zero annotations is still a valid count of zero widgets.
+    raw_c0 = types.SimpleNamespace(
+        FPDF_ANNOT_WIDGET=20,
+        FPDFPage_GetAnnotCount=lambda _raw: 0,
+        FPDFPage_GetAnnot=lambda _raw, j: (_ for _ in ()).throw(AssertionError("looked up")),
+        FPDFAnnot_GetSubtype=lambda a: 20,
+        FPDFPage_CloseAnnot=lambda a: None,
+    )
+    fake_mod0, _ = _stub_pdfium(raw_c0)
+    assert _extract_time_fields(raw_c0, fake_mod0, Failed)("constructed.pdf", None) == 0
+
+
+def test_pypdfium2_fields_adapter_synthetic_null_annot_fails_file(tmp_path):
+    from synthetic.builder import build, stream
+
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+                b" /Contents 4 0 R /Annots [6 0 R] >>"
+            ),
+            4: stream(b""),
+        },
+        1,
+    )
+    pdf = tmp_path / "null-annot.pdf"
+    pdf.write_bytes(data)
+    adapter = str(LIBRARIES / "adapters" / "pypdfium2_.py")
+    r = subprocess.run(
+        [sys.executable, adapter, "fields", str(pdf)], capture_output=True, text=True, timeout=30
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines, (r.returncode, r.stderr[-300:])
+    said = json.loads(lines[-1])
+    assert "value" not in said and said.get("refused") == "error", said
+
+    lim = tl.Limits(wall_seconds=30, cpu_seconds=20, memory_bytes=1024 * MIB, poll_seconds=0.01)
+    got = tl.measure_once([sys.executable, adapter, "fields", str(pdf)], dict(os.environ), lim)
+    assert "failed" in got and got["failed"] != "MemoryLimit", got
+
+
+def _one_file_suite(files, progress, **kw):
+    return tl.run_suite(
+        files,
+        tasks=("open-pages",),
+        rounds=1,
+        progress_path=progress,
+        uptime_fn=lambda: "constructed load",
+        **kw,
+    )["open-pages"]["columns"]["pdfacts"]["x.pdf"]
+
+
+def test_run_suite_resume_refuses_changed_file_hash_like_reviewer():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        fs = [{"file": "x.pdf", "path": "x.pdf", "password": "", "sha256": "0" * 64}]
+        p = Path(d) / "p"
+
+        def run(k):
+            return _one_file_suite(
+                fs,
+                p,
+                measure_fn=lambda *a: {"time": 1.0, "count": k, "rss_bytes": 4},
+            )
+
+        first = run(1)
+        assert first["count"] == 1
+        fs[0]["sha256"] = "1" * 64
+        with pytest.raises(ValueError):
+            run(2)
+        # With the original hash unchanged, resume still reuses recorded rounds.
+        fs[0]["sha256"] = "0" * 64
+
+        def forbidden(*a):
+            raise AssertionError("measured a cell already recorded in matching progress")
+
+        again = _one_file_suite(fs, p, measure_fn=forbidden)
+        assert again["count"] == 1
+
+
+def test_run_suite_resume_refuses_changed_limits_commit_environment(tmp_path, monkeypatch):
+    fs = [{"file": "x.pdf", "path": "x.pdf", "password": "supersecretpw", "sha256": "a" * 64}]
+    fn = lambda *a: {"time": 1.0, "count": 1, "rss_bytes": 4}  # noqa: E731
+
+    # Limits change
+    p1 = tmp_path / "limits.jsonl"
+    lim_a = tl.Limits(wall_seconds=10, cpu_seconds=5, memory_bytes=100 * MIB)
+    lim_b = tl.Limits(wall_seconds=10, cpu_seconds=5, memory_bytes=200 * MIB)
+    tl.run_suite(
+        fs,
+        tasks=("open-pages",),
+        rounds=1,
+        limits=lim_a,
+        progress_path=p1,
+        measure_fn=fn,
+        uptime_fn=lambda: "",
+    )
+    with pytest.raises(ValueError):
+        tl.run_suite(
+            fs,
+            tasks=("open-pages",),
+            rounds=1,
+            limits=lim_b,
+            progress_path=p1,
+            measure_fn=fn,
+            uptime_fn=lambda: "",
+        )
+
+    # Code commit change (monkeypatched git_commit, no new parameters needed)
+    p2 = tmp_path / "commit.jsonl"
+    monkeypatch.setattr(tl, "git_commit", lambda: "commit-one")
+    _one_file_suite(fs, p2, limits=lim_a, measure_fn=fn)
+    monkeypatch.setattr(tl, "git_commit", lambda: "commit-two")
+    with pytest.raises(ValueError):
+        _one_file_suite(fs, p2, limits=lim_a, measure_fn=fn)
+
+    # Environment change (default bound environment or platform summary)
+    p3 = tmp_path / "env.jsonl"
+    monkeypatch.setattr(tl.platform, "platform", lambda: "platform-A")
+    _one_file_suite(fs, p3, limits=lim_a, measure_fn=fn)
+    monkeypatch.setattr(tl.platform, "platform", lambda: "platform-B")
+    with pytest.raises(ValueError):
+        _one_file_suite(fs, p3, limits=lim_a, measure_fn=fn)
+
+    # Passwords never appear in progress file or its metadata sidecar.
+    sidecars = list(tmp_path.glob("*.meta.json"))
+    assert sidecars, "expected metadata sidecar files beside progress JSONL"
+    for f in list(tmp_path.iterdir()):
+        assert "supersecretpw" not in f.read_text(encoding="utf-8"), f.name
+
+
+def test_run_suite_refuses_legacy_unbound_progress_and_overwrites_on_fresh_run(tmp_path):
+    fs = [{"file": "x.pdf", "path": "x.pdf", "password": "", "sha256": "b" * 64}]
+    p = tmp_path / "legacy.jsonl"
+    # Old bfff5ca format: plain rows, no binding sidecar and no row hash.
+    old_row = {
+        "task": "open-pages",
+        "column": "pdfacts",
+        "file": "x.pdf",
+        "round": 0,
+        "result": {"time": 9.0, "count": 111, "rss_bytes": 4},
+    }
+    p.write_text(json.dumps(old_row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        _one_file_suite(fs, p, measure_fn=lambda *a: {"time": 1.0, "count": 222, "rss_bytes": 4})
+
+    # A fresh run (resume=False) replaces the legacy file so old rows never linger.
+    _one_file_suite(
+        fs, p, resume=False, measure_fn=lambda *a: {"time": 1.0, "count": 111, "rss_bytes": 4}
+    )
+    _one_file_suite(
+        fs, p, resume=False, measure_fn=lambda *a: {"time": 2.0, "count": 222, "rss_bytes": 4}
+    )
+    rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows and all(row["result"]["count"] == 222 for row in rows), rows

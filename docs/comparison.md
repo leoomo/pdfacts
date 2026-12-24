@@ -41,10 +41,29 @@ bring along is recorded in `receipt.json` and `time_receipt.json`. PyMuPDF is
 imported only inside its own `bench/` environment (`adapters/pymupdf_.py`); it
 is not a dependency of pdfacts.
 
-## Load (`uptime`) before and after each run
+## Load (`uptime`) before and after each run, and the idle-machine deviation
 
-The machine was shared with other work; these are the recorded `uptime` lines,
-not an idle machine.
+**This run's part 2 was made on a shared, loaded machine, contrary to issue
+#200's requirement of an idle one** ("Part 2: time and memory, on real files ...
+on an idle machine"). Other work ran on the host during the measurements: the
+1-minute load average was 2.79 before part 2's overall run and 3.70 after it
+on a 10-logical-core machine, and moved between 2.17 and 3.70 across its three
+tasks (table below, copied verbatim from the receipts). Part 1 also ran up to
+four child processes at a time on that same shared machine.
+
+The numbers above and in part 2's tables are therefore kept and reported as
+measured on that shared, loaded machine, not presented as idle-machine
+benchmarks. Competing load can shift CPU times and ratios (part 2 times are
+per-process user+system CPU of each child, which competing processes do not
+add to directly, but scheduling and cache contention on a loaded host affect
+timings, and peak RSS of a child is its own resident set, not host-wide
+memory). Decision of the maintainer's coordinator on 2026-12-24: **keep this
+run's results**, stating this deviation plainly, and **plan a rerun on an idle
+machine before the 1.0 release** (as #200 itself also schedules: "It is run
+again after #198 and #199 and before 1.0"). No rerun is made now while the
+machine is not idle.
+
+The recorded `uptime` lines, unchanged from the receipts:
 
 | Run | `uptime` before | `uptime` after |
 | --- | --- | --- |
@@ -91,11 +110,24 @@ local files after hash check without downloading). The full part 2 run took
 
 Receipts are written to `bench/out/libraries/receipt.json` (part 1) and
 `bench/out/libraries/time_receipt.json` (part 2), with each part 2 child
-appended to `time_progress.jsonl` as it finishes (`--resume` continues after an
-interruption without cutting any file's remaining rounds). Neither receipt
-holds document text or exception messages: part 1 holds constructed-file
-answers only, part 2 holds counts, times, sizes, manifest file names and error
-type names (or exit codes).
+appended to `time_progress.jsonl` as it finishes. Each progress run is bound
+to its run metadata (file SHA-256 hashes, code commit, limits and
+environments) in a sidecar named after it plus `.meta.json` (for example
+`time_progress.jsonl.meta.json`) and a `meta_sha256`
+field on each row; `--resume` continues after an interruption without cutting any
+file's remaining rounds **only if** that metadata and every row's hash match,
+and refuses with `ValueError` on a mismatch or on an unbound older progress
+file. Neither receipt holds real-corpus document text or real-corpus exception
+messages: part 2's `time_receipt.json` holds counts, times, sizes, manifest
+file names and error type names (or exit codes) only, with **0** `why` keys.
+Part 1's `receipt.json` holds answers on constructed files, and for caught
+adapter exceptions on those constructed files it also holds a `why` string of
+the form `ExceptionType: message` (first line, at most 200 characters,
+`adapters/asking.py`: `f"{type(error).__name__}: {error}".splitlines()[0][:200]`).
+Counting lines containing `"why"` in `receipt.json` gives **16** such exception
+descriptions (for example `NotKnown: FPDFText_HasUnicodeMapError` and
+`Failed: FPDFAnnot_GetFormFieldValue returns 0`; 5 of the 16 are on
+`text-no-unicode`), all from constructed cases.
 
 ## Part 1: facts on constructed files
 
@@ -106,7 +138,7 @@ Result meanings (`ask_libraries.py` `judge()`):
 
 | Result | Meaning |
 | --- | --- |
-| right | the value constructed, within the case's tolerance; where the case's expected answer is a refusal (`Refusal.PASSWORD`), a refusal for that reason |
+| right | the value constructed, within the case's tolerance; where the case's expected answer is a `Refusal`, a refusal for that exact reason (`Refusal.PASSWORD` or `Refusal.NOT_KNOWN`), per `judge()` |
 | wrong | another value, given as if it were known |
 | refused | an error, or a statement that the value is not known, where another answer was expected |
 | absent | nothing returned (`None`, `""` or `[]`), where another answer was expected |
@@ -117,7 +149,26 @@ file's objects, operators of a content, or a C interface function (`low level`),
 rather than a direct call of the library. `broken` would mean the adapter gave
 no answer in the agreed form; this fresh run had return status 0 and no `broken` cells.
 `right` on the encrypted-file rows where a password is needed is the expected
-refusal with reason `password`, per `judge()`.
+refusal with reason `password` (`Refusal.PASSWORD`), per `judge()`. **`right` on
+`text-no-unicode` is a refusal too, not a text value**: that case's constructed
+answer is `Refusal.NOT_KNOWN` (`"not known"`), and `judge()` (`ask_libraries.py`)
+implements "Where `answer` is a Refusal, only a refusal for that reason is
+right" by checking `said["refused"] == answer`. So on the row for "the text of
+three codes, where neither the names of the glyphs nor a /ToUnicode say it",
+the `right` and `right*` cells (`pdfacts V1`, `pdfacts V2`, `pdfacts V3`,
+`pypdfium2*` and `PyMuPDF`) are all explicit `{"refused": "not known"}` answers
+in `receipt.json` (`NotKnown: ...`, including `NotKnown: FPDFText_HasUnicodeMapError`
+for `pypdfium2*` and `NotKnown: U+FFFD` for `PyMuPDF`), judged `right` because
+`not known` is the expected answer — **not** because they returned text. Only
+`pypdf` (`value` `"/g1/g2/g3"`) and `pdfplumber` (`value` `"ABC"`) returned a
+value and are judged `wrong`. In "Notes recorded by the adapters" below, the
+notes for `pypdfium2` and `PyMuPDF` on `text-no-unicode` describe the adapter's
+documented behaviour alongside the refusal check (and what unguarded/default
+extraction would give); `judge()` itself and its rules were **not changed**
+from part 1's commit. Issue #200's Part 1 summary table describes `refused` as
+"an error, or an explicit statement that it is not known" without listing
+expected-refusal cases separately; the tables here show what `judge()` returned,
+and this paragraph states how expected-refusal cases were judged.
 
 | Case | pdfacts V1 | pdfacts V2 | pdfacts V3 | pypdfium2 | pypdf | pdfplumber | PyMuPDF |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -186,7 +237,15 @@ through its environment (`PDF_PASSWORD`), never written to a receipt.
 - **One process per (column, task, file, round).** Command is the library
   environment's Python with `-E -s` (no `PYTHONPATH` or user site packages),
   running `adapters/NAME_.py` for one task and one file. Part 2 runs strictly
-  one child at a time; `PYTHONHASHSEED` is `0` for all columns.
+  one child at a time. The runner sets `PYTHONHASHSEED` to `0` in each child's
+  environment dictionary, **but the child runs `python -E -s` and `-E` ignores
+  `PYTHONHASHSEED`**, so `PYTHONHASHSEED` was not in effect in the measured run:
+  Python hash randomization was on in every child
+  (`sys.flags.hash_randomization == 1`, and `hash("test")` differs between
+  children). Verified after the run with
+  `PYTHONHASHSEED=0 uv run --no-project python -E -s -c 'import sys;print(sys.flags.hash_randomization,hash("test"))'`,
+  which printed `1 -7447989703452797958` on one run and
+  `1 7120005503276357688` on the next.
 - **Five rounds per cell, no rounds cut.** Per cell the reported time is the
   fastest CPU time of its 5 rounds and the reported peak RSS is the largest
   peak RSS of its 5 rounds.
@@ -286,7 +345,19 @@ Files not read (error type names):
 
 * = way without a direct call of the library (`low level`).
 
-Read the columns of these tables carefully: `ok` and `median s`/`p90 s`/`median items`/`median RSS MiB` are over **each column's own successful files**, whose number and set differ between columns. `ratio` is not that `median s` divided by the reference's `median s`; it is the ratio of medians over the shared **common files** set (the numerator medians are in `time_receipt.json` as `common_median_time`).
+Read the columns of these tables carefully: `ok` and `median s`/`p90 s`/`median items`/`median RSS MiB` are over **each column's own successful files**, whose number and set differ between columns. `ratio` is not that `median s` divided by the reference's `median s`. For each offering column `c`, `common_median_time` is the median of `time` over the shared **common files** (the files that succeeded in every offering column of the task); the reference's value on that same set is `reference_common_median`, and `ratio` is `c.common_median_time / reference_common_median` (`summarize_task` in `time_libraries.py`).
+
+`common_median_time` and `ratio` are **computed when tables are built** from the per-file `columns` stored in `time_receipt.json` (`summarize_task` / `table_for_task`, which `time_libraries.py --table` calls): they are **not stored in `time_receipt.json`** (it contains 0 lines with `common_median_time`). Recomputed from `time_receipt.json` (rounded to 4 decimals as in the tables above), the common-set medians are:
+
+| Column | open-pages common s (170 files) | words-boxes common s (165 files) | fields common s (170 files) |
+| --- | --- | --- | --- |
+| pdfacts / pdfacts V1 | 0.0952 | 0.1850 | 0.1080 |
+| pdfacts V2 | — | 0.1568 | — |
+| pdfacts V3 | — | 0.1580 | — |
+| pypdfium2 | 0.0371 | no interface | 0.0513 |
+| pypdf | 0.0597 | no interface | 0.0620 |
+| pdfplumber | 0.0629 | 0.1892 | 0.0692 |
+| PyMuPDF | 0.0675 | 0.0884 | 0.0719 |
 
 ### What each task computes
 
@@ -388,9 +459,11 @@ Claim only what these two tables show. Numbers below come from the part 2 tables
   on tagged-nist-sp800-57.pdf), with a higher median RSS than pdfacts
   or pdfplumber (58.8 MiB vs pdfacts V1 53.6 MiB and pdfplumber 55.7 MiB).
   pdfplumber's median time is close to pdfacts V1's on common files (ratio 1.02 vs 1.00)
-  and reads one more file than pdfacts V2/V3 (170 vs 165 ok). Choose by what
-  words mean in your pipeline: pdfacts V2/V3 give up those 5 extra CJK/slide
-  files (`Failed` on `Unknown` words) where V1 reads them, V1 and V2 leave out
+  and pdfplumber reads **five more files** than pdfacts V2/V3 (170 vs 165 ok,
+  170 - 165 = 5). Choose by what words mean in your pipeline: pdfacts V2/V3 fail
+  on those five files (`cjk-nonembedded.pdf`, `cjk-vertical-fallback.pdf`,
+  `cjk-vertical-selection.pdf`, `cjk-vertical.pdf`, `slides-ntrs-19940019140.pdf`,
+  `Failed` on `Unknown` words) which pdfplumber and pdfacts V1 both read, V1 and V2 leave out
   turned words (`absent` in part 1) where V3 and PyMuPDF give `right`, and
   pdfplumber's and PyMuPDF's grouping rules differ from pdfacts's (above).
 - **Form fields**: on field values and widget facts part 1 gives pdfacts `right`

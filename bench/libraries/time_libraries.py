@@ -1,7 +1,7 @@
 """Part 2 of #200: processor time and peak memory of five libraries on real files.
 
     uv run python bench/libraries/time_libraries.py            # fresh environments, full run
-    uv run python bench/libraries/time_libraries.py --resume   # continue from progress JSONL
+    uv run python bench/libraries/time_libraries.py --resume   # continue matching progress JSONL
     uv run python bench/libraries/time_libraries.py --table    # tables of the last receipt
 
 Reuses ask_libraries.py's ENVIRONMENTS, pinned versions and environments under
@@ -289,12 +289,18 @@ def measure_once(
     CPU time is resource.getrusage(RUSAGE_CHILDREN) user+system delta across this
     child's wait; nothing else spawns a child in that interval, so it is this
     child's CPU alone. Peak RSS reported is the child's own RUSAGE_SELF maxrss,
-    which the adapter prints as `rss_bytes`.
+    which the adapter prints as `rss_bytes`; it is checked against the memory
+    limit too, since a child can peak and exit between two polls. Poll sleeps
+    never pass the wall deadline; after a timeout or memory kill, wait is
+    bounded by the remaining deadline (then a short reap after a second kill).
+    On KeyboardInterrupt or any other exception the process group is killed in
+    `finally`, so no child is left running behind an interrupted benchmark.
     """
     spawn = popen if popen is not None else subprocess.Popen
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu0 = before.ru_utime + before.ru_stime
     t0 = time.monotonic()
+    deadline = t0 + limits.wall_seconds
     proc = spawn(
         command,
         stdout=subprocess.PIPE,
@@ -307,43 +313,78 @@ def measure_once(
     chunks: list[str] = []
     reader = threading.Thread(target=_drain, args=(proc.stdout, chunks), daemon=True)
     reader.start()
-    reason = None
-    while proc.poll() is None:
-        if time.monotonic() - t0 > limits.wall_seconds:
-            reason = "TimeoutError"
-            break
-        rss = rss_of(proc.pid)
-        if rss is not None and rss > limits.memory_bytes:
-            reason = "MemoryLimit"
-            break
-        time.sleep(limits.poll_seconds)
-    if reason is not None:
-        _kill_group(proc)
-    proc.wait()
-    reader.join(timeout=10)
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu = (after.ru_utime + after.ru_stime) - cpu0
-    if reason is not None:
-        return {"failed": reason}
-    said = None
-    text = "".join(chunks).strip().splitlines()
-    if text:
-        with contextlib.suppress(ValueError):
-            said = json.loads(text[-1])
-    if proc.returncode == 0 and well_formed_result(said):
-        if said.get("no interface"):
-            return {"no interface": True}
-        if "refused" in said:
-            return {"failed": said["error_type"]}
-        return {
-            "time": cpu,
-            "rss_bytes": said["rss_bytes"],
-            "count": said["value"],
-            "low level": said["low level"],
-        }
-    if proc.returncode == -getattr(signal, "SIGXCPU", -999):
-        return {"failed": "TimeoutError"}
-    return {"failed": "ChildExit", "exit": int(proc.returncode or 0)}
+    completed = False
+    try:
+        reason = None
+        while True:
+            now = time.monotonic()
+            if proc.poll() is not None:
+                break
+            if now >= deadline:
+                # Once at the deadline: only a child still running is late.
+                if proc.poll() is not None:
+                    break
+                reason = "TimeoutError"
+                break
+            rss = rss_of(proc.pid)
+            if rss is not None and rss > limits.memory_bytes:
+                reason = "MemoryLimit"
+                break
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(limits.poll_seconds, remaining))
+        if reason is not None:
+            _kill_group(proc)
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+            if reason is None:
+                reason = "TimeoutError"
+        reader.join(timeout=10)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = (after.ru_utime + after.ru_stime) - cpu0
+        if reason is not None:
+            result = {"failed": reason}
+        else:
+            said = None
+            text = "".join(chunks).strip().splitlines()
+            if text:
+                with contextlib.suppress(ValueError):
+                    said = json.loads(text[-1])
+            well_formed = proc.returncode == 0 and well_formed_result(said)
+            if well_formed and "rss_bytes" in said and said["rss_bytes"] > limits.memory_bytes:
+                result = {"failed": "MemoryLimit"}
+            elif well_formed:
+                if said.get("no interface"):
+                    result = {"no interface": True}
+                elif "refused" in said:
+                    result = {"failed": said["error_type"]}
+                else:
+                    result = {
+                        "time": cpu,
+                        "rss_bytes": said["rss_bytes"],
+                        "count": said["value"],
+                        "low level": said["low level"],
+                    }
+            elif proc.returncode == -getattr(signal, "SIGXCPU", -999):
+                result = {"failed": "TimeoutError"}
+            else:
+                result = {"failed": "ChildExit", "exit": int(proc.returncode or 0)}
+        completed = True
+        return result
+    finally:
+        if not completed:
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=5.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            reader.join(timeout=5.0)
 
 
 # --- Manifests, environments and suite orchestration -------------------------------------
@@ -447,7 +488,14 @@ def collect_environments(reuse: bool) -> dict:
     return envs
 
 
-def load_progress(path: Path) -> dict[tuple[str, str, str, int], dict]:
+def load_progress(
+    path: Path, expected_meta_hash: str | None = None
+) -> dict[tuple[str, str, str, int], dict]:
+    """Load completed rows of progress JSONL, refusing rows of another run.
+
+    When `expected_meta_hash` is given, every row must carry that exact
+    `meta_sha256` (rows from an older or differently bound run refuse).
+    """
     done: dict[tuple[str, str, str, int], dict] = {}
     if not path.exists():
         return done
@@ -456,8 +504,50 @@ def load_progress(path: Path) -> dict[tuple[str, str, str, int], dict]:
             if not line.strip():
                 continue
             row = json.loads(line)
+            if expected_meta_hash is not None and row.get("meta_sha256") != expected_meta_hash:
+                raise ValueError(
+                    "progress row is not bound to this run's metadata; refusing resume"
+                )
             done[(row["task"], row["column"], row["file"], row["round"])] = row["result"]
     return done
+
+
+def _sidecar_path(progress_path: Path) -> Path:
+    return progress_path.with_name(progress_path.name + ".meta.json")
+
+
+def _meta_hash(meta: dict) -> str:
+    canon = json.dumps(meta, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _run_meta(
+    files: list[dict],
+    lim: Limits,
+    commit: str,
+    environment: dict | None,
+) -> dict:
+    """What a progress file is bound to: file hashes, code commit, limits,
+    environment (Python/platform plus library environment packages where the
+    caller supplies them). Passwords are never part of it."""
+    return json.loads(
+        json.dumps(
+            {
+                "files": [{"file": f["file"], "sha256": f.get("sha256")} for f in files],
+                "commit": commit,
+                "limits": {
+                    "wall_seconds": lim.wall_seconds,
+                    "cpu_seconds": lim.cpu_seconds,
+                    "memory_bytes": lim.memory_bytes,
+                    "poll_seconds": lim.poll_seconds,
+                },
+                "environment": environment
+                if environment is not None
+                else {"python": sys.version, "platform": platform.platform()},
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def run_suite(
@@ -469,18 +559,55 @@ def run_suite(
     measure_fn: Callable[..., dict] = measure_once,
     resume: bool = True,
     uptime_fn: Callable[[], str] = uptime,
+    commit_fn: Callable[[], str] | None = None,
+    environment: dict | None = None,
 ) -> dict:
     """Measure every task, column and file for `rounds` rounds, one child at a time.
 
     Round-major within each task: round 0 for all columns and files, then round 1,
     and so on. With progress_path given, each finished child is appended and
-    flushed; a resume with resume=True skips children already recorded, never
-    cutting a file's remaining rounds. A column whose answer is `no interface`
-    is marked not offering the task and no further child of it is spawned
-    (adapters hold `None` for such tasks, independent of the file).
+    flushed, and bound to run metadata (file hashes, code commit, limits,
+    environment) in a sidecar `<progress>.meta.json` plus a per-row `meta_sha256`;
+    resume=True refuses with ValueError on a missing sidecar or any metadata
+    mismatch instead of attributing old results to a changed run. A fresh run
+    (resume=False) truncates the progress file. A column whose answer is
+    `no interface` is marked not offering the task and no further child of it
+    is spawned (adapters hold `None` for such tasks, independent of the file).
     """
     lim = limits if limits is not None else Limits()
-    done = load_progress(progress_path) if (progress_path is not None and resume) else {}
+    meta_hash = None
+    done: dict[tuple[str, str, str, int], dict] = {}
+    if progress_path is not None:
+        progress_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path = _sidecar_path(progress_path)
+        commit = commit_fn() if commit_fn is not None else git_commit()
+        meta = _run_meta(files, lim, commit, environment)
+        meta_hash = _meta_hash(meta)
+        if resume and progress_path.exists():
+            if not meta_path.is_file():
+                raise ValueError(
+                    f"progress {progress_path} has no run metadata sidecar; refusing unbound resume"
+                )
+            sidecar = json.loads(meta_path.read_text(encoding="utf-8"))
+            old_meta = sidecar.get("meta") if isinstance(sidecar, dict) else None
+            if not isinstance(old_meta, dict) or sidecar.get("meta_sha256") != _meta_hash(old_meta):
+                raise ValueError(f"progress metadata sidecar {meta_path} is damaged")
+            if old_meta != meta:
+                changed = sorted(
+                    k for k in set(meta) | set(old_meta) if meta.get(k) != old_meta.get(k)
+                )
+                raise ValueError(
+                    f"progress run metadata mismatch ({', '.join(changed)}); refusing resume"
+                )
+            done = load_progress(progress_path, expected_meta_hash=meta_hash)
+        else:
+            # Fresh run: never leave earlier rows in the progress file.
+            progress_path.write_text("", encoding="utf-8")
+            meta_path.write_text(
+                json.dumps({"meta": meta, "meta_sha256": meta_hash}, indent=1, sort_keys=True)
+                + "\n",
+                encoding="utf-8",
+            )
     no_interface: set[tuple[str, str]] = set()
     for (task, col, _file, _rnd), result in done.items():
         if result.get("no interface"):
@@ -523,6 +650,7 @@ def run_suite(
                                             "file": name,
                                             "round": rnd,
                                             "result": result,
+                                            "meta_sha256": meta_hash,
                                         }
                                     )
                                     + "\n"
@@ -631,7 +759,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--table", action="store_true", help="print tables of time_receipt.json")
     parser.add_argument(
-        "--resume", action="store_true", help="keep existing envs and progress JSONL"
+        "--resume",
+        action="store_true",
+        help="keep existing envs and resume progress bound to matching run metadata",
     )
     parser.add_argument("--rounds", type=int, default=ROUNDS)
     parser.add_argument(
@@ -659,6 +789,7 @@ def main(argv: list[str] | None = None) -> int:
         files = kept
     if not options.resume:
         options.progress.unlink(missing_ok=True)
+        _sidecar_path(options.progress).unlink(missing_ok=True)
     options.receipt.parent.mkdir(parents=True, exist_ok=True)
     options.progress.parent.mkdir(parents=True, exist_ok=True)
 
@@ -670,6 +801,7 @@ def main(argv: list[str] | None = None) -> int:
         rounds=options.rounds,
         progress_path=options.progress,
         resume=options.resume,
+        environment=envs,
     )
     up_end = uptime()
     receipt = {
