@@ -1122,7 +1122,7 @@ content, read through QPDF, every object read (docs/conventions.md,
 ### scripts
 
 ```python
-scripts(document: Document, max_bytes: int) -> tuple[Script, ...] | Unknown
+scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown
 ```
 
 The script of each action of kind `JavaScript`, in the order of
