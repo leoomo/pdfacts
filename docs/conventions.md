@@ -497,10 +497,10 @@ a whole. Where it leaves an appearance undecided, the annotation's facts are
 unknown as above. An empty answer means PDFium draws nothing of the requested
 kind. It does not certify that QPDF read all of /Annots. The page's pattern check
 and appearance selection share one fresh prepared QPDF view for the call
-(the pattern check first); warnings heard in that shared selection view
-during the pattern check or while selecting appearances leave every
-appearance of that page undecided, so each undecided appearance's facts are
-unknown as above whichever order `/Annots` has. Each content's and each
+(the pattern check first). Where QPDF warns in that shared selection view,
+while preparing it, during the pattern check or while selecting appearances,
+that it mis-read an object, every appearance of that page is undecided, so
+each appearance's facts are unknown as above whichever order `/Annots` has. Each content's and each
 appearance's colours are read in fresh prepared views of their own, so a
 warning QPDF gives once per view is heard the same way on every call whatever
 was read before, and a warning heard in a content's or an appearance's own

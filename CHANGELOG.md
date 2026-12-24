@@ -50,9 +50,10 @@ may break callers.
   stream holding a pattern) only once per view, and appearances were selected
   one by one as earlier warnings were heard. The page's pattern check and
   appearance selection now share one fresh prepared view per call in that
-  fixed order: warnings heard in that shared selection view during the
-  pattern check or while selecting appearances leave every appearance of the
-  page undecided (its facts unknown), in any `/Annots` order. Each content's
+  fixed order. Where QPDF warns in that shared selection view, while
+  preparing it, during the pattern check or while selecting appearances, that
+  it mis-read an object, every appearance of the page is undecided (its facts
+  unknown), in any `/Annots` order. Each content's
   and each appearance's colours are read in fresh prepared views of their
   own, so warnings given once per view are heard on every call whatever was
   read first, and a warning heard in a content's or an appearance's own
