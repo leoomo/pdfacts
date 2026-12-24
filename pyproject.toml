@@ -61,6 +61,7 @@ include = [
     "/tools",
     "/docs",
     "/bench",
+    "/examples",
     "/README.md",
     "/ROADMAP.md",
     "/THIRD_PARTY.md",

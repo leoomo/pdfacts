@@ -23,6 +23,9 @@ may break callers.
 
 ### Fixed
 
+- The sdist includes `examples/`, which `docs/questions.md` links to and its
+  tests read; 17 of them failed in the unpacked sdist. The checks now run
+  those tests from the unpacked sdist (#258).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and
