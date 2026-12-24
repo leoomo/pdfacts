@@ -31,10 +31,10 @@ may break callers.
 ### Fixed
 
 - `max_forms_per_page`: PDFium takes a string or a boolean as the name of
-  `Do`, `Tf` and `gs`, so `(F) Do` draws the form F, which the count left
-  out. A page where `Do`, `Tf` or `gs` has no name operand, and the resources
-  it looks in hold a form, a Type 3 font, or a soft mask group or font of an
-  `/ExtGState`, is now refused with `LimitUncheckedError` (#271).
+  `Do` and `gs`, so `(F) Do` draws the form F, which the count left out. A
+  page where `Do` or `gs` has no name operand, and the resources it looks in
+  hold a form, or a soft mask group of an `/ExtGState`, is now refused with
+  `LimitUncheckedError` (#271).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).

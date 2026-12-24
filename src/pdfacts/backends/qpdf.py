@@ -2376,7 +2376,7 @@ def _read_otherwise(value: object, compressed: frozenset[int]) -> None:
 
 # The operators whose name PDFium may take from an operand that is none, and
 # why a page where one may make it parse a stream is not counted.
-_UNNAMED_OPS = frozenset(("Do", "Tf", "gs"))
+_UNNAMED_OPS = frozenset(("Do", "gs"))
 _UNNAMED = "an operand PDFium may take as a name, though it is none"
 
 
@@ -2776,19 +2776,20 @@ class _ParsedStreams:
     @staticmethod
     def _refuse_unnamed(operators: frozenset[str], context: _Context) -> None:
         """Refuse to count where an operator in `operators`, whose name is not
-        a name, may make PDFium parse a stream in `context` (#271).
+        a name, may make PDFium parse a form or a soft mask group in
+        `context` (#271).
 
-        PDFium takes the name of Do, Tf and gs with GetString
+        PDFium takes the name of Do and gs with GetString
         (core/fpdfapi/page/cpdf_streamcontentparser.cpp, chromium/8216, lines
-        538-561, called at 821, 999 and 1244): a string gives its bytes and a
+        538-561, called at 821 and 999): a string gives its bytes and a
         boolean its word, as a name would (measured); a number, an array, a
         dictionary, null or no operand give the empty name, which PDFium was
         measured to find nothing for. Each is refused all the same, which can
         only refuse more, where the names PDFium looks in hold what it would
-        parse: a form for Do, a Type 3 font for Tf, and for gs a soft mask's
-        group or a key whose first four bytes are Font, which selects a font
-        (cpdf_allstates.cpp, lines 46 and 81-90). scn and SCN take a pattern by
-        a name only (lines 1159-1203).
+        parse: a form for Do, a soft mask's group for gs. scn and SCN take a
+        pattern by a name only (lines 1159-1203). Tf and the font a gs
+        selects make PDFium load Type 3 glyphs, which count where the page
+        can reach the font, whatever names it (#266).
         """
         if "Do" in operators and any(
             isinstance(value, (pikepdf.Stream, pikepdf.Dictionary))
@@ -2796,26 +2797,10 @@ class _ParsedStreams:
             for value in _members(context.group("/XObject"))
         ):
             raise _CannotCount(_UNNAMED)
-        type3 = any(
-            _subtype_is(font.get("/Subtype"), b"Type3")
-            for font in map(_dict_of, _members(context.group("/Font")))
-            if font is not None
-        )
-        if "Tf" in operators and type3:
-            raise _CannotCount(_UNNAMED)
         if "gs" in operators:
             for state in map(_dict_of, _members(context.group("/ExtGState"))):
                 mask = _dict_of(state.get("/SMask")) if state is not None else None
                 if mask is not None and mask.get("/G") is not None:
-                    raise _CannotCount(_UNNAMED)
-                if (
-                    type3
-                    and state is not None
-                    and any(
-                        _key_bytes(entry) is None or _key_bytes(entry)[:4] == b"Font"
-                        for entry in state.keys()
-                    )
-                ):
                     raise _CannotCount(_UNNAMED)
 
     def _first(self, key) -> bool:

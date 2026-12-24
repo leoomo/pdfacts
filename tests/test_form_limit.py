@@ -981,13 +981,14 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
 
 # --- #271: an operand PDFium takes as a name though it is none ------------------------
 
-# PDFium takes the name of Do, Tf and gs with CPDF_StreamContentParser::GetString
+# PDFium takes the name of Do and gs with CPDF_StreamContentParser::GetString
 # (core/fpdfapi/page/cpdf_streamcontentparser.cpp, chromium/8216, lines 538-561),
 # which gives a string's bytes and a boolean's word as well (measured with PDFium
 # 161.0.8216.0: (F) Do, <46> Do and true Do draw the form named F or true). scn
-# and SCN take a pattern by a name only (lines 1159-1203; measured).
+# and SCN take a pattern by a name only (lines 1159-1203; measured). Tf, and a
+# font a gs selects, load Type 3 glyphs, which count where the page can reach
+# the font (#266).
 FILL = b"0 0 100 100 re f"
-GLYPH_TYPE3 = TYPE3 % b""
 STATE = b"<< /SMask << /S /Luminosity /G 64 0 R >> >>"
 
 
@@ -995,7 +996,6 @@ def unnamed() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
     """Name: the page's content and resources, and the objects, where an
     operator whose name is no name may make PDFium parse a stream."""
     form_f = {20: form(FILL)}
-    t3 = {62: stream(b"100 0 0 0 100 100 d1 " + FILL), 66: EMPTY, 63: GLYPH_TYPE3}
     mask = {64: stream(b"/Fx Do", GROUP), 10: LINE}
     return {
         "a string Do": (b"(F) Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
@@ -1009,15 +1009,9 @@ def unnamed() -> dict[str, tuple[bytes, bytes, dict[int, bytes]]]:
         "a boolean Do": (b"true Do", b"<< /XObject << /true 20 0 R >> >>", form_f),
         "a number Do": (b"12 Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
         "a Do without operands": (b"Do", b"<< /XObject << /F 20 0 R >> >>", form_f),
-        "a string Tf": (b"BT (T3) 12 Tf (a) Tj ET", b"<< /Font << /T3 63 0 R >> >>", t3),
-        "a boolean Tf": (b"BT true 12 Tf (a) Tj ET", b"<< /Font << /true 63 0 R >> >>", t3),
-        "a Tf with one operand": (b"BT 12 Tf (a) Tj ET", b"<< /Font << /T3 63 0 R >> >>", t3),
         "a string gs": (b"(G1) gs " + FILL, b"<< /ExtGState << /G1 %s >> >>" % STATE, mask),
         "a boolean gs": (b"true gs " + FILL, b"<< /ExtGState << /true %s >> >>" % STATE, mask),
     }
-
-
-EMPTY = stream(b"100 0 0 0 100 100 d1")
 
 
 @pytest.mark.parametrize("name", list(unnamed()))
