@@ -1508,20 +1508,27 @@ often the forms that use it are drawn; drawing them in another order, with the
 state each drawing inherits unchanged, does not change the count (#266).
 
 A Type 3 font the page can reach counts 257 times its largest glyph
-procedure, four times that where a procedure can select a font or draw a form,
-once per page however often it is used (#266). The page reaches each Type 3
-font in a `/Font` of the resources a counted stream uses or falls back on, and
-each one an array of any `/ExtGState` there refers to, whether or not it is
-selected; 257 is every code and one parse more, which PDFium was measured to
-make where it loads them all, and a procedure can select a font or draw a form
-where its bytes hold `Tf`, `gs` or `Do` (read in PDFium's source and measured,
-2026-12-24).
+procedure, once per page however often and wherever it is used (#266). The
+page reaches each Type 3 font in a `/Font` of the resources a counted stream
+uses or falls back on, and each one an array of any `/ExtGState` there refers
+to, whether or not it is selected; a font written in place is one font for the
+object that holds it and its place in that object. 257 is every code and one
+parse more, which PDFium was measured to make where it loads them all. Where a
+glyph procedure of such a font holds `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`
+among its bytes, in a comment or a string too, it may make PDFium parse another
+stream, and the page is refused with `LimitUncheckedError`; any other procedure
+parses itself only and counts 1. Where a stream the count reads holds the byte
+0x80 or 0xFF, which PDFium reads as white space and QPDF as part of a token,
+and the resources it uses or falls back on hold a form, a Type 3 font, a soft
+mask group or a tiling pattern, the page is refused with `LimitUncheckedError`
+too, wherever the byte stands, in a string or a comment as well (read in
+PDFium's source and measured, 2026-12-24).
 
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
 without them, a form uses those of what draws it, an appearance the page's, a
 soft mask group those its context falls back on, the page's or a Type 3
-font's, a glyph procedure those of its font or of each place the font is
-reached, a pattern none; where the resources in use lack the
+font's, a glyph procedure those of its font or of where the font was
+selected, a pattern none; where the resources in use lack the
 kind of name (`/XObject`, `/Font`, ...), PDFium looks in the page's, except for
 a pattern. Where PDFium reads leniently, so does the count (measured,
 2026-10-01): a stream's dictionary wherever a dictionary is expected, and a
