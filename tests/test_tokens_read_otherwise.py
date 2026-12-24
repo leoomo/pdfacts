@@ -1404,3 +1404,29 @@ def test_220r8_unlisted_cross_reference_stream_root_257_byte_number_is_unknown()
         assert d.pages[0].ref.object_number == expected
         assert pdfacts.paths(d, 0) == expected
         assert detail in d.warnings
+
+
+def test_220r8_long_whitespace_and_comment_runs_do_not_stall_regex():
+    import signal as _signal
+
+    # Long alternating space and comment runs inside stream payloads make the
+    # file-wide header finders see non-matching whitespace/comment runs; nested
+    # non-possessive quantifiers blow up exponentially there. Generous 10 s
+    # guard: normal work is milliseconds, exponential backtracking > 600 s.
+    payload = (b" " * 2000 + b"% comment line\n") * 6
+    o = _standard_objects()
+    o[30] = stream(payload)
+    data = build(o, 1)
+
+    def on_alarm(signum, frame):
+        raise TimeoutError("rule A regex scan exceeded 10 s on whitespace runs")
+
+    old_handler = _signal.signal(_signal.SIGALRM, on_alarm)
+    _signal.setitimer(_signal.ITIMER_REAL, 10.0)
+    try:
+        with pdfacts.open(data) as d:
+            assert d.warnings == ()
+            assert d.trailer_size == 31
+    finally:
+        _signal.setitimer(_signal.ITIMER_REAL, 0)
+        _signal.signal(_signal.SIGALRM, old_handler)

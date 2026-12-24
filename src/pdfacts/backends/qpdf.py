@@ -1921,14 +1921,14 @@ def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
 # the six white-space bytes, comments from '%' to CR or LF, and the ten delimiter
 # characters. Written from the specification, not from any engine's source.
 _SY_WS_BYTES = rb"\x00\x09\x0a\x0c\x0d\x20"
-_SY_WS_COMMENT_RE = re.compile(rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*")
+_SY_WS_COMMENT_RE = re.compile(rb"(?:[\x00\x09\x0a\x0c\x0d\x20]++|%[^\r\n]*+)*+")
 _SY_NAME_RE = re.compile(rb"/[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]*")
 _SY_TOKEN_CHARS_RE = re.compile(rb"[^" + _SY_WS_BYTES + rb"()<>\[\]{}/%]+")
 _SY_NUM_RE = re.compile(rb"[0-9+\-.]+")
 _SY_INT_RE = re.compile(rb"[+-]?[0-9]+")
 _SY_STR_SPECIAL_RE = re.compile(rb"[()\\]")
-_SY_WS_OR_COMMENT = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)*"
-_SY_WS_OR_COMMENT_1 = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]+|%[^\r\n]*)+"
+_SY_WS_OR_COMMENT = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]++|%[^\r\n]*+)*+"
+_SY_WS_OR_COMMENT_1 = rb"(?:[\x00\x09\x0a\x0c\x0d\x20]++|%[^\r\n]*+)+"
 _SY_OBJ_HEADER_RE = re.compile(
     _SY_WS_OR_COMMENT
     + rb"([0-9]+)"
@@ -1949,6 +1949,107 @@ _SY_ANY_OBJ_HEADER_RE = re.compile(
     + _SY_WS_OR_COMMENT_1
     + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
 )
+_SY_FILE_OBJ_HEADER_RE = re.compile(
+    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
+    + rb"([0-9]{1,20})"
+    + _SY_WS_OR_COMMENT_1
+    + rb"([0-9]{1,20})"
+    + _SY_WS_OR_COMMENT_1
+    + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
+)
+_SY_TRAILER_KW_RE = re.compile(
+    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}%]))"
+    + rb"trailer(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%])"
+)
+
+
+def _check_trailer_and_unlisted_xref_dicts(
+    data: bytes,
+    scanned_starts: set[int],
+    note: Callable[[tuple[int, int], str], None],
+) -> None:
+    """Rule A's number-length check (>256-byte tokens) on the newest classic
+    trailer dictionary and on cross-reference stream dictionaries not in the
+    latest table's uncompressed in-use spans (so listed ones are already
+    scanned by their span, and unlisted ones — or older unlisted copies — are
+    covered here). Stops at `stream` so stream data is never read; bounds each
+    unlisted object by the next object header, keeping total work linear."""
+    n_file = len(data)
+    # Newest classic `trailer` keyword: last one, its dictionary ends before the
+    # following startxref (or end of file).
+    tms_iter = list(_SY_TRAILER_KW_RE.finditer(data))
+    if tms_iter:
+        t_start = tms_iter[-1].end()
+        sx = data.find(b"startxref", t_start)
+        bound = sx if sx != -1 else n_file
+        stack: list[bytes] = []
+        started = False
+        long_bytes: int | None = None
+        for kind, s, e in _span_tokens(data, t_start, bound):
+            if kind == -1:
+                break
+            if kind == 0:
+                tok = data[s:e]
+                if tok in (b"<<", b"["):
+                    stack.append(tok)
+                    started = True
+                elif tok == b">>":
+                    if not stack or stack[-1] != b"<<":
+                        break
+                    stack.pop()
+                    if started and not stack:
+                        break
+                elif tok == b"]":
+                    if not stack or stack[-1] != b"[":
+                        break
+                    stack.pop()
+            elif kind == 1 and e - s > 256 and long_bytes is None:
+                long_bytes = e - s
+        if long_bytes is not None:
+            note(
+                (0, 0),
+                "trailer dictionary writes a number of "
+                f"{long_bytes} bytes, of which PDFium reads 256",
+            )
+
+    headers = [
+        (m.start(), m.end(), int(m.group(1)), int(m.group(2)))
+        for m in _SY_FILE_OBJ_HEADER_RE.finditer(data)
+    ]
+    for idx, (hs, he, onum, ogen) in enumerate(headers):
+        if hs in scanned_starts or onum == 0:
+            continue
+        bound_end = headers[idx + 1][0] if idx + 1 < len(headers) else n_file
+        stack = []
+        is_xref = False
+        prev_type = False
+        long_bytes = None
+        for kind, s, e in _span_tokens(data, he, bound_end):
+            if kind == -1:
+                break
+            if kind == 0:
+                tok = data[s:e]
+                if tok in (b"<<", b"["):
+                    stack.append(tok)
+                elif tok == b">>":
+                    if not stack or stack[-1] != b"<<":
+                        break
+                    stack.pop()
+                elif tok == b"]":
+                    if not stack or stack[-1] != b"[":
+                        break
+                    stack.pop()
+                if prev_type and tok == b"/XRef":
+                    is_xref = True
+                prev_type = tok == b"/Type"
+                continue
+            if kind == 1 and e - s > 256 and long_bytes is None:
+                long_bytes = e - s
+            prev_type = False
+            if kind == 2 and not stack and data[s:e] in (b"stream", b"endobj"):
+                break
+        if is_xref and long_bytes is not None:
+            note((onum, ogen), _long_finding(onum, ogen, long_bytes))
 
 
 def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
@@ -2318,6 +2419,8 @@ def _tokens_read_otherwise(
     def note(key: tuple[int, int], detail: str) -> None:
         nonlocal best
         best = _keep_earlier(best, key, detail)
+
+    _check_trailer_and_unlisted_xref_dicts(data, set(type1_starts), note)
 
     for onum, ogen, start in uncompressed:
         if start < 0 or start >= n_file:
