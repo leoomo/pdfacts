@@ -172,6 +172,150 @@ the gate ran on: 2053 tests on macOS arm64, and 2052 on Linux arm64 and on
 Linux x86_64, where one test that needs macOS is skipped. The commit that
 records the run changes documents only.
 
+### Cost of `written_as` on `paths()`, measured (2026-12-24)
+
+`Subpath.written_as` (#169) adds a QPDF subpath walk after colours and the
+pattern check, made for page content and each drawn appearance that has paths.
+`images()` runs none of these walks. The maintainer's coordinator accepted a
+cost of about 1.48 times `main` for `paths()` with correctness kept first
+(decision of 2026-12-24); the measured cost below is close to that budget and
+no check was dropped to reach it.
+
+Measured on branch commit `14f895815b6633000549fbc0caf3db3447171e48`
+(`paths/written-as`, working tree clean before and after the run) against
+`main` at `60f9042d796c6882759beaabd5a7b68ea2adec0f` as last fetched
+(`pyproject.toml` and `uv.lock` identical between the two, so pikepdf 10.19.0,
+QPDF 12.4.4 and pypdfium2 5.16.0 are the same on both). Host: Mac16,12, Apple
+M4, 10 cores, macOS 27.2.1, Python 3.13.5, macOS arm64. Files: the 104 forms of
+`bench/corpus/manifest.csv` and the 67 files of the general corpus's
+`general.csv` (171 files listed; 168 open, 1,566 pages, and the general files
+58, 66 and 67 raise `DamagedFileError` from `open()` on every version
+compared). The timer is per-page `time.process_time()` around
+`pdfacts.paths(d, i)` only: `open()` and `d.pages[i].geometry` run before it,
+pages or files raising `PdfactsError` in `paths()` are caught and their time
+is kept. Each of four passes runs 12 strided slices in child processes, base
+and branch alternating order per slice and pass, over the same 171 files.
+
+The exact command run, with `BASE_SRC`, `NEW_SRC`, `FORMS_DIR` and `GENERAL_DIR`
+pointing at the two worktrees' `src/` directories, the forms directory and the
+general corpus directory (no file outside those trees and no corpus file is
+in the repository):
+
+```bash
+BASE_SRC=<main-worktree>/src \
+NEW_SRC=<branch-worktree>/src \
+FORMS_DIR=<forms-directory> \
+GENERAL_DIR=<general-corpus-directory> \
+uv run python - <<'EOF'
+import csv
+import importlib.metadata
+import json
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import time
+
+BASE_SRC = os.environ["BASE_SRC"]
+NEW_SRC = os.environ["NEW_SRC"]
+forms = pathlib.Path(os.environ["FORMS_DIR"])
+gdir = pathlib.Path(os.environ["GENERAL_DIR"])
+files = [{"path": str(p.resolve()), "password": ""} for p in sorted(forms.glob("*.pdf"))]
+for row in csv.DictReader((gdir / "general.csv").open()):
+    files.append({"path": str((gdir / "general" / row["file"]).resolve()), "password": row.get("password") or ""})
+
+CHILD = r"""
+import json, sys, time
+import pdfacts
+src = sys.argv[1]
+assert pdfacts.__file__.startswith(src), (pdfacts.__file__, src)
+files = json.load(sys.stdin)
+cpu = 0.0
+for item in files:
+    data = open(item["path"], "rb").read()
+    try:
+        d = pdfacts.open(data, password=item["password"] or None)
+    except pdfacts.PdfactsError:
+        continue
+    with d:
+        for i in range(len(d.pages)):
+            try:
+                _ = d.pages[i].geometry
+            except pdfacts.PdfactsError:
+                pass
+            t0 = time.process_time()
+            try:
+                pdfacts.paths(d, i)
+            except pdfacts.PdfactsError:
+                pass
+            cpu += time.process_time() - t0
+print(f"{cpu:.6f}")
+"""
+
+N = 12
+slices = [files[i::N] for i in range(N)]
+
+
+def run(label_src, sl):
+    env = dict(os.environ, PYTHONPATH=label_src, PYTHONHASHSEED="0")
+    r = subprocess.run(
+        [sys.executable, "-c", CHILD, label_src],
+        input=json.dumps(sl), text=True, capture_output=True, check=True, env=env, timeout=180,
+    )
+    return float(r.stdout.strip())
+
+
+for src in (BASE_SRC, NEW_SRC):
+    run(src, slices[0])  # warm OS file cache once, untimed
+
+print("files listed:", len(files), "platform:", platform.platform(), "python:", platform.python_version(),
+      "pikepdf:", importlib.metadata.version("pikepdf"), "pypdfium2:", importlib.metadata.version("pypdfium2"))
+print("uptime before:", subprocess.run(["uptime"], capture_output=True, text=True).stdout.strip())
+totals = []
+for rnd in range(4):
+    t = {"base": 0.0, "new": 0.0}
+    for s in range(N):
+        order = ("base", "new") if (s + rnd) % 2 == 0 else ("new", "base")
+        for label in order:
+            t[label] += run(BASE_SRC if label == "base" else NEW_SRC, slices[s])
+    totals.append((t["base"], t["new"]))
+    print(f"pass {rnd}: base={t['base']:.3f}s new={t['new']:.3f}s ratio={t['new']/t['base']:.4f} load1={os.getloadavg()[0]:.2f}", flush=True)
+print("uptime after:", subprocess.run(["uptime"], capture_output=True, text=True).stdout.strip())
+ratios = [b / a for a, b in totals]
+print("mean base s:", round(sum(a for a, _ in totals) / 4, 3), "mean new s:", round(sum(b for _, b in totals) / 4, 3),
+      "mean ratio:", round(sum(ratios) / 4, 4))
+EOF
+```
+
+Its output (`uptime` lines and `load1` are the machine's 1-minute load
+average):
+
+```
+files listed: 171 platform: macOS-27.2.1-arm64-arm-64bit-Mach-O python: 3.13.5 pikepdf: 10.19.0 pypdfium2: 5.16.0
+uptime before: 4:46  up  9:33, 1 user, load averages: 2.79 3.24 3.24
+pass 0: base=11.901s new=18.037s ratio=1.5155 load1=3.09
+pass 1: base=12.520s new=19.060s ratio=1.5224 load1=2.97
+pass 2: base=13.158s new=19.835s ratio=1.5074 load1=2.97
+pass 3: base=13.124s new=19.801s ratio=1.5088 load1=3.10
+uptime after: 4:49  up  9:36, 1 user, load averages: 3.10 3.17 3.21
+mean base s: 12.676 mean new s: 19.183 mean ratio: 1.5135
+```
+
+Two other interleaved runs of the same method on the same commit and files,
+each four passes of 12 slices, gave the same ratio:
+
+- Against `main` (`60f9042`), the slice child loop driven by `run_timing_r3.py`
+  (scratch scripts under the git-ignored `bench/out/169/`): ratios 1.5066, 1.5151, 1.5068, 1.4992, mean 1.5069
+  (`main` 12.852 to 12.957s a pass, branch 19.141 to 19.425s). `uptime` before
+  `load averages: 5.25 3.91 3.36`, after `3.07 3.58 3.32` (load settling from
+  an earlier fuzz run at the start; both sides interleaved throughout).
+- Against `27ae640` (the earlier `written_as` walk, 1.48x of `main` before the
+  round-3 review fixes): ratios 1.0514, 1.0569, 1.0359, 1.0592, mean 1.0509
+  (`27ae640` 17.913 to 18.626s a pass, this branch 18.556 to 19.687s), so the
+  round-3 fixes add about 5 percent over that walk. `uptime` before `load
+  averages: 2.99 3.55 3.31`, after `2.98 3.35 3.28`.
+
 ## Milestone M4a: gate
 
 Run on 2026-10-02 with `bench/gates/run.py m4a` on commit
