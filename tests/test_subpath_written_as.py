@@ -1311,13 +1311,27 @@ def test_r4_1_ambiguous_raw_name_bytes_on_page_contents_refuse(bad_byte):
     assert isinstance(sub.written_as, Unknown)
 
 
-def test_r4_rawname_rejects_literal_non_ascii_whitespace_and_allows_hex_escape():
-    for raw in (b"/X\x80", b"/X\xff", b"/X\x7f", b"/X\x0b", b"/X\x01"):
+def test_r4_rawname_rejects_non_printable_bytes_literal_or_escaped():
+    # Round 5 rule (1): a byte outside 0x21..0x7E in a resource name, literal or
+    # escaped, is refused; no attempt to tell escapes from literal bytes.
+    for raw in (
+        b"/X\x80",
+        b"/X\xff",
+        b"/X\x7f",
+        b"/X\x0b",
+        b"/X\x01",
+        b"/X#80",
+        b"/X#ff",
+        b"/X#20",
+        b"/X#7F",
+        b"/X#0B",
+        b"/X#00",
+    ):
         with pytest.raises(qpdf_backend._CannotCount):
             qpdf_backend._rawname(raw, 0)
-    # `#80` is an escape inside the token, not a literal whitespace byte in it.
-    name, end = qpdf_backend._rawname(b"/X#80", 0)
-    assert name == b"/X\x80" and end == len(b"/X#80")
+    # In-range printable ASCII still decodes and passes, escaped or not.
+    name, end = qpdf_backend._rawname(b"/X#21", 0)
+    assert name == b"/X!" and end == len(b"/X#21")
     with pytest.raises(qpdf_backend._CannotCount):
         qpdf_backend._rawvalue(b"<< /X 6 0 R /X 7 0 R >>", 0, 0)
 
@@ -1356,17 +1370,18 @@ def test_r4_2_wrong_generation_decode_parms_ref_refuses():
 
 
 @pytest.mark.parametrize(
-    ("filter_dict", "obj9"),
+    ("filter_dict", "obj9", "known"),
     [
-        (b"/Filter 9 0 R", b"/ASCIIHexDecode"),
-        (b"/Filter [/ASCIIHexDecode]", None),
-        (b"/Filter [9 0 R]", b"/ASCIIHexDecode"),
+        (b"/Filter 9 0 R", b"/ASCIIHexDecode", False),
+        (b"/Filter [/ASCIIHexDecode]", None, True),
+        (b"/Filter [9 0 R]", b"/ASCIIHexDecode", False),
+        (b"/Filter /ASCIIHexDecode", None, True),
     ],
-    ids=["indirect-name", "inline-array", "ref-array"],
+    ids=["indirect-name", "inline-array", "ref-array", "direct-name"],
 )
-def test_r4_2_valid_filter_references_control(filter_dict, obj9):
-    # Valid ASCIIHex content encoding `s` (an m rectangle): PDFium draws s,
-    # QPDF decodes it to s too, and both agree so written_as is SEGMENTS.
+def test_r4_2_valid_filter_references_control(filter_dict, obj9, known):
+    # Round 5 rule (2): an indirect reference anywhere in /Filter is refused
+    # even at the generation written; direct names/arrays of names stay known.
     valid_hex = _R4_S.hex().encode() + b">"
     extra = {5: stream(valid_hex, filter_dict)}
     if obj9 is not None:
@@ -1383,7 +1398,13 @@ def test_r4_2_valid_filter_references_control(filter_dict, obj9):
         },
         1,
     )
-    assert written(data) == [(S,)]
+    if known:
+        assert written(data) == [(S,)]
+    else:
+        ws = [w for tup in written(data) for w in tup]
+        assert ws and all(
+            isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
+        )
 
 
 def test_r4_3_warned_walk_view_not_reused_by_next_walk_in_same_paths():
@@ -1688,3 +1709,276 @@ def test_r4_page_contents_array_synthetic_stream_not_checked_against_file_xref()
         found = _paths(data)
         assert isinstance(found, tuple) and len(found) == 1, (contents_ref, found)
         assert written_as_of(found) == [(R,)], (contents_ref, found[0].subpaths[0].written_as)
+
+
+# --- Round 5 (task 139 + Lead refuse-over-verify rules (1)-(6)) ----------------
+
+
+def _r5_written_unknown(data: bytes) -> list:
+    out = [w for tup in written(data) for w in tup]
+    assert out, f"no subpaths read from construction: {data!r}"
+    return out
+
+
+@pytest.mark.parametrize(
+    ("content", "resources", "extra"),
+    [
+        (
+            b"/X\x80 Do",
+            b"/XObject << /X 6 0 R /X#80 7 0 R >>",
+            {6: stream(_R4_S, _R4_F), 7: stream(_R4_R, _R4_F)},
+        ),
+        (
+            b"/X\xff Do",
+            b"/XObject << /X 6 0 R /X#ff 7 0 R >>",
+            {6: stream(_R4_S, _R4_F), 7: stream(_R4_R, _R4_F)},
+        ),
+        # Escaped in the Do operand too: QPDF and PDFium see different names for
+        # literal bytes; under rule (1) both forms are refused outright.
+        (b"/X#80 Do", b"/XObject << /X#80 6 0 R >>", {6: stream(_R4_S, _R4_F)}),
+        (b"/X#ff Do", b"/XObject << /X#ff 6 0 R >>", {6: stream(_R4_S, _R4_F)}),
+        (b"/X Do", b"/XObject << /X 6 0 R /Y#20 7 0 R >>", {6: stream(_R4_R, _R4_F)}),
+        (b"/X#7F Do", b"/XObject << /X#7F 6 0 R >>", {6: stream(_R4_S, _R4_F)}),
+        # Escaped byte outside 0x21..0x7E only in a resource name never drawn as
+        # the Do name itself (key beside a clean key).
+        (b"/X Do", b"/XObject << /X 6 0 R /Y#80 7 0 R >>", {6: stream(_R4_R, _R4_F)}),
+    ],
+    ids=[
+        "literal-80-do",
+        "literal-ff-do",
+        "escaped-80-do",
+        "escaped-ff-do",
+        "escaped-20-resource-key",
+        "escaped-7f-do",
+        "escaped-80-resource-key",
+    ],
+)
+def test_r5_1_names_outside_0x21_0x7e_literal_or_escaped_refused(content, resources, extra):
+    ws = _r5_written_unknown(page_file(content, resources, extra))
+    assert all(isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws), ws
+
+
+def test_r5_1_printable_boundary_0x21_name_control_known():
+    # 0x21 ('!') is the lowest allowed byte and neither delimiter nor whitespace.
+    ws = [
+        w
+        for tup in written(
+            page_file(b"/X#21 Do", b"/XObject << /X#21 6 0 R >>", {6: stream(_R4_S, _R4_F)})
+        )
+        for w in tup
+    ]
+    assert ws and all(w is S for w in ws), ws
+
+
+@pytest.mark.parametrize("gen", [b"1", b"0"], ids=["gen-1", "gen-0-even-right"])
+def test_r5_2_indirect_decode_parms_wrong_gen_inside_refused(gen):
+    r, s = _R4_R, _R4_S
+    a = b"%\n" + s + b"\n%"
+    n = len(a)
+    delta = bytes((c - d) % 256 for c, d in zip(a, b"\0" + a, strict=False))
+    raw = delta + (b"%\n" + r + b"\n%").ljust(n)
+    data = page_file(
+        r,
+        extra={
+            5: stream(zlib.compress(raw), b"/Filter /FlateDecode /DecodeParms 9 0 R"),
+            9: b"<< /Columns %d /Predictor 10 " % n + gen + b" R >>",
+            10: b"2",
+        },
+    )
+    ws = _r5_written_unknown(data)
+    assert all(isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws), ws
+
+
+@pytest.mark.parametrize(
+    "decode_extra",
+    [
+        b"<< /Predictor 1 /Extra [1 << /Ref 10 0 R >>] >>",
+        b"[9 0 R]",
+        b"<< /Predictor (1) >>",
+        b"<< /Predictor true >>",
+        b"null",
+        b"<< /Predictor 10 0 R >>",
+    ],
+    ids=[
+        "deep-nested-ref-right-gen",
+        "ref-in-array",
+        "string-value",
+        "bool-value",
+        "null",
+        "predictor-indirect-num",
+    ],
+)
+def test_r5_2_decode_parms_any_ref_any_depth_or_nondirect_value_refused(decode_extra):
+    data = page_file(
+        _R4_R,
+        extra={
+            5: stream(zlib.compress(_R4_R), b"/Filter /FlateDecode /DecodeParms " + decode_extra),
+            9: b"<< /Predictor 1 >>",
+            10: b"2",
+        },
+    )
+    ws = _r5_written_unknown(data)
+    assert all(isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws), ws
+
+
+@pytest.mark.parametrize(
+    "filter_and_parms",
+    [
+        b"/Filter /FlateDecode /DecodeParms << /Predictor 1 >>",
+        b"/Filter [/FlateDecode] /DecodeParms [<< /Predictor 1 >>]",
+        b"/Filter /FlateDecode",
+    ],
+    ids=["inline-predictor-dict", "direct-arrays", "filter-only"],
+)
+def test_r5_2_3_direct_decode_parms_known_controls(filter_and_parms):
+    # Construction draws `r` (one `re` rectangle) after Flate decoding with Predictor 1.
+    data = page_file(
+        _R4_R,
+        extra={5: stream(zlib.compress(_R4_R), filter_and_parms)},
+    )
+    assert written(data) == [(R,)]
+
+
+def test_r5_3_check_written_value_accepts_str_keys_without_typeerror():
+    assert (
+        qpdf_backend._check_written_value({b"/Predictor": 1}, pikepdf.Dictionary(Predictor=1), None)
+        is None
+    )
+    with pytest.raises(qpdf_backend._CannotCount):
+        qpdf_backend._check_written_value({b"/Predictor": (10, 0)}, pikepdf.Dictionary(), None)
+
+
+def test_r5_3_check_written_value_refuses_non_direct_value_without_broad_catch():
+    # A non-direct value is refused by _CannotCount, never by a TypeError swallowed
+    # from somewhere else; a valid inline predictor dict returns cleanly.
+    with pytest.raises(qpdf_backend._CannotCount):
+        qpdf_backend._check_written_value(
+            {b"/Predictor": None}, pikepdf.Dictionary(Predictor=None), None
+        )
+    assert (
+        qpdf_backend._check_written_value({b"/Colors": 3}, pikepdf.Dictionary(Colors=3), None)
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "exc", [MemoryError, AssertionError, RuntimeError, TypeError, KeyboardInterrupt]
+)
+def test_r5_4_close_each_propagates_memory_and_programming_errors(exc):
+    with pdfacts.open(page_file(_R4_R)) as d:
+        pdfacts.paths(d, 0)
+        with patch.object(qpdf_backend, "close_each", side_effect=exc("boom")):
+            with pytest.raises(exc):
+                pdfacts.paths(d, 0)
+        # With the fault removed, closing the document finishes cleanly.
+        d.close()
+        d.close()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        pikepdf.PdfError("oops"),
+        qpdf_backend.EngineFailure(qpdf_backend.FailureKind.OTHER, "close failed"),
+    ],
+    ids=["pdf-error", "engine-failure"],
+)
+def test_r5_5_failed_retirement_keeps_pending_and_blocks_new_views_until_retry(exc, monkeypatch):
+    fresh_calls = []
+    orig_fresh = qpdf_backend.QpdfDocument._fresh_written_view
+
+    def counting_fresh(self):
+        fresh_calls.append(1)
+        return orig_fresh(self)
+
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "_fresh_written_view", counting_fresh)
+    with pdfacts.open(page_file(_R4_R)) as d:
+        first = pdfacts.paths(d, 0)
+        assert all(s.written_as is R for p in first for s in p.subpaths)
+        fresh_calls.clear()
+        lens = []
+        with patch.object(qpdf_backend, "close_each", side_effect=exc):
+            for _ in range(5):
+                out = pdfacts.paths(d, 0)
+                lens.append(len(d._qpdf._written_retired))
+                assert isinstance(out, tuple) and out
+                ws = [s.written_as for p in out for s in p.subpaths]
+                assert ws and all(
+                    isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
+                ), ws
+            assert len(set(lens)) == 1, f"pending set grew across failed calls: {lens}"
+            assert not fresh_calls, f"opened {len(fresh_calls)} new views after failed retirement"
+        # Next call retries retirement; when the close succeeds, walks resume.
+        after = pdfacts.paths(d, 0)
+        assert all(s.written_as is R for p in after for s in p.subpaths)
+        assert d._qpdf._written_retired == []
+
+
+def test_r5_5_failed_retirement_retry_at_close_closes_all(monkeypatch):
+    captured_inputs = []
+    with pdfacts.open(page_file(_R4_R)) as d:
+        pdfacts.paths(d, 0)
+        q = d._qpdf
+        with patch.object(qpdf_backend, "close_each", side_effect=pikepdf.PdfError("oops")):
+            pdfacts.paths(d, 0)
+            assert q._written_retired
+            captured_inputs.extend([c for c in q._written_retired if hasattr(c, "closed")])
+        # Retry at close(), with close_each working again: nothing stays open.
+        d.close()
+        d.close()
+        assert q._written_retired == []
+        assert all(x.closed for x in captured_inputs)
+
+
+def test_r5_6_opened_line_sweep_leaves_no_input_unclosed_after_close():
+    import io as _io
+
+    from synthetic.encryption import encrypt
+
+    code = qpdf_backend._opened.__code__
+    plain = page_file(_R4_R)
+    encrypted = encrypt(plain, user="pw", owner="pw")
+    lines = sorted({e[2] for e in code.co_lines() if e[2] is not None})
+    assert len(lines) >= 15, f"_opened has too few traced lines: {len(lines)}"
+
+    failures = []
+    hit_count = 0
+    for data, pw in ((plain, None), (encrypted, "pw")):
+        for target in lines:
+            seen_inputs = []
+            fired = []
+
+            def trace(fr, event, arg, _c=code, _n=target, _f=fired, _s=seen_inputs):
+                if not _f and event == "line" and fr.f_code is _c and fr.f_lineno == _n:
+                    _f.append(1)
+                    for v in list(fr.f_locals.values()):
+                        if isinstance(v, _io.BytesIO):
+                            _s.append(v)
+                        elif isinstance(v, list):
+                            _s.extend(x for x in v if isinstance(x, _io.BytesIO))
+                    sys.settrace(None)
+                    raise KeyboardInterrupt
+                return trace
+
+            d = pdfacts.open(data, password=pw)
+            try:
+                sys.settrace(trace)
+                try:
+                    pdfacts.paths(d, 0)
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    sys.settrace(None)
+                d.close()
+                d.close()
+                unclosed = {id(x): x for x in seen_inputs if not x.closed}
+                if unclosed:
+                    failures.append((data is encrypted, target, len(unclosed)))
+            finally:
+                sys.settrace(None)
+                d.close()
+            if fired:
+                hit_count += 1
+
+    assert hit_count >= 15, f"only {hit_count} lines of _opened were hit by sweep"
+    assert not failures, f"unclosed inputs after close() on _opened lines: {failures[:10]}"
