@@ -14,9 +14,13 @@ from pdfacts.core.geometry import Matrix, Rect
 
 
 class Colour(StrEnum):
-    # One byte per pixel.
+    """The pixels a page is rendered to.
+
+    - `GREY`: One byte per pixel.
+    - `RGB`: Three bytes per pixel: red, green, blue.
+    """
+
     GREY = "grey"
-    # Three bytes per pixel: red, green, blue.
     RGB = "rgb"
 
 
@@ -43,20 +47,26 @@ class Bitmap:
     Pixel coordinates: x is the column, y the row, both counted from the top
     left corner. display_to_pixel maps display space onto them. The bytes are
     a copy; the bitmap holds no memory of the engine.
+
+    - `width`, `height`: Columns and rows of pixels.
+    - `row_length`: Bytes per row; may be more than `width * channels`.
+    - `channels`: Bytes per pixel, 1 for GREY and 3 for RGB.
+    - `colour`: What the bytes of a pixel are, a `Colour`.
+    - `data`: `row_length * height` bytes; row 0 is the top.
+    - `scale`: Pixels per user space unit, as asked for.
+    - `display_region`: The rendered region in display space, cut to the page;
+      render() takes its region in user space.
+    - `display_to_pixel`: The `Matrix` from display space to pixel
+      coordinates.
     """
 
     width: int
     height: int
-    # Bytes per row; may be more than width * channels.
     row_length: int
     channels: int
     colour: Colour
-    # row_length * height bytes; row 0 is the top.
     data: bytes = field(repr=False)
-    # Pixels per user space unit, as asked for.
     scale: float
-    # The rendered region in display space, cut to the page; render() takes
-    # its region in user space.
     display_region: Rect
     display_to_pixel: Matrix
 

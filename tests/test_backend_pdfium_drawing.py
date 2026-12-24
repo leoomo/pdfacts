@@ -26,6 +26,8 @@ from pdfacts.backends.protocols import (
 )
 from synthetic.builder import build, stream
 
+pytestmark = pytest.mark.usefixtures("started")
+
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 MOVE, LINE, CURVE = (
     pdfium_c.FPDF_SEGMENT_MOVETO,

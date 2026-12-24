@@ -30,6 +30,8 @@ from pdfium_handles import watch
 from synthetic import cases
 from synthetic.builder import build, stream
 
+pytestmark = pytest.mark.usefixtures("started")
+
 # The box PDFium uses for a page without any media box: US letter.
 LETTER = (0.0, 0.0, 612.0, 792.0)
 
@@ -410,7 +412,8 @@ def test_a_page_is_closed_before_the_method_returns(monkeypatch):
     document.visible_box(1)
     document.rotation(2)
     render(document, 0)
-    assert len(opened_pages) == 3
+    own = [page for page in opened_pages if page.pdf in (document._document, document._drawing)]
+    assert len(own) == 3
     assert all(any(page is closed for closed in closed_pages) for page in opened_pages)
 
 

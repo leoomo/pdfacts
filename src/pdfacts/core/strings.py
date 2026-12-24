@@ -14,7 +14,11 @@ __all__ = ["Name", "NameEncoding", "decode_name", "decode_text_string"]
 
 
 class NameEncoding(StrEnum):
-    """How a name's bytes became its text."""
+    """How a name's bytes became its text.
+
+    - `UTF8`: The bytes are valid UTF-8.
+    - `LATIN1`: They are no valid UTF-8, and each byte is one character.
+    """
 
     UTF8 = "utf-8"
     LATIN1 = "latin-1"
@@ -24,8 +28,9 @@ class NameEncoding(StrEnum):
 class Name:
     """A name as the file writes it: its bytes, and its text.
 
-    Given by position or by name. The bytes are a name's bytes without its
-    slash, `#xx` resolved.
+    - `raw`: The bytes without the slash, `#xx` resolved.
+    - `text`: What `raw` decodes to, for people.
+    - `encoding`: The `NameEncoding` it was decoded with.
     """
 
     raw: bytes

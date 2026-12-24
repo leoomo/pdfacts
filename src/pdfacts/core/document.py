@@ -107,16 +107,19 @@ class Page(_InThisProcess):
 
     @property
     def index(self) -> int:
+        """The page's place in the document, from 0."""
         self._document._check_open()
         return self._geometry.index
 
     @property
     def geometry(self) -> PageGeometry:
+        """The visible box, the rotation and the transforms to display space."""
         self._document._check_open()
         return self._geometry
 
     @property
     def ref(self) -> PageRef:
+        """The page's index and its object in the file."""
         self._document._check_open()
         return self._ref
 
@@ -444,6 +447,7 @@ class Document(_InThisProcess):
 
     @property
     def pages(self) -> Pages:
+        """The pages, each read when it is first asked for."""
         self._check_open()
         return self._pages
 
@@ -466,6 +470,7 @@ class Document(_InThisProcess):
 
     @property
     def closed(self) -> bool:
+        """Whether close() was called; it can be asked of a closed document."""
         return self._closed
 
     def close(self) -> None:
@@ -693,7 +698,7 @@ def open(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,
+    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Document:
     """Open a PDF file from its bytes.
 
@@ -706,8 +711,6 @@ def open(
     when max_objects is set and the object count is unknown or
     max_forms_per_page is set and QPDF cannot count, and EngineError
     when an engine fails otherwise. MemoryError passes unchanged.
-
-    `_clock` is for tests: the deadline counts from the start of open().
     """
     started = _clock()
     limits = classified(data, password, limits)

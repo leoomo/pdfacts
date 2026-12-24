@@ -5,8 +5,8 @@
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 Structured, verifiable facts from PDF files: text, paths, images,
-annotations and forms — each with explicit geometry, each identical on
-every platform, on two engines.
+annotations and forms — each with explicit geometry, on two engines, and
+compared across three platforms.
 
 pdfacts reads what a PDF *is*, not what one renderer makes of it. The facts
 it returns — glyphs and their boxes in user space, words and lines under
@@ -38,7 +38,7 @@ jobs belong to the engines it stands on.
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
 - [Limits](#limits)
-- [Every value identical on every platform](#every-value-identical-on-every-platform)
+- [Compared across platforms](#compared-across-platforms)
 - [Supported platforms](#supported-platforms)
 - [Interface](#interface)
 - [Versioning](#versioning)
@@ -81,13 +81,16 @@ So pdfacts cannot be installed beside a package that needs other versions of
 pypdfium2 or pikepdf; the installer then reports a conflict or takes an older
 release of that package. Give the two an environment each.
 
-The package is not on a public index yet; install it from a checkout:
+The package is not on a public index yet. Each version is a
+[release](https://github.com/leoomo/pdfacts/releases) with its SHA-256; this adds the
+wheel to a project:
 
 ```bash
-git clone https://github.com/leoomo/pdfacts.git
-cd pdfacts
-uv sync        # or: pip install .
+uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.3.0/pdfacts-0.3.0-py3-none-any.whl"
 ```
+
+`pip install` takes the same address in quotes. A checkout of the repository is
+installed with `uv sync`.
 
 Run Python in that environment, with `uv run python`:
 
@@ -333,17 +336,25 @@ does not end one that runs. Read files from strangers in a process of its own,
 which is ended from outside beyond a time and a memory you choose
 ([SECURITY.md](https://github.com/leoomo/pdfacts/blob/main/SECURITY.md)).
 
-## Every value identical on every platform
+## Compared across platforms
 
 Every change is checked on macOS arm64, Linux arm64 and Linux x86_64
 (`tools/checks.py --all`; there is no hosted continuous integration — the
 checks run on every change, and a pull request quotes its run). Beyond the
 suite, the repository keeps *gates*: corpus runs over 104 real documents
-whose every fact is digested and compared across the three platforms —
-geometry, glyphs, words, lines, paths, images, annotations, inspection,
-decryption, recovery — with per-file receipts recorded in
+that digest named facts — geometry, the glyphs of `TextRules.V1` and `V2`, the
+words and lines of all three rule sets, annotations, inspection, decryption,
+recovery — and compare the digests across the three platforms, with the
+results of the per-file receipts summed up in
 [docs/capabilities.md](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md). Identical means identical:
-same counts, same digests, file by file.
+same counts, same digests, file by file. For each of these measures, all 104
+are, in the run of release 0.3.0. Paths and widgets were compared in an earlier
+measurement, recorded by 2026-09-27; the images are not among these measures.
+
+That is a measurement, not a promise for every file. One difference between
+macOS and Linux is known: `TextRules.V1` gives other boxes for glyphs of a
+font that PDFium reads as Type 1 and whose program is TrueType. A page
+rendered at a low resolution can differ in a few pixels.
 
 ## Supported platforms
 
@@ -382,6 +393,8 @@ has the whole list.
 ## Documentation
 
 - [Architecture](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md): layers and the rules that keep new features additive
+- [Reference](https://github.com/leoomo/pdfacts/blob/main/docs/reference.md): every exported name, its fields and its errors
+- [Questions](https://github.com/leoomo/pdfacts/blob/main/docs/questions.md): what callers meet, each answer with code that runs
 - [Conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md): coordinate spaces, boxes, identity, digests
 - [Capabilities](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md): what works, what does not, what is unknown — with the numbers
 - [Provenance](https://github.com/leoomo/pdfacts/blob/main/docs/provenance.md): where knowledge came from and what may not be copied
