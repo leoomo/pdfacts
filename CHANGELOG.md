@@ -23,18 +23,24 @@ may break callers.
 
 ### Fixed
 
+- `TextRules.V2` and `V3`: a page whose read makes QPDF warn of an object, which
+  QPDF does once, as it first resolves the object, is unknown every time it is
+  read, whichever pages and readers came before. Before, only the first read
+  heard the warning: the page was unknown then and known after, and a page read
+  after another page, or after `paths()`, that resolved the object was known
+  (#244). The text of pages is now read from a view of its own, and where a page
+  heard a warning QPDF does not repeat, the next page is read from a new one.
 - `TextRules.V2` and `V3`: of the two details of an `unreadable` page, "QPDF
   warns while it reads the content" and "QPDF warns that it mis-read an object
-  of the file", the one a page that makes QPDF warn of its content, or mis-read
-  an object, gives no longer depends on what was read before. A page QPDF warns
-  of while it is read is read again: where QPDF warns again, as it does of the
-  content and of the streams it decodes, the page says that QPDF warns while it
-  reads the content, every time; where it does not, as of an object it reads
-  once, the page says that QPDF mis-read an object wherever QPDF has warned of
-  one. Before, the first read of such a page said the first, every later one the
-  second (#242). A page whose only warning is given once, of an object QPDF does
-  not mis-read, still depends on whether another page mis-read one (#244). The
-  reason, and which pages are unknown, are unchanged.
+  of the file", the one a page gives no longer depends on what was read before.
+  A page QPDF warns of while it is read is read again: where QPDF warns again,
+  as it does of the content and of the streams it decodes, the page says that
+  QPDF warns while it reads the content, every time; where it does not, the
+  page says that QPDF mis-read an object where its own warnings say so. Before,
+  the first read of such a page said the first, every later one the second
+  (#242, #244). A page QPDF does not warn of is unknown where QPDF has warned
+  that it mis-read an object of the file, as before: that depends on whether a
+  page or reader that resolved the object came first. The reason is unchanged.
 
 ## 0.3.0 (2026-12-24)
 
