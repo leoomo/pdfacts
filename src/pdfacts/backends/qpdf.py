@@ -348,6 +348,9 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        walk_said: tuple[str, ...] = (),
+        units: tuple[tuple[float | None, bool], ...] | None = (),
+        units_said: tuple[str, ...] = (),
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -392,11 +395,16 @@ class QpdfDocument:
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value.
         self._annotation_view = _QuietView(data, password, _loses_a_value)
-        # The /UserUnit of every page, read once (_user_units): _UNITS_UNREAD
-        # until then, None where QPDF warned. Whether a read was begun in the
-        # walked view, which is read for nothing else after open().
-        self._units: object = _UNITS_UNREAD
-        self._units_begun = False
+        # What the walk of open() said, then the /UserUnit of every page as
+        # open() read it from the walked view (_read_units); None where QPDF
+        # warned while it read them, or warned in the walk that it mis-read
+        # an object.
+        for message in (*walk_said, *units_said):
+            if message not in self._known_warnings:
+                self._warnings.append(message)
+                self._known_warnings.add(message)
+        misread_in_walk = any(not _countable(message) for message in walk_said)
+        self._units = None if units is None or units_said or misread_in_walk else units
         self._closed = False
 
     @classmethod
@@ -420,6 +428,7 @@ class QpdfDocument:
                 # Walked now, so that what QPDF changed is among the warnings
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
+                walk_said, units, units_said = _read_units(walked, pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
         except BaseException:
             for view in views:
@@ -440,6 +449,9 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            walk_said,
+            units,
+            units_said,
         )
 
     def page_count(self) -> int:
@@ -622,57 +634,6 @@ class QpdfDocument:
             return _ANNOT_QUIET_SPENT
         return found
 
-    def _user_units(self) -> tuple[tuple[float | None, bool], ...] | None:
-        """The /UserUnit of every page as _user_unit gives it, in page order;
-        None where QPDF warns while it reads them (#288).
-
-        QPDF warns of an object once, when it first resolves it, and reads a
-        damaged one as null, which is also what an absent key gives. In the
-        view the other facts are read from, the warning may have been given
-        before. So the units are read in the walked view, which nothing reads
-        after open(), all pages at once, and any warning leaves every page's
-        unit unreadable: the answer does not hang on which page, or which
-        other fact, was read first. What QPDF warned of is among the
-        document's warnings, and the answer is kept.
-
-        Where a read was broken off, the walked view may have resolved an
-        object whose warning has gone elsewhere: the units are then read in a
-        view opened for them alone, which gives the same answer.
-        """
-        if self._units is not _UNITS_UNREAD:
-            return self._units  # type: ignore[return-value]
-        if self._units_begun:
-            sources: list[_Input] = []
-            try:
-                view = _opened(
-                    self._data,
-                    self._password,
-                    sources,
-                    attempt_recovery=False,
-                    inherit_page_attributes=False,
-                )
-                try:
-                    view.get_warnings()  # what QPDF says as it opens is not the units'
-                    units = _units_of(view, self._pages)
-                    said = [str(message) for message in view.get_warnings()]
-                finally:
-                    close_each(view)
-            finally:
-                close_each(*sources)
-        else:
-            # Everything the views said so far is collected first, so that what
-            # the walked view says next is what the units raised.
-            self.warnings()
-            self._units_begun = True
-            units = _units_of(self._walked, self._pages)
-            said = [str(message) for message in self._walked.get_warnings()]
-        for message in said:
-            if message not in self._known_warnings:
-                self._warnings.append(message)
-                self._known_warnings.add(message)
-        self._units = None if said else units
-        return self._units  # type: ignore[return-value]
-
     def field_tree(self) -> FieldTree | None:
         """The document's field tree from /AcroForm /Fields; None without /AcroForm."""
         self._check_open()
@@ -714,7 +675,7 @@ class QpdfDocument:
         objgen = self._pages[index]
         with _translated():
             page = self._unwalked.get_object(objgen)
-            units = self._user_units()
+            units = self._units
             user_unit, user_unit_invalid = (None, False) if units is None else units[index]
             return PageObject(
                 object_number=int(objgen[0]),
@@ -5454,15 +5415,31 @@ def _integer(value: object) -> int | None:
     return int(value)
 
 
-# What QpdfDocument._units holds before the units are read.
-_UNITS_UNREAD = object()
+def _read_units(
+    walked: pikepdf.Pdf, pages: tuple[tuple[int, int], ...]
+) -> tuple[tuple[str, ...], tuple[tuple[float | None, bool], ...] | None, tuple[str, ...]]:
+    """What the walk said, the /UserUnit of each page as _user_unit gives it,
+    and what QPDF said while it read them; the units None where QPDF could
+    not read them (#288).
 
-
-def _units_of(
-    view: pikepdf.Pdf, pages: tuple[tuple[int, int], ...]
-) -> tuple[tuple[float | None, bool], ...]:
-    """The /UserUnit of each page object of `view`, as _user_unit gives it."""
-    return tuple(_user_unit(view.get_object(objgen).get("/UserUnit")) for objgen in pages)
+    Read in open(), right after the walk and before anything else reads the
+    walked view, which nothing reads afterwards: so no other read can have
+    taken the warning of a damaged unit first, and the answer does not depend
+    on which page or fact is read first. QPDF warns of an object once, when it
+    first resolves it, and reads a damaged one as null, which is also what an
+    absent key gives. The walk resolves the page dictionaries, and an object
+    stream as a whole: a unit damaged in one is heard in the walk, so a
+    mis-read the walk heard leaves the units unknown too (QpdfDocument).
+    """
+    walk_said = tuple(str(message) for message in walked.get_warnings())
+    try:
+        units: tuple[tuple[float | None, bool], ...] | None = tuple(
+            _user_unit(walked.get_object(objgen).get("/UserUnit")) for objgen in pages
+        )
+    except pikepdf.PdfError:
+        units = None
+    units_said = tuple(str(message) for message in walked.get_warnings())
+    return walk_said, units, units_said
 
 
 def _user_unit(value: object) -> tuple[float | None, bool]:

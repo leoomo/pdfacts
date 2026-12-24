@@ -192,35 +192,71 @@ def test_a_user_unit_qpdf_warns_of_is_unreadable_on_every_page_whatever_is_read_
         assert len(warned) == 1 and "unexpected array close" in warned[0]
 
 
-@pytest.mark.parametrize("then", ["the same page", "the other page", "the warnings"])
-def test_an_interrupt_in_the_read_of_the_units_changes_no_answer(monkeypatch, then):
-    # Broken off after QPDF resolved object 6 and warned, before the warning
-    # was taken: the walked view would give null without a word next time.
-    real = qpdf._units_of
-    calls = []
+def one_page(written: bytes, objects: dict[int, bytes] | None = None) -> bytes:
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: page % written,
+            **(objects or {}),
+        },
+        1,
+    )
 
-    def broken_off(view, pages):
-        calls.append(view)
-        found = real(view, pages)
-        if len(calls) == 1:
-            raise KeyboardInterrupt
-        return found
 
-    monkeypatch.setattr(qpdf, "_units_of", broken_off)
-    with pdfacts.open(UNREADABLE_UNIT) as document_:
-        with pytest.raises(KeyboardInterrupt):
-            document_.pages[0]
-        if then == "the other page":
-            document_.pages[1]
-        elif then == "the warnings":
-            assert document_.warnings  # takes the warning the walked view still holds
-        for index in (0, 1):
-            unit = document_.pages[index].geometry.user_unit
-            assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
-        warned = [text for text in document_.warnings if "(object 6 0, offset" in text]
-        assert len(warned) == 1
-    # The second read was in a view of its own.
-    assert len(calls) == 2 and calls[1] is not calls[0]
+def _in_object_stream() -> bytes:
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    }
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /UserUnit 6 0 R >>"
+    )
+    return build_with_object_stream(objects, [(3, page), (6, b"]")], {3: 0, 6: 1}, 1)
+
+
+# Where the walk of open() already resolved the damaged object (#288 review
+# 203): the page's own dictionary, an object /Resources shares, an object
+# stream that holds the page. Each warns that it reads an array close as null.
+@pytest.mark.parametrize(
+    "data",
+    [
+        one_page(b"/Resources << >> /UserUnit ]"),
+        one_page(b"/Resources 6 0 R /UserUnit 6 0 R", {6: b"]"}),
+        _in_object_stream(),
+        one_page(b"/Resources << >> /UserUnit 2 /Foo ]"),
+    ],
+    ids=["in the page", "shared with /Resources", "in an object stream", "beside a damaged key"],
+)
+def test_a_user_unit_the_walk_heard_damaged_is_unreadable(data):
+    with pdfacts.open(data) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        assert any("unexpected array close" in text for text in document_.warnings)
+
+
+def test_a_damaged_user_unit_refuses_every_page_alike_whatever_is_read_first():
+    # Three pages, only the middle one names the damaged object 6. The
+    # warning is heard in open(), so the form limit, which refuses a page
+    # where QPDF mis-read an object, refuses each page, in every order.
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            3: page % b"",
+            4: page % b"/UserUnit 6 0 R",
+            5: page % b"",
+            6: b"]",
+        },
+        1,
+    )
+    for order in ((0, 1, 2), (1, 0, 2), (2, 1, 0)):
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document_:
+            for index in order:
+                with pytest.raises(LimitUncheckedError):
+                    document_.pages[index]
 
 
 @pytest.mark.parametrize(
