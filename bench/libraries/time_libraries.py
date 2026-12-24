@@ -312,25 +312,35 @@ def measure_once(
     )
     chunks: list[str] = []
     reader = threading.Thread(target=_drain, args=(proc.stdout, chunks), daemon=True)
-    reader.start()
+    reader_started = False
     completed = False
     try:
+        # Setup is protected from the moment the child exists, even if
+        # Thread.start is interrupted; only a started reader is joined.
+        reader.start()
+        reader_started = True
         reason = None
         while True:
             now = time.monotonic()
-            if proc.poll() is not None:
-                break
             if now >= deadline:
-                # Once at the deadline: only a child still running is late.
-                if proc.poll() is not None:
-                    break
                 reason = "TimeoutError"
+                break
+            if proc.poll() is not None:
+                # Completion is timed from when this runner observes it: only
+                # completion first observed by the deadline is timely.
+                if time.monotonic() > deadline:
+                    reason = "TimeoutError"
                 break
             rss = rss_of(proc.pid)
             if rss is not None and rss > limits.memory_bytes:
                 reason = "MemoryLimit"
                 break
-            remaining = deadline - time.monotonic()
+            # An rss_of() read or descheduled parent can run past the clock.
+            after_rss = time.monotonic()
+            if after_rss >= deadline:
+                reason = "TimeoutError"
+                break
+            remaining = deadline - after_rss
             if remaining > 0:
                 time.sleep(min(limits.poll_seconds, remaining))
         if reason is not None:
@@ -345,7 +355,8 @@ def measure_once(
                 pass
             if reason is None:
                 reason = "TimeoutError"
-        reader.join(timeout=10)
+        if reader_started:
+            reader.join(timeout=10)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu = (after.ru_utime + after.ru_stime) - cpu0
         if reason is not None:
@@ -384,7 +395,10 @@ def measure_once(
                 proc.wait(timeout=5.0)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-            reader.join(timeout=5.0)
+            if reader_started:
+                reader.join(timeout=5.0)
+            with contextlib.suppress(Exception):
+                proc.stdout.close()
 
 
 # --- Manifests, environments and suite orchestration -------------------------------------
@@ -489,12 +503,15 @@ def collect_environments(reuse: bool) -> dict:
 
 
 def load_progress(
-    path: Path, expected_meta_hash: str | None = None
+    path: Path,
+    expected_meta_hash: str | None = None,
+    seg_out: dict | None = None,
 ) -> dict[tuple[str, str, str, int], dict]:
     """Load completed rows of progress JSONL, refusing rows of another run.
 
     When `expected_meta_hash` is given, every row must carry that exact
-    `meta_sha256` (rows from an older or differently bound run refuse).
+    `meta_sha256` (rows from an older or differently bound run refuse). With
+    `seg_out` given, each key's recording segment id is placed in it too.
     """
     done: dict[tuple[str, str, str, int], dict] = {}
     if not path.exists():
@@ -508,7 +525,10 @@ def load_progress(
                 raise ValueError(
                     "progress row is not bound to this run's metadata; refusing resume"
                 )
-            done[(row["task"], row["column"], row["file"], row["round"])] = row["result"]
+            key = (row["task"], row["column"], row["file"], row["round"])
+            done[key] = row["result"]
+            if seg_out is not None:
+                seg_out[key] = row.get("segment_id")
     return done
 
 
@@ -528,8 +548,10 @@ def _run_meta(
     environment: dict | None,
 ) -> dict:
     """What a progress file is bound to: file hashes, code commit, limits,
-    environment (Python/platform plus library environment packages where the
-    caller supplies them). Passwords are never part of it."""
+    host identity (platform and machine) AND environment (packages/Python
+    versions). Host identity is bound even when `environment` is given, so
+    package versions alone cannot tie two different hosts together.
+    Passwords are never part of it."""
     return json.loads(
         json.dumps(
             {
@@ -540,6 +562,11 @@ def _run_meta(
                     "cpu_seconds": lim.cpu_seconds,
                     "memory_bytes": lim.memory_bytes,
                     "poll_seconds": lim.poll_seconds,
+                },
+                "host": {
+                    "platform": platform.platform(),
+                    "machine": machine_info(),
+                    "cores": os.cpu_count(),
                 },
                 "environment": environment
                 if environment is not None
@@ -565,18 +592,26 @@ def run_suite(
     """Measure every task, column and file for `rounds` rounds, one child at a time.
 
     Round-major within each task: round 0 for all columns and files, then round 1,
-    and so on. With progress_path given, each finished child is appended and
-    flushed, and bound to run metadata (file hashes, code commit, limits,
-    environment) in a sidecar `<progress>.meta.json` plus a per-row `meta_sha256`;
-    resume=True refuses with ValueError on a missing sidecar or any metadata
-    mismatch instead of attributing old results to a changed run. A fresh run
-    (resume=False) truncates the progress file. A column whose answer is
-    `no interface` is marked not offering the task and no further child of it
-    is spawned (adapters hold `None` for such tasks, independent of the file).
+    and so on. Progress is bound to file hashes, code commit, limits, host
+    identity and environment; resume=True refuses ValueError on any mismatch.
+    Each task block also distinguishes execution segments that produced its
+    measurements (`execution_segments`, `measured_this_invocation`,
+    `reused_rounds_from_progress`) from metadata covering only the latest
+    invocation (`wall_seconds_this_invocation`, `uptime_this_invocation`).
     """
     lim = limits if limits is not None else Limits()
+    segment_id = f"{os.getpid()}-{time.time_ns()}"
+    t_suite = time.monotonic()
+    seg_start_uptime = uptime_fn()
+    meta = None
     meta_hash = None
+    meta_path = None
     done: dict[tuple[str, str, str, int], dict] = {}
+    done_seg: dict[tuple[str, str, str, int], str] = {}
+    measured_keys: set[tuple[str, str, str, int]] = set()
+    segments_info: dict[str, dict] = {
+        segment_id: {"uptime_start": seg_start_uptime, "date": date.today().isoformat()}
+    }
     if progress_path is not None:
         progress_path.parent.mkdir(parents=True, exist_ok=True)
         meta_path = _sidecar_path(progress_path)
@@ -599,24 +634,39 @@ def run_suite(
                 raise ValueError(
                     f"progress run metadata mismatch ({', '.join(changed)}); refusing resume"
                 )
-            done = load_progress(progress_path, expected_meta_hash=meta_hash)
+            old_segments = sidecar.get("segments")
+            if isinstance(old_segments, dict):
+                segments_info = {
+                    **old_segments,
+                    segment_id: {
+                        "uptime_start": seg_start_uptime,
+                        "date": date.today().isoformat(),
+                    },
+                }
+            done = load_progress(progress_path, expected_meta_hash=meta_hash, seg_out=done_seg)
         else:
             # Fresh run: never leave earlier rows in the progress file.
             progress_path.write_text("", encoding="utf-8")
-            meta_path.write_text(
-                json.dumps({"meta": meta, "meta_sha256": meta_hash}, indent=1, sort_keys=True)
-                + "\n",
-                encoding="utf-8",
+        meta_path.write_text(
+            json.dumps(
+                {"meta": meta, "meta_sha256": meta_hash, "segments": segments_info},
+                indent=1,
+                sort_keys=True,
             )
+            + "\n",
+            encoding="utf-8",
+        )
     no_interface: set[tuple[str, str]] = set()
     for (task, col, _file, _rnd), result in done.items():
         if result.get("no interface"):
             no_interface.add((task, col))
 
     task_blocks: dict[str, dict] = {}
+    task_used_keys: dict[str, set] = {}
     for task in tasks:
         up_before = uptime_fn()
         t_task = time.monotonic()
+        used: set[tuple[str, str, str, int]] = set()
         for rnd in range(rounds):
             for col in TASK_COLUMNS[task]:
                 for f in files:
@@ -640,6 +690,8 @@ def run_suite(
                         )
                         result = measure_fn(command, env, lim)
                         done[key] = result
+                        done_seg[key] = segment_id
+                        measured_keys.add(key)
                         if progress_path is not None:
                             with progress_path.open("a", encoding="utf-8") as handle:
                                 handle.write(
@@ -651,6 +703,7 @@ def run_suite(
                                             "round": rnd,
                                             "result": result,
                                             "meta_sha256": meta_hash,
+                                            "segment_id": segment_id,
                                         }
                                     )
                                     + "\n"
@@ -668,17 +721,19 @@ def run_suite(
             per_file = {}
             for f in files:
                 name = f["file"]
-                entries = [
-                    done[(task, col, name, r)]
-                    for r in range(rounds)
-                    if (task, col, name, r) in done
-                ]
+                entries = []
+                for r in range(rounds):
+                    ekey = (task, col, name, r)
+                    if ekey in done:
+                        entries.append(done[ekey])
+                        used.add(ekey)
                 if len(entries) < rounds:
                     raise RuntimeError(
                         f"incomplete rounds for {task}, {col}, {name}: {len(entries)}"
                     )
                 per_file[name] = best_round(entries)
             columns_out[col] = per_file
+        task_used_keys[task] = used
         task_blocks[task] = {
             "question": TASKS[task],
             "wall_seconds": round(time.monotonic() - t_task, 2),
@@ -687,6 +742,39 @@ def run_suite(
             "uptime": {"before": up_before, "after": up_after},
             "columns": columns_out,
         }
+
+    if progress_path is not None and meta_path is not None and meta is not None:
+        segments_info[segment_id]["uptime_end"] = uptime_fn()
+        segments_info[segment_id]["wall_seconds"] = round(time.monotonic() - t_suite, 2)
+        meta_path.write_text(
+            json.dumps(
+                {"meta": meta, "meta_sha256": meta_hash, "segments": segments_info},
+                indent=1,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    for task, block in task_blocks.items():
+        used = task_used_keys[task]
+        m_now = sum(1 for k in used if k in measured_keys)
+        r_old = len(used) - m_now
+        sids = sorted({done_seg[k] for k in used if done_seg.get(k)})
+        block["execution_segments"] = [
+            {
+                "segment": sid,
+                "uptime_start": segments_info.get(sid, {}).get("uptime_start"),
+                "uptime_end": segments_info.get(sid, {}).get("uptime_end"),
+            }
+            for sid in sids
+        ]
+        block["measured_this_invocation"] = m_now
+        block["reused_rounds_from_progress"] = r_old
+        block["wall_seconds_this_invocation"] = block["wall_seconds"]
+        block["uptime_this_invocation"] = block["uptime"]
+        block["wall_seconds_scope"] = (
+            "latest invocation only (wall time spent in this invocation on this task)"
+        )
     return task_blocks
 
 
@@ -811,6 +899,12 @@ def main(argv: list[str] | None = None) -> int:
         "machine": machine_info(),
         "wall_seconds": round(time.monotonic() - t_start_wall, 2),
         "uptime": {"before": up_start, "after": up_end},
+        "metadata_scope": (
+            "top-level date, platform, machine, wall_seconds and uptime describe only the "
+            "latest invocation that wrote this receipt; task measurements can come from "
+            "earlier resumed segments, distinguished per task under execution_segments, "
+            "measured_this_invocation and reused_rounds_from_progress"
+        ),
         "rounds": options.rounds,
         "limits": {
             "wall_seconds": SECONDS,

@@ -806,3 +806,240 @@ def test_run_suite_refuses_legacy_unbound_progress_and_overwrites_on_fresh_run(t
     )
     rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert rows and all(row["result"]["count"] == 222 for row in rows), rows
+
+
+# --- Re-review of 5521b18: three remaining blocking findings --------------------------
+
+
+def test_r3_delayed_rss_sample_rejects_completion_after_deadline():
+    # Reviewer repro: child sleeps 40 ms (> 20 ms wall budget); one delayed
+    # parent RSS sample (0.2 s) sees it already exited and must not accept it.
+    cmd = [
+        sys.executable,
+        "-c",
+        "import time,json; time.sleep(.04); "
+        'print(json.dumps({"value":1,"rss_bytes":4,"low level":False}))',
+    ]
+    got = tl.measure_once(
+        cmd, dict(os.environ), tl.Limits(wall_seconds=0.02), rss_of=lambda pid: time.sleep(0.2)
+    )
+    assert got == {"failed": "TimeoutError"}, got
+
+
+def test_r3_slow_rss_sampler_within_budget_control_succeeds():
+    # Control: slow RSS sampler (0.05 s) but generous 5 s wall budget: timely.
+    cmd = [
+        sys.executable,
+        "-c",
+        'import json; print(json.dumps({"value":3,"rss_bytes":4,"low level":False}))',
+    ]
+    got = tl.measure_once(
+        cmd,
+        dict(os.environ),
+        tl.Limits(wall_seconds=5, memory_bytes=512 * MIB),
+        rss_of=lambda pid: (time.sleep(0.05), 1024)[1],
+    )
+    assert got["count"] == 3, got
+
+
+def test_r3_keyboard_interrupt_on_thread_start_kills_child():
+    # Reviewer repro: Thread.start raises KeyboardInterrupt after Popen
+    # already spawned the child. Child process group must be killed and child reaped.
+    from unittest.mock import patch
+
+    held = []
+
+    def start_popen(*a, **kw):
+        proc = subprocess.Popen(*a, **kw)
+        held.append(proc)
+        return proc
+
+    try:
+        with patch.object(tl.threading.Thread, "start", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                tl.measure_once(
+                    [sys.executable, "-c", "import time;time.sleep(2)"],
+                    dict(os.environ),
+                    tl.Limits(),
+                    popen=start_popen,
+                )
+        assert held and held[0].poll() is not None, (
+            f"child still running after interrupt on Thread.start: "
+            f"{held[0].poll() if held else None}"
+        )
+    finally:
+        for proc in held:
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    proc.kill()
+            proc.wait()
+
+
+def test_r3_resume_refuses_host_change_even_with_package_env(tmp_path):
+    from unittest.mock import patch
+
+    # Reviewer repro 3: environment= given replaces platform check; host B
+    # must not silently reuse host A's progress or report A's load/wall for it.
+    fs = [{"file": "x.pdf", "path": "x.pdf", "password": "", "sha256": "0" * 64}]
+
+    def run(host, k):
+        with patch.object(tl.platform, "platform", return_value=host):
+            return tl.run_suite(
+                fs,
+                tasks=("open-pages",),
+                rounds=1,
+                progress_path=tmp_path / "p",
+                measure_fn=lambda *a, _k=k: {"time": 1.0, "count": _k, "rss_bytes": 4},
+                uptime_fn=lambda: host,
+                environment={"pdfacts": {"python": "3.13"}},
+            )["open-pages"]
+
+    run("A", 1)
+    with pytest.raises(ValueError):
+        run("B", 2)
+
+
+def test_r3_resume_refuses_machine_change_with_same_platform(tmp_path, monkeypatch):
+    fs = [{"file": "x.pdf", "path": "x.pdf", "password": "", "sha256": "0" * 64}]
+    info_a = {"model": "HostModel-A", "cpu_model": "CPU-A", "cores": 8, "os": "same-platform"}
+    info_b = {"model": "HostModel-B", "cpu_model": "CPU-B", "cores": 16, "os": "same-platform"}
+    monkeypatch.setattr(tl, "machine_info", lambda: info_a, raising=False)
+    _one_cell(fs, tmp_path / "p", lambda *a: {"time": 1.0, "count": 1, "rss_bytes": 4})
+    monkeypatch.setattr(tl, "machine_info", lambda: info_b, raising=False)
+    with pytest.raises(ValueError):
+        _one_cell(fs, tmp_path / "p", lambda *a: {"time": 1.0, "count": 2, "rss_bytes": 4})
+
+
+def _one_cell(files, progress, fn, uptime_label="up"):
+    return tl.run_suite(
+        files,
+        tasks=("open-pages",),
+        rounds=1,
+        progress_path=progress,
+        measure_fn=fn,
+        uptime_fn=lambda: uptime_label,
+    )["open-pages"]
+
+
+def test_r3_run_suite_distinguishes_segments_and_labels_invocation_metadata(tmp_path):
+    files = [
+        {
+            "id": str(i),
+            "file": f"f{i}.pdf",
+            "path": f"/constructed/f{i}.pdf",
+            "password": "",
+            "sha256": (f"{i}" * 64),
+        }
+        for i in range(4)
+    ]
+    lim = tl.Limits(wall_seconds=10, cpu_seconds=10, memory_bytes=512 * MIB)
+    total_cells = 4 * len(tl.TASK_COLUMNS["open-pages"])  # 1 round
+
+    state = {"left": 7}
+
+    def flaky(command, env, limits):
+        if state["left"] == 0:
+            raise RuntimeError("constructed interruption after 7 cells")
+        state["left"] -= 1
+        return {"time": 1.0, "count": 10, "rss_bytes": 4}
+
+    p = tmp_path / "progress.jsonl"
+    with pytest.raises(RuntimeError, match="constructed interruption"):
+        tl.run_suite(
+            files,
+            tasks=("open-pages",),
+            rounds=1,
+            limits=lim,
+            progress_path=p,
+            measure_fn=flaky,
+            uptime_fn=lambda: "up-seg-A",
+        )
+
+    calls_b = []
+
+    def measure_b(command, env, limits):
+        calls_b.append(1)
+        return {"time": 2.0, "count": 20, "rss_bytes": 4}
+
+    blk_b = tl.run_suite(
+        files,
+        tasks=("open-pages",),
+        rounds=1,
+        limits=lim,
+        progress_path=p,
+        measure_fn=measure_b,
+        uptime_fn=lambda: "up-seg-B",
+    )["open-pages"]
+    assert len(calls_b) == total_cells - 7
+
+    segs = blk_b.get("execution_segments")
+    assert isinstance(segs, list) and len(segs) == 2, segs
+    seg_up_starts = sorted(s.get("uptime_start") for s in segs)
+    assert seg_up_starts == ["up-seg-A", "up-seg-B"], seg_up_starts
+    assert blk_b.get("measured_this_invocation") == len(calls_b), blk_b.get(
+        "measured_this_invocation"
+    )
+    assert blk_b.get("reused_rounds_from_progress") == 7, blk_b.get("reused_rounds_from_progress")
+    assert "wall_seconds_this_invocation" in blk_b and "uptime_this_invocation" in blk_b
+    assert blk_b["uptime_this_invocation"]["before"] == "up-seg-B"
+
+    # Third run with zero work: labels current invocation separately from segments of results.
+    def forbidden(*a):
+        raise AssertionError("zero-work resume measured a cell")
+
+    blk_c = tl.run_suite(
+        files,
+        tasks=("open-pages",),
+        rounds=1,
+        limits=lim,
+        progress_path=p,
+        measure_fn=forbidden,
+        uptime_fn=lambda: "up-seg-C",
+    )["open-pages"]
+    assert blk_c.get("measured_this_invocation") == 0
+    assert blk_c.get("reused_rounds_from_progress") == total_cells
+    assert blk_c.get("uptime_this_invocation", {}).get("before") == "up-seg-C"
+    seg_c_starts = sorted(s.get("uptime_start") for s in blk_c.get("execution_segments") or [])
+    assert seg_c_starts == ["up-seg-A", "up-seg-B"], seg_c_starts
+
+    # Passwords never written into sidecar segments or metadata.
+    sidecar = tmp_path / "progress.jsonl.meta.json"
+    assert sidecar.is_file()
+    assert "topsecret" not in sidecar.read_text(encoding="utf-8")
+
+
+def test_r3_main_receipt_labels_invocation_scope(tmp_path, monkeypatch):
+    files = [
+        {
+            "id": "1",
+            "file": "a.pdf",
+            "path": "/constructed/a.pdf",
+            "password": "",
+            "sha256": "1" * 64,
+            "bytes": 120,
+        }
+    ]
+    monkeypatch.setattr(tl, "load_files", lambda *a, **k: files)
+    monkeypatch.setattr(tl, "collect_environments", lambda reuse: {"pdfacts": {"python": "3.13"}})
+    block = {
+        "open-pages": {
+            "question": "open",
+            "reference": "pdfacts",
+            "files_total": 1,
+            "wall_seconds": 0.0,
+            "uptime": {"before": "u", "after": "u"},
+            "columns": {
+                "pdfacts": {"a.pdf": {"time": 1.0, "rss_bytes": 4, "count": 1, "low level": False}}
+            },
+        }
+    }
+    monkeypatch.setattr(tl, "run_suite", lambda *a, **k: block)
+    receipt = tmp_path / "r.json"
+    prog = tmp_path / "p.jsonl"
+    rc = tl.main(["--receipt", str(receipt), "--progress", str(prog), "--rounds", "1"])
+    assert rc == 0
+    saved = json.loads(receipt.read_text(encoding="utf-8"))
+    scope = saved.get("metadata_scope")
+    assert isinstance(scope, str) and "latest invocation" in scope, scope
