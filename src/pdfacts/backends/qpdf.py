@@ -1010,21 +1010,27 @@ class QpdfDocument:
             read = self._read_page_text(page, top, objgen, cap)
             if isinstance(read, ContentText):
                 return read
-            machine, colours, said = read
             lost = ContentText(
                 (), False, ("unreadable", "QPDF warns that it mis-read an object of the file")
             )
+            machine, colours, said = read
             if not said:
                 if misread or self._misread():
                     return lost
                 return ContentText(
                     tuple(machine.glyphs), False, None, tuple(machine.shows), colours.used()
                 )
+            # The first read is not kept while the page is read again.
+            del read, machine, colours, said
             # QPDF warns of the content and of the streams it decodes each time it
             # reads them, but of some objects once, as it first reads them: the
             # page is read again, and what QPDF says again it says on every later
-            # read. Which detail the page gives does not depend on whether this
-            # page or another was read first (#242).
+            # read. A page that makes QPDF warn of its content, or mis-read an
+            # object, gives the same detail whichever page was read first (#242).
+            # A page whose only warning is given once, of an object it does not
+            # mis-read, says that QPDF mis-read an object where QPDF has warned of
+            # one on another page, and otherwise that it warns while it reads the
+            # content (#244).
             again = self._read_page_text(page, top, objgen, cap)
             if isinstance(again, ContentText):
                 return again
