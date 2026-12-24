@@ -198,7 +198,9 @@ Where a page is visible, how it is turned, and the transforms to show it.
 
 - `index`: The page's index, from 0.
 - `visible_box`: The media box intersected with the crop box, in user
-  space.
+  space. Where a page has no media box the engines can use, both take US
+  Letter, 612 by 792, in its place, and `Document.warnings` holds QPDF's
+  warning.
 - `rotation`: Clockwise: 0, 90, 180 or 270.
 - `user_unit`: The file's `/UserUnit`, the size of a user space unit in
   1/72 inch; 1.0 where the file does not state it. It does not scale
