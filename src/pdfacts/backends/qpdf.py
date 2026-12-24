@@ -350,6 +350,7 @@ class QpdfDocument:
         data: bytes,
         password: str | None,
         prep_plan: tuple[tuple[tuple[int, int], ...], tuple[int, ...]] | None = None,
+        initial_warnings: Sequence[str] = (),
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._walked = walked
@@ -366,6 +367,10 @@ class QpdfDocument:
         self._warnings: list[str] = []
         # The same warnings as a set: a damaged file can give tens of thousands.
         self._known_warnings: set[str] = set()
+        for message in initial_warnings:
+            if message not in self._known_warnings:
+                self._warnings.append(message)
+                self._known_warnings.add(message)
         # One fresh prepared view shared by a paths()/images() colour-pairing batch's
         # pattern and appearance steps; its warnings list `said` holds every warning
         # drained from that view, never warnings from another view (#243).
@@ -423,9 +428,9 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
-                prep_plan = None
+                candidate_plan = None
                 if objects_as_written and pages == as_written and as_written is not None:
-                    prep_plan = (
+                    candidate_plan = (
                         _page_tree_objgen_order(unwalked),
                         tuple(
                             dict.fromkeys(
@@ -435,6 +440,15 @@ class QpdfDocument:
                             )
                         ),
                     )
+                # Round 2 (#277, review task 212): a damaged object the plan does
+                # not list (e.g. /Kids QPDF reads as null) can make open()'s
+                # unprepared view warn. Only use a replay plan when that view
+                # gave NO warning up to and including _prepared (and plan
+                # collection itself); drain the warnings here because reading
+                # them empties the queue and hand them to the document so they
+                # are still reported by warnings(). Any warning -> full _prepared.
+                unwalked_warnings = [str(m) for m in unwalked.get_warnings()]
+                prep_plan = None if unwalked_warnings else candidate_plan
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -455,6 +469,7 @@ class QpdfDocument:
             data,
             password,
             prep_plan=prep_plan,
+            initial_warnings=unwalked_warnings,
         )
 
     def page_count(self) -> int:
@@ -1219,7 +1234,9 @@ class QpdfDocument:
         dict rebuild and object-stream header re-parsing: each fresh view still
         starts with the same QPDF object and stream cache and hears the same
         once-per-view warnings, with no call observing an earlier call.
-        Files that did not pass those checks run full `_prepared` unchanged.
+        A plan is only made when `unwalked` gave no warning at open up to and
+        including `_prepared` (its warnings are handed to the document). Files
+        with such warnings or failing those checks run full `_prepared`.
         """
         if self._prep_plan is None:
             _prepared(view)
