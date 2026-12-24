@@ -6,7 +6,7 @@ The only module allowed to import pypdfium2.
 from __future__ import annotations
 
 import ctypes
-import itertools
+import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -140,34 +140,53 @@ def _substitutes_file() -> tuple[bytes, bytes]:
 
 
 _BEFORE_SLANT, _AFTER_SLANT = _substitutes_file()
-# PDFium keeps the outline it made for a weight, a width and a slant while a font
-# that uses it is open, and then sets nothing. A slant of its own each time makes
-# it set the font. It does not change the weight or the width.
-_SLANTS = itertools.cycle(range(1, 2**31))
+# PDFium keeps the outline it made for a glyph, a weight, a width and a slant while
+# a font that uses it is open, and then sets nothing. The file's /ItalicAngle is
+# minus the slant, which PDFium keys the outline by as it is; the weight and the
+# width do not depend on it. A slant of its own each time makes PDFium set the
+# fonts. A file that writes the same slant and weight takes that place first, so
+# the slants begin at a place of their own for each process, which no file can
+# know (issue #241). From 1 to 2**31 - 1: minus it is an int that is not INT_MIN.
+_MOST_SLANT = 2**31 - 1
+_slant = 1 + secrets.randbelow(_MOST_SLANT)
 
 
 def _reset_substitutes() -> None:
     """Give PDFium's two variable fonts the weight and width of a new process.
 
     Called before every page is loaded: a page's glyphs are measured then. Any
-    code in the process may have drawn since, also without pdfacts.
+    code in the process may have drawn since, also without pdfacts. What PDFium
+    measures while it draws, the text of a pattern or of an appearance, is not
+    covered (docs/conventions.md, "Fonts").
+
+    The raw calls: between the load and the try that closes it, nothing else
+    runs that an interrupt could stop.
     """
-    data = b"%s%010d%s" % (_BEFORE_SLANT, next(_SLANTS), _AFTER_SLANT)
-    document = pypdfium2.PdfDocument(data)
+    global _slant
+    slant = _slant
+    _slant = slant % _MOST_SLANT + 1
+    data = b"%s%010d%s" % (_BEFORE_SLANT, slant, _AFTER_SLANT)
+    raw = pdfium_c.FPDF_LoadMemDocument64(data, len(data), None)
     try:
-        page = document[0]
+        if not raw:
+            raise EngineFailure(FailureKind.OTHER, "PDFium could not reset its substitute fonts")
+        page = pdfium_c.FPDF_LoadPage(raw, 0)
         try:
             for number in range(len(_SUBSTITUTES)):
-                shown = pdfium_c.FPDFPage_GetObject(page.raw, number)
-                font = pdfium_c.FPDFTextObj_GetFont(shown)
-                if not pdfium_c.FPDFFont_GetGlyphPath(font, ord("H"), 1.0):
+                shown = pdfium_c.FPDFPage_GetObject(page, number) if page else None
+                font = pdfium_c.FPDFTextObj_GetFont(shown) if shown else None
+                if not font or not pdfium_c.FPDFFont_GetGlyphPath(font, ord("H"), 1.0):
                     raise EngineFailure(
                         FailureKind.OTHER, "PDFium could not reset its substitute fonts"
                     )
         finally:
-            page.close()
+            if page:
+                pdfium_c.FPDF_ClosePage(page)
     finally:
-        document.close()
+        if raw:
+            pdfium_c.FPDF_CloseDocument(raw)
+        # PDFium reads from the bytes until the document is closed.
+        del data
 
 
 # The most pixels a side of a rendered page may have: PDFium takes it as a C int.

@@ -23,11 +23,13 @@ may break callers.
 
 ### Fixed
 
-- `TextRules.V1`: the boxes of glyphs in a font that is not embedded, and so of
-  words and lines, no longer depend on what the process rendered before. Nor does
-  `render()` where such a font has no `/Widths`. The boxes are those of a process
-  that has rendered nothing; the width PDFium has for `N` and `Ñ` in its font
-  without serifs is a thousandth of the font size smaller ("Fonts", #241).
+- `TextRules.V1`: the glyphs of a font that is neither embedded nor one of the
+  standard 14, and so words and lines, no longer depend on what the process read
+  or rendered before. They are those of a process that has drawn nothing, but
+  that in PDFium's font without serifs `N` and `Ñ` are a thousandth of the font
+  size narrower, and where the font has no `/Widths` move the glyphs after them
+  as far. `render()` of a page whose pattern or annotation appearance draws text
+  in such a font can still differ from one rendering to the next ("Fonts", #241).
 
 ## 0.3.0 (2026-12-24)
 

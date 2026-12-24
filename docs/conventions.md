@@ -609,9 +609,19 @@ policy. It is installed before the first document is opened, and
 `engine_info()` names it in `font_policy`, because it changes the facts.
 
 PDFium stands two variable fonts in for the fonts that are neither embedded nor
-one of the standard 14, and leaves them as the glyph drawn last needed them. Every
-page is read and rendered with both as they are before anything is drawn, so
-that no other file and no earlier rendering changes a box (#241).
+one of the standard 14, and leaves them as the glyph drawn last needed them.
+Before each page is loaded, pdfacts sets both to the weight and width they have
+before anything is drawn, as near as PDFium can be told: what was read or
+rendered before, by pdfacts or by other code in the process, changes no glyph
+of `TextRules.V1` (#241). Two limits:
+
+- In the font without serifs, `N` and `Ñ` are a thousandth of the font size
+  narrower than in a process that has drawn nothing; where the font has no
+  `/Widths`, each moves the glyphs after it as far.
+- What PDFium measures while it draws a page, the text of a pattern or of an
+  annotation's appearance in such a font, is measured after what the page drew
+  before it, and PDFium keeps what it drew: `render()` of such a page can give
+  other pixels the second time.
 
 Reason: 28 of 104 files gave different glyph facts on macOS and Linux. With
 host fonts ignored, all 104 were identical on macOS arm64, Linux arm64 and
