@@ -71,7 +71,10 @@ Publishing needs the maintainer's go-ahead for that version. The steps:
    [CHANGELOG.md](CHANGELOG.md) to the version and its date, says there what a
    caller has to change, and records the gates in
    [docs/capabilities.md](docs/capabilities.md). It sets the version in the address
-   under "Installation" of the [README](README.md) too. It is merged like any other.
+   under "Installation" of the [README](README.md) too. Before it is merged, the
+   gates of step 1 run again on its last commit, on the three platforms and the
+   time gate alone on a quiet machine, so that their receipts name that commit
+   and the release version. It is merged like any other.
 3. The merge commit is tagged `vX.Y.Z`, and the wheel and the source archive are
    built from a clean checkout of the tag with `uv build`.
 4. The GitHub release holds that section of the changelog, both files and their
@@ -79,7 +82,9 @@ Publishing needs the maintainer's go-ahead for that version. The steps:
 5. The published files are downloaded, their SHA-256 compared, and the wheel
    installed into an empty environment outside the checkout, where the quick start
    of the README is run with it and `pdfacts.engine_info()` names the version and
-   the engines.
+   the engines. The tag is installed too, from its source, into another fresh
+   environment:
+   `uv run --isolated --no-project --with "pdfacts @ git+https://github.com/leoomo/pdfacts.git@vX.Y.Z" python -c "import pdfacts; print(pdfacts.engine_info())"`.
 6. A pull request sets `version` to the next minor version with `.dev0`, for
    example `0.5.0.dev0` after `0.4.0`, and brings `uv.lock` in line. A build
    from `main` then never names a released version, whose facts it may not
