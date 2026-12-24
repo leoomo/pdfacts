@@ -2205,3 +2205,276 @@ def test_r6_2_paths_optional_open_cleanup_interrupts_win_over_unreadable(exc):
         # After patch removed, document closes cleanly:
         d.close()
         assert seen, "close_each never called _Input.close during failed optional open cleanup"
+
+
+# --- Round 7 (review task 175: Filter/DecodeParms shape, all ObjStm containers) ---
+
+
+def _r7_delta(a: bytes, k: int) -> bytes:
+    return bytes((c - d) % 256 for c, d in zip(a, b"\0" * k + a, strict=False))
+
+
+def _r7_filter_pair_file(h: bytes) -> bytes:
+    # Reviewer task 175 filter construction verbatim: `a` is the 7-wide
+    # segmented path, `r` the 5-wide `re`; TIFF predictor 2 decodes to `r`
+    # when PDFium and QPDF disagree on parameter array shape.
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f"
+    a = b"%\n" + s + b"\n%"
+    raw = _r7_delta(a, 1) + (b"%\n" + r + b"\n%").ljust(len(a))
+    return page_file(
+        r,
+        extra={
+            5: stream(
+                zlib.compress(raw),
+                b"/Filter " + h + b" /DecodeParms [<< /Columns %d /Predictor 2 >>]" % len(a),
+            )
+        },
+    )
+
+
+def test_r7_filter_name_with_decode_parms_array_is_unreadable_not_wrong_label():
+    data = _r7_filter_pair_file(b"/FlateDecode")
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and len(p) == 1
+        sub = p[0].subpaths[0]
+        # Construction: the mismatched pair makes PDFium decode `r` (`0 0 5 5 re f`).
+        assert sub.segments[1].end.x == pytest.approx(5.0)
+        assert isinstance(sub.written_as, Unknown)
+        assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert d.warnings == ()
+
+
+def test_r7_filter_array_with_decode_parms_array_known_control():
+    data = _r7_filter_pair_file(b"[/FlateDecode]")
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and len(p) == 1
+        sub = p[0].subpaths[0]
+        # Construction: the matching array/array pair decodes `s` (7-wide, segments).
+        assert sub.segments[1].end.x == pytest.approx(7.0)
+        assert sub.written_as is S
+        assert d.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("filter_and_parms", "known"),
+    [
+        (b"/Filter [/FlateDecode] /DecodeParms << /Predictor 1 >>", False),
+        (
+            b"/Filter [/FlateDecode] /DecodeParms [<< /Predictor 1 >> << /Predictor 1 >>]",
+            False,
+        ),
+        (b"/Filter [/FlateDecode]", False),
+        (b"/Filter /FlateDecode /DecodeParms << /Predictor 1 >>", True),
+    ],
+    ids=[
+        "array-filter-with-dict-parms",
+        "mismatched-array-lengths",
+        "array-filter-without-parms",
+        "name-filter-with-matching-dict-control",
+    ],
+)
+def test_r7_filter_decode_parms_shape_rules(filter_and_parms, known):
+    # Each Flate stream decodes with Predictor 1 to `r` (`0 0 5 5 re f`) for
+    # both engines; only the /Filter vs /DecodeParms shape differs.
+    data = page_file(
+        b"0 0 5 5 re f",
+        extra={5: stream(zlib.compress(b"0 0 5 5 re f"), filter_and_parms)},
+    )
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and p and p[0].subpaths
+        ws = [s.written_as for pa in p for s in pa.subpaths]
+        if known:
+            assert ws and all(w is R for w in ws), ws
+        else:
+            assert ws and all(
+                isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
+            ), ws
+
+
+def _r7_row(prefix: bytes, v: bytes, w: bytes) -> bytes:
+    return (_r7_delta(prefix + b"%\n /" + v + b" %", 10) + b"\n/" + w + b" ").ljust(40)
+
+
+def _r7_objstm_dependency_data(case: int, gen: int) -> bytes:
+    from synthetic.builder import build_with_object_stream
+
+    s = b"0 0 m 7 0 l 7 9 l 0 9 l h f"
+    r = b"0 0 5 5 re f"
+    f = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+    o = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        10: b"2",
+        11: stream(s, f),
+        12: stream(r, f),
+    }
+    if case == 0:
+        page = b"/Contents 6 0 R"
+        x, y = b"[11 0 R]", b"[12 0 R]"
+    elif case == 1:
+        page = b"/Annots [5 0 R]"
+        o[5] = b"<< /Type /Annot /Subtype /Square /Rect [0 0 50 50] /F 4 /AP 6 0 R >>"
+        for i in [11, 12]:
+            o[i + 2] = stream(b"/X Do", f + b" /Resources << /XObject << /X %d 0 R >> >>" % i)
+        x, y = b"<< /N 13 0 R >>", b"<< /N 14 0 R >>"
+    else:
+        page = b"/Resources << /XObject << /X 11 0 R /Y 12 0 R >> >> /Contents 5 0 R"
+        o[5] = stream(b"/X Do /Y Do")
+        for i, j in [(11, 6), (12, 9)]:
+            o[i] = o[i].replace(b"/Form", b"%d 0 R" % j)
+    if case < 2:
+        page += b" /Resources << >>"
+    o[4] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] " + page + b" >>"
+    if case < 2:
+        raw = _r7_delta(b"6 0 %\n " + x + b" %", 5) + b"\n" + y + b" "
+        raw = raw.ljust((len(raw) + 4) // 5 * 5)
+        t = (1, 4, len(raw) // 5, 5)
+        slots = [(6, b" " * 300)]
+    else:
+        raw = _r7_row(b"6 0 9 31 ", b"Form", b"Null") + _r7_row(b" " * 9, b"Null", b"Form")
+        t = (2, 9, 4, 10)
+        slots = [(6, b" " * 31), (9, b" " * 300)]
+    b = build_with_object_stream(o, slots, {k: i for i, (k, _v) in enumerate(slots)}, 1)
+    obj = stream(
+        zlib.compress(raw),
+        b"/Type /ObjStm /N %d /First %d /Filter /FlateDecode "
+        b"/DecodeParms << /Columns %d /Colors %d /Predictor 10 %d R >>" % (t + (gen,)),
+    )
+    # Builder writes uncompressed objects in ascending number order, then
+    # object 7 (the ObjStm), then object 8 (the XRef stream). Re-lay out from
+    # object 7 on with exact new offsets for 7, 8 and unchanged uncompressed ones.
+    i7 = b.index(b"7 0 obj\n")
+    i8 = b.index(b"8 0 obj\n", i7)
+    body = b[:i7] + b"7 0 obj\n" + obj + b"\nendobj\n"
+    where7 = i7
+    at_xref = len(body)
+    import struct as _st
+
+    where_uncomp = {n: b.index(b"%d 0 obj\n" % n) for n in o}
+    xsize = max(max(o), 20) + 1
+    comp_map = {num: idx for idx, (num, _b) in enumerate(slots)}
+    rows = []
+    for n in range(xsize):
+        if n in where_uncomp:
+            rows.append(_st.pack(">BIH", 1, where_uncomp[n], 0))
+        elif n == 7:
+            rows.append(_st.pack(">BIH", 1, where7, 0))
+        elif n == 8:
+            rows.append(_st.pack(">BIH", 1, at_xref, 0))
+        elif n in comp_map:
+            rows.append(_st.pack(">BIH", 2, 7, comp_map[n]))
+        else:
+            rows.append(_st.pack(">BIH", 0, 0, 65535 if n == 0 else 0))
+    table = b"".join(rows)
+    xobj = (
+        b"8 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d >>\nstream\n"
+        % (xsize, len(table))
+        + table
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % at_xref
+    )
+    _ = i8
+    return bytes(body) + xobj
+
+
+@pytest.mark.parametrize("case", [0, 1, 2], ids=["contents-array", "ap-dict", "subtype"])
+@pytest.mark.parametrize("gen", [1, 0], ids=["gen-1", "gen-0"])
+def test_r7_objstm_container_refusal_reaches_all_dependencies(case, gen):
+    data = _r7_objstm_dependency_data(case, gen)
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and p
+        subs = [s for pa in p for s in pa.subpaths]
+        assert subs
+        # Construction: PDFium draws the 7-wide segmented form(s) (`s`).
+        assert subs[0].segments[1].end.x == pytest.approx(7.0)
+        assert all(
+            isinstance(s.written_as, Unknown) and s.written_as.reason is UnknownReason.UNREADABLE
+            for s in subs
+        ), [s.written_as for s in subs]
+
+
+def _r7_standalone_bad_objstm_file() -> bytes:
+    """File whose page content is a plain uncompressed stream, plus an
+    unreferenced compressed object 20 in ObjStm 7 whose /Filter is a name and
+    /DecodeParms an array (shape mismatch on the container)."""
+    import struct as _struct
+
+    stm_data = zlib.compress(b"20 0 2")
+    stm_obj = stream(
+        stm_data,
+        b"/Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /DecodeParms [<< /Predictor 1 >>]",
+    )
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 5 0 R >>",
+        5: stream(b"0 0 5 5 re f"),
+        7: stm_obj,
+    }
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    where = {}
+    for num in sorted(objects):
+        where[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, objects[num])
+    at_xref = len(out)
+    size = 21
+    rows = []
+    for n in range(size):
+        if n in where:
+            rows.append(_struct.pack(">BIH", 1, where[n], 0))
+        elif n == 20:
+            rows.append(_struct.pack(">BIH", 2, 7, 0))
+        else:
+            rows.append(_struct.pack(">BIH", 0, 0, 65535 if n == 0 else 0))
+    table = b"".join(rows)
+    out += b"8 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d >>\nstream\n" % (
+        size,
+        len(table),
+    )
+    out += table + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % at_xref
+    return bytes(out)
+
+
+def test_r7_unused_bad_objstm_container_also_refuses_wholesale():
+    # Page 0's own content stream is plain and clean, and object 20 in the bad
+    # ObjStm is never referenced by the page: under wholesale refusal the
+    # document's written_as is still Unknown(unreadable).
+    data = _r7_standalone_bad_objstm_file()
+    with pdfacts.open(data) as d:
+        p = pdfacts.paths(d, 0)
+        assert isinstance(p, tuple) and p
+        ws = [s.written_as for pa in p for s in pa.subpaths]
+        assert ws and all(
+            isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
+        ), ws
+
+
+def test_r7_clean_objstm_with_matching_array_filter_and_parms_stays_known():
+    # A cleanly decodable object stream whose own /Filter and /DecodeParms are
+    # direct and matching in shape (array/array of length 1, Predictor 1).
+    obj_body = b"<< /XObject << /X 11 0 R >> >>"
+    head = b"6 0 "
+    stm_bytes = stream(
+        zlib.compress(head + obj_body),
+        b"/Type /ObjStm /N 1 /First 4 /Filter [/FlateDecode] /DecodeParms [<< /Predictor 1 >>]",
+    )
+    f = b"/Type /XObject /Subtype /Form /BBox [0 0 50 50]"
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600]"
+            b" /Resources 6 0 R /Contents 5 0 R >>"
+        ),
+        5: stream(b"/X Do"),
+        11: stream(b"0 0 m 7 0 l 7 9 l 0 9 l h f", f),
+    }
+    data = _build_clean_objstm_container_file(objs, stm_bytes)
+    with pdfacts.open(data) as d:
+        x = pdfacts.paths(d, 0)[0].subpaths[0]
+        assert x.segments[1].end.x == pytest.approx(7.0)
+        assert x.written_as is S
