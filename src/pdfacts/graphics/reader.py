@@ -3,9 +3,9 @@
 Every value comes from PDFium, which interprets the content. QPDF decides
 which annotation appearance PDFium would draw, gives what PDFium does not
 (its /Rect, /BBox and /Matrix; whether a pattern colour is set; and, where
-one is, the colour QPDF reads for each side of each path), and the two are
-checked against each other before an appearance's objects or a colour are
-used.
+one is, the colour QPDF reads for each side of each path, and how a subpath
+was written), and the two are checked against each other before an
+appearance's objects, a colour or `written_as` is used.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from pdfacts.backends.protocols import (
     Painted,
     SelectedAppearance,
     Transform,
+    WalkedPath,
     Written,
 )
 from pdfacts.core.document import Document
@@ -42,6 +43,7 @@ from pdfacts.graphics.paths import (
     Segment,
     SegmentKind,
     Subpath,
+    SubpathSource,
 )
 
 __all__ = ["images", "paths"]
@@ -91,7 +93,8 @@ def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     left unread or another exception stops the operand scan, unless that
     scope is an annotation whose facts are already unknown
     (docs/conventions.md, "Paths and images"). `images()` is not affected by
-    this check.
+    this check. Subpaths carry `written_as`, how QPDF's walk read their origin,
+    independent of `shape`, `rect` and `quad`.
 
     Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
@@ -209,19 +212,46 @@ def _read(
             }
         if for_paths:
             path_findings = access.path_operand_fault(page_index)
+        # `written_as` walks come after every colour and pattern question, in a
+        # QPDF view opened for this read, so nothing they read changes a colour
+        # or a warning, and the next read opens its own view. Only paths() asks
+        # for them; images() never enters a session or runs the walk.
+        n_paths = _paths_in(content.objects)
+        walk = None
+        walk_appearances: dict[int, tuple[WalkedPath, ...] | None] = {}
+        if for_paths and not content.too_deep:
+            with access.written_walk_session():
+                if n_paths:
+                    walk = access.page_path_walk(page_index, n_paths)
+                walk_appearances = {
+                    entry.annotation.index: access.appearance_path_walk(
+                        page_index, entry.annotation.index, _paths_in(drawing.drawing.objects)
+                    )
+                    for entry in appearances
+                    if entry.appearance is not None
+                    and entry.annotation.index < len(drawings)
+                    and (drawing := drawings[entry.annotation.index]) is not None
+                    and not drawing.drawing.too_deep
+                    and _paths_in(drawing.drawing.objects) > 0
+                }
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
     out = _Out(page_index)
-    for obj, colour in zip(
-        content.objects, _colours(pattern, painted, content.objects), strict=True
+    walk_items = _pair_walk(walk, content.objects)
+    for obj, colour, item in zip(
+        content.objects, _colours(pattern, painted, content.objects), walk_items, strict=True
     ):
-        out.add(obj, obj.matrix, None, None, colour)
+        out.add(obj, obj.matrix, None, None, colour, item)
     for entry in appearances:
         drawing = (
             drawings[entry.annotation.index] if entry.annotation.index < len(drawings) else None
         )
         page_unknown = _annotation(
-            entry, drawing, out, painted_appearances.get(entry.annotation.index)
+            entry,
+            drawing,
+            out,
+            painted_appearances.get(entry.annotation.index),
+            walk_appearances.get(entry.annotation.index),
         )
         if page_unknown is not None:
             return page_unknown
@@ -255,10 +285,11 @@ class _Out:
         annotation: AnnotationRef | None,
         flags: int | None | Unknown,
         colour: _Colours,
+        walk: WalkedPath | Unknown | None = None,
     ) -> None:
         ref = self.ref(annotation)
         if isinstance(obj, DrawnPath):
-            self.paths.append(_path(obj, matrix, ref, flags, colour))
+            self.paths.append(_path(obj, matrix, ref, flags, colour, walk))
         else:
             self.images.append(_image(obj, matrix, ref, flags))
 
@@ -302,6 +333,7 @@ def _annotation(
     drawing: AppearanceDrawing | None,
     out: _Out,
     painted: tuple[Painted, ...] | None,
+    walk: tuple[WalkedPath, ...] | None = None,
 ) -> Unknown | None:
     """The graphics of one annotation's appearance, checked and placed on the page.
 
@@ -356,9 +388,10 @@ def _annotation(
         return None
     objects = drawing.drawing.objects
     colours = _colours(selected.uses_pattern, painted, objects)
-    for obj, colour in zip(objects, colours, strict=True):
+    walk_items = _pair_walk(walk, objects)
+    for obj, colour, item in zip(objects, colours, walk_items, strict=True):
         matrix = None if obj.matrix is None else _then(obj.matrix, placement)
-        out.add(obj, matrix, annotation, flags, colour)
+        out.add(obj, matrix, annotation, flags, colour, item)
     return None
 
 
@@ -459,6 +492,33 @@ def _paths_in(objects: Sequence[DrawnPath | DrawnImage]) -> int:
     return sum(isinstance(obj, DrawnPath) for obj in objects)
 
 
+# Why every subpath of a content is Unknown where QPDF's walk refuses it, or
+# does not pair with PDFium's paths one for one.
+_WALK_UNREAD = Unknown(_UNREADABLE, "QPDF's walk does not read the subpaths of this content")
+_WALK_DISAGREE = Unknown(_DISAGREE, "QPDF and PDFium read different paths for this content")
+_SUBPATH_DISAGREE = Unknown(_DISAGREE, "QPDF and PDFium read different subpaths for this path")
+
+
+def _pair_walk(
+    walk: tuple[WalkedPath, ...] | None, objects: Sequence[DrawnPath | DrawnImage]
+) -> list[WalkedPath | Unknown]:
+    """WalkedPath for each DrawnPath of `objects` where QPDF's walk pairs with
+    PDFium's paths one for one (painting and path first point within the
+    colours' tolerance), else an Unknown for every item."""
+    if walk is None:
+        return [_WALK_UNREAD] * len(objects)
+    drawn = [obj for obj in objects if isinstance(obj, DrawnPath)]
+    if len(walk) != len(drawn) or not all(
+        _paired(w, path) for w, path in zip(walk, drawn, strict=True)
+    ):
+        return [_WALK_DISAGREE] * len(objects)
+    items: list[WalkedPath | Unknown] = []
+    paths_iter = iter(walk)
+    for obj in objects:
+        items.append(next(paths_iter) if isinstance(obj, DrawnPath) else _WALK_DISAGREE)
+    return items
+
+
 def _colours(
     uses_pattern: bool | None,
     painted: tuple[Painted, ...] | None,
@@ -557,19 +617,25 @@ def _point(matrix: Transform, x: float, y: float) -> Point:
     return Point(a * x + c * y + e, b * x + d * y + f)
 
 
-def _subpaths(obj: DrawnPath, matrix: Transform | None) -> tuple[Subpath, ...] | Unknown:
+def _subpaths(
+    obj: DrawnPath,
+    matrix: Transform | None,
+    walk: WalkedPath | Unknown | None = None,
+) -> tuple[Subpath, ...] | Unknown:
     if matrix is None:
         return _NO_MATRIX
     points = obj.segments
     if points is None:
         return Unknown(_UNREADABLE, "PDFium gives no segment or point at an index it counts")
     groups: list[list[Segment]] = []
+    raw_firsts: list[tuple[float, float]] = []
     i = 0
     try:
         while i < len(points):
             kind, x, y, closes = points[i]
             if kind == _SEGMENT_MOVE:
                 groups.append([Segment(SegmentKind.MOVE, (_point(matrix, x, y),), closes)])
+                raw_firsts.append((x, y))
                 i += 1
                 continue
             if not groups:
@@ -578,6 +644,7 @@ def _subpaths(obj: DrawnPath, matrix: Transform | None) -> tuple[Subpath, ...] |
                 # h ended the subpath; the next begins where it began (ISO
                 # 32000-1, 8.5.2.1), and PDFium gives no move for it.
                 groups.append([Segment(SegmentKind.MOVE, (groups[-1][0].end,))])
+                raw_firsts.append(raw_firsts[-1])
             if kind == _SEGMENT_LINE:
                 groups[-1].append(Segment(SegmentKind.LINE, (_point(matrix, x, y),), closes))
                 i += 1
@@ -593,7 +660,53 @@ def _subpaths(obj: DrawnPath, matrix: Transform | None) -> tuple[Subpath, ...] |
                 return Unknown(_UNREADABLE, "PDFium gives a segment pdfacts cannot read")
     except ValueError:
         return Unknown(_INVALID, "a point of the path is not finite in user space")
-    return tuple(Subpath(tuple(group)) for group in groups)
+    sources = _walk_sources(walk, groups, raw_firsts)
+    return tuple(
+        Subpath(tuple(group), written_as=source)
+        for group, source in zip(groups, sources, strict=True)
+    )
+
+
+def _walk_sources(
+    walk: WalkedPath | Unknown | None,
+    groups: list[list[Segment]],
+    raw_firsts: list[tuple[float, float]],
+) -> list[SubpathSource | Unknown]:
+    """`written_as` of each subpath of one PDFium path: the walk's kinds where
+    subpath count and first points agree and an `re` origin is matched by four
+    closed line edges in PDFium's segments, else Unknown with a reason."""
+    count = len(groups)
+    if isinstance(walk, WalkedPath):
+        same = len(walk.subpaths) == count and all(
+            _near(wx, rx) and _near(wy, ry)
+            for (wx, wy, _), (rx, ry) in zip(walk.subpaths, raw_firsts, strict=True)
+        )
+        if same:
+            return [_re_source(groups[i], kind) for i, (_, _, kind) in enumerate(walk.subpaths)]
+        return [_SUBPATH_DISAGREE] * count
+    if isinstance(walk, Unknown):
+        return [walk] * count
+    return [_WALK_UNREAD] * count
+
+
+def _re_source(group: list[Segment], kind: str) -> SubpathSource | Unknown:
+    if kind != "re":
+        return SubpathSource.SEGMENTS
+    return SubpathSource.RECTANGLE if _four_closed_edges(group) else _SUBPATH_DISAGREE
+
+
+def _four_closed_edges(group: list[Segment]) -> bool:
+    """Whether PDFium's subpath is a move and four straight segments, only
+    the last marked closed, returning to the move's point."""
+    if len(group) != 5 or group[0].kind is not SegmentKind.MOVE or group[0].closes:
+        return False
+    if any(seg.kind is not SegmentKind.LINE or seg.closes for seg in group[1:-1]):
+        return False
+    last = group[-1]
+    if last.kind is not SegmentKind.LINE or not last.closes:
+        return False
+    start, end = group[0].end, last.end
+    return _near(start.x, end.x) and _near(start.y, end.y)
 
 
 def _scale(matrix: Transform) -> float | None:
@@ -619,6 +732,7 @@ def _path(
     ref: GraphicRef,
     flags: int | None | Unknown,
     colour: _Colours,
+    walk: WalkedPath | Unknown | None = None,
 ) -> Path:
     fill: FillRule | None | Unknown
     stroke: bool | Unknown
@@ -647,7 +761,7 @@ def _path(
         fill_colour = _display(obj.fill_colour, colour[0])
     return Path(
         ref=ref,
-        subpaths=_subpaths(obj, matrix),
+        subpaths=_subpaths(obj, matrix, walk),
         fill=fill,
         stroke=stroke,
         fill_colour=fill_colour,

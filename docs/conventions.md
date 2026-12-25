@@ -541,6 +541,7 @@ annotation's facts unknown, `invalid-in-file`.
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
 | an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel), an image in a pattern colour space among them; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
+| written_as | where QPDF's walk refuses the content (`unreadable`), or its paths do not agree with PDFium's (`engines-disagree`); `not-read` for a subpath a caller builds |
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
@@ -550,6 +551,117 @@ or an array of the content what PDFium reads as content, as "Limits" sets out
 see, as PDFium reads `[ [ 1 ] /Pattern cs /P scn ]`. The paths themselves,
 their points and their states, are PDFium's and stay known unless the operand
 check below or another rule makes them unknown.
+
+`written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
+for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
+for one written with `m` and the operators after it or begun after a close
+without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
+that subpath began, as its move is placed above. A subpath a caller builds
+without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
+it. QPDF reads it in its own walk of the content, separate from the walks of
+colours and of the pattern check and on QPDF views opened for that call
+alone: nothing that walk reads or any warning QPDF gives it changes a colour,
+a glyph, or a warning, `images()` runs no `written_as` walk at all, and no
+object QPDF resolved or warning it spent on one walk's view is reused by
+another walk. A call's clean view serves its walks only while every walk on
+it has returned paths with no warning: a walk that warns, refuses or fails
+retires that view before the next walk, which opens a new one, and the view
+of a call is closed when the next call opens its own view or when the
+document is closed. Only `pikepdf.PdfError` and `EngineFailure` from closing
+retired views are contained (`MemoryError` and programming errors propagate);
+while such a failed close leaves a retired view unclosed, walks give
+`written_as` unknown without opening new views until a retry at the next
+call or at `close()` closes it. Colours and the
+pattern check are asked as stated below, in the order they are asked without
+`written_as`. The walk is made for page content
+and for each appearance alike, forms where they are drawn, where PDFium gives
+a path, and its results are kept for that one call only. PDFium's paths and
+QPDF's are taken one for one in drawing order: painting, number of paths and
+the first point of each, and number of subpaths of a path and the first point
+of each, must agree within the tolerance the colours use, and an `re` origin
+must have in PDFium's segments a move and four straight line segments with
+only the last closing back to the move's point. Where they do not, or the walk
+refuses the content or QPDF warns on it, `written_as` is unknown with the
+reason in the table and no other fact changes.
+For `written_as` the walk looks up no pattern colour (colours keep every rule
+stated below, among them that any `0x0B` and an inline image refuse them); a
+byte `0x0B` refuses the walk only outside a string (literal with nested
+parentheses and escapes, or hex; a `%` comment runs to CR or LF, opens no
+string by a parenthesis in it and hides no `0x0B`, so a `0x0B` in a comment is
+outside a string). An inline image refuses the walk unless both engines end it
+at the same byte (the inline image rule of "Glyphs, words and lines", measured
+from the offset of the image's own `BI` token), a `BI`, `ID` or `EI` outside it
+refuses too, and an inline image left unfinished at the end of a stream (still
+in its header, after `ID`, or after its data before `EI`) refuses it too. Where
+a part of a page's `/Contents` is no stream to QPDF, the walk refuses the
+content. So does a content stream, or any part of a page's `/Contents` array,
+that decodes to nothing while its raw bytes hold words PDFium would read as
+operators (the rule `_read_alike` states: no such raw bytes, or raw bytes with
+no operator word and nothing before them). And so does a `Do` name whose lookup
+in QPDF does not follow the file's written references: every reference along
+the lookup — from `/Resources` where it is inherited (the page and its
+ancestors) through a form's own `/Resources` and `/XObject` to the name's
+entry, and each `/Parent` step of that inheritance — must resolve to the very
+object number and generation the file writes (checked against the file's raw
+bytes at its xref offsets, not against QPDF's resolved values, which turn a
+reference to a missing generation into a placeholder), QPDF must have found
+the name in the resource dictionary the file names rather than a fallback,
+and an entry naming a non-dictionary is never a drawn stream. A form drawn
+with such a resource mismatch refuses its walk whatever shape PDFium draws.
+Two more decode and dictionary differences refuse the walk without trying
+to verify every encoding (refuse first): a `Do` operand name or a name in raw
+PDF dictionary bytes (or a duplicate key in such a raw dictionary) holding
+any byte outside printable ASCII `0x21` to `0x7E`, whether that byte was
+written literally or as a `#XX` escape (page dictionaries including nested
+inline `/Resources` and `/XObject` dicts, `/Resources` and `/XObject` dicts,
+stream dictionaries and colour-space names in the content are checked). And
+every `/Filter` and `/DecodeParms` entry of a decoded stream (a lone
+`/Contents` stream, each `/Contents` array part, each form stream drawn and
+each appearance stream walked) is verified only when every value in it is
+direct: a name, a number, or a direct array or dictionary of those (checked
+against the file's raw bytes and QPDF's reading of those direct values). Any
+indirect reference anywhere inside them, at any depth — and any other value
+such as `null`, a string or a boolean — refuses the walk without following
+references and without generation checks; an inline `/DecodeParms`
+dictionary such as `<< /Predictor 1 >>` is direct and stays known. On top of
+direct-only values, `/Filter` and `/DecodeParms` must also match in shape.
+An absent `/DecodeParms` means default parameters for every filter, whether
+`/Filter` is a name or an array; both engines read it that way. The rule:
+
+- a name filter, with `/DecodeParms` absent or a dictionary;
+- an array filter, with `/DecodeParms` absent or an array of the same length;
+- no filter, with no `/DecodeParms`.
+
+Anything else gives `Unknown` (`unreadable`). This applies to the streams the
+walk reads and to every object stream container. Two more checks run on those
+streams and containers (#169). First, `written_as` is known only when
+a valid PDF header (`_HEADER`, `%PDF-x.y` with digits) starts at byte 0: a
+prefix or a non-version header line at byte 0 makes `written_as` `Unknown`
+(`unreadable`) for every subpath in the document, and `/Filter` and `/DecodeParms` must be present identically in the
+raw dictionary and QPDF's — a key present in only one refuses before any value
+is fetched. Second, every numeric token in a raw `/Filter` or `/DecodeParms`
+value (sign and decimal point included, at any nesting depth in arrays and
+dictionaries) must be at most 10 bytes long; a longer token gives `Unknown`
+(`unreadable`). The object-stream header pairs and the
+page's `/Contents` references are read with at most 10 digits per number
+(the header pairs of every object stream container slot at container
+precheck before any compressed entry is trusted, and the page's `/Contents`
+value, the body of an indirect `/Contents` array and every array member, with
+QPDF's array and every stream member bound to the written object number and
+generation and an indirect array bound to its reference); other references
+the walk follows must resolve in QPDF to the generation written, and a
+reference token PDFium may cut short is not read as a reference, so the walk
+refuses. Any failure of these gives `Unknown` (`unreadable`). Before any resolved value is
+followed, every object stream named by a type-2 cross-reference entry is
+checked: its container must be an uncompressed type-1 stream object at
+generation 0 whose own `/Filter` and `/DecodeParms` pass the direct-only rule
+and the shape rule above. If any object stream container fails that check,
+`written_as` is `Unknown` (`unreadable`) for every subpath in the document, even
+on pages that never read an entry of that container. Neither a Pattern colour space with
+a base nor a pattern whose colour QPDF does not read as PDFium reports refuses
+the walk. A move alone still refuses it. A path whose construction would hold
+more than 20,000 subpaths in the walk's temporary list of one path's subpaths
+also refuses the walk.
 
 `paths()` gives one `Unknown` with reason `invalid-in-file` for the whole page
 where QPDF's reading of the content finds one of the operators below with

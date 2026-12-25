@@ -13,6 +13,7 @@ QPDF, and only where the two engines agree on the page (docs/conventions.md,
 from __future__ import annotations
 
 import math
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -45,6 +46,7 @@ from pdfacts.backends.protocols import (
     QuietAnnotation,
     RawBitmap,
     TextPaint,
+    WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
@@ -405,6 +407,35 @@ class FeatureAccess:
     def appearance_painted(self, index: int, position: int, cap: int) -> tuple[Painted, ...] | None:
         """The colours QPDF reads for each path of an annotation's appearance."""
         return _qpdf_call(lambda: self._qpdf_ready().appearance_painted(index, position, cap))
+
+    def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
+        """QPDF's paths and subpath origins for written_as, None where refused."""
+        return _qpdf_call(lambda: self._qpdf_ready().page_path_walk(index, cap))
+
+    @contextmanager
+    def written_walk_session(self) -> Iterator[None]:
+        """One fresh QPDF view for the `written_as` walks of one reader pass.
+
+        Engine failures of the session itself become EngineError like every
+        other QPDF call; ordinary close failures of old walk views stay inside
+        the optional walk and are retained there for retry.
+        """
+        cm = _qpdf_call(lambda: self._qpdf_ready().written_walk_session())
+        _qpdf_call(cm.__enter__)
+        try:
+            yield
+        except BaseException:
+            tp, val, tb = sys.exc_info()
+            _qpdf_call(lambda: cm.__exit__(tp, val, tb))
+            raise
+        else:
+            _qpdf_call(lambda: cm.__exit__(None, None, None))
+
+    def appearance_path_walk(
+        self, index: int, position: int, cap: int
+    ) -> tuple[WalkedPath, ...] | None:
+        """As page_path_walk(), for the normal appearance at `position`."""
+        return _qpdf_call(lambda: self._qpdf_ready().appearance_path_walk(index, position, cap))
 
     def structure(self) -> FileStructure:
         """QPDF's objects by kind, encryption and each page's /Contents."""
