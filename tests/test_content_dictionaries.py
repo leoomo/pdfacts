@@ -210,3 +210,47 @@ def test_a_pattern_set_after_an_inner_array_leaves_the_colour_unknown():
         found = pdfacts.paths(document, 0)
     assert len(found) == 1
     assert isinstance(found[0].fill_colour, Unknown)
+
+
+# Shapes the review of #297 (task 236) found: a later duplicate key replaces
+# the operator QPDF holds; an array holding a dictionary, with no inner [; an
+# array inside a dictionary holding a dictionary PDFium gives up.
+REVIEW_SHAPES = [
+    b"<< /A Do %s /A 1 %s >>",
+    b"[ << /A ] %s >> ]",
+    b"<< /A [ << /B ] 1 %s >> ] >>",
+]
+
+
+def shape(written: bytes, ops: bytes, keys: bytes) -> bytes:
+    return written % (ops, keys) if written.count(b"%s") == 2 else written % ops
+
+
+@pytest.mark.parametrize("written", REVIEW_SHAPES, ids=["duplicates", "array", "nested"])
+def test_a_form_hidden_in_the_review_shapes_leaves_the_page_unchecked(written):
+    data = page(shape(written, b"/Fx Do", b"/Fx 1"))
+    assert drawn(data) == 1
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=100)) as document:
+        with pytest.raises(LimitUncheckedError):
+            document.pages[0]
+
+
+def test_fifty_forms_behind_duplicate_keys_leave_the_page_unchecked():
+    data = page(b"<< /A Do " + b"/Fx Do " * 50 + b"/A 1 /Fx 1 >>")
+    assert drawn(data) == 50
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        with pytest.raises(LimitUncheckedError):
+            document.pages[0]
+
+
+@pytest.mark.parametrize("written", REVIEW_SHAPES, ids=["duplicates", "array", "nested"])
+def test_a_pattern_hidden_in_the_review_shapes_leaves_the_colour_unknown(written):
+    """PDFium fills with the green pattern; QPDF sees none, and the grey
+    PDFium reports for a coloured tiling pattern was given as known."""
+    content = shape(written, b"/Pattern cs /P scn", b"/Pattern 1 /P 1")
+    data = page(content + b" 10 10 30 30 re f")
+    assert rendered_at(data, 25, 25) == (0, 255, 0)
+    with pdfacts.open(data) as document:
+        found = pdfacts.paths(document, 0)
+    assert len(found) == 1
+    assert isinstance(found[0].fill_colour, Unknown)

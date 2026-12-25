@@ -3377,18 +3377,11 @@ def _operand_hides(data: bytes, offset: int, length: int) -> bool:
             return True
 
 
-def _pdfium_may_give_up(item: pikepdf.Dictionary) -> bool:
-    """Whether a dictionary QPDF reads holds what PDFium may give it up at: a
-    key QPDF made up for a word that is not a name, or a value that is an
-    operator or null, in it or in a dictionary it holds."""
-    for key, value in item.items():
-        if key.startswith("/QPDFFake") or value is None:
-            return True
-        if type(value) is pikepdf.Object and value._type_code == _OPERATOR:
-            return True
-        if isinstance(value, pikepdf.Dictionary) and _pdfium_may_give_up(value):
-            return True
-    return False
+def _may_hold_objects(unparsed: bytes) -> bool:
+    """Whether an array QPDF writes as `unparsed` may hold an array or a
+    dictionary: a [ after its own, or a <<. A string holding one is read
+    again for nothing."""
+    return b"[" in unparsed[1:] or b"<<" in unparsed
 
 
 class _ContentParser(pikepdf.StreamParser):
@@ -3538,9 +3531,12 @@ class _ContentParser(pikepdf.StreamParser):
             and self._source is not None
             and (
                 item is None
-                or (isinstance(item, pikepdf.Dictionary) and _pdfium_may_give_up(item))
-                # An array that may hold an array: its [ after the first.
-                or (isinstance(item, pikepdf.Array) and b"[" in item.unparse()[1:])
+                # Every dictionary: what QPDF holds cannot tell where PDFium
+                # gives it up, for a later key written twice replaces the
+                # value it gives it up at (the review of #297, task 236).
+                or isinstance(item, pikepdf.Dictionary)
+                # An array that may hold an array or a dictionary.
+                or (isinstance(item, pikepdf.Array) and _may_hold_objects(item.unparse()))
             )
         ):
             if self._data is None:
