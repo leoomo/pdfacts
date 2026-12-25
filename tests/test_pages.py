@@ -1330,8 +1330,20 @@ ORDERS = [(0, 1, 2), (2, 1, 0), (1, 2, 0)]
         three_pages((b"/UserUnit /A#zz", b"/UserUnit 2", b"/Foo /B#zz")),
         three_pages((b"", b"/UserUnit 6 0 R", b"/UserUnit 2"), o6=b"]"),
         three_pages((b"/UserUnit 2 /Foo ]", b"", b"/UserUnit 3")),
+        # QPDF warns once for a shared object. With two damaged objects,
+        # their warnings must arrive in page order even on a reverse read.
+        three_pages((b"/UserUnit 6 0 R", b"", b"/UserUnit 6 0 R"), o6=b"]"),
+        three_pages((b"/UserUnit 6 0 R", b"", b"/UserUnit 7 0 R"), o6=b"]", o7=b">>"),
     ],
-    ids=["clean", "stray on the tree", "stray # names", "unreadable", "damaged beside"],
+    ids=[
+        "clean",
+        "stray on the tree",
+        "stray # names",
+        "unreadable",
+        "damaged beside",
+        "shared damaged unit",
+        "two damaged units",
+    ],
 )
 def test_units_and_warnings_do_not_depend_on_the_order_pages_are_read(data):
     """Geometry read in three orders, and after inspect(), which reads every
