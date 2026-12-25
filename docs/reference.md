@@ -1021,6 +1021,18 @@ class Path:
     line_cap: LineCap | None | Unknown
     line_join: LineJoin | None | Unknown
     annotation_flags: int | None | Unknown
+    written_line_width: float | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    matrix: Matrix | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    form_depth: int | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    clip_count: int | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
 ```
 
 A path the page draws, in user space.
@@ -1038,6 +1050,17 @@ A path the page draws, in user space.
   stroked.
 - `annotation_flags`: The `/F` of the annotation whose appearance draws
   the path; None for the page's content.
+- `written_line_width`: The width of the stroke before any matrix, as
+  PDFium reads it in the path's own space; 1.0 where the content sets no
+  width, the initial value of the graphics state; None where the path is
+  not stroked.
+- `matrix`: The `Matrix` from the space the path was written in to user
+  space, the forms around it included; for a path in an appearance, its
+  placement on the page included.
+- `form_depth`: How many forms lie between the page's content, or the
+  appearance, and the path; 0 for neither.
+- `clip_count`: How many clipping paths apply to the path, as PDFium
+  counts them; clips are counted, not applied.
 
 ### Subpath
 

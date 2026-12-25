@@ -708,6 +708,8 @@ def test_the_drawing_types_have_their_fields_and_are_frozen():
         "dash_phase",
         "cap",
         "join",
+        "form_depth",
+        "clip_count",
     ]
     assert [f.name for f in dataclasses.fields(DrawnImage)] == [
         "matrix",
