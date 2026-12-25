@@ -308,9 +308,9 @@ def test_more_objects_of_another_generation():
 
 
 def test_the_warnings_of_both_views(monkeypatch):
-    """Object 5 at offset 0 fails rule A's uncertain-span header check on open
-    (#220, round 3), so `inspect()` returns rule A's Unknown instead of walking
-    the two views and merging their QPDF warnings."""
+    """The view of the active content reads the same objects as that of the
+    structure, and QPDF gives the same warnings there (on the corpus too); a
+    warning given there alone is given once, after the structure's."""
     import dataclasses as fields
 
     from pdfacts.core.document import FeatureAccess
@@ -322,11 +322,10 @@ def test_the_warnings_of_both_views(monkeypatch):
 
     monkeypatch.setattr(FeatureAccess, "active_content", active_content)
     data = at_offset_0(one_page(objects={4: URI, 5: b"null"}), 5)
-    detail = offset_0_uncertain_detail(5)
-    found = inspected(data)
-    assert found.objects == Unknown(UnknownReason.ENGINES_DISAGREE, detail)
-    with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
+    warnings = inspected(data).warnings
+    assert len(warnings) == 2
+    assert "(object 5 0): object has offset 0" in warnings[0]
+    assert warnings[1] == "of the active content"
 
 
 def test_an_object_stream():
@@ -1443,35 +1442,27 @@ def at_offset_0(data: bytes, number: int) -> bytes:
     return data[:table] + b"\n".join(lines)
 
 
-def offset_0_uncertain_detail(number: int) -> str:
-    return (
-        f"object {number} 0 cannot be checked for numbers and generations: "
-        "no matching n g obj header at its cross-reference offset"
-    )
-
-
 def test_a_warning_that_is_no_misreading():
-    """Object 5 listed at offset 0: rule A (#220, round 3) finds no `5 0 obj`
-    header at that cross-reference offset, an uncertain span, and refuses
-    every QPDF value on open before the inspection walks objects."""
-    data = at_offset_0(one_page(objects={4: URI, 5: b"null"}), 5)
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, offset_0_uncertain_detail(5))
-    found = inspected(data)
-    assert found.objects == expected
-    with pdfacts.open(data) as document:
-        assert document.warnings[0] == expected.detail
+    """Object 5, which no object names, is listed at offset 0: QPDF warns,
+    naming no offset, which is no mis-read object; the inspection gives its
+    values and the warning, once."""
+    found = inspected(at_offset_0(one_page(objects={4: URI, 5: b"null"}), 5))
+    assert isinstance(found.objects, ObjectCounts)
+    assert len(found.warnings) == 1
+    assert "(object 5 0): object has offset 0" in found.warnings[0]
 
 
 def test_the_warnings_in_the_order_qpdf_gave_them():
-    """Objects 9 and 10 listed at offset 0: rule A's uncertain span on object 9
-    (the lower object number) is the open() refusal and the inspection's."""
+    """Objects 9 and 10, which no object names, at offset 0: QPDF warns of 9
+    first, whose warning sorts after 10's."""
     objects = {number: b"null" for number in range(4, 11)}
     data = at_offset_0(at_offset_0(one_page(objects=objects), 9), 10)
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, offset_0_uncertain_detail(9))
-    found = inspected(data)
-    assert found.objects == expected
-    with pdfacts.open(data) as document:
-        assert document.warnings[0] == expected.detail
+    assert [
+        message[message.index("(object") :].split(")")[0] for message in inspected(data).warnings
+    ] == [
+        "(object 9 0",
+        "(object 10 0",
+    ]
 
 
 @pytest.mark.parametrize(

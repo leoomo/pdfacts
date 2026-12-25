@@ -35,33 +35,34 @@ may break callers.
 ### Changed
 
 - On first use of a QPDF value (or `document.warnings`), `engines-disagree`
-  makes every value from QPDF unknown for the document where an object the
-  latest cross-reference names as in use writes a number of more than 256
-  bytes in object syntax or a reference `n g R` (integer tokens, signs and
-  leading zeros included) whose number the cross-reference gives with another
-  generation and not with `g`, or its object span is uncertain (a header that
-  does not match its cross-reference entry, a span ending before `stream` or
-  `endobj`, an unclosed string, unbalanced array or dictionary delimiters, or
-  an undecodable object stream). The span scan runs lazily and its verdict is
-  cached on the document, so `open()` alone does not run it; an in-use entry
-  at cross-reference offset 0 with no matching `n g obj` header anywhere in
-  the file is exempt. A linear scan of the raw file bytes first refuses
-  any run of PDF number characters (`0`-`9`, `+`, `-`, `.`) longer than 256
-  bytes anywhere — comments, literal strings and stream data included
-  (a stated over-refusal boundary, e.g. dark grey `#333333` image areas, dot
-  leaders and wrapped hex strings; detail reports the run's length) — except a
-  run lying wholly inside a single-line hex string (`<` not preceded by `<`,
-  hex digits and space/tab/form feed/NUL only, no CR/LF, then `>`). Object
-  streams' header tokens over 256 bytes and numbers inside decoded object streams are still
-  checked per slot. Uncompressed objects' references and spans are checked
-  inside cross-reference spans up to `stream` or `endobj` in linear total
-  work; superseded objects and earlier revisions are not span-checked. The facts read through PDFium (the visible box,
-  `TextRules.V1`, rendering) are given as usual; `inspect()` returns an
-  `Inspection` whose fields are that unknown, `scripts()` returns that
-  unknown, and `decrypt()` raises `DecryptionFailedError`. `recover()` and
+  makes every value from QPDF unknown for the document where: (1) a linear
+  scan of the raw file bytes finds a run of PDF number characters (`0`-`9`,
+  `+`, `-`, `.`) longer than 256 bytes — comments, literal strings and stream
+  data included (a stated over-refusal boundary, e.g. dark grey `#333333`
+  image areas, dot leaders and wrapped hex strings; detail reports the run's
+  length), except a run lying wholly inside a single-line hex string (`<`
+  not preceded by `<`, hex digits and space/tab/form feed/NUL only, no CR/LF,
+  then `>`); (2) an object-stream header token exceeds 256 bytes, an object
+  stream cannot be decoded cleanly, or an object or compressed slot writes a
+  number over 256 bytes or a reference `n g R` (signs and leading zeros
+  included) whose number the cross-reference gives with another generation
+  and not `g`, or an uncompressed object's span lacks a matching `n g obj`
+  header at its cross-reference offset (header matched once per distinct
+  offset). Type-1 entries at cross-reference offset 0 are skipped; bracket
+  nesting, unclosed strings and a span ending before `endobj` are not
+  findings of their own. Rule A also refuses where QPDF warned at open that
+  it mis-read the trailer, the catalog, a page-tree node, or a page object
+  that writes `/Kids` (`#xx` decoded), judged only on the warnings gathered
+  in `open()` (never later read warnings) and excluding #195's relaxed
+  duplicate-key warnings and stray-`#` names. The PDF header origin must
+  start at byte ≤ 1023 with a `%PDF-x.y` version there and no QPDF header
+  warning. The facts read through PDFium (the visible box, `TextRules.V1`,
+  rendering) are given as usual; `inspect()` returns an `Inspection` whose
+  fields are that unknown, `scripts()` returns that unknown, and
+  `decrypt()` raises `DecryptionFailedError`. `recover()` and
   `EditSession.apply()` still write QPDF's reading and verify it: when QPDF's
-  rewrite removes the cause they succeed with no separate rule A warning, and
-  when a refused number survives the rewrite verification raises
+  rewrite removes the cause they succeed with no separate rule A warning,
+  and when a refused number survives the rewrite verification raises
   `RecoveryFailedError`. The text of `TextRules.V2` and `V3` is unknown,
   `unreadable`, where a content stream or a form it draws writes a number of
   more than 255 bytes — inside `TJ` arrays and other aggregate operands, and

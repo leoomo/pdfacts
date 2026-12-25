@@ -5,6 +5,7 @@ The only module allowed to import pikepdf.
 
 from __future__ import annotations
 
+import bisect
 import io
 import json
 import math
@@ -380,9 +381,13 @@ class QpdfDocument:
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
+        # Frozen tuple of every warning QPDF gave at open() (walked view then
+        # unwalked view): rule A's tree/trailer mis-read check reads ONLY these,
+        # never warnings added by later reads (#220 round 12).
+        self._open_warnings: tuple[str, ...] = tuple(initial_warnings)
         # Derived once at open from whole-string equality against QPDF's exact
         # header warning, never a substring (#220 round 7).
-        self._bad_pdf_header = _QPDF_HEADER_WARNING in initial_warnings
+        self._bad_pdf_header = _QPDF_HEADER_WARNING in self._open_warnings
         # One fresh prepared view shared by a paths()/images() colour-pairing batch's
         # pattern and appearance steps; its warnings list `said` holds every warning
         # drained from that view, never warnings from another view (#243).
@@ -446,6 +451,7 @@ class QpdfDocument:
                     if isinstance(encrypt_dict, pikepdf.Dictionary) and encrypt_dict.is_indirect
                     else None
                 )
+                initial_unwalked = [str(message) for message in unwalked.get_warnings()]
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -465,7 +471,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
-            initial_warnings=initial_walked,
+            initial_warnings=[*initial_walked, *initial_unwalked],
             encrypt_objgen=encrypt_objgen,
         )
 
@@ -492,15 +498,16 @@ class QpdfDocument:
         return self._objects_as_written
 
     def tokens_read_otherwise(self) -> str | None:
-        """Rule A (#220): the detail of the first number of more than 256 bytes,
-        reference to another generation or uncertain object span in an object's
-        syntax, or None. Computed lazily on first call and cached, so `open()`
-        and later calls give one cached verdict whatever was read first. Reads
-        the raw file bytes for uncompressed spans and the unwalked view for
-        object streams, opening no extra view and draining no warning queue.
-        Walked open-time warnings (including any "can't find PDF header"
-        warning) were collected at open() before this document was published,
-        so an interrupt anywhere here cannot lose a warning on retry."""
+        """Rule A (#220): the detail of why QPDF's values disagree with PDFium's, or
+        None. Computed lazily on first call and cached, so read order cannot
+        change the answer and `open()` alone does not run it. Checks the raw
+        file bytes, cross-reference spans and decoded object streams for
+        >256-byte numbers and wrong-generation references, and checks ONLY the
+        warning messages QPDF gave at `open()` (both views' open-time warnings
+        frozen on `self._open_warnings`, never `warnings()` at read time) for a
+        mis-read trailer, catalog, page-tree node or page writing `/Kids`.
+        Both views' open queues were drained at open(), so an interrupt
+        anywhere here cannot lose a warning batch on retry."""
         self._check_open()
         if self._tokens_read_otherwise is _RULE_A_UNCHECKED:
             if not self._objects_as_written:
@@ -513,8 +520,101 @@ class QpdfDocument:
                         self._unwalked.get_xref_table(),
                         bad_pdf_header=self._bad_pdf_header,
                     )
+                    if detail is None:
+                        detail = self._open_tree_misread()
                 self._tokens_read_otherwise = detail
         return cast(str | None, self._tokens_read_otherwise)
+
+    def _open_tree_misread(self) -> str | None:
+        """Rule A (#220 round 12): QPDF mis-read the trailer, the catalog, a
+        page-tree node, or a page that writes `/Kids` (with `#xx` escapes
+        decoded) in the warnings gathered at `open()` only.
+
+        Why only open's warnings: a warning from a later read would make the
+        answer depend on what the caller read first. Why these objects: PDFium
+        can then draw another page than QPDF's `PageRef` names. Excluded are
+        #195's relaxed duplicate-key warnings and stray-`#` name warnings
+        (`_DupKeyRules.loses_a_value`), and `dictionary has duplicated key`.
+        """
+        rules = self._dup_rules_for(None)
+        bad: set[tuple[int, int]] = set()
+        trailer_hit = False
+        for message in self._open_warnings:
+            if (
+                _TRAILER_MISREAD_RE.match(message)
+                and "dictionary has duplicated key" not in message
+            ):
+                trailer_hit = True
+            if rules.loses_a_value(message) and "dictionary has duplicated key" not in message:
+                for a, b in _WARN_OBJ_AT_RE.findall(message):
+                    bad.add((int(a), int(b)))
+        if trailer_hit:
+            return "QPDF mis-read the trailer"
+        if not bad:
+            return None
+        pdf = self._unwalked
+        root = pdf.Root
+        root_og = root.objgen if isinstance(root, pikepdf.Dictionary) and root.is_indirect else None
+        hits: list[tuple[int, int]] = []
+        if root_og is not None and root_og in bad:
+            hits.append(root_og)
+        data = self._data
+        heading = _HEADER.search(data)
+        header_origin = heading.start() if heading is not None else 0
+        table = pdf.get_xref_table()
+        t1_starts = sorted(
+            header_origin + int(e.offset)
+            for e in table.values()
+            if e.type == 1 and e.offset is not None and e.offset > 0
+        )
+        stack: list[object] = [root.get("/Pages") if isinstance(root, pikepdf.Dictionary) else None]
+        seen: set[tuple[int, int]] = set()
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, pikepdf.Dictionary):
+                continue
+            og = node.objgen if node.is_indirect else None
+            if og is not None:
+                if og in seen:
+                    continue
+                seen.add(og)
+            kids = node.get("/Kids")
+            if isinstance(kids, pikepdf.Array):
+                stack.extend(list(kids))
+                if og is not None and og in bad:
+                    hits.append(og)
+            elif og is not None and og in bad:
+                entry = table.get(og)
+                text: bytes | None = None
+                if entry is not None and entry.type == 1 and entry.offset is not None:
+                    start = header_origin + int(entry.offset)
+                    if 0 <= start < len(data):
+                        end_at = data.find(b"endobj", start)
+                        pos = bisect.bisect_right(t1_starts, start)
+                        next_off = t1_starts[pos] if pos < len(t1_starts) else len(data)
+                        ends = [x for x in (end_at, next_off) if x > start]
+                        end = min(ends) if ends else len(data)
+                        text = data[start:end]
+                elif entry is not None and entry.type == 2:
+                    parts = _object_stream_parts(pdf, entry.obj_stream_number)
+                    if parts is not None:
+                        body_b, nums, bounds = parts
+                        for i, num in enumerate(nums):
+                            if num == og[0] and i < len(bounds):
+                                b_start, b_end = bounds[i]
+                                if 0 <= b_start <= b_end <= len(body_b):
+                                    text = body_b[b_start:b_end]
+                                break
+                if text is not None:
+                    plain = _HEX_ESCAPE_RE.sub(lambda m: bytes([int(m.group(1), 16)]), text)
+                    if b"/Kids" in plain:
+                        hits.append(og)
+        if hits:
+            best_hit = min(hits)
+            if root_og is not None and best_hit == root_og:
+                return "QPDF mis-read the catalog"
+            return f"QPDF mis-read object {best_hit[0]} {best_hit[1]} of the page tree"
+        return None
 
     def security_handler_revision(self) -> int | None:
         """/R of the security handler; None where QPDF reads the file as not
@@ -2158,9 +2258,7 @@ def _objects_as_written(
     return True
 
 
-def _object_stream_parts(
-    pdf: pikepdf.Pdf, number: int, long_header_token: list[int] | None = None
-) -> _ObjStmParts | None:
+def _object_stream_parts(pdf: pikepdf.Pdf, number: int) -> _ObjStmParts | None:
     """One decoded object stream's body, its header's object numbers, and the
     byte span (start, end) of each header slot in the body; None where unread.
 
@@ -2196,13 +2294,6 @@ def _object_stream_parts(
         return None
     head = body[:first]
     tokens = re.split(rb"[\x00\t\n\x0c\r ]+", head.strip(b"\x00\t\n\x0c\r "))
-    if long_header_token is not None:
-        long_tok = next((len(t) for t in tokens if len(t) > 256), None)
-        if long_tok is not None:
-            # PDFium reads at most 256 bytes of a number token (#220 round 11);
-            # rule A reports engines-disagree, not row 703's invalid-in-file.
-            long_header_token.append(long_tok)
-            return None
     if len(tokens) != 2 * count:
         return None
     try:
@@ -2247,18 +2338,10 @@ _SY_OBJ_HEADER_RE = re.compile(
     + _SY_WS_OR_COMMENT_1
     + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
 )
+_TRAILER_MISREAD_RE = re.compile(r"stream <input> \(trailer, offset [0-9]+\): ")
+_WARN_OBJ_AT_RE = re.compile(r"\(object ([0-9]+) ([0-9]+), offset [0-9]+\)")
+_HEX_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _RULE_A_UNCHECKED = object()
-# An `N G obj` header on byte token boundaries anywhere in a file (used to
-# exempt an in-use cross-reference entry at offset 0 only when no header for
-# its object number exists anywhere).
-_SY_ANY_OBJ_HEADER_RE = re.compile(
-    rb"(?:\A|(?<=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]))"
-    + rb"([0-9]+)"
-    + rb"[\x00\x09\x0a\x0c\x0d\x20]+"
-    + rb"([0-9]+)"
-    + rb"[\x00\x09\x0a\x0c\x0d\x20]+"
-    + rb"obj(?=[\x00\x09\x0a\x0c\x0d\x20()<>\[\]{}/%]|$)"
-)
 # Raw number-run scan (#220 round 9): a single linear C pass for any run of
 # PDF number characters ('0'-'9', '+', '-', '.') longer than PDFium's 256 bytes.
 # Lookbehind (#220 round 11) anchors each match at the run's first character.
@@ -2287,25 +2370,6 @@ def _first_unexcused_long_run(data: bytes) -> int | None:
             continue
         return re_ - rs
     return None
-
-
-def _object_numbers_with_headers(data: bytes, numbers: set[int]) -> set[int]:
-    """Of `numbers`, those for which an `N G obj` header appears somewhere in
-    `data` (any generation G, N with any count of leading zeros, any digit
-    length) on a token boundary. Compared as digit strings without int()
-    so arbitrarily long digit runs never fail conversion."""
-    found: set[int] = set()
-    if not numbers:
-        return found
-    by_digits = {str(n).encode(): n for n in numbers}
-    for m in _SY_ANY_OBJ_HEADER_RE.finditer(data):
-        key = m.group(1).lstrip(b"0") or b"0"
-        num = by_digits.get(key)
-        if num is not None:
-            found.add(num)
-            if len(found) == len(numbers):
-                break
-    return found
 
 
 def _syntax_tokens(data: bytes, start: int, end: int):
@@ -2523,56 +2587,30 @@ def _check_syntax_span(
 
     With `stop_at_keyword` (an uncompressed object), tokenizes the object's
     syntax after its `obj` header until `stream` or `endobj` inside `[start, end)`
-    and never enters stream data. A span that reaches `end` first, holds an
-    unclosed string, or has unbalanced array or dictionary delimiters is
-    uncertain and returns its detail, as does a wrong-generation reference or a
-    number of more than 256 bytes found before the stop.
-
-    For a compressed object's slot (`stop_at_keyword=False`), checks the tokens
-    of `[start, end)` and treats unbalanced delimiters at `end` as uncertain.
+    and never enters stream data, looking only for a reference `n g R` whose
+    generation the cross-reference does not give for that number (and, for a
+    compressed slot, a number token longer than 256 bytes). Bracket nesting,
+    unclosed strings and a missing `endobj` are not findings of their own
+    (#220 round 12): PDFium's page choice turns on those only in the trailer,
+    catalog or page tree, which the open-warning check judges instead.
     """
     prev2 = prev1 = None
-    stack: list[bytes] = []  # open container delimiters: b"<<" or b"["
-    closed = not stop_at_keyword
     for kind, s, e in _span_tokens(buf, start, end):
         if kind == -1:
-            return _uncertain_detail(onum, ogen, "unclosed string")
-        if kind == 0:
-            token = buf[s:e]
-            if token in (b"<<", b"["):
-                stack.append(token)
-            elif token == b">>":
-                if not stack or stack[-1] != b"<<":
-                    return _uncertain_detail(
-                        onum, ogen, "unbalanced array or dictionary delimiters"
-                    )
-                stack.pop()
-            elif token == b"]":
-                if not stack or stack[-1] != b"[":
-                    return _uncertain_detail(
-                        onum, ogen, "unbalanced array or dictionary delimiters"
-                    )
-                stack.pop()
-        elif kind == 1:
+            # Unclosed string or hex string: tokens up to it were still
+            # checked; stop here rather than refuse a harmless damage (#220).
+            break
+        if kind == 1:
             if e - s > 256:
                 return _long_finding(onum, ogen, e - s)
-        else:  # kind == 2
+        elif kind == 2:
             if e - s == 1 and buf[s] == 0x52:  # 'R'
                 detail = _ref_finding(buf, prev2, prev1, onum, ogen, gens_by_num)
                 if detail is not None:
                     return detail
             elif stop_at_keyword and e - s == 6 and buf[s:e] in (b"stream", b"endobj"):
-                if stack:
-                    return _uncertain_detail(
-                        onum, ogen, "unbalanced array or dictionary delimiters"
-                    )
-                closed = True
                 break
         prev2, prev1 = prev1, (kind, s, e)
-    if stop_at_keyword and not closed:
-        return _uncertain_detail(onum, ogen, "span ends before stream or endobj")
-    if stack:
-        return _uncertain_detail(onum, ogen, "unbalanced array or dictionary delimiters")
     return None
 
 
@@ -2583,40 +2621,22 @@ def _tokens_read_otherwise(
     *,
     bad_pdf_header: bool = False,
 ) -> str | None:
-    """Rule A (#220, lazy): refuse the document (`engines-disagree` detail) if
-    either its raw bytes hold a run of number characters of more than 256 bytes
-    outside a single-line hex string (`0`-`9`, `+`, `-` or `.`, in comments,
-    literal strings and stream data included; single-line hex spans stepped
-    through one `finditer` iterator and merged with run matches in one forward
-    pass without materializing spans — over-refusal outside hex strings
-    accepted, never a wrong known value), or an object
-    the latest cross-reference names as in use
-    writes a reference `n g R` whose number the cross-reference holds at
-    another generation and not `g`, or an object or compressed-object span is
-    uncertain; None when none. Object streams' decoded slots are also checked
-    for >256-byte numbers (numbers compressed inside object streams are not in
-    the raw bytes); strings, hex strings, names and comments are skipped by
-    that syntax tokenizer.
-
-    Uncompressed objects are scanned inside their cross-reference spans: from
-    the entry's byte offset (adjusted by the header position as QPDF adjusts
-    offsets) to the next larger uncompressed cross-reference offset or the end
-    of the file. Each span must open with the `n g obj` header matching the
-    entry (PDF comments count as white space) and is tokenized only up to its
-    `stream` or `endobj` keyword — stream data and trailer bytes are never
-    entered and spans never pass their end, so the total work is linear in the
-    file size; its header regex is matched once per distinct cross-reference
-    offset (entries sharing an offset never rescan its preceding comment once
-    per entry), so 8,000 entries at one offset take linear total work.
-    Superseded objects of earlier revisions are not in `table` and are not
-    scanned. Compressed objects are scanned one object stream at a time: a
-    header token of more than 256 bytes refuses with its own engines-disagree
-    detail (PDFium reads at most 256 bytes); the rest uses the stream's decoded
-    header offsets, only where it decodes cleanly (an unread container gives
-    an uncertain span), each body released before the
-    next is decoded. Strings, hex strings, names and comments are skipped by
-    the tokenizer. Free cross-reference entries (type 0) are not held objects
-    (both engines read a reference to them as null)."""
+    """Rule A (#220, lazy) file-span and number checks: the detail of a finding, or
+    None. Refuses when its raw bytes hold a run of number characters of more
+    than 256 bytes outside a single-line hex string (`0`-`9`, `+`, `-` or `.`,
+    in comments, literal strings and stream data included; single-line hex
+    spans stepped through one `finditer` iterator and merged with run matches
+    in one forward pass without materializing spans — over-refusal outside hex
+    strings accepted), or an object the latest cross-reference names as in use
+    writes a reference `n g R` whose number the cross-reference holds at another
+    generation and not `g`, or an in-use object's span lacks a matching `n g obj`
+    header at its cross-reference offset, or an object stream cannot be decoded
+    cleanly or has a header token over 256 bytes. Type-1 entries at offset 0 are
+    skipped (both engines read them as null, round 12). Compressed slots are
+    also checked for >256-byte numbers (hidden inside compressed data); strings,
+    hex strings, names and comments are skipped by the tokenizer, and bracket or
+    string-closing damage is judged by open-time mis-read warnings on the
+    trailer, catalog and page tree, not here."""
     raw_run_len = _first_unexcused_long_run(data)
     if raw_run_len is not None:
         run_len = raw_run_len
@@ -2641,20 +2661,13 @@ def _tokens_read_otherwise(
     type1_starts: list[int] = []
     uncompressed: list[tuple[int, int, int]] = []
     by_stm: dict[int, list[tuple[int, int, int]]] = {}
-    zero_nums = {
-        number
-        for (number, _), entry in table.items()
-        if entry.type == 1 and number != 0 and entry.offset == 0
-    }
-    zero_with_header = _object_numbers_with_headers(data, zero_nums)
     for (number, gen), entry in table.items():
         if entry.type in (1, 2) and number != 0:
             gens_by_num.setdefault(number, set()).add(gen)
         if entry.type == 1:
-            # Round 4: an in-use entry at offset 0 with no header for its object
-            # number anywhere in the file can only be missing or null to both
-            # engines; exempt it rather than refuse as an uncertain span.
-            if entry.offset == 0 and number not in zero_with_header:
+            # Offset 0 is exempt from span checking (#220 round 12: both
+            # engines read such an object as null).
+            if entry.offset == 0:
                 continue
             start = header + entry.offset
             type1_starts.append(start)
@@ -2718,16 +2731,7 @@ def _tokens_read_otherwise(
 
     for stm_num in sorted(by_stm):
         slots = sorted(by_stm[stm_num])
-        long_toks: list[int] = []
-        parts = _object_stream_parts(pdf, stm_num, long_header_token=long_toks)
-        if long_toks:
-            onum, ogen, _ = slots[0]
-            note(
-                (onum, ogen),
-                f"object stream {stm_num} 0 header token of {long_toks[0]} bytes "
-                "is longer than 256 bytes, of which PDFium reads 256",
-            )
-            continue
+        parts = _object_stream_parts(pdf, stm_num)
         if parts is None:
             onum, ogen, _ = slots[0]
             note(
@@ -2736,6 +2740,23 @@ def _tokens_read_otherwise(
             )
             continue
         body, _numbers, bounds = parts
+        # Header token over 256 bytes (#220 round 11; PDFium reads at most 256).
+        # Checked here with the 2-arg _object_stream_parts signature unchanged.
+        stream_obj = pdf.get_object(stm_num, 0)
+        first_b = stream_obj.get("/First") if isinstance(stream_obj, pikepdf.Stream) else None
+        if isinstance(first_b, int) and 0 <= first_b <= len(body):
+            head_tokens = re.split(rb"[\x00\t\n\x0c\r ]+", body[:first_b].strip(b"\x00\t\n\x0c\r "))
+            long_tok = next((len(t) for t in head_tokens if len(t) > 256), None)
+        else:
+            long_tok = None
+        if long_tok is not None:
+            onum, ogen, _ = slots[0]
+            note(
+                (onum, ogen),
+                f"object stream {stm_num} 0 header token of {long_tok} bytes "
+                "is longer than 256 bytes, of which PDFium reads 256",
+            )
+            continue
         for onum, ogen, idx in slots:
             if not 0 <= idx < len(bounds):
                 note(

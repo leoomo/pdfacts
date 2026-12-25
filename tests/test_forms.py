@@ -280,16 +280,12 @@ def test_b8_a_widget_on_one_side_only():
     offset = base.index(b"\n7 0 obj\n") + 1
     data = base.replace(b"\n7 0 obj\n", b"\n7 1 obj\n")
     data = data.replace(b"%010d 00000 n \n" % offset, b"%010d 00001 n \n" % offset)
-    # Referring to 7 0 R while the cross-reference gives object 7 only at
-    # generation 1 (catalog /Fields also names 7 0 R, lowest object 1) now
-    # fails rule A on open (#220): every value from QPDF is unknown.
-    detail = (
-        "object 1 0 refers to 7 0 R, and the cross-reference gives object 7 "
-        "with generation 1: QPDF reads null, PDFium object 7"
-    )
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    # Rule A (#220): object 7's xref generation is now 1 while objects 1 and 4
+    # refer to `7 0 R` -> wrong-generation reference refuses QPDF widget values.
+    from test_tokens_read_otherwise import ref_detail
+
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(1, 0, 7, 0, 1))
     with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
         assert pdfacts.widgets(document, 0) == expected
 
 

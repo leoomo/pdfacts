@@ -850,20 +850,19 @@ def test_220r3_rule_b_inline_image_binary_data_not_scanned_as_operands():
 
 
 @pytest.mark.parametrize(
-    ("body", "cause"),
-    [
-        (b"<< /A (never closed", "unclosed string"),
-        (b"<< /A [1 2 >>", "unbalanced array or dictionary delimiters"),
-    ],
+    "body",
+    [b"<< /A (never closed", b"<< /A [1 2 >>"],
+    ids=["unclosed-string", "unclosed-array"],
 )
-def test_220r3_uncertain_syntax_spans_are_refused(body, cause):
-    # Unreferenced object 20 is still named in use by the latest cross-reference.
-    data = build({**_standard_objects(), 20: body}, 1)
-    detail = uncertain_detail(20, 0, cause)
-    expected = Unknown(DISAGREE, detail)
+def test_220r12_string_or_array_damage_in_unreferenced_object_not_refused(body):
+    # Round 12: unclosed string and unclosed array in an unreferenced object
+    # outside the trailer, catalog and page tree do not trigger rule A.
+    o = _standard_objects()
+    expected_size = max([*o, 20]) + 1
+    data = build({**o, 20: body}, 1)
     with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
-        assert document.pages[0].ref.object_number == expected
+        assert document.trailer_size == expected_size
+        assert document.pages[0].ref.object_number == 4
 
 
 def test_220r3_header_mismatch_span_is_refused():
@@ -881,17 +880,18 @@ def test_220r3_header_mismatch_span_is_refused():
         assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
 
 
-def test_220r3_span_ending_before_endobj_is_refused():
-    # Blank out object 20's `endobj` keyword without moving any byte or xref offset:
-    # object 20's span then ends before `stream` or `endobj` is seen.
-    data = build({**_standard_objects(), 20: b"<< /A 1 >>"}, 1)
+def test_220r12_span_ending_before_endobj_in_unreferenced_object_not_refused():
+    # Blank out unreferenced object 20's `endobj` keyword without moving any byte
+    # or xref offset: outside the tree, rule A does not refuse on this alone.
+    o = _standard_objects()
+    expected_size = max([*o, 20]) + 1
+    data = build({**o, 20: b"<< /A 1 >>"}, 1)
     marker = b"<< /A 1 >>\nendobj"
     assert marker in data
     data = data.replace(marker, b"<< /A 1 >>\n      ")
-    detail = uncertain_detail(20, 0, "span ends before stream or endobj")
     with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
-        assert document.pages[0].ref.object_number == Unknown(DISAGREE, detail)
+        assert document.trailer_size == expected_size
+        assert document.pages[0].ref.object_number == 4
 
 
 def test_220r3_empty_hex_strings_do_not_unbalance_dict_depth():
@@ -1083,24 +1083,18 @@ def test_220r4_offset_0_entry_with_no_header_anywhere_is_exempt():
         assert isinstance(p, tuple) and len(p) == 1
 
 
-def test_220r4_offset_0_entry_with_header_elsewhere_keeps_refusal():
-    # Same offset-0 entry for object 20, but object 120's stream data contains
-    # a token-bounded `20 0 obj` header line elsewhere in the file.
+def test_220r12_offset_0_entry_with_header_elsewhere_exempt():
+    # Object 20 listed at xref offset 0 while its header stands elsewhere:
+    # round 12 skips type-1 entries at offset 0 entirely (both engines read null).
     content = b"BT /F1 20 Tf (Hi) Tj ET"
     objs = _standard_objects()
     objs[5] = stream(content)
     objs[120] = stream(b"% comment\n20 0 obj\n")
+    expected_size = max([*objs, 20]) + 1
     data = _classic_xref_pdf(objs, {20: b"0000000000 00000 n \n"})
-    detail = (
-        "object 20 0 cannot be checked for numbers and generations: "
-        "no matching n g obj header at its cross-reference offset"
-    )
-    expected = Unknown(DISAGREE, detail)
     with pdfacts.open(data) as d:
-        # Lazy: open() alone has not run rule A yet.
-        v2 = pdfacts.glyphs(d, 0, rules=pdfacts.TextRules.V2)
-        assert v2 == expected
-        assert d.warnings[0] == detail
+        assert d.trailer_size == expected_size
+        assert d.pages[0].ref.object_number == 4
 
 
 # --- Review round 5: five blocking points from review task 191 ----------------
@@ -1208,32 +1202,26 @@ def test_220r5_objstm_invalid_offsets_refused():
 
 
 @pytest.mark.parametrize("body", [b"[ >>", b"<< /K [ >> ]"])
-def test_220r5_mismatched_delimiter_kinds_are_uncertain(body):
+def test_220r12_mismatched_delimiter_kinds_in_unreferenced_object_not_refused(body):
     o = _standard_objects()
+    expected_size = max([*o, 20]) + 1
     data = build({**o, 20: body}, 1)
-    detail = uncertain_detail(20, 0, "unbalanced array or dictionary delimiters")
-    expected = Unknown(DISAGREE, detail)
     with pdfacts.open(data) as d:
-        assert d.trailer_size == expected
-        assert d.warnings[0] == detail
+        assert d.trailer_size == expected_size
 
 
 @pytest.mark.parametrize("case", ["leading-zeros-11", "leading-zeros-unit-long"])
-def test_220r5_offset_0_exemption_matches_leading_zero_headers(case):
+def test_220r12_offset_0_with_leading_zero_header_not_refused(case):
     o = _standard_objects()
+    expected_size = max([*o, 20]) + 1
     if case == "leading-zeros-11":
         raw = _classic_xref_pdf({**o, 20: b" " * 9 + b"5 1 R"}, {20: b"0000000000 00000 n \n"})
         data = raw.replace(b"20 0 obj\n" + b" " * 9, b"00000000020 0 obj\n")
         assert len(data) == len(raw)
-        detail = uncertain_detail(20, 0, "no matching n g obj header at its cross-reference offset")
-        expected = Unknown(DISAGREE, detail)
-        with pdfacts.open(data) as d:
-            assert d.trailer_size == expected
-            assert d.warnings[0] == detail
     else:
-        many_zeros = b"0" * 100 + b"20 0 obj\n"
-        assert qpdf_backend._object_numbers_with_headers(many_zeros, {20}) == {20}
-        assert qpdf_backend._object_numbers_with_headers(b"20 0 obj\n", {20}) == {20}
+        data = _classic_xref_pdf({**o, 20: b"1"}, {20: b"0000000000 00000 n \n"})
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
 
 
 # --- Review round 6: version length at origin 1023 and interrupt-safe drain ---
@@ -1710,20 +1698,29 @@ def test_220r9_long_runs_in_non_hex_places_refused(place):
         assert detail in d.warnings
 
 
-def test_220r9_one_percent_240kb_file_takes_well_under_0_1s():
+def test_220r9_one_percent_scan_time_is_linear_by_ratio():
+    # Ratio bound in CPU time (as #303), not an absolute wall-time bound that a
+    # host pause or an emulated Linux runner could break. Every run in `1 %` is
+    # one byte, so `trailer_size` is the construction /Size (known int).
     import time as _time
 
-    payload = b"1 %" * 80_000  # 240,000 bytes of `1 %` on one line, no newlines
-    o = _standard_objects()
-    o[30] = stream(payload)
-    data = build(o, 1)
-    assert len(payload) == 240_000 and len(data) >= 240_000
-    with pdfacts.open(data) as d:
-        t0 = _time.perf_counter()
-        ts = d.trailer_size
-        dt = _time.perf_counter() - t0
-    assert type(ts) is int, ts
-    assert dt < 0.1, f"lazy rule A took {dt:.3f}s on 240 KB `1 %` file (limit 0.1s)"
+    def scan(repeats: int) -> float:
+        payload = b"1 %" * repeats
+        o = _standard_objects()
+        o[30] = stream(payload)
+        data = build(o, 1)
+        with pdfacts.open(data) as d:
+            t0 = _time.process_time()
+            ts = d.trailer_size
+            dt = _time.process_time() - t0
+        assert type(ts) is int, ts
+        return dt
+
+    # 8x the input: linear work scales ~8x, quadratic work ~64x. Best of three
+    # keeps host pauses out of both measurements.
+    small = min(scan(10_000) for _ in range(3))
+    large = min(scan(80_000) for _ in range(3))
+    assert large < 24 * max(small, 1e-4), (small, large)
 
 
 # --- Review round 10: excuse single-line hex strings (signature /Contents) ---
@@ -2048,3 +2045,48 @@ def test_220r12_offset_0_entry_not_refused_by_rule_a():
     data = at_offset_0(build(objs, 1), 12)  # 12 0 obj header also stands elsewhere
     with pdfacts.open(data) as d:
         assert d.trailer_size == expected_size
+
+
+@pytest.mark.parametrize(
+    "node_body",
+    [
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /Y ] << /Pages 9 0 R >> >>",
+        b"<< /Type /Pages /Y ] /Kids [4 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        b"<< /Type /Pages /K#69ds [4 0 R] /Count 1 /Y { /MediaBox [0 0 100 100] >>",
+    ],
+    ids=["stray-close-bracket", "stray-before-kids", "hex-escaped-kids"],
+)
+def test_220r12_page_tree_node_misread_refused_with_hex_escape(node_body):
+    # `/K#69ds` decodes `0x69 == b'i'` -> `/Kids`; each node is the page tree's
+    # root `/Pages` object 2 and QPDF warns on mis-reading it at open.
+    assert bytes([0x69]) == b"i"
+    if b"#69" in node_body:
+        assert b"/Kids" in node_body.replace(b"#69", b"i")
+    o = {**_standard_objects(), 2: node_body}
+    data = build(o, 1)
+    with pdfacts.open(data) as d:
+        got_first = d.trailer_size
+        assert isinstance(got_first, pdfacts.Unknown) and got_first.reason is DISAGREE
+        assert d.pages[0].ref.object_number == got_first
+    with pdfacts.open(data) as d2:
+        _ = pdfacts.glyphs(d2, 0, rules=pdfacts.TextRules.V2)
+        _ = pdfacts.paths(d2, 0)
+        assert d2.trailer_size == got_first
+
+
+def test_220r12_open_warning_rule_answer_same_whatever_read_first():
+    for place in ("catalog", "trailer"):
+        data = (
+            build({**_standard_objects(), 1: b"<< /Type /Catalog /Pages 2 0 R /Y { >>"}, 1)
+            if place == "catalog"
+            else _r12_trailer_pdf(b"/Y foo")
+        )
+        with pdfacts.open(data) as a:
+            first = (a.trailer_size, a.pages[0].ref.object_number)
+        with pdfacts.open(data) as b:
+            _ = pdfacts.glyphs(b, 0, rules=pdfacts.TextRules.V1)
+            _ = pdfacts.paths(b, 0)
+            _ = b.pages
+            second = (b.trailer_size, b.pages[0].ref.object_number)
+        assert first == second
+        assert isinstance(first[0], pdfacts.Unknown) and first[0].reason is DISAGREE

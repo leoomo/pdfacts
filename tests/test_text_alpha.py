@@ -1103,20 +1103,46 @@ def test_thirty_three_small_factors_make_the_side_unreadable_on_the_range():
 
 
 def test_a_real_below_the_float_range_is_unreadable_on_the_range():
-    """/ca 1e-400 written in 402 bytes: past rule A's 256-byte object limit (#220)."""
+    """402-byte /ca decimal is past rule A's 256-byte raw run limit (#220)."""
+    from test_tokens_read_otherwise import raw_long_detail
+
     num = b"0." + b"0" * 399 + b"1"
     data = page(
         b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
         extgstate=b"/G 6 0 R",
         objects={6: b"<< /Type /ExtGState /ca " + num + b" >>"},
     )
-    detail = (
-        f"the file holds a run of {len(num)} number characters, "
-        "more than 256, which PDFium may read cut short"
-    )
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
-            UnknownReason.ENGINES_DISAGREE, detail
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(num))
+        )
+
+
+def test_two_202_byte_alpha_factors_below_1e_300_keep_main_answer():
+    # Two 202-byte `/ca` values of 1e-200 multiply to 1e-400 (< 1e-300) while each
+    # stays <=256 bytes (rule A clean): main's alpha range answer is kept.
+    tiny202 = b"0." + b"0" * 199 + b"1"
+    assert len(tiny202) == 202
+    data = page(
+        b"/GS gs /G Do",
+        extgstate=b"/GS 6 0 R",
+        xobjects=b"/G 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca " + tiny202 + b" >>",
+            8: stream(
+                b"/G2 gs BT /F1 11 Tf 2 Tr 10 10 Td (N) Tj ET",
+                GROUP_FORM + b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G2 9 0 R >> >>",
+            ),
+            9: b"<< /Type /ExtGState /ca " + tiny202 + b" >>",
+        },
+    )
+    with pdfacts.open(data) as document:
+        assert isinstance(document.trailer_size, int)
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert isinstance(found, tuple) and len(found) == 1
+        assert found[0].fill_alpha == Unknown(
+            UnknownReason.UNREADABLE,
+            "the alphas multiply to a number above 0 and below 1e-300",
         )
 
 
@@ -1315,8 +1341,8 @@ def test_aliases_give_one_answer():
 
 
 def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
-    """tiny factor written in 402 bytes in ExtGState: rule A unknown on open (#220)."""
-    tiny = b"0." + b"0" * 399 + b"1"  # 10^-400 as a PDF decimal, 402 bytes
+    tiny = b"0." + b"0" * 399 + b"1"  # 10^-400, written as a PDF real
+    # Outer /ca 0 with inner 10^-400, and the reverse:
     for outer, inner in ((b"0", tiny), (tiny, b"0")):
         objects = {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -1335,13 +1361,11 @@ def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
             ),
             8: b"<< /Type /ExtGState /ca " + inner + b" >>",
         }
-        detail = (
-            f"the file holds a run of {len(tiny)} number characters, "
-            "more than 256, which PDFium may read cut short"
-        )
+        from test_tokens_read_otherwise import raw_long_detail
+
         with pdfacts.open(build(objects, 1)) as document:
             assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
-                UnknownReason.ENGINES_DISAGREE, detail
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(tiny))
             )
 
 
@@ -1356,8 +1380,8 @@ def test_nested_33_with_zero_stroke():
 
 
 def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
-    """tiny /ca written in 327 bytes: past rule A's 256-byte object limit (#220)."""
     tiny = b"0." + b"0" * 323 + b"3"  # 3e-324 as a plain PDF decimal
+    # Inner group with /ca .51, drawn under outer /ca tiny:
     data = page(
         b"/GS gs /G Do",
         extgstate=b"/GS 6 0 R",
@@ -1371,13 +1395,11 @@ def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
             9: b"<< /Type /ExtGState /ca .51 >>",
         },
     )
-    detail = (
-        f"the file holds a run of {len(tiny)} number characters, "
-        "more than 256, which PDFium may read cut short"
-    )
+    from test_tokens_read_otherwise import raw_long_detail
+
     with pdfacts.open(data) as document:
         assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
-            UnknownReason.ENGINES_DISAGREE, detail
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(tiny))
         )
 
 
@@ -1511,21 +1533,15 @@ def test_the_broken_states_of_a_dictionary_cost_two_views():
 
 
 def test_a_broken_object_qpdf_makes_null_of():
-    """Object 6 is written as a lone `]`: an unbalanced container in an object
-    span is uncertain for rule A (#220, round 3) and refuses on open."""
+    """QPDF warns for the first of its names and gives null for each. What is
+    null as written, or absent, cannot be told from it."""
     data = page(
         shown_under([b"/A", b"/B", b"/C", b"/D", b"/E", b"/F"]),
         extgstate=b"/A null /B 6 0 R /C 6 0 R /D 7 0 R /E << /ca 0.25 /SMask /None >>",
         objects={6: b"]", 7: b"<< /ca 0.5 /SMask /None >>"},
     )
-    detail = (
-        "object 6 0 cannot be checked for numbers and generations: "
-        "unbalanced array or dictionary delimiters"
-    )
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
-    with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
-        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
+    found = [glyph.fill_alpha for glyph in v2(data)]
+    assert found == [STATE_UNREAD, STATE_UNREAD, STATE_UNREAD, 0.5, 0.25, STATE_UNREAD]
 
 
 def streamed(objects: list[tuple[int, bytes]], extgstate: bytes, names: list[bytes]) -> bytes:
@@ -1546,20 +1562,12 @@ def streamed(objects: list[tuple[int, bytes]], extgstate: bytes, names: list[byt
 
 
 def test_a_null_qpdf_made_beside_a_sound_state():
-    """A broken `]` beside a sound state in an object stream is an uncertain
-    span for rule A (#220, round 3); a null the file writes is a name without a state."""
+    """QPDF warns of the broken object when it is asked for the one beside it."""
     states = b"/A 11 0 R /G 10 0 R /Y << /ca 0.75 /SMask /None >>"
     beside = b"<< /ca .25 >>"
     names = [b"/A", b"/G", b"/Z", b"/Y"]
-    broken = streamed([(10, beside), (11, b"]")], states, names)
-    detail = (
-        "object 11 0 cannot be checked for numbers and generations: "
-        "unbalanced array or dictionary delimiters"
-    )
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
-    with pdfacts.open(broken) as document:
-        assert document.warnings[0] == detail
-        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
+    data = streamed([(10, beside), (11, b"]")], states, names)
+    assert [g.fill_alpha for g in v2(data)] == [STATE_UNREAD] * 3 + [0.75]
     # A null the file writes is a name without a state.
     data = streamed([(10, beside), (11, b"null")], states, names)
     first, second, third, last = (g.fill_alpha for g in v2(data))

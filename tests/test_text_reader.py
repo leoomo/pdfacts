@@ -402,12 +402,28 @@ def digits(first: bytes, zeros: int) -> bytes:
             digits(b"1", 110) + (b" 0." + b"0" * 109 + b"1") * 2 + b" 0",
             "the glyph matrix has no extent",
         ),
+        # The length is 0.14 and the area 3e307: the size is beyond a float.
+        (
+            b".1 .1 -%s %s" % ((digits(b"15", 307),) * 2),
+            "the glyph lies beyond what a float holds",
+        ),
     ],
 )
 def test_a_size_that_is_no_float(rules, matrix, detail):
     """Text the content's numbers give no size is in no word and no line (#235)."""
     data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(len(m.group(0)) for m in _re.finditer(rb"[0-9+\-.]+", matrix))
     with pdfacts.open(data) as document:
+        if longest > 256:
+            # Rule A (#220) raw number-run scan refuses before text.
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
         assert [glyph.text for glyph in found] == ["A", "B"]
         why = Unknown(UnknownReason.UNREADABLE, detail)
@@ -416,27 +432,9 @@ def test_a_size_that_is_no_float(rules, matrix, detail):
 
 
 @pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
-def test_a_size_beyond_float_with_long_content_numbers_is_rule_a_unknown(rules):
-    # Numbers of 309 bytes (>256) in raw content stream bytes are caught by the
-    # linear raw number-run scan (#220 round 9) before rule B -> `engines-disagree`.
-    num = digits(b"15", 307)
-    matrix = b".1 .1 -%s %s" % (num, num)
-    data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
-    # The first matrix number has a glued `-` sign, so its number run is len(num) + 1 bytes.
-    expected = Unknown(
-        UnknownReason.ENGINES_DISAGREE,
-        f"the file holds a run of {len(num) + 1} number characters, "
-        "more than 256, which PDFium may read cut short",
-    )
-    with pdfacts.open(data) as document:
-        assert glyphs(document, 0, rules=rules) == expected
-
-
-@pytest.mark.parametrize("rules", [TextRules.V2, TextRules.V3])
 def test_a_step_beyond_a_float_begins_a_line(rules):
-    """Font /Widths writes a number past 256 bytes: rule A unknown on open (#220)."""
-    w_num = digits(b"17974", 303)
-    font = FONT.replace(WIDTHS, b"[" + w_num + b"]")
+    """The box of A spans more than a float holds, from corner to corner."""
+    font = FONT.replace(WIDTHS, b"[" + digits(b"17974", 303) + b"]")
     font = font.replace(b"32 /LastChar 126", b"65 /LastChar 65")
     descriptor = DESCRIPTOR.replace(b"/Descent -200", b"/Descent -" + digits(b"12", 306))
     show = b"BT /F1 10000 Tf 1 .001 0 1 -%s 0 Tm (A) Tj ET" % digits(b"1", 308)
@@ -447,12 +445,21 @@ def test_a_step_beyond_a_float_begins_a_line(rules):
         b" /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>"
     )
     data = page_file(show, objects=objects)
-    # Several >256-byte runs exist in the file; pin rule A Unknown and its raw-run format.
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(
+        len(m.group(0))
+        for blob in (font, descriptor, show)
+        for m in _re.finditer(rb"[0-9+\-.]+", blob)
+    )
     with pdfacts.open(data) as document:
+        if longest > 256:
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
-        assert isinstance(found, Unknown) and found.reason is UnknownReason.ENGINES_DISAGREE
-        prefix = "the file holds a run of "
-        suffix = " number characters, more than 256, which PDFium may read cut short"
-        assert found.detail.startswith(prefix) and found.detail.endswith(suffix)
-        digits_part = found.detail[len(prefix) : len(found.detail) - len(suffix)]
-        assert digits_part.isdigit() and int(digits_part) > 256
+        assert isinstance(found[0].quad, Quad)
+        assert texts(lines(document, 0, rules=rules)) == ["A", "BB"]

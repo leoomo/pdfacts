@@ -435,14 +435,35 @@ def test_a_placement_that_is_not_finite_is_invalid():
             ),
         },
     )
-    detail = (
-        f"the file holds a run of {len(huge)} number characters, "
-        "more than 256, which PDFium may read cut short"
-    )
-    expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+    # 303-byte number run in /Matrix is refused by rule A's raw scan (#220).
+    from test_tokens_read_otherwise import raw_long_detail
+
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(huge)))
     with pdfacts.open(data) as document:
-        assert document.warnings[0] == detail
         assert paths(document, 0) == expected
+
+
+def test_a_placement_that_is_not_finite_203_byte_numbers_is_invalid():
+    # Main's placement fixture with 203-byte /Matrix numbers (<=256, rule A
+    # clean): still gives main's `invalid-in-file` placement failure.
+    huge = b"1" + b"0" * 200 + b".0"
+    assert len(huge) == 203
+    data = page_file(
+        b"",
+        annots=b"[6 0 R]",
+        objects={
+            6: square(),
+            7: stream(
+                b"0 0 100 20 re f",
+                b"/Type /XObject /Subtype /Form /BBox [0 0 10000000000 10000000000]"
+                b" /Matrix [%s 0 0 %s 0 0]" % (huge, huge),
+            ),
+        },
+    )
+    with pdfacts.open(data) as document:
+        assert isinstance(document.trailer_size, int)
+        (path,), _ = read(data)
+    assert isinstance(path.subpaths, Unknown) and path.subpaths.reason is UnknownReason.INVALID
 
 
 def test_an_empty_subtype_is_no_subtype():
@@ -528,8 +549,7 @@ def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
     """The two states hold the same bytes, so the text cannot tell which one
     PDFium draws, and their boxes place the rectangle differently: which one
     it draws depends on the build, on a written sign, and on the length of
-    the number, of which it reads 256 bytes. QPDF gives the value alone.
-    A number of 257 bytes now fails rule A on open (#220)."""
+    the number, of which it reads 256 bytes. QPDF gives the value alone."""
     entries = {
         "/AS": b"/AS " + number,
         "/V": b"/V " + number,
@@ -548,14 +568,13 @@ def test_a_state_named_by_an_integer_is_not_guessed(where, number, state):
         },
     )
     if len(number) > 256:
-        detail = (
-            f"the file holds a run of {len(number)} number characters, "
-            "more than 256, which PDFium may read cut short"
-        )
-        expected = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+        # 257-byte number run in annotation/state object: rule A raw scan refuses.
+        from test_tokens_read_otherwise import raw_long_detail
+
+        expected = Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(number)))
         with pdfacts.open(data) as document:
-            assert document.warnings[0] == detail
             assert paths(document, 0) == expected
+            assert images(document, 0) == expected
         return
     (path,), (image,) = read(data)
     for value in (path.subpaths, path.fill, image.corners):
@@ -705,9 +724,7 @@ def _expected_lost_ap_image() -> Image:
 
 
 def test_254_item3_later_broken_entry_makes_first_path_unknown_like_later_calls():
-    data = page_file(
-        b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"<zz>"}
-    )
+    data = page_file(b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"]"})
     with pdfacts.open(data) as d:
         p1 = paths(d, 0)
         p2 = paths(d, 0)
@@ -720,9 +737,7 @@ def test_254_item3_later_broken_entry_makes_first_path_unknown_like_later_calls(
 
 
 def test_254_item3_paths_and_images_equal_called_twice_and_in_both_orders():
-    data = page_file(
-        b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"<zz>"}
-    )
+    data = page_file(b"", annots=b"[5 0 R 7 0 R]", objects={5: _SQUARE_5, 6: _SQUARE_AP_6, 7: b"]"})
     with pdfacts.open(data) as d:
         p1, i1, p2, i2 = paths(d, 0), images(d, 0), paths(d, 0), images(d, 0)
     with pdfacts.open(data) as d:
@@ -732,14 +747,14 @@ def test_254_item3_paths_and_images_equal_called_twice_and_in_both_orders():
 
 
 def test_254_item3_green_controls_broken_only_and_clean_square():
-    # /Annots [6 0 R] with broken hex body 6 = `<zz>` (rule A clean): PDFium draws nothing (`()`).
-    broken_only = page_file(b"", annots=b"[6 0 R]", objects={6: b"<zz>"})
+    # Issue's /Annots [6 0 R] with 6 = `]`: nothing PDFium draws (`()`) on main and branch.
+    broken_only = page_file(b"", annots=b"[6 0 R]", objects={6: b"]"})
     with pdfacts.open(broken_only) as d:
         assert paths(d, 0) == ()
         assert images(d, 0) == ()
 
-    # `/Annots 7 0 R` with 7 = `<zz>` (not an array, rule A clean): PDFium draws nothing (`()`).
-    non_array = page_file(b"", annots=b"7 0 R", objects={7: b"<zz>"})
+    # `/Annots 7 0 R` with 7 = `]`: nothing PDFium draws (`()`).
+    non_array = page_file(b"", annots=b"7 0 R", objects={7: b"]"})
     with pdfacts.open(non_array) as d:
         assert paths(d, 0) == ()
         assert images(d, 0) == ()

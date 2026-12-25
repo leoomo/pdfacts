@@ -1440,7 +1440,7 @@ def test_review_item6_container_and_child_warnings_and_broken_null():
 
     # /N 30 0 R whose object 30 fails to parse during planning -> both planned items failed rows.
     broken_n = W(
-        b"<< /N 30 0 R /R 20 0 R >>", {30: b"<zz>", 20: stream(b"cleanR", b"/BBox [0 0 8 8]")}
+        b"<< /N 30 0 R /R 20 0 R >>", {30: b"]", 20: stream(b"cleanR", b"/BBox [0 0 8 8]")}
     )
     _assert_all_failed_rows(broken_n, 2)
 
@@ -1607,7 +1607,7 @@ def test_review3_item2_views_spent_no_invented_r_and_d_kinds():
         objects[80 + i] = (
             b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N %d 0 R >> >>" % (90 + i)
         )
-        objects[90 + i] = b"<zz>"
+        objects[90 + i] = b"]"
     listed = b" ".join(b"%d 0 R" % (80 + i) for i in range(8))
     with pdfacts.open(page_file(listed, objects)) as doc:
         found = pdfacts.appearances(doc, 0, 1000)
@@ -1667,7 +1667,7 @@ def test_review3_item4_stream_step_warning_gives_no_ref_or_geometry():
 def test_review3_item3_null_or_dangling_sibling_absent_only_broken_unreadable(x_entry):
     # /N << /Good 10 0 R /X ... /Bad 12 0 R >>; 12 holds "]".
     ap = b"/AP << /N << /Good 10 0 R " + x_entry + b" /Bad 12 0 R >> >>"
-    objects = {30: b"<< >>", 10: stream(b"good10"), 12: b"<zz>"}
+    objects = {30: b"<< >>", 10: stream(b"good10"), 12: b"]"}
     data = page_file(
         b"5 0 R", {5: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] " + ap + b" >>", **objects}
     )
@@ -1770,21 +1770,21 @@ def _assert_all_failed_rows(found, n: int):
 @pytest.mark.parametrize(
     "annots, objects",
     [
-        pytest.param(b"5 0 R", {5: b"<zz>"}, id="entry-object-broken-hex"),
+        pytest.param(b"5 0 R", {5: b"]"}, id="entry-object-close-bracket"),
         pytest.param(b"5 0 R", {5: b"42 junk"}, id="entry-object-int-junk"),
         pytest.param(
             b"5 0 R",
             {
                 5: b"<< /Type /Annot /Subtype 12 0 R /AP << /N 20 0 R >> >>",
-                12: b"<zz>",
+                12: b"]",
                 20: stream(b"hello"),
             },
-            id="subtype-object-broken-hex",
+            id="subtype-object-close-bracket",
         ),
         pytest.param(
             b"5 0 R 6 0 R",
             {
-                5: b"<zz>",
+                5: b"]",
                 6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N 20 0 R >> >>",
                 20: stream(b"hi"),
             },
@@ -1793,7 +1793,7 @@ def _assert_all_failed_rows(found, n: int):
         pytest.param(
             b"6 0 R 5 0 R",
             {
-                5: b"<zz>",
+                5: b"]",
                 6: b"<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /AP << /N 20 0 R >> >>",
                 20: stream(b"hi"),
             },
@@ -1849,7 +1849,7 @@ def test_review4_item1_warned_entry_with_usable_subtype_keeps_item_level_unknown
     assert s.data == _FAIL_UNREAD_DATA, s.data
 
 
-@pytest.mark.parametrize("body", [b"<zz>", b"42 junk"], ids=["broken-hex", "int-trailing-junk"])
+@pytest.mark.parametrize("body", [b"]", b"42 junk"], ids=["close-bracket", "int-trailing-junk"])
 @pytest.mark.parametrize(
     "state_keys", [b"/A 12 0 R /B 12 0 R", b"/B 12 0 R /A 12 0 R"], ids=["AB", "BA"]
 )
@@ -1873,7 +1873,7 @@ def test_review4_item2_planning_warning_all_planned_items_failed():
     # /E broken 12, /F int 5 -> 4 planned items (/C and /D absent, not planned).
     data = one_widget_file(
         b"/AP << /N << /A 12 0 R /B 10 0 R /C null /D 40 0 R /E 12 0 R /F 5 >> >>",
-        {10: stream(b"good10"), 12: b"<zz>"},
+        {10: stream(b"good10"), 12: b"]"},
     )
     found = appearances_of(data)
     _assert_all_failed_rows(found, 4)
@@ -1900,7 +1900,7 @@ def _review4_item3_objects(broken_indices):
     for i in range(9):
         obj[10 + i] = b"<< /Subtype /Text /Rect [0 0 10 10] /AP << /N %d 0 R >> >>" % (30 + i)
         obj[30 + i] = stream(b"x", b"/BBox 50 0 R" if i in broken_indices else b"/BBox [0 0 1 1]")
-    obj[50] = b"<zz>"
+    obj[50] = b"]"
     return obj
 
 
@@ -2007,7 +2007,7 @@ def test_r5_finding1_reviewer_9_entries_permutations_give_same_outcome():
     import random
 
     base_items = [good] + [bad] * 8
-    base_data = page_file(b" ".join(base_items), {50: b"<zz>"})
+    base_data = page_file(b" ".join(base_items), {50: b"]"})
     with pdfacts.open(base_data) as doc:
         base = pdfacts.appearances(doc, 0, 1000)
     assert isinstance(base, tuple)
@@ -2035,7 +2035,7 @@ def test_r5_finding1_reviewer_9_entries_permutations_give_same_outcome():
         seen.add(tuple(p))
     for perm in sorted(seen):
         items = [base_items[i] for i in perm]
-        data = page_file(b" ".join(items), {50: b"<zz>"})
+        data = page_file(b" ".join(items), {50: b"]"})
         with pdfacts.open(data) as doc:
             r1 = pdfacts.appearances(doc, 0, 1000)
             r2 = pdfacts.appearances(doc, 0, 1000)
@@ -2051,7 +2051,7 @@ def test_r5_finding1_distinct_direct_annotations_all_permutations_agree():
         b"<< /Subtype /Text >>",  # no /AP
         b"<< /Subtype /Text /AP << /N << /Yes 20 0 R /No 51 0 R >> >> >>",  # states, /No broken 51
     ]
-    objects = {20: AP_20_BODY, 50: b"<zz>", 51: b"<zz>"}
+    objects = {20: AP_20_BODY, 50: b"]", 51: b"]"}
     base_data = page_file(b" ".join(items), objects)
     with pdfacts.open(base_data) as doc:
         base = pdfacts.appearances(doc, 0, 1000)
@@ -2084,7 +2084,7 @@ def test_r5_finding2_page_warning_not_blamed_on_siblings_or_absent(bval, extra, 
     # Task-177 rule: whether page /Weird# is present or not, broken /A 12 warns
     # during planning and EVERY planned item of the page has the failed row.
     annots = b"<< /Subtype /Text /AP << /N << /A 12 0 R /B " + bval + b" >> >> >>"
-    d = page_file(annots, {12: b"<zz>", 20: AP_20_BODY}, page_extra=extra)
+    d = page_file(annots, {12: b"]", 20: AP_20_BODY}, page_extra=extra)
     with pdfacts.open(d) as doc:
         r1 = pdfacts.appearances(doc, 0, 1000)
         r2 = pdfacts.appearances(doc, 0, 1000)
@@ -2096,7 +2096,7 @@ def test_r5_finding2_clean_first_state_not_hurt_by_page_warning_or_broken_siblin
     # Broken sibling /B 12 warns during planning -> failed states plan gives one
     # documented failed row for the kind (task-177 planning warning rule).
     annots = b"<< /Subtype /Text /AP << /N << /A 20 0 R /B 12 0 R >> >> >>"
-    d = page_file(annots, {12: b"<zz>", 20: AP_20_BODY}, page_extra=b" /Weird# 1")
+    d = page_file(annots, {12: b"]", 20: AP_20_BODY}, page_extra=b" /Weird# 1")
     with pdfacts.open(d) as doc:
         found = pdfacts.appearances(doc, 0, 1000)
     _assert_all_failed_rows(found, 1)
@@ -2110,7 +2110,7 @@ def test_r5_finding3_stream_memory_linear_and_spent_unknown():
             b"5 0 R " * n,
             {
                 5: b"<< /Subtype /Text /AP << /N << " + states + b" >> >> >>",
-                50: b"<zz>",
+                50: b"]",
                 **{i: stream(b"x", b"/BBox 50 0 R") for i in range(20, 29)},
             },
         )
@@ -2190,7 +2190,7 @@ def test_r6_finding1_annots_escaped_key_is_content_keyed_and_order_independent()
     # resolution) each give one DOWN failed item, and the no-/AP entry gives none.
     # Items follow /Annots order so item positions are the `bad` places in `order`.
     for order in ([good] + [bad] * 8, [bad] * 8 + [good], [bad, good] + [bad] * 7):
-        data = page_file(b"", {50: b"<zz>"}, page_extra=b" /Ann#6fts [" + b" ".join(order) + b"]")
+        data = page_file(b"", {50: b"]"}, page_extra=b" /Ann#6fts [" + b" ".join(order) + b"]")
         with pdfacts.open(data) as doc:
             w0 = list(doc.warnings)
             r1 = pdfacts.appearances(doc, 0, 1000)
@@ -2215,7 +2215,7 @@ def test_r6_finding1_indirect_annots_in_objstm_is_content_keyed_and_order_indepe
                     b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
                     b" /Resources << >> /Annots 10 0 R >>"
                 ),
-                50: b"<zz>",
+                50: b"]",
             },
             [(10, arr)],
             {10: 0},
@@ -2307,7 +2307,7 @@ def test_r6_finding2_shared_indirect_ap_broken_child_not_spent_per_annotation(mo
     states = b"<< /A 50 0 R /B 20 0 R /C 20 0 R >>"
     d = page_file(
         b" ".join(b"%d 0 R" % i for i in ann),
-        {**ann, 6: b"<< /N " + states + b" >>", 50: b"<zz>", 20: AP_20_BODY},
+        {**ann, 6: b"<< /N " + states + b" >>", 50: b"]", 20: AP_20_BODY},
     )
     with pdfacts.open(d) as doc:
         found = pdfacts.appearances(doc, 0, 1000)
@@ -2380,7 +2380,7 @@ def test_r6_finding1_page_in_objstm_direct_annots_is_content_keyed():
             {
                 1: b"<< /Type /Catalog /Pages 2 0 R >>",
                 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                50: b"<zz>",
+                50: b"]",
             },
             [(3, page)],
             {3: 0},
@@ -2702,10 +2702,11 @@ def _r8_header_files():
 
 @pytest.mark.parametrize("lim", [None, 2], ids=["no-limit", "limit-2"])
 def test_r8_finding1_header_at_1024_qpdf_cannot_find_gives_unbound_refusal(lim):
+
     d1024, _v17, _plain = _r8_header_files()
-    # Under #220 rule A, a header at byte 1024 (past 1023) with QPDF's missing-header
-    # warning makes every public QPDF value Unknown(engines-disagree) before #192's
-    # unbound refusal is reached; #192's own header-origin rule is checked below.
+    # Under #220 rule A a header at byte 1024 (past 1023) with QPDF's missing-header
+    # warning makes every public QPDF value Unknown(engines-disagree); #192's own
+    # header-origin rule is still checked directly below.
     rule_a = Unknown(
         UnknownReason.ENGINES_DISAGREE,
         "object 1 0 cannot be checked for numbers and generations: "
@@ -2816,7 +2817,7 @@ def test_r9_planning_warning_peak_memory_roughly_linear():
                 6: b"<< /N << /A 50 0 R "
                 + b" ".join(b"/S%d 20 0 R" % i for i in range(n - 1))
                 + b" >> >>",
-                50: b"<zz>",
+                50: b"]",
                 20: AP_20_BODY,
             },
         )
@@ -2852,7 +2853,7 @@ def test_r9_planning_warning_emits_failed_rows_after_check_items():
             6: b"<< /N << /A 50 0 R "
             + b" ".join(b"/S%d 20 0 R" % i for i in range(n - 1))
             + b" >> >>",
-            50: b"<zz>",
+            50: b"]",
             20: AP_20_BODY,
         },
     )
@@ -2899,7 +2900,7 @@ def test_r9_compressed_page_rejected_header_origin_still_known_A(monkeypatch):
         r2 = pdfacts.appearances(doc, 0, 10)
         assert any("can't find PDF header" in w for w in doc.warnings), doc.warnings
     # Public appearances are rule A's Unknown on a file QPDF reports as missing
-    # its header; #192's compressed-span behaviour below rule A is unchanged.
+    # its header (#220 round 12).
     assert r == r2 == rule_a, (r, r2)
 
 

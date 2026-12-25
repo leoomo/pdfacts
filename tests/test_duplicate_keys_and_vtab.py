@@ -675,10 +675,10 @@ def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
             assert isinstance(pdfacts.fields(doc), tuple)
         dw = list(doc.warnings)
         assert _has_dup_warning(dw, key, OBJ_DUP_SENTENCE), dw
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
         for fn in (lambda: q.field_tree(), lambda: q.annotations(0)):
@@ -706,10 +706,10 @@ def test_object_dup_key_array_name_values_keep_main_refusal(name: str, swap: boo
         assert isinstance(ann, tuple) and ann == (), ann
         ins = pdfacts.inspect(doc)
         assert isinstance(ins.objects, Unknown), ins.objects
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 _INS_UNREAD = (
@@ -903,10 +903,10 @@ def test_object_stream_dup_key_keeps_main_refusal(which: str, swap: bool):
         assert pdfacts.annotations(doc, 0) == ()
         ins = pdfacts.inspect(doc)
         assert isinstance(ins.objects, Unknown) and ins.objects.reason is UnknownReason.UNREADABLE
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize("which", ["annot_in_objstm", "font_in_objstm"])
@@ -930,10 +930,10 @@ def test_object_stream_non_int_values_keep_main_refusal(which: str, swap: bool):
         assert g2 == _LOST_V2, g2
         dw = list(doc.warnings)
         assert any("duplicated key" in w for w in dw), dw
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 # --- Kept cases: /Length companions, whole-sentence regex, inline images, ObjStm stream ---
@@ -2079,23 +2079,27 @@ _NOT_RELAXABLE_XOBJECTS = [
 )
 def test_review_1_2_unprovable_duplicates_keep_main_answers(entries: bytes):
     data = _review_two_form_pdf(entries)
-    # With the form limit, main refuses the page with LimitUncheckedError.
-    for read_paths in (True, False):
-        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-            with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
-                if read_paths:
-                    pdfacts.paths(doc, 0)
-                else:
-                    pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
-
-    # Without a limit, V2 text is unknown and the stream count is unknown (main).
-    with pdfacts.open(data) as doc:
-        g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        if entries == b"/X 6 0 R /X 7 1 R":
-            # Rule A (#220): object 4 writes 7 1 R while xref gives 7 generation 0.
-            assert g2 == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(4, 0, 7, 1, 0)), g2
-        else:
+    if entries == b"/X 6 0 R /X 7 1 R":
+        # Rule A (#220): `7 1 R` with xref generation 0 refuses at open for
+        # form limits and makes V2 Unknown(engines-disagree).
+        rule_a_u = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(4, 0, 7, 1, 0))
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc_ra:
+            pdfacts.open(data, limits=Limits(max_forms_per_page=1))
+        assert exc_ra.value.limit == "max_forms_per_page" and exc_ra.value.allowed == 1
+        assert exc_ra.value.reason == rule_a_u
+        with pdfacts.open(data) as doc:
+            assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == rule_a_u
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc_p:
+                pdfacts.paths(doc, 0)
+            assert exc_p.value.limit == "max_forms_per_page" and exc_p.value.allowed == 1
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc_g:
+                pdfacts.glyphs(doc, 0, rules=TextRules.V2)
+            assert exc_g.value.limit == "max_forms_per_page" and exc_g.value.allowed == 1
+        with pdfacts.open(data) as doc:
+            g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
             assert isinstance(g2, Unknown) and g2.reason is UnknownReason.UNREADABLE, g2
     q = qpdf_backend.QpdfDocument.open(data, None)
     try:
@@ -2355,13 +2359,9 @@ def test_244_reviewer_at_offset_0_repro_one_answer_in_every_order():
         ),
         6,
     )
-    # Object 6 is listed at xref offset 0: under #220 rule A that uncertain span
-    # refuses every QPDF value for the document as Unknown(engines-disagree).
-    expected = Unknown(
-        UnknownReason.ENGINES_DISAGREE,
-        "object 6 0 cannot be checked for numbers and generations: "
-        "no matching n g obj header at its cross-reference offset",
-    )
+    # Only warning is the once-only offset-0 warning of object 6 (no object misread):
+    # V2 and V3 text say QPDF warns while it reads the content, every time.
+    expected = Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content")
     sequences = [
         (TextRules.V2, TextRules.V3, TextRules.V2),
         (TextRules.V3, TextRules.V2, TextRules.V3),
@@ -2458,14 +2458,14 @@ def test_r2_1_outer_XObject_values_with_inner_refs_keep_main_answers(gen: bytes)
         },
     )
     if gen == b"1":
-        # Rule A (#220): /XObject holds 7 1 R while xref gives object 7 generation 0.
+        # Rule A (#220): `7 1 R` with xref generation 0 refuses all QPDF values.
         expected_v2 = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(4, 0, 7, 1, 0))
     else:
         expected_v2 = Unknown(UnknownReason.UNREADABLE, _MISREAD_DETAIL)
     with pdfacts.open(data) as doc:
         paths = pdfacts.paths(doc, 0)
         if gen == b"1":
-            assert paths == expected_v2, paths
+            assert paths == expected_v2
         else:
             assert isinstance(paths, tuple) and len(paths) == 2
         g2 = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
@@ -2478,10 +2478,15 @@ def test_r2_1_outer_XObject_values_with_inner_refs_keep_main_answers(gen: bytes)
         assert q.misread() is True
     finally:
         q.close()
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+    if gen == b"1":
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc_ra:
+            pdfacts.open(data, limits=Limits(max_forms_per_page=1))
+        assert exc_ra.value.limit == "max_forms_per_page" and exc_ra.value.allowed == 1
+    else:
         with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
-            pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+                pdfacts.paths(doc, 0)
+            assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -2583,10 +2588,10 @@ def test_r3_1_signed_or_unsigned_ref_tokens_not_relaxed(body: bytes):
         assert q.parsed_streams(0) is None
     finally:
         q.close()
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 def test_r3_1_signed_ref_annot_array_keeps_annotations_and_v2_unknown():
@@ -2668,9 +2673,9 @@ def test_r3_2_3_reviewer_overlong_name_and_number_checks(
             assert not isinstance(v2, Unknown) and v2[0].text == "C", v2
             assert not isinstance(v3, Unknown) and v3[0].text == "C", v3
         elif len(n) > 256:
-            # Rule A (#220) raw scan refuses >256-byte number runs before text.
-            rule_a = Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(n)))
-            assert v2 == rule_a and v3 == rule_a, (v2, v3)
+            # Rule A raw scan (>256-byte number run) refuses before text.
+            rule_a_u = Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(n)))
+            assert v2 == rule_a_u and v3 == rule_a_u, (v2, v3)
         else:
             assert v2 == _LOST_V2, v2
             assert v3 == _LOST_V2, v3
@@ -2684,10 +2689,18 @@ def test_r3_2_3_reviewer_overlong_name_and_number_checks(
     finally:
         q.close()
     if not provably_same:
-        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+        if len(n) > 256:
+            with pytest.raises(pdfacts.LimitUncheckedError) as exc_ra:
+                pdfacts.open(data, limits=Limits(max_forms_per_page=1))
+            assert exc_ra.value.limit == "max_forms_per_page" and exc_ra.value.allowed == 1
+            assert exc_ra.value.reason == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(n))
+            )
+        else:
             with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
-                pdfacts.paths(doc, 0)
-        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+                with pytest.raises(pdfacts.LimitUncheckedError) as exc:
+                    pdfacts.paths(doc, 0)
+                assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -2718,9 +2731,10 @@ def test_r3_overlong_tokens_and_standalone_R_nested_not_relaxed(extra: bytes):
     )
     with pdfacts.open(data) as doc:
         got = pdfacts.glyphs(doc, 0, rules=TextRules.V2)
-        if b"0" * 260 in extra or b"0" * 300 in extra:
-            run_len = 300 if b"0" * 300 in extra else 260
-            assert got == Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(run_len)), got
+        if b"0" * 300 in extra:
+            assert got == Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(300)), got
+        elif b"0" * 260 in extra:
+            assert got == Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(260)), got
         else:
             assert got == _LOST_V2
 
@@ -2769,10 +2783,10 @@ def _assert_v2_and_limit_refused(data: bytes):
         assert g3 == _LOST_V2, g3
         assert doc._qpdf.misread() is True
         assert doc._qpdf.parsed_streams(0) is None
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 def test_r4_1_literal_cr_and_lf_string_contents_keep_main_refusal():
@@ -2793,10 +2807,10 @@ def test_r4_1_literal_cr_and_lf_string_contents_keep_main_refusal():
         assert doc._qpdf.misread() is True
         assert doc._qpdf.parsed_streams(0) is None
         assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -2844,10 +2858,10 @@ def test_r4_2_rotate_4294967400_keep_main_refusal():
         assert pdfacts.glyphs(doc, 0, rules=TextRules.V3) == _LOST_V2
         assert doc._qpdf.misread() is True
         assert doc._qpdf.parsed_streams(0) is None
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 def test_r4_2_rect_edge_16777217_keeps_main_refusal():
@@ -2861,10 +2875,10 @@ def test_r4_2_rect_edge_16777217_keeps_main_refusal():
         assert pdfacts.annotations(doc, 0) == _LOST_V2
         assert doc._qpdf.misread() is True
         assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -3044,10 +3058,10 @@ def test_r5_font_dict_without_type_85_key_refused():
         assert pdfacts.glyphs(doc, 0, rules=TextRules.V2) == _LOST_V2
         assert pdfacts.glyphs(doc, 0, rules=TextRules.V3) == _LOST_V2
         assert doc._qpdf.misread() is True
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -3127,10 +3141,10 @@ def test_r7_1_deep_nesting_between_values_keeps_main_refusal(extra: bytes):
     with pdfacts.open(data) as doc:
         assert pdfacts.annotations(doc, 0) == _LOST_ANNOT
         assert doc._qpdf.misread() is True
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
 
 @pytest.mark.parametrize(
@@ -3167,10 +3181,10 @@ def test_r7_2_empty_key_not_relaxed_but_A_key_control_relaxes():
     with pdfacts.open(data) as doc:
         assert pdfacts.annotations(doc, 0) == _LOST_ANNOT
         assert doc._qpdf.misread() is True
-    with pytest.raises(pdfacts.LimitUncheckedError) as exc:
-        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
+        with pytest.raises(pdfacts.LimitUncheckedError) as exc:
             pdfacts.paths(doc, 0)
-    assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
+        assert exc.value.limit == "max_forms_per_page" and exc.value.allowed == 1
 
     ctrl = _page_pdf(
         page_extra=b" /Annots [6 0 R]",
