@@ -52,6 +52,17 @@ may break callers.
   a non-integer `/Rotate` under the page check rule and three omissions of
   `TextRules.V1`, without changing either.
 
+- `PageGeometry.user_unit` is `Unknown(unreadable)` where QPDF warns that it
+  mis-read the `/UserUnit` of the pages, such as one that names a damaged
+  object; it was 1.0, the value of an absent key. A name with a stray `#`,
+  which QPDF keeps, is no such warning. `open()` reads the units of all
+  pages right after QPDF's walk of the page tree, so the answer does not
+  depend on what was read first. A mis-read the walk heard, such as a damaged
+  object in the page dictionary or its object stream, leaves the units unknown
+  too, except a duplicated key that #195 relaxes. QPDF's warning is then
+  among the document's warnings from `open()`, and like any mis-read it makes
+  `annotations()` and `widgets()` unknown and `max_forms_per_page` refuse on
+  every page, not only once the damaged page was read (#288).
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
   default may be added to one, and `PdfactsError` and `LimitError` may stop
@@ -127,7 +138,7 @@ may break callers.
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
     **only where all of this holds**: the file's PDF header starts at byte 0
-    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    (after any prefix the warning still counts as a mis-read); the object is a type-1 xref entry of the
     latest xref table (uncompressed, never an object-stream entry) and its exact
     `N G obj` header stands at its xref offset (PDF white space or `%` comments
     between `N`, `G` and `obj`, no search); the warned dictionary's span lies
@@ -145,9 +156,9 @@ may break callers.
     `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
     while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
     `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
-    lacks /Length key`, trailer warnings and any extra text keep main's answer,
-    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
-    raises it. `recover()` still fails on any warning on its rebuilt file.
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
@@ -161,11 +172,22 @@ may break callers.
   - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
     given in the document's main QPDF views is kept in `Document.warnings` (each
     distinct message once) while not counting as a mis-read. `Document.warnings`
-    otherwise stays as on main (no new collection of joined content warnings),
-    as do quiet-view warnings and `Inspection.warnings`.
+    is otherwise collected as before (no new collection of joined content
+    warnings), as are quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
+- A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
+  resources, written with more than the 254 bytes after its slash that PDFium
+  keeps, is no longer compared whole: PDFium looks up the name cut short.
+  After `Do`, `gs` or `Tf` the text `TextRules.V2` and `V3` read from the
+  content is unknown, `unreadable`; after `Do`, `cs`, `CS`, `scn` or `SCN` the
+  colours of the page are unknown; after `Do`, `gs`, `scn`, `SCN` or `Tf`
+  `max_forms_per_page` refuses the page with `LimitUncheckedError`. Before, a
+  form PDFium draws under the cut name was not counted, V2 and V3 read the
+  text of the form or font QPDF finds under the whole name, and the colour of
+  a path under a Pattern colour space PDFium selects by the cut name was given
+  as known (#291).
 - An object that writes many keys twice no longer takes time quadratic in
   its size: the rules of #195 parsed the whole object again for each of its
   duplicate-key warnings. 1600 keys written twice took about 20 s for
