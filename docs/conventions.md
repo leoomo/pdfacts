@@ -883,7 +883,7 @@ Where QPDF stops at a parser limit with content left unread ("Limits",
 The operand scan raises an exception at such a stop, so the same rule for
 an `unreadable` scope applies even when QPDF saw no faulty operand.
 
-Two boundaries of this scan are stated explicitly and not closed here:
+The scan handles hidden operators and inline image data differently.
 
 - **Content parse warnings and hidden operators (#297 and #317).** A
   content parse warning alone leaves the operand scan's answer unchanged.
