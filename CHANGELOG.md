@@ -228,6 +228,12 @@ may break callers.
 
 ### Fixed
 
+- `paths()` checks the operands inside a form drawn by `Do` when the
+  resource name contains a raw `0x0B`, just as it does for the spelling
+  `#0B`. The scan could previously skip the form and report a line width
+  PDFium had substituted. If the scan cannot distinguish `0x0B` from
+  `0x01` in the name, the page's paths are `Unknown` with reason
+  `unreadable` (#307).
 - A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
   resources, written with more than the 254 bytes after its slash that PDFium
   keeps, is no longer compared whole: PDFium looks up the name cut short.
