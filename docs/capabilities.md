@@ -259,6 +259,26 @@ Per-subpath label comparison (`Unknown` by reason only) shows 0 known→Unknown,
 0 Unknown→known and 0 known→different-known changes vs round 8. Full suite
 on round 9's final tree: 7,001 passed.
 
+**Round-10 integration with main `0a0f168` (#220 rule A merged)** (review 200
+closure): main `0a0f168` merged into `paths/written-as`, preserving #276's
+operand scan and graphics reader and #220's rule A verdict; no separate
+identity scan added. Two review-200 regression tests added (`/Kids` and
+`/Pages` references of 257 digits give #220's document-wide
+`Unknown(ENGINES_DISAGREE)` on `paths()`; short controls keep their exact
+`rectangle-operator`/`segments` labels). Conventions strict-integer wording
+corrected to review 200's suggested text (main's own conventions lines all
+kept, 0 removed lines). Both corpora vs main `0a0f168` (171 SHA-256 verified,
+168 files opening on both): **0 differing files** in pre-existing path facts
+(every field except `written_as`) and **0 differing files** in warnings after
+`open()` or at the end. `written_as` label counts identical to round 9 on both
+corpora (forms 38,017 / 32,499 / `unreadable` 488; general 10,928 / 24,873 /
+`unreadable` 8,604 / `engines-disagree` 22). Paired `paths()` CPU on both
+corpora (5 interleaved alternating rounds × 12 slices, `time.process_time()`
+around per-page `paths()` after touching geometry, sequential child processes):
+median per-round branch/main ratio **1.47** (1.459 forms, 1.457 general; five
+per-round ratios 1.47, 1.52, 1.42, 1.65, 1.45; ratio of median round sums
+1.65). Full suite on this round-10 tree: **8,064 passed**.
+
 Per-file variation and profile (reviewer task-156 measurements on
 `bfcf512` → `f13e4a1`, five-run median of the summed per-page `process_time`
 around `paths()` after geometry for each file):
