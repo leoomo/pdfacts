@@ -3556,7 +3556,7 @@ def _field_entry(dictionary: pikepdf.Dictionary, kept: _Kept) -> FieldEntry:
         return kept.fields[dictionary.objgen]
     entries: dict[bytes, Written] = {}
     for key in _FIELD_KEYS:
-        value = dictionary.get(key)
+        value = _looked_up(dictionary, key)
         if value is not None:
             entries[key.encode("ascii")[1:]] = _written(value, 0, kept)
     objgen = dictionary.objgen if dictionary.is_indirect else None
@@ -3764,7 +3764,7 @@ def _tree_entry(
     walk.parents.append(parent)
     walk.matches.append(_parent_matches(entry, parent, walk))
     walk.reached.append(False)
-    kids_value = entry.get("/Kids")
+    kids_value = _looked_up(entry, "/Kids")
     if isinstance(kids_value, pikepdf.Array):
         if level >= 32:
             walk.cut = True
@@ -4410,6 +4410,17 @@ _WALK_REFUSAL_ERRORS = (
     IndexError,
     ArithmeticError,
 )
+
+
+def _looked_up(dictionary: pikepdf.Dictionary | pikepdf.Stream, key: str) -> object:
+    """Look up a key in a dictionary or stream, where an absent key,
+    a null and a missing object all give None.
+
+    Testing membership first avoids the cost of pikepdf's `get()` on
+    absent keys (#315). It resolves the value on the same lookup, so
+    QPDF's warnings keep their order. On an array `in` would test elements.
+    """
+    return dictionary[key] if key in dictionary else None
 
 
 def _dict_of(value: object):
@@ -7285,7 +7296,7 @@ def _selected_appearance(annot: pikepdf.Dictionary) -> pikepdf.Stream | str | No
     /Off when that names no state of /N. None when PDFium draws none; a str
     where QPDF cannot tell which one PDFium draws, saying why.
     """
-    ap = _dict_of(annot.get("/AP"))
+    ap = _dict_of(_looked_up(annot, "/AP"))
     normal = ap.get("/N") if ap is not None else None
     if isinstance(normal, pikepdf.Stream):
         return normal
@@ -7364,7 +7375,7 @@ def _other_annotation(
     """One non-widget annotation's own values, as the file writes them."""
     entries: dict[bytes, Written] = {}
     for key in ("/Rect", "/F", "/Contents", "/C"):
-        value = item.get(key)
+        value = _looked_up(item, key)
         if value is not None:
             entries[key.encode("ascii")[1:]] = _written(value, 0, kept)
     values = entries
@@ -9338,7 +9349,7 @@ def _box(value: object) -> Box | None:
 
 def _object_kind(obj: object) -> str:
     if isinstance(obj, pikepdf.Stream):
-        kind = obj.stream_dict.get("/Type")
+        kind = _looked_up(obj.stream_dict, "/Type")
         if kind == pikepdf.Name.ObjStm:
             return "object stream"
         if kind == pikepdf.Name.XRef:
@@ -9578,9 +9589,9 @@ def _looks_like_action(
     kinds: dict[tuple[int, int], object],
     types: dict[tuple[int, int], object],
 ) -> bool:
-    if _read_once(dictionary.get("/S"), kinds, _action_kind) in _ACTION_KINDS:
+    if _read_once(_looked_up(dictionary, "/S"), kinds, _action_kind) in _ACTION_KINDS:
         return True
-    return _read_once(dictionary.get("/Type"), types, _names_action) is True
+    return _read_once(_looked_up(dictionary, "/Type"), types, _names_action) is True
 
 
 def _name_as_written(value: object) -> bytes | None:
@@ -11108,7 +11119,7 @@ def _scan(
         if isinstance(dictionary, pikepdf.Dictionary):
             if _looks_like_action(dictionary, kinds, types):
                 actions.append((value, where))
-            embedded = dictionary.get("/EF")
+            embedded = _looked_up(dictionary, "/EF")
             if _dict_of(embedded) is not None:
                 embedded_at = _at(embedded, where, "/EF")
                 if embedded_at not in indices:
@@ -11240,7 +11251,7 @@ class _ActionWalk:
                         at,
                         (index, position),
                         b"A",
-                        annotation.get("/A"),
+                        _looked_up(annotation, "/A"),
                         at,
                         "/A",
                     )
@@ -11347,7 +11358,7 @@ class _ActionWalk:
         """The events of the owner's /AA that are its place's, in the order of
         their keys; each is looked up, so an /AA of many other keys costs no
         more."""
-        additional = owner.get("/AA")
+        additional = _looked_up(owner, "/AA")
         if _dict_of(additional) is None:
             return
         additional_at = _at(additional, owner_at, "/AA")
