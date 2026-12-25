@@ -3237,14 +3237,16 @@ _LONG_NAME = (
 )
 
 
-# Where a dictionary written as an operand of content ends for PDFium
-# (core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216, ReadNextObject and
-# GetNextWord; #297). PDFium gives up a dictionary at the first word that is not
-# a name where a key belongs, or that does not begin a value it reads (an
-# operator, or a closing bracket), and reads on after that word as content;
-# QPDF takes the words up to the dictionary's >> into it, or, where none
-# follows, the rest of the stream, which it reads as one null.
-_HIDDEN_BY_DICTIONARY = "QPDF takes into a dictionary of the content what PDFium reads as content"
+# Where a dictionary or an array written as an operand of content ends for
+# PDFium (core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216,
+# ReadNextObject and GetNextWord; #297). PDFium gives up a dictionary at the
+# first word that is not a name where a key belongs, or that does not begin a
+# value it reads (an operator, or a closing bracket), and ends an array at the
+# ] of an array inside it, whose [ it reads as nothing; then it reads on as
+# content. QPDF takes the words up to the dictionary's >>, or the array's own
+# ], into it, or, where none follows, the rest of the stream, which it reads as
+# one null.
+_HIDDEN_BY_OPERAND = "QPDF takes into an operand of the content what PDFium reads as content"
 _PDFIUM_SPACE = frozenset(b"\x00\t\n\x0c\r \x80\xff")
 _PDFIUM_DELIMITERS = frozenset(b"()<>[]{}/%")
 _PDFIUM_NUMERIC = frozenset(b"0123456789+-.")
@@ -3352,16 +3354,16 @@ class _PdfiumWords:
         return word in (b"true", b"false", b"null")
 
 
-def _dictionary_hides(data: bytes, offset: int, length: int) -> bool:
-    """Whether the dictionary QPDF reads at `offset` for `length` bytes holds
-    an operator that PDFium, having given the dictionary up before it, reads
-    as content (CPDF_StreamContentParser::Parse, ParseNextElement). Operands
-    alone change nothing it looks up: the >> that ends the dictionary for
-    QPDF is a null operand for PDFium, the last before the next operator."""
+def _operand_hides(data: bytes, offset: int, length: int) -> bool:
+    """Whether the dictionary or array QPDF reads at `offset` for `length`
+    bytes holds an operator that PDFium, having ended the object before it,
+    reads as content (CPDF_StreamContentParser::Parse, ParseNextElement).
+    Operands alone change nothing it looks up: the >> or ] that ends the
+    object for QPDF is a null operand for PDFium, the last before the next
+    operator."""
     end = offset + length
     words = _PdfiumWords(data, offset, end)
-    if words.object(False, False, 0):
-        return False
+    words.object(False, False, 0)
     while True:
         before = words.pos
         is_number = words.next()
@@ -3413,9 +3415,9 @@ class _ContentParser(pikepdf.StreamParser):
 
     `fault` says what is wrong with the content: such an operand, an operator
     that is not UTF-8, or an EI before the ID of its BI. Without `strict`, it is
-    also _HIDDEN_BY_DICTIONARY where QPDF takes into an operand dictionary, or
-    into the null it reads for one that is not closed, what PDFium reads as
-    content (_dictionary_hides), and the reading stops there. A strict reader
+    also _HIDDEN_BY_OPERAND where QPDF takes into an operand dictionary or
+    array, or into the null it reads for one that is not closed, what PDFium
+    reads as content (_operand_hides), and the reading stops there. A strict reader
     is not given it: the text refuses a content QPDF warns of, and every
     operand that holds an operator, on its own.
 
@@ -3457,7 +3459,7 @@ class _ContentParser(pikepdf.StreamParser):
         self._read = read
         # What gives the bytes of the content, read once and only where an
         # operand may be a dictionary PDFium ends earlier.
-        # A strict reader is not given _HIDDEN_BY_DICTIONARY (see above).
+        # A strict reader is not given _HIDDEN_BY_OPERAND (see above).
         self._source = None if strict else source
         self._data: bytes | None = None
         self._ops_map = ops_map
@@ -3535,14 +3537,21 @@ class _ContentParser(pikepdf.StreamParser):
             length > 4
             and self._source is not None
             and (
-                item is None or (isinstance(item, pikepdf.Dictionary) and _pdfium_may_give_up(item))
+                item is None
+                or (isinstance(item, pikepdf.Dictionary) and _pdfium_may_give_up(item))
+                # An array that may hold an array: its [ after the first.
+                or (isinstance(item, pikepdf.Array) and b"[" in item.unparse()[1:])
             )
         ):
             if self._data is None:
                 self._data = self._source()
             data = self._data
-            if data[offset : offset + 2] == b"<<" and _dictionary_hides(data, offset, length):
-                self.fault = _HIDDEN_BY_DICTIONARY
+            if data[offset : offset + 1] == b"[" or data[offset : offset + 2] == b"<<":
+                hides = _operand_hides(data, offset, length)
+            else:
+                hides = False
+            if hides:
+                self.fault = _HIDDEN_BY_OPERAND
                 self._stopped = True
                 return
         self._count += 1

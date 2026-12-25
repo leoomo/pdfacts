@@ -1,5 +1,5 @@
-"""A dictionary written as an operand of content that PDFium gives up before
-QPDF ends it (#297).
+"""A dictionary, or an array holding an array, written as an operand of
+content that PDFium ends before QPDF does (#297).
 
 PDFium gives a dictionary of content up at the first word that is not a name
 where a key belongs, or that begins no value it reads, and reads on after
@@ -166,3 +166,47 @@ def test_a_dictionary_after_the_last_path_leaves_the_colour_known():
     with pdfacts.open(page(b"1 0 0 rg 10 10 30 30 re f << 1")) as document:
         found = pdfacts.paths(document, 0)
     assert [path.fill_colour for path in found] == [pdfacts.DisplayColour(255, 0, 0, 255)]
+
+
+# An array inside an array written as an operand: PDFium reads the inner [ as
+# nothing, ends the outer array at the inner ], and reads the rest as content;
+# QPDF reads the whole array, or, left open, the rest of the stream as a null.
+
+
+@pytest.mark.parametrize(
+    ("content", "forms"),
+    [(b"[ [ 1 ] /Fx Do ]", 1), (b"[ [ 1 ] /Fx Do", 1)],
+)
+def test_a_form_drawn_after_an_inner_array_leaves_the_page_unchecked(content, forms):
+    data = page(content)
+    assert drawn(data) == forms
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=100)) as document:
+        with pytest.raises(LimitUncheckedError):
+            document.pages[0]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"[ [ 1 ] (a) ] TJ /Fx Do",
+        b"[ [ 1 ] ] /Fx Do",
+        b"[ [ 1 ] /Fx /Fx ] Do",
+        b"[ << /A [ 1 ] >> /Fx Do ]",
+    ],
+)
+def test_an_inner_array_that_hides_no_operator_from_pdfium_is_counted(content):
+    """After the inner ], PDFium reads operands only, or the array is inside a
+    dictionary, where PDFium reads it whole."""
+    data = page(content)
+    assert counted(data) == drawn(data)
+
+
+def test_a_pattern_set_after_an_inner_array_leaves_the_colour_unknown():
+    """PDFium fills with the green pattern it reads after the inner ]; QPDF
+    sees no pattern, and the white PDFium reports was given as known."""
+    data = page(b"[ [ 1 ] /Pattern cs /P scn ] 10 10 30 30 re f")
+    assert rendered_at(data, 25, 25) == (0, 255, 0)
+    with pdfacts.open(data) as document:
+        found = pdfacts.paths(document, 0)
+    assert len(found) == 1
+    assert isinstance(found[0].fill_colour, Unknown)
