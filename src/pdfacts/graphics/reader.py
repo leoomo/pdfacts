@@ -87,8 +87,9 @@ def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     or count — except that on a page (or selected appearance) that sets a
     pattern colour, a fault in a colour operator keeps the documented pattern
     colour answer and does not hide a later non-colour fault — and `Unknown`
-    with reason `unreadable` where an exception in the operand scan stops a
-    scope, unless that scope is an annotation whose facts are already unknown
+    with reason `unreadable` where QPDF reaches a parser limit with content
+    left unread or another exception stops the operand scan, unless that
+    scope is an annotation whose facts are already unknown
     (docs/conventions.md, "Paths and images"). `images()` is not affected by
     this check.
 

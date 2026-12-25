@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import NamedTuple, cast
 
 import pikepdf
+from pikepdf.settings import qpdf_limit_errors
 
 from pdfacts.backends.closing import Closable, close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
@@ -1494,10 +1495,9 @@ class QpdfDocument:
         fault is noted without stopping the scope's walk, so a later
         non-colour fault in the same scope is still found (the colour fault is
         reported first, in scan order); only a non-colour fault stops the
-        walk. Inside each scope an exception in the scan makes it `unreadable`
-        instead of reporting its operand faults; warnings are drained and
-        discarded locally, never making the page unreadable (#276 point 4
-        narrowed).
+        walk. Inside each scope an exception in the scan, including a stop
+        at QPDF's parser limit (#311), makes it `unreadable`. Warnings alone
+        are discarded locally (#276).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -1559,11 +1559,8 @@ class QpdfDocument:
                                 view.get_warnings()
                             except Exception:
                                 failed = True
-                        # Only an exception in the scan makes the scope
-                        # unreadable; a warning, a mis-read or a content parse
-                        # warning included, changes nothing here (a boundary
-                        # of #297, named in the conventions). The scan's
-                        # warnings were drained locally and are discarded.
+                        # A warning alone changes nothing. A stop at a parser
+                        # limit raises in _walk_path_operands (#311).
                         if failed:
                             findings.append(
                                 PathOperandFinding(
@@ -4110,6 +4107,12 @@ class _Context:
         return None, None
 
 
+# White space for both engines: QPDF takes 0x0B for it too, PDFium 0x80 and 0xFF.
+_BLANK = rb"[\x00\t\n\x0c\r ]"
+# Possessive runs keep the check linear even for long rows of % characters.
+_CONTENT_END = re.compile(rb"(?:" + _BLANK + rb"++|%[^\r\n]*+)*+")
+_CONTENT_CUT = "QPDF reached a parser limit before the end of the content"
+
 _OPERATOR = pikepdf.ObjectType.operator
 _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
 # No operator a content reader looks at takes more than six operands (cm, Tm,
@@ -4183,6 +4186,7 @@ class _ContentParser(pikepdf.StreamParser):
         "_stopped",
         "_long",
         "_lookups",
+        "end",
         "fault",
         "raised",
     )
@@ -4217,10 +4221,13 @@ class _ContentParser(pikepdf.StreamParser):
         # Whether a name written longer than PDFium keeps has come since the
         # last operator.
         self._long = False
+        self.end = 0
         self.fault: str | None = None
         self.raised: Exception | None = None
 
     def handle_object(self, item, offset, length) -> None:
+        # Keep the end of the last item even after the reader stopped.
+        self.end = offset + length
         is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
         # Numbers keep their whole byte count here (`length` is the token's
         # length); inline image data items are pikepdf Objects, not int/Decimal.
@@ -4347,6 +4354,7 @@ def _parse_content(
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
     # guards this.
     raised = None
+    before = qpdf_limit_errors()
     try:
         pikepdf.Object._parse_stream(owner, parser)
         if long_flag is not None:
@@ -4360,6 +4368,13 @@ def _parse_content(
         parser.raised = None
         parser._syntax_bytes = None
         del raised
+    # QPDF still calls handle_eof at its error limit (#311). The counter is
+    # process-wide, so a change alone may belong to another stream. Check the
+    # tail only then, without draining the owner's warnings or changing limits.
+    # An unread tail alone can also be an inline image missing its EI.
+    if qpdf_limit_errors() != before:
+        if _CONTENT_END.fullmatch(owner.read_bytes(), parser.end) is None:
+            parser.fault = _CONTENT_CUT
     return parser.fault
 
 
@@ -4592,7 +4607,9 @@ def _walk_path_operands(
                         drawn, inner, depth + 1, next_entered, scratch, copies, colour_fault
                     )
 
-    _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True)
+    # Other parser faults do not by themselves invalidate path operands (#276).
+    if _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True) == _CONTENT_CUT:
+        raise _CannotCount(_CONTENT_CUT)
 
 
 class _ParsedStreams:
@@ -5349,7 +5366,8 @@ def _read_text(
     if fault:
         # A name written longer than PDFium keeps is allowed by ISO 32000-1;
         # the text is unknown because PDFium looks up another name.
-        raise TextUnread("unreadable" if fault == _LONG_NAME else "invalid-in-file", fault)
+        reason = "unreadable" if fault in (_LONG_NAME, _CONTENT_CUT) else "invalid-in-file"
+        raise TextUnread(reason, fault)
     if long_numbers and long_numbers[0]:
         raise TextUnread(
             "unreadable",
@@ -6030,8 +6048,6 @@ class _Colours:
         return ColoursUsed(self._pattern, tuple(self._spaces), tuple(self._contents.items()))
 
 
-# White space for both engines: QPDF takes 0x0B for it too, PDFium 0x80 and 0xFF.
-_BLANK = rb"[\x00\t\n\x0c\r ]"
 # Words for PDFium that each hold a byte no operator has, and no delimiter.
 _NO_OPERATOR = re.compile(
     rb"(?:[\x00\t\n\x0c\r \x80\xff]*+[!-$&'*+,\-.0-;=?-Z\\^-z|~]*+"
