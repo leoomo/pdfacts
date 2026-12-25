@@ -256,6 +256,17 @@ may break callers.
 
 ### Fixed
 
+- A dictionary or an array written as an operand of content that PDFium ends
+  before QPDF does no longer hides what PDFium draws after it. PDFium gives a
+  dictionary up at a word that is not a name where a key belongs, or that
+  begins no value it reads, and ends an array at the `]` of an array inside
+  it; then it reads on as content, while QPDF takes the rest up to the
+  object's end, or the stream's, into the object. Where that rest holds an
+  operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`
+  and every colour of the content's paths is unknown. Before,
+  `<< 1 /Fx Do /Fx Do` counted no form where PDFium draws two,
+  `[ [ 1 ] /Fx Do ]` none where it draws one, and a pattern colour set after
+  such an operand left a colour PDFium made up for it given as known (#297).
 - `max_forms_per_page` no longer depends on the order in which a page draws
   the forms that use a tiling pattern or a soft mask group, where each drawing
   inherits the same state. Each was counted again with every drawing of the
