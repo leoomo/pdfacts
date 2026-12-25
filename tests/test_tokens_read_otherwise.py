@@ -2090,3 +2090,30 @@ def test_220r12_open_warning_rule_answer_same_whatever_read_first():
             second = (b.trailer_size, b.pages[0].ref.object_number)
         assert first == second
         assert isinstance(first[0], pdfacts.Unknown) and first[0].reason is DISAGREE
+
+
+@pytest.mark.parametrize("target", ["catalog", "tree"], ids=["catalog-endobj", "tree-endobj"])
+def test_220r13_expected_endobj_after_catalog_or_tree_not_refused(target):
+    o = _standard_objects()
+    expected_size = max(o) + 1
+    expected_page = 4
+    num = 1 if target == "catalog" else 2
+    data = build(o, 1)
+    marker = b"<< /Type /Pages" if target == "tree" else b"<< /Type /Catalog"
+    i = data.index(f"{num} 0 obj\n".encode())
+    end = data.index(b"\nendobj", i)
+    # Replace object `num`'s endobj keyword with spaces of equal byte length,
+    # moving no cross-reference offset.
+    data = data[: end + 1] + b"      " + data[end + 7 :]
+    assert marker in data
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
+        assert d.pages[0].ref.object_number == expected_page
+
+
+def test_220r13_stray_hash_in_trailer_name_not_refused():
+    data = _r12_trailer_pdf(b"/X#zz 1")
+    expected_size = max([*_standard_objects(), 5]) + 1
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
+        assert d.pages[0].ref.object_number == 4
