@@ -2108,8 +2108,8 @@ in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
 the end. A known gap remains where QPDF reads more than PDFium: a hex string
 holding a byte that is not a hexadecimal digit is ended there by QPDF and read
 on by PDFium to its `>` or the end of the stream, so that `<41 / /Fx Do` counts
-a form PDFium does not draw (measured, #297). Another remains where QPDF reads
-less: QPDF stops reading a content stream after 15 errors; that gap is #311.
+a form PDFium does not draw (measured, #297). The separate case where QPDF
+reaches its parser error limit is tracked in #311.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
