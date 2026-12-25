@@ -2021,8 +2021,7 @@ inline-image rules stated above for `max_forms_per_page`:
   work as it bounds `max_forms_per_page`'s count). Each procedure stream's
   size is measured once to find the largest; one procedure stream named
   under several `/CharProcs` names is one procedure stream of that size,
-  multiplied by 257 and not by the number of names (decision amended
-  2026-12-25 after review 235);
+  multiplied by 257 and not by the number of names;
 - for each annotation, each stream of its normal appearance once for that
   annotation (hidden annotations too), so two annotations that share one
   appearance stream each add its bytes.
@@ -2063,10 +2062,9 @@ the file's size:
   read, before the stream is inflated for sizing and before PDFium loads the
   page: QPDF pads an incomplete last row to a whole row and allocates row
   buffers of `/Columns`, so pre-predictor bytes do not bound decoded size
-  (measured in review 235: 13 inflated bytes with `/Columns 200000000` took
-  813 MiB to 1.6 GB at page load; even empty Flate data allocates row
-  buffers). A `/Predictor` of 1 or an absent `/Predictor` is ordinary Flate
-  (decision amended 2026-12-25). Flate data is damaged for this limit when
+  (measured: 13 inflated bytes with `/Columns 200000000` took 813 MiB to
+  1.6 GB at page load; even empty Flate data allocates row buffers). A
+  `/Predictor` of 1 or an absent `/Predictor` is ordinary Flate. Flate data is damaged for this limit when
   `zlib` raises an error on it, when its end is missing
   (`eof` not reached after all input was fed), or when bytes other than one
   line end follow the end of the Flate stream. One line end — LF (`\n`), CR
@@ -2137,8 +2135,7 @@ of distinct names in a content or array, object streams decoded at `open()`,
 or the time any step takes, and an outer memory and time bound on a separate
 process per document remains necessary (SECURITY.md).
 
-Measured largest values on the two corpora (measured 2026-12-25 on this walk
-on branch `limits/content-bytes` over base `b060337` of #266): a page's value
+Measured largest values on the two corpora (measured 2026-12-25): a page's value
 is the sum of its counted bytes above, obtained from this walk per page with
 the byte limit set far above any page, without loading the page in PDFium;
 each corpus file was opened with its `password` from `general.csv` where that
@@ -2155,9 +2152,9 @@ largest value refuses 0 pages of that corpus (`0` `LimitExceededError` and
 `paths()` and `images()` equal to without this limit); setting it to
 2,664,256 on both corpora likewise refuses 0 of the 1,566 pages and changes
 no `paths()` or `images()`. With the limit off (`None`), every page's
-`paths()`, `images()`, `ref` and geometry and every open result matched
-branch `b060337` of #266 on all 171 manifest entries (0 differences, and 0
-differences in the 3 `DamagedFileError` open failures).
+`paths()`, `images()`, `ref` and geometry and every open result were the same
+as before this limit was added, on all 171 manifest entries, the 3
+`DamagedFileError` open failures included.
 
 ## Rendering
 

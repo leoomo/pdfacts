@@ -426,6 +426,17 @@ def test_predictor_above_1_is_undetermined(predictor, empty):
     assert_unchecked(data, limit=1_000)
 
 
+@pytest.mark.parametrize("predictor", [2, 15], ids=["P2", "P15"])
+def test_predictor_in_a_decodeparms_array_is_undetermined(predictor):
+    # Review 240: the filter and its parameters written as arrays of one entry.
+    parms = b"/Predictor %d /Colors 1 /BitsPerComponent 8 /Columns 200000000" % predictor
+    part = stream(
+        zlib.compress(b"\x00" * 13),
+        b"/Filter [/FlateDecode] /DecodeParms [<< " + parms + b" >>]",
+    )
+    assert_unchecked(page_pdf([part]), limit=1_000)
+
+
 _PRED_CHILD = r"""
 import json
 import os
