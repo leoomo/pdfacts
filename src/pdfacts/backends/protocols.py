@@ -453,7 +453,8 @@ Transform = tuple[float, float, float, float, float, float]
 class DrawnPath:
     """A path object as PDFium reads it, forms that hold it resolved.
 
-    Each value is None where the PDFium call that gives it returns false.
+    Except where a field's comment says otherwise, a value is None where the
+    PDFium call that gives it returns false.
     """
 
     # Into page space for the page's content, into the appearance stream's own
@@ -473,6 +474,12 @@ class DrawnPath:
     dash_phase: float | None
     cap: int | None  # FPDF_LINECAP_*
     join: int | None  # FPDF_LINEJOIN_*
+    # Forms that hold the path: 0 in the page's content and directly in an
+    # appearance, counted by the walk.
+    form_depth: int
+    # Path entries FPDFClipPath_CountPaths counts, with -1 (no clip) given as
+    # 0; None where PDFium gives no clip handle or another negative count.
+    clip_count: int | None
 
 
 @dataclass(frozen=True, slots=True)

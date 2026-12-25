@@ -1196,6 +1196,8 @@ def _drawn(segments: tuple[tuple[int, float, float, bool], ...]) -> DrawnPath:
         dash_phase=None,
         cap=None,
         join=None,
+        form_depth=0,
+        clip_count=0,
     )
 
 
