@@ -2545,6 +2545,9 @@ def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
 
 
 _LOST_V2 = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+# A font name written with more than the 254 bytes after its slash that PDFium
+# keeps: PDFium looks up the name cut short, so V2 and V3 are unknown (#291).
+_LONG_V2 = Unknown(UnknownReason.UNREADABLE, qpdf_backend._LONG_NAME)
 
 
 @pytest.mark.parametrize(
@@ -2716,18 +2719,27 @@ def test_r3_normal_short_scalars_and_keywords_still_relax():
 def test_r3_vtab_lf_only_comments_linear_time():
     import time
 
-    data = _page_pdf(b"%abc\n" * 80_000 + b"(x\x0b) Tj")
-    q = qpdf_backend.QpdfDocument.open(data, None)
-    try:
-        # Content stream is object 3 in _page_pdf.
-        s = q._unwalked.get_object((3, 0))
-        t0 = time.process_time()
-        res = qpdf_backend._vtab_outside_string(s)
-        dt = time.process_time() - t0
-    finally:
-        q.close()
-    assert res is False  # the only 0x0B is inside the string `(x\x0b)`
-    assert dt < 0.12, f"80k LF-only comments took {dt:.4f}s CPU (quadratic comment scan)"
+    def scan(count: int) -> float:
+        data = _page_pdf(b"%abc\n" * count + b"(x\x0b) Tj")
+        q = qpdf_backend.QpdfDocument.open(data, None)
+        try:
+            # Content stream is object 3 in _page_pdf.
+            s = q._unwalked.get_object((3, 0))
+            t0 = time.process_time()
+            res = qpdf_backend._vtab_outside_string(s)
+            dt = time.process_time() - t0
+        finally:
+            q.close()
+        assert res is False  # the only 0x0B is inside the string `(x\x0b)`
+        return dt
+
+    # Eight times the comments: a linear scan takes about eight times as long,
+    # a quadratic one sixty-four. A ratio, not a bound in seconds, so that a
+    # slow or emulated host does not fail it (#303). The best of three runs
+    # each keeps a pause of the host out of the ratio.
+    small = min(scan(10_000) for _ in range(3))
+    large = min(scan(80_000) for _ in range(3))
+    assert large < 24 * max(small, 1e-4), (small, large)
 
 
 # --- Fourth review of #195 (task 165 at 759e4b2): narrow allowlist -------------
@@ -2850,10 +2862,12 @@ def test_r4_2_rect_edge_16777217_keeps_main_refusal():
         # (main e488974 measured ['C', 'unreadable', 'unreadable'] for n=84 dup).
         (84, "C", _LOST_V2, True),
         # Reviewer repro 3 cases where the duplicate can select a different font:
-        # expected = main e488974's answers measured on these exact inputs.
-        (85, "A", _LOST_V2, True),
+        # expected = main e488974's answers measured on these exact inputs; the
+        # names written with 256 bytes after the slash (85 escaped, 255 plain)
+        # are unknown from the content first (#291).
+        (85, "A", _LONG_V2, True),
         (254, "C", _LOST_V2, True),
-        (255, "D", _LOST_V2, True),
+        (255, "D", _LONG_V2, True),
     ],
     ids=["n84-control", "n85-escaped-use", "n254-plain", "n255-plain"],
 )
@@ -2889,9 +2903,12 @@ def test_r4_3_reviewer_font_key_lengths(n, expected_v1, expected_v23, expected_m
     ("n", "expected_texts"),
     [
         (84, ("C", "C", "C")),
-        (85, ("A", "C", "C")),
+        # 85 escaped and 255 plain are written with 256 bytes after the slash:
+        # PDFium finds no font, or the cut key's, where QPDF found the whole
+        # key's ("C" before #291).
+        (85, ("A", _LONG_V2, _LONG_V2)),
         (254, ("C", "C", "C")),
-        (255, ("D", "C", "C")),
+        (255, ("D", _LONG_V2, _LONG_V2)),
     ],
 )
 def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
@@ -2909,7 +2926,10 @@ def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
     with pdfacts.open(_page_pdf(b"BT " + use + b" 14 Tf (A) Tj ET", resources=resources)) as doc:
         for r, want in zip(("v1", "v2", "v3"), expected_texts, strict=True):
             a = pdfacts.glyphs(doc, 0, rules=r)
-            assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
+            if isinstance(want, Unknown):
+                assert a == want, (n, r, a)
+            else:
+                assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
         assert doc._qpdf.misread() is False
 
 
