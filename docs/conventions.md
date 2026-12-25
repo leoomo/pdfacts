@@ -633,6 +633,11 @@ another scope still makes the page unknown. `images()` neither runs this
 scan nor changes its answer, and `paths()` keeps an earlier whole-page
 `Unknown` from the checks above where it already fails before giving paths.
 
+Where QPDF stops at a parser limit with content left unread ("Limits",
+#311), the pattern check leaves every colour of that content unknown.
+The operand scan raises an exception at such a stop, so the same rule for
+an `unreadable` scope applies even when QPDF saw no faulty operand.
+
 Two boundaries of this scan are stated explicitly and not closed here:
 
 - **Content parse warnings, such as an unclosed `<<` dictionary (issue
@@ -2045,6 +2050,15 @@ only as far as the engines were measured to read alike:
   `Inspection.warnings` (they are not moved into `Document.warnings`).
   `recover()` and `decrypt()` warning lists are unchanged; only what counts as
   a mis-read of an uncompressed object changes.
+
+Where QPDF reaches a parser limit and leaves anything beyond white space
+and comments after its last item, `max_forms_per_page` refuses the page
+with `LimitUncheckedError` (#311). PDFium can draw what follows. For example,
+after 15 stray `>>` tokens QPDF stops at its default error limit and misses
+every `/Fx Do` that follows. Errors add up across the joined parts of
+`/Contents`. The last error itself can be the unread item, so even a stream
+that ends with its fifteenth `>>` is refused. pdfacts leaves QPDF's
+process-wide limits as it finds them.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
 streams failed, the engines read the encryption differently, the engines count
