@@ -885,20 +885,21 @@ an `unreadable` scope applies even when QPDF saw no faulty operand.
 
 Two boundaries of this scan are stated explicitly and not closed here:
 
-- **Content parse warnings, such as an unclosed `<<` dictionary (issues
-  #297 and #317):** where QPDF stops reading an
-  operator and warns `parse error while reading object` — for example
-  `<< 1 n 5 w (3) w 10 10 30 30 re B`, where QPDF swallows the rest of the
-  content into the unclosed dictionary while PDFium reads on — the scan
-  sees no operand fault in the tokens QPDF did emit and discards the
-  warning, so `paths()` gives the answer the rules above give. That answer
-  can hold a value PDFium made from tokens QPDF swallowed (there a known
-  rectangle with `line_width` 0.0. Its fill and stroke colours are unknown
-  because the colour rules read the unclosed dictionary as PDFium does, #297).
-  Unlike an object mis-read, **no rule above makes line width or geometry
-  unknown on such a warning**. Making content warnings give whole-page
-  `Unknown` `unreadable` changes eight existing tests in the suite that pin
-  known answers on malformed contents and is left to issue #317.
+- **Content parse warnings and hidden operators (#297 and #317).** A
+  content parse warning alone leaves the operand scan's answer unchanged.
+  The scan uses the check in "Limits" (#297) on the bytes it scans for
+  operands. Where PDFium ends a dictionary or an array before QPDF does
+  and reads an operator in the part QPDF takes into the operand or into
+  the null it reads for an unclosed operand, the scan raises an exception
+  in that scope. This applies even when QPDF gives no warning, the
+  operator is outside the list above or its operands are valid. The rule
+  above for an `unreadable` scope applies, including the exception for
+  an annotation whose facts are already unknown.
+  For `<< 1 n 5 w (3) w 10 10 30 30 re B`, `paths()` gives one `Unknown`
+  for the page with reason `unreadable` and detail `QPDF cannot read the
+  content to check path operands`. An unfinished `<< 1` after the last
+  path hides no operator and by itself leaves that path known.
+  `images()` is unaffected.
 - **Inline image data ended early by QPDF:** QPDF ends an inline image's
   data at an `EI` token it reads while PDFium reads the data length its
   header declares. Where raw inline image data holds `EI` followed by

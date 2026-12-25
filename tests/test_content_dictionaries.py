@@ -6,9 +6,10 @@ where a key belongs, or that begins no value it reads, and reads on after
 that word as content; QPDF takes the words up to the dictionary's >> into it,
 or, where none follows, the rest of the stream, as one null. Where those
 words hold an operator, QPDF reads less of the content than PDFium: the form
-count refuses the page and the colours of paths are unknown. The files are
-synthetic, built byte by byte; what PDFium draws is counted from its page
-objects or rendered.
+count refuses the page, the pattern check leaves colours unknown and
+the operand scan cannot check the paths (#317). The files are synthetic,
+built byte by byte. What PDFium draws is counted from its page objects or
+rendered.
 """
 
 from __future__ import annotations
@@ -23,6 +24,10 @@ from synthetic.builder import build, stream
 
 FORM = b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
 pytestmark = pytest.mark.filterwarnings("ignore:Unexpected end of stream")
+
+PATHS_UNREAD = Unknown(
+    pdfacts.UnknownReason.UNREADABLE, "QPDF cannot read the content to check path operands"
+)
 
 GREEN_PATTERN = stream(
     b"0 1 0 rg 0 0 10 10 re f",
@@ -152,15 +157,14 @@ def test_a_pattern_set_after_an_unclosed_dictionary_leaves_the_colour_unknown():
     data = page(b"<< 1 /Pattern cs /P scn 10 10 30 30 re f")
     assert rendered_at(data, 25, 25) == (0, 255, 0)
     with pdfacts.open(data) as document:
-        found = pdfacts.paths(document, 0)
-    assert len(found) == 1
-    assert isinstance(found[0].fill_colour, Unknown)
+        assert document._qpdf.page_uses_pattern(0) is None
+        assert pdfacts.paths(document, 0) == PATHS_UNREAD
+        assert pdfacts.images(document, 0) == ()
 
 
-def test_the_line_width_after_an_unclosed_dictionary_is_pdfium_s():
-    """The issue's case: PDFium reads `n 5 w (3) w` and strokes with a width
-    of 0, as it draws `0 w` (rendered alike). The width is its; the colours
-    are unknown, for QPDF does not read what sets them."""
+def test_the_substituted_width_after_an_unclosed_dictionary_is_unreadable():
+    """PDFium renders the stroke like one drawn with `0 w`.
+    QPDF never gives the operand scan the hidden `(3) w` to check."""
     content = b" 0 0 1 RG 1 0 0 rg 10 10 30 30 re B"
     data = page(b"<< 1 n 5 w (3) w" + content)
     document = pdfium.PdfDocument(data)
@@ -172,10 +176,9 @@ def test_the_line_width_after_an_unclosed_dictionary_is_pdfium_s():
         document.close()
         alike.close()
     with pdfacts.open(data) as document:
-        (path,) = pdfacts.paths(document, 0)
-    assert path.line_width == 0.0
-    assert isinstance(path.fill_colour, Unknown)
-    assert isinstance(path.stroke_colour, Unknown)
+        assert document._qpdf.page_uses_pattern(0) is None
+        assert pdfacts.paths(document, 0) == PATHS_UNREAD
+        assert pdfacts.images(document, 0) == ()
 
 
 def test_a_dictionary_after_the_last_path_leaves_the_colour_known():
@@ -224,9 +227,9 @@ def test_a_pattern_set_after_an_inner_array_leaves_the_colour_unknown():
     data = page(b"[ [ 1 ] /Pattern cs /P scn ] BT ET 10 10 30 30 re f")
     assert rendered_at(data, 25, 25) == (0, 255, 0)
     with pdfacts.open(data) as document:
-        found = pdfacts.paths(document, 0)
-    assert len(found) == 1
-    assert isinstance(found[0].fill_colour, Unknown)
+        assert document._qpdf.page_uses_pattern(0) is None
+        assert pdfacts.paths(document, 0) == PATHS_UNREAD
+        assert pdfacts.images(document, 0) == ()
 
 
 # Shapes the review of #297 (task 236) found: a later duplicate key replaces
@@ -269,6 +272,6 @@ def test_a_pattern_hidden_in_the_review_shapes_leaves_the_colour_unknown(written
     data = page(content + b" BT ET 10 10 30 30 re f")
     assert rendered_at(data, 25, 25) == (0, 255, 0)
     with pdfacts.open(data) as document:
-        found = pdfacts.paths(document, 0)
-    assert len(found) == 1
-    assert isinstance(found[0].fill_colour, Unknown)
+        assert document._qpdf.page_uses_pattern(0) is None
+        assert pdfacts.paths(document, 0) == PATHS_UNREAD
+        assert pdfacts.images(document, 0) == ()

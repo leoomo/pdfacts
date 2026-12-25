@@ -1565,9 +1565,10 @@ class QpdfDocument:
         fault is noted without stopping the scope's walk, so a later
         non-colour fault in the same scope is still found (the colour fault is
         reported first, in scan order); only a non-colour fault stops the
-        walk. Inside each scope an exception in the scan, including a stop
-        at QPDF's parser limit (#311), makes it `unreadable`. Warnings alone
-        are discarded locally (#276).
+        walk. An exception makes the scope `unreadable`. This includes a stop
+        at QPDF's parser limit (#311) and an operator hidden from the scan
+        in a dictionary or array (#317). Warnings alone are discarded locally
+        (#276).
         """
         self._check_open()
         objgen = self._annotated_page(index)
@@ -4768,12 +4769,11 @@ class _ContentParser(pikepdf.StreamParser):
     looks up the name cut short, QPDF the whole one (#291).
 
     `fault` says what is wrong with the content: such an operand, an operator
-    that is not UTF-8, or an EI before the ID of its BI. Without `strict`, it is
+    that is not UTF-8, or an EI before the ID of its BI. With `source`, it is
     also _HIDDEN_BY_OPERAND where QPDF takes into an operand dictionary or
     array, or into the null it reads for one that is not closed, what PDFium
-    reads as content (_operand_hides), and the reading stops there. A strict reader
-    is not given it: the text refuses a content QPDF warns of, and every
-    operand that holds an operator, on its own.
+    reads as content (_operand_hides), and the reading stops there. The text
+    reader has its own checks for warnings and operands that hold operators.
 
     `image(header, offset, length)`, where given, is called for each inline
     image QPDF reads when `ops_map` passes over BI: the operands between BI
@@ -4835,9 +4835,8 @@ class _ContentParser(pikepdf.StreamParser):
         self._after_id = False
         self._syntax_bytes = syntax_bytes
         # What gives the bytes of the content, read once and only where an
-        # operand may be a dictionary PDFium ends earlier.
-        # A strict reader is not given _HIDDEN_BY_OPERAND (see above).
-        self._source = None if strict else source
+        # operand may be a dictionary or array PDFium ends earlier.
+        self._source = source
         self._data: bytes | None = None
         self._ops_map = ops_map
         self._lookups = lookups
@@ -5036,6 +5035,7 @@ def _parse_content(
     ops_map=None,
     *,
     strict: bool = False,
+    replay_operands: bool = False,
     image=None,
     inline: list | None = None,
     end_state: list[int] | None = None,
@@ -5051,7 +5051,10 @@ def _parse_content(
     it. With `long_flag` given, appends whether a number of more than 255
     bytes was seen anywhere in the stream, inside aggregate operands such
     as TJ arrays included (#220, rule B). `lookups` names
-    operators whose long written names #291 treats as mis-lookups."""
+    operators whose long written names #291 treats as mis-lookups.
+    Non-strict readers replay dictionary and array operands (#297).
+    The strict path scan requests the same check with `replay_operands`
+    (#317). The strict text reader keeps its own rules."""
     syntax_bytes = None
     if long_flag is not None:
         try:
@@ -5066,7 +5069,7 @@ def _parse_content(
         inline=inline,
         syntax_bytes=syntax_bytes,
         lookups=lookups,
-        source=owner.read_bytes,
+        source=owner.read_bytes if not strict or replay_operands else None,
     )
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
@@ -5756,8 +5759,9 @@ def _walk_path_operands(
                     )
 
     # Other parser faults do not by themselves invalidate path operands (#276).
-    if _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True) == _CONTENT_CUT:
-        raise _CannotCount(_CONTENT_CUT)
+    fault = _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True, replay_operands=True)
+    if fault in (_CONTENT_CUT, _HIDDEN_BY_OPERAND):
+        raise _CannotCount(fault)
 
 
 class _ByteWalkStop(Exception):
