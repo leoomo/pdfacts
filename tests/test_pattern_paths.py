@@ -158,16 +158,12 @@ def _side(value, side: str):
         (b"/PU cs 0.2 0.4 0.6 /U scn 0.2 0.4 0.6 rg" + RECT + b"f", [(WHOLE, None)]),
         (b"/PU cs 0 0 0 1 /U scn 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs /P0 scn 1..5 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
-        (b"/Pattern cs /P0 scn /a 0 m 10 10 l f", [(WHOLE, None)]),
-        (SET + b"1 0 0 rg 0 0 m /a 5 l 10 10 l f", [(WHOLE, None)]),
         (SET + b"1 0 0 RG 0 0 m 10 10 l 20 20 m 30 30 l S", [(None, RED)]),
         (b"/Pattern cs /P0 scn 0 0 1 rg n 1 0 0 rg" + RECT + b"f", [(RED, None)]),
-        (b"/Pattern cs /P0 scn 0 0 1 rg 5 n" + RECT + b"f", [(WHOLE, None)]),
         (b"/DeviceRGB cs /P0 scn 1 g" + RECT + b"f", [(FILL, None)]),
         (b"/DeviceRGB cs /S scn 1 g" + RECT + b"f", [(FILL, None)]),
         (b"/DeviceRGB cs /P0 scn 0.749 g" + RECT + b"f", [(FILL, None)]),
         (b"/PU cs /P0 scn 0 0 1 rg" + RECT + b"f", [(WHOLE, None)]),
-        (b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs /U scn 0.749 g" + RECT + b"f", [(WHOLE, None)]),
         (b"/Pattern cs 0.5 /P0 scn 0.749 g" + RECT + b"f", [(WHOLE, None)]),
     ],
@@ -213,16 +209,12 @@ def _side(value, side: str):
         "the components of an uncoloured pattern",
         "an uncoloured pattern's components QPDF does not convert",
         "a token QPDF reads as an operator",
-        "a move with a name",
-        "a line with a name",
         "two subpaths",
         "n without its path",
-        "n with an operand",
         "white after a tiling pattern alone",
         "white after a shading pattern",
         "the grey of a tiling pattern",
         "a coloured pattern in a Pattern colour space with a base",
-        "a hex string QPDF warns of",
         "an uncoloured pattern without components",
         "a coloured pattern with components",
     ],
@@ -232,18 +224,67 @@ def test_the_sides_qpdf_reads(content, expected):
 
 
 @pytest.mark.parametrize(
+    ("content", "detail"),
+    [
+        pytest.param(
+            b"/Pattern cs /P0 scn /a 0 m 10 10 l f",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-with-name",
+        ),
+        pytest.param(
+            SET + b"1 0 0 rg 0 0 m /a 5 l 10 10 l f",
+            "l with operands ISO 32000-1 does not allow",
+            id="l-with-name",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn 0 0 1 rg 5 n" + RECT + b"f",
+            "n with operands ISO 32000-1 does not allow",
+            id="n-with-operand",
+        ),
+        # Broken hex strings: which operator QPDF splits out depends on its
+        # hex reader, so only reason INVALID is pinned (review 221).
+        pytest.param(
+            b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w" + RECT + b"f",
+            None,
+            id="h-from-broken-hex",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn <4 g n 0.749 g>" + RECT + b"f",
+            None,
+            id="n-from-hex-otherwise",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn /a 0 m 300 0 l 300 200 l f 0.749 g 1..5 0 0 m 10 10 l f",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-two-paths-otherwise",
+        ),
+        pytest.param(
+            b"1 J 20 w /Pattern CS /P0 SCN 100 100 m h S 0 0 1 RG 0 0 0 m 300 200 l S",
+            "m with operands ISO 32000-1 does not allow",
+            id="m-three-nums-otherwise",
+        ),
+    ],
+)
+def test_non_colour_operand_faults_on_pattern_pages_give_unknown_paths(content, detail):
+    """#276: non-colour operator faults give whole paths() Unknown even
+    where a pattern colour is set (main's pattern colour rules cover colours only).
+    Where detail is None the fault comes from QPDF's split of a broken hex string,
+    so only the reason invalid-in-file is pinned (review 221)."""
+    with pdfacts.open(page_file(content)) as document:
+        got = pdfacts.paths(document, 0)
+    assert isinstance(got, Unknown), got
+    assert got.reason is UnknownReason.INVALID, got
+    if detail is not None:
+        assert got.detail == detail, got
+
+
+@pytest.mark.parametrize(
     "content",
     [
         b"/Pattern cs /P0 scn 0.749\x0bg" + RECT + b"f",
-        b"/Pattern cs /P0 scn <4 g n 0.749 g>" + RECT + b"f",
-        b"/Pattern cs /P0 scn /a 0 m 300 0 l 300 200 l f 0.749 g 1..5 0 0 m 10 10 l f",
-        b"1 J 20 w /Pattern CS /P0 SCN 100 100 m h S 0 0 1 RG 0 0 0 m 300 200 l S",
     ],
     ids=[
         "a byte QPDF takes for white space and PDFium does not",
-        "a hex string QPDF reads otherwise",
-        "two paths the engines make otherwise, one each",
-        "a path PDFium makes and QPDF does not",
     ],
 )
 def test_where_the_engines_may_read_otherwise_every_colour_is_unknown(content):
@@ -387,8 +428,20 @@ def test_a_comment_hides_a_colour_from_both_engines():
     assert colours(page_file(content)) == [(RED, None)]
 
 
-def test_a_warning_about_the_parts_of_contents_leaves_every_colour_unknown():
+def test_non_colour_operator_in_parts_gives_unknown_paths():
+    # <4 x h ...> is a broken hex string: pin reason INVALID only (review 221).
     content = [b"/Pattern cs /P0 scn", b"<4 x h 0 0 1 rg> 1 w" + RECT + b"f"]
+    with pdfacts.open(page_file(content)) as document:
+        got = pdfacts.paths(document, 0)
+    assert isinstance(got, Unknown), got
+    assert got.reason is UnknownReason.INVALID, got
+
+
+def test_scratch_warning_in_second_part_leaves_every_colour_unknown():
+    # Covers page_painted's `if heard or scratch`: the bad hex string in the
+    # second part warns only in the scratch parse, and colours must still be
+    # WHOLE unknown rather than known blue (review 221).
+    content = [b"/Pattern cs /P0 scn", b"0 0 1 rg <4 z> Tj 10 10 30 30 re f"]
     assert colours(page_file(content)) == [(WHOLE, None)]
 
 
@@ -714,7 +767,7 @@ def test_a_default_colour_space_counts_where_cs_selects_its_device_space():
             document.close()
 
 
-def test_a_warning_about_an_appearance_leaves_its_colours_unknown():
+def test_non_colour_operator_in_appearance_gives_unknown_paths():
     appearance = stream(
         b"/Pattern cs /P0 scn <4 x h 0 0 1 rg> 1 w 0 0 10 10 re f",
         FORM + b" /Resources " + RESOURCES,
@@ -724,7 +777,11 @@ def test_a_warning_about_an_appearance_leaves_its_colours_unknown():
         9: appearance,
     }
     data = page_file(b"/Pattern cs /P0 scn" + RECT + b"f", annots=b"[8 0 R]", extra=extra)
-    assert colours(data) == [(FILL, None), (WHOLE, None)]
+    with pdfacts.open(data) as document:
+        got = pdfacts.paths(document, 0)
+    # Broken hex string in the appearance: reason INVALID only (review 221).
+    assert isinstance(got, Unknown), got
+    assert got.reason is UnknownReason.INVALID, got
 
 
 def test_qpdf_reads_each_path_with_its_colours():
@@ -880,3 +937,39 @@ def test_without_a_pattern_qpdf_is_not_asked_for_the_colours(monkeypatch):
         (RED, None),
         (BLUE, None),
     ]
+
+
+@pytest.mark.parametrize(
+    ("content", "detail"),
+    [
+        pytest.param(
+            b"/Pattern cs /P0 scn 0 1 rg 5 w (3) w 10 10 30 30 re B",
+            "w with operands ISO 32000-1 does not allow",
+            id="colour-fault-then-bad-w",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn 0 1 rg 10 10 30 re B",
+            "re with operands ISO 32000-1 does not allow",
+            id="colour-fault-then-short-re",
+        ),
+        pytest.param(
+            b"/Pattern cs /P0 scn 0 1 rg 2 2 cm 10 10 30 30 re B",
+            "cm with operands ISO 32000-1 does not allow",
+            id="colour-fault-then-short-cm",
+        ),
+    ],
+)
+def test_exempt_colour_fault_on_pattern_page_does_not_hide_later_fault(content, detail):
+    # Review 221 blocking 1: `0 1 rg` has two numbers (a colour-operator fault,
+    # exempt on a pattern page) and must be noted while the scan goes on to the
+    # non-colour fault that follows.
+    with pdfacts.open(page_file(content)) as document:
+        got = pdfacts.paths(document, 0)
+        pictures = pdfacts.images(document, 0)
+    assert got == Unknown(UnknownReason.INVALID, detail), got
+    assert isinstance(pictures, tuple), pictures
+
+
+def test_colour_fault_only_on_pattern_page_keeps_main_colour_answer():
+    # `0 1 rg` alone (two numbers for rg) is still exempt on a pattern page.
+    assert colours(page_file(b"/Pattern cs /P0 scn 0 1 rg" + RECT + b"f")) == [(WHOLE, None)]
