@@ -1992,6 +1992,153 @@ For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
 `widgets()` or `fields()` begins.
 
+`Limits.max_content_bytes_per_page` (`int | None`, `None` by default, #213)
+bounds the decoded bytes of the content of one page that the pre-load walk
+visits, summed over that walk. It is off when it is `None`: no stream is sized
+or decoded for it and no walk runs that would not run without it. Like the
+other count limits it takes a positive `int` (`0` or a negative number raises
+`ValueError`; a `bool`, a `float` or another type raises `TypeError`, and
+large `int` values beyond `sys.maxsize` are accepted and clamped inside the
+inflater).
+
+What is counted is the decoded content of the content streams of the page and
+of the streams the walk of `max_forms_per_page` visits, in that walk and as
+often, under the name-lookup, resource, `/Subtype` and `0x80`/`0xFF` and
+inline-image rules stated above for `max_forms_per_page`:
+
+- the page's own content: the decoded bytes of all stream parts of `/Contents`
+  summed together (the single spaces PDFium puts between parts when joining
+  them belong to no stream and are not counted);
+- each form each time it is drawn, down to the 40 levels below the content
+  that draws it; a form drawn deeper than 40 levels counts once and is not
+  parsed by PDFium, so its bytes are not counted here;
+- each tiling pattern once per pattern stream, each soft mask group once per
+  group and fallback resource context — the same once-for-the-page keys as
+  `max_forms_per_page` above — and each glyph procedure stream of each Type 3
+  font the page can reach once for that font (the procedure's decoded bytes,
+  not the `257 x largest` multiple `max_forms_per_page` uses for its count);
+- for each annotation, each stream of its normal appearance once for that
+  annotation (hidden annotations too), so two annotations that share one
+  appearance stream each add its bytes.
+
+So the number bounds both the largest single counted content stream and the
+sum of all of them on the page. Images, fonts and every other stream outside
+this walk are not counted, and the number of forms is not bounded by this
+limit.
+
+When and where it is checked: at the same places as `max_forms_per_page`,
+before PDFium loads the page — before the page is given by `pages[i]` or
+iteration and so before its geometry, a rendering, `paths()`, `images()`,
+text, `annotations()` or `widgets()` reads the page. Like `max_forms_per_page`
+a page that passes is remembered for that document and not walked again, and
+a page that raises is not remembered as passed. The deadline is checked after
+this walk, as after the count. In the walk a stream's decoded byte size is
+taken **before QPDF parses it** into operators and arrays (and before page
+content parts are joined or decoded for parsing). Either limit alone starts
+this pre-load check: with only `max_forms_per_page` set it is the unchanged
+count of #266 above; with `max_content_bytes_per_page` set (alone or together
+with `max_forms_per_page`) it is this walk, and with only
+`max_content_bytes_per_page` set the form count never refuses a page. With
+both set one walk checks both and stops at whichever limit is passed first in
+the walk.
+
+How one stream's size is found: its raw data, decrypted and not
+filter-decoded, is read with QPDF (`read_raw_bytes`), so its size is bounded by
+the file's size:
+
+- With no `/Filter` or an empty `/Filter` array: the size is the length of the
+  decrypted raw bytes.
+- With `/FlateDecode` (alone, or last in a filter list after ASCII filters):
+  the data is inflated in pieces of at most 64 KiB that are counted and
+  dropped, never holding the whole decoded content and never inflating more
+  than what is left of the limit plus one byte. With a predictor in
+  `/DecodeParms` the bytes before the predictor is removed are counted (the
+  predictor step removes bytes per row and adds none). Flate data is damaged
+  for this limit when `zlib` raises an error on it, when its end is missing
+  (`eof` not reached after all input was fed), or when bytes other than one
+  line end follow the end of the Flate stream. One line end — LF (`\n`), CR
+  (`\r`) or CRLF (`\r\n`) — is accepted there because `/Length` of real
+  files often counts it (measured on the general corpus). Damaged Flate data
+  makes the size undetermined when it is reached before the limit is passed,
+  and gives `LimitExceededError` when the limit was already passed earlier.
+- `/ASCIIHexDecode` and `/ASCII85Decode` are accepted alone, in filter lists
+  of them, and before a single `/FlateDecode` at the end of a list. They are
+  decoded whole in the order the list gives for decoding (EOD `>` or `~>`,
+  or end of data); their decoded output is never larger than their input.
+  Without a following Flate, the counted size is the length of that decoded
+  output; with Flate last, that output is inflated in pieces as above. Data
+  that is not valid ASCIIHex or ASCII85 under those rules makes the size
+  undetermined.
+- Every other filter (`/LZWDecode`, `/RunLengthDecode`, an image filter such
+  as `/DCTDecode`, `/Crypt`, an unknown filter name), a list with
+  `/FlateDecode` anywhere but last or with two `/FlateDecode` entries, a
+  `/Filter` that is not a name or an array of names, a non-name entry in such
+  an array, an external filter `/FFilter`, or a stream with `/F` whose data
+  is in another file leaves the size undetermined.
+
+Errors raised, with their attributes:
+
+- When a stream pushes the counted sum past the limit the walk stops at once
+  and the page is refused with `LimitExceededError`: `limit` is
+  `"max_content_bytes_per_page"`, `allowed` is the limit and `found` is
+  `allowed` plus one, because the walk stops at the first stream that passes
+  what is left and does not count the bytes after it (`LimitExceededError`
+  documents `found` so). A file at the limit — counted bytes exactly equal to
+  `max_content_bytes_per_page` — passes and is read as without the limit.
+- When a size is undetermined, or when QPDF cannot walk the page as
+  `max_forms_per_page` counts (a stream QPDF cannot read, a warning it
+  mis-read an object under the rule above, a name without bytes or a name
+  written with bytes QPDF and PDFium split differently, as above), the page
+  is refused with `LimitUncheckedError`: `limit` is
+  `"max_content_bytes_per_page"`, `allowed` is the limit and `reason` is an
+  `Unknown` with reason `unreadable` whose `detail` says which cause applied.
+  Neither error loads the page in PDFium. At `open()`, where every value from
+  QPDF is unknown, `open()` raises `LimitUncheckedError` with `reason` equal
+  to that `Unknown` and `limit` `"max_forms_per_page"` when that limit is also
+  set and `"max_content_bytes_per_page"` when only this one is set.
+- With both limits set and `max_forms_per_page` passed first in the walk, the
+  page is refused with `LimitExceededError` with `limit` equal to
+  `"max_forms_per_page"`, `allowed` equal to that limit and `found` equal to
+  the form count at the stream where the walk stopped.
+
+What remains per byte of content that fits: while pdfacts sizes one stream it
+holds that stream's raw decrypted bytes once, at most the size of the file,
+and decoded Flate bytes only in pieces of at most 64 KiB; ASCIIHex and
+ASCII85 outputs are held whole and are no larger than their input, and exact
+sizes found are kept as small integers for the rest of the walk so a form
+drawn many times is sized once. After a stream's size fits, QPDF still parses
+its operators and arrays and PDFium still parses the page. QPDF builds an
+array in a content stream whole before it hands operators out, at about 130
+bytes of memory for each byte of content in an array (measured in #213: an
+array of 4 million numbers in about 8 MB of content). Bounding content bytes
+bounds that array memory only by bounding what it is multiplied from. The
+limit does not bound the memory of images, fonts or other streams, the number
+of distinct names in a content or array, object streams decoded at `open()`,
+or the time any step takes, and an outer memory and time bound on a separate
+process per document remains necessary (SECURITY.md).
+
+Measured largest values on the two corpora (measured 2026-12-25 on this walk
+on branch `limits/content-bytes` over base `b060337` of #266): a page's value
+is the sum of its counted bytes above, obtained from this walk per page with
+the byte limit set far above any page, without loading the page in PDFium;
+each corpus file was opened with its `password` from `general.csv` where that
+manifest gives one and without a password for the forms corpus. On the forms
+corpus the largest value one page needs is **1,746,566 bytes**: all 104 files
+opened and all 467 pages had a determined size, with 0 undetermined pages. On
+the general corpus the largest value one page needs is **2,664,256 bytes**: 64
+of the 67 files opened (the 3 that did not fail with `DamagedFileError` with
+or without this limit) and all 1,099 of their pages had a determined size,
+with 0 undetermined pages. These are the same 168 files and 1,566 pages that
+open in the table above. Setting `max_content_bytes_per_page` to a corpus's
+largest value refuses 0 pages of that corpus (`0` `LimitExceededError` and
+`0` `LimitUncheckedError` over `pages[i]`, `paths()` and `images()`, and
+`paths()` and `images()` equal to without this limit); setting it to
+2,664,256 on both corpora likewise refuses 0 of the 1,566 pages and changes
+no `paths()` or `images()`. With the limit off (`None`), every page's
+`paths()`, `images()`, `ref` and geometry and every open result matched
+branch `b060337` of #266 on all 171 manifest entries (0 differences, and 0
+differences in the 3 `DamagedFileError` open failures).
+
 ## Rendering
 
 A page or a region of it is rendered at a given scale to grey or RGB. The

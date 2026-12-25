@@ -8,6 +8,15 @@ may break callers.
 
 ### Added
 
+- `Limits.max_content_bytes_per_page` (`int | None = None`, #213): bounds the
+  decoded bytes of a page's content streams and of the forms, tiling
+  patterns, soft mask groups, Type 3 glyph procedures and normal appearances
+  its pre-load walk visits. Checked with `max_forms_per_page` before PDFium
+  loads the page, each stream sized before QPDF parses it and Flate inflated
+  in pieces of at most 64 KiB that are dropped, stopping at the first stream
+  that passes what is left (`LimitExceededError` with `found` the limit plus
+  one). Undetermined filters, data in another file, damaged Flate and pages
+  QPDF cannot walk give `LimitUncheckedError`. Off by default.
 - `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
   font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
   with, a `DisplayColour` as a path has it. None where the font has no
