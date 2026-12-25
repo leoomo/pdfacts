@@ -3683,9 +3683,11 @@ def _pdfium_stream_for(
 def _copy_with_flags(
     owner: pikepdf.Stream, scratch: pikepdf.Pdf
 ) -> tuple[pikepdf.Stream, bool, bool]:
-    """`_as_pdfium_reads` of `owner` (0x80 and 0xFF to space, 0x0B to 0x01 in a
-    stream of the scan's scratch document, apart from the document) together
-    with its flags for `Do` name lookup (#307)."""
+    """Return the stream and the flags needed to recover a Do name (#307).
+
+    On a copy, replace 0x80 and 0xFF with spaces and 0x0B with 0x01.
+    Keep the original stream when none of these bytes occurs.
+    """
     data = owner.read_bytes()
     stream = (
         owner

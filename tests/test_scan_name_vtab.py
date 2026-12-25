@@ -1,8 +1,7 @@
 """#307: a resource name written with a raw 0x0B must not escape #276's operand scan.
 
-Every file is built here from its parameters with the byte-level builder
-(synthetic.builder). Expected values come from construction and from what
-PDFium 161.0.8216.0 draws on rendering (AGENTS.md, rule 2). Synthetic inputs.
+The synthetic files and expected results come from the construction
+parameters. Rendering checks separately that the form paints its rectangle.
 """
 
 from __future__ import annotations
