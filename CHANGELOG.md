@@ -262,10 +262,11 @@ may break callers.
   ends no image; the size is unknown where an entry of the header is written
   with more than the 255 bytes PDFium keeps, and an `ID` with no `BI` header
   before it, or after a header of an odd number of items, counts as such an
-  image (#266). And it refuses a page that looks an `/ExtGState` up where the
-  file writes more than 32 names other than `/Font` whose first four bytes are
-  `Font`, or other than `/SMask` whose first four bytes are `SMas`: each is
-  looked up in each state, whose other entries are not read. The names a file
+  image (#266). The font check looks up keys beginning with `Font`.
+  The check for resources reachable after an uncertain image also looks for
+  mask groups under keys beginning with `SMas`. A page that needs either set
+  of keys is refused if the file writes more than 32 alternatives to the
+  corresponding `/Font` or `/SMask` key. The names a file
   writes are read in each object from its offset after the header to where it
   closes; where objects that do not close would have the file read more than
   four times, a page that needs them is refused (#266).

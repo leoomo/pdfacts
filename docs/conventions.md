@@ -1997,16 +1997,21 @@ entry of the header is written with more than 255 bytes, of which PDFium
 keeps the first 255, and an `ID` with no `BI` header before it, where QPDF
 begins an image and PDFium does not, is such an image too, and so is an `ID`
 after a header of an odd number of items, which PDFium takes for the value of
-the last entry (read in PDFium's source and measured, 2026-12-24). The other entries of an `/ExtGState` are
-not read: each state is looked up under the keys PDFium takes as `/Font` or
-`/SMask`, those whose first four bytes are `Font` or `SMas`, that the file
-writes, and where it writes more than 32 such names other than the key
-itself, the page that looks a state up is refused with
+the last entry (read in PDFium's source and measured, 2026-12-24).
+
+The Type 3 font check looks up keys beginning with `Font` in each graphics
+state it examines. To decide whether anything counted is reachable when the
+end of an inline image is uncertain, the count also checks for soft masks
+under keys beginning with `SMas`. These checks look up the names the file
+writes, without listing the other entries of the state. If the file writes
+more than 32 names with the relevant prefix besides `/Font` or `/SMask`
+itself, a page that needs that set of keys is refused with
 `LimitUncheckedError`. The names a file writes, there and for the bytes
 0x80 and 0xFF, are read in each object the cross-reference places, from its
 offset after the header to where the object closes, and in each object
 stream; where objects that do not close would have the file read more than
-four times, a page that needs those names is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
+four times, a page that needs those names is refused with `LimitUncheckedError`.
+Where PDFium parses less, the count is an upper bound.
 PDFium parses only the appearance it selects.
 
 A warning of QPDF counts here as one that **it mis-read an object of the
