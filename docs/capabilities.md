@@ -758,7 +758,5 @@ opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
   `unwalked` both warn with disjoint messages (red before fix), the unchanged
   zero-warning plan gate for #195 relaxed duplicate-key warnings, and the
   construction-derived recorded `tree_order` with a single page-tree pass at
-  open. Full suite on code commit `e472f48` (code-identical to the release
-  commit): 7,537 passed; `ruff check`, `ruff format --check`,
+  open. Full suite on code commit `e472f48` gave 7,537 passes. `ruff check`, `ruff format --check`,
   `check_architecture.py` and `reference.py --check` all clean.
-
