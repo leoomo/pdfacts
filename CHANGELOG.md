@@ -8,6 +8,15 @@ may break callers.
 
 ### Added
 
+- `Subpath.written_as` records how the PDF drew a subpath (#169).
+  `SubpathSource.RECTANGLE` means the content used the rectangle operator
+  `re`. `SubpathSource.SEGMENTS` means it used individual segments. The
+  geometric fields `shape`, `rect` and `quad` keep their previous meanings.
+  The new field is unknown when the content cannot be read reliably or the
+  two engines disagree. A caller-built subpath defaults to `not-read`.
+  Reading the field adds a content walk to `paths()` for page and appearance
+  paths. On the two corpora, the median paired CPU time for `paths()` rose
+  by 47% (see `docs/capabilities.md`). `images()` skips this walk.
 - `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
   font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
   with, a `DisplayColour` as a path has it. None where the font has no

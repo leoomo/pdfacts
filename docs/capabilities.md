@@ -760,3 +760,50 @@ opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
   construction-derived recorded `tree_order` with a single page-tree pass at
   open. Full suite on code commit `e472f48` gave 7,537 passes. `ruff check`, `ruff format --check`,
   `check_architecture.py` and `reference.py --check` all clean.
+
+### How subpaths were written and the cost of reading them (#169, 2026-12-25)
+
+PDFium gives the same points for a rectangle drawn with `re` and one drawn
+one edge at a time. To tell them apart, `paths()` walks the content with
+QPDF and matches the result to PDFium's paths. The walk includes annotation
+appearances. `images()` does not run it.
+
+The comparison of `1923863` with `0a0f168` verified all 171 files against
+the two manifests by SHA-256. Both revisions opened the same 168 files.
+All previously available path and subpath fields agreed, including unknown
+values and their reasons. The ordered document warnings matched both at
+open and after the last page. The new field had these values, counting each
+subpath once and grouping unknowns by reason.
+
+| Corpus | `rectangle-operator` | `segments` | `unreadable` | `engines-disagree` |
+| --- | ---: | ---: | ---: | ---: |
+| Forms | 38,017 | 32,499 | 488 | 0 |
+| General | 10,928 | 24,873 | 8,604 | 22 |
+
+On the shared macOS arm64 host, the median paired increase in CPU time
+for `paths()` was **47%** across both corpora. Each of five rounds split
+the files into 12 groups and alternated the order of the two revisions.
+One child process ran at a time. For each page the timer measured
+`time.process_time()` around `paths()` after the page geometry had been
+read. The sums exclude opening the file and reading its geometry.
+
+| Round | `0a0f168` (s) | `1923863` (s) | Ratio |
+| ---: | ---: | ---: | ---: |
+| 1 | 23.651 | 34.772 | 1.47 |
+| 2 | 28.303 | 42.987 | 1.52 |
+| 3 | 31.730 | 44.945 | 1.42 |
+| 4 | 25.518 | 42.092 | 1.65 |
+| 5 | 24.105 | 34.850 | 1.45 |
+
+The median of the five ratios is 1.47. Dividing the two columns' medians
+gives 1.65. The paired statistic compares each measurement with its own
+baseline under the same run conditions. The median paired ratios were
+1.459 for forms and 1.457 for the general corpus.
+
+Earlier measurements used different baselines. For example, `4dc04c8`
+took 1.61 to 1.63 times the CPU time of `bfcf512` in paired runs. Profiling
+at `f13e4a1` attributed most of the extra time in two sampled files to
+walking page and appearance content, including checking tokens and operands.
+The earlier measurements, commands and per-file profiles are preserved in
+`docs/capabilities.md` at `1923863`. The suite passed 7,001 tests at
+`203cb85` and 8,064 at `1923863`.

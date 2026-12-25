@@ -988,7 +988,8 @@ with reason `unreadable` where QPDF reaches a parser limit with content
 left unread or another exception stops the operand scan, unless that
 scope is an annotation whose facts are already unknown
 (docs/conventions.md, "Paths and images"). `images()` is not affected by
-this check.
+this check. Subpaths carry `written_as`, how QPDF's walk read their origin,
+independent of `shape`, `rect` and `quad`.
 
 Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
 deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
@@ -1046,6 +1047,9 @@ class Subpath:
     shape: ShapeKind = field(init=False)
     rect: Rect | None = field(init=False)
     quad: Quad | None = field(init=False)
+    written_as: SubpathSource | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a subpath built by a caller, not read from a file"
+    )
 ```
 
 A move, the segments that follow it, and the shape they make.
@@ -1054,6 +1058,11 @@ A move, the segments that follow it, and the shape they make.
 - `shape`: The `ShapeKind` the segments make.
 - `rect`: The rectangle, for RECTANGLE; None otherwise.
 - `quad`: The four corners in the order drawn, for QUAD; None otherwise.
+- `written_as`: How the content wrote the subpath, a `SubpathSource`
+  (`rectangle-operator` for `re`, `segments` for `m` or after a close),
+  or `Unknown` where QPDF's walk and PDFium's paths disagree or cannot
+  be read; `not-read` for a subpath a caller builds. `shape`, `rect` and
+  `quad` do not depend on it.
 
 #### Subpath.closed
 
@@ -1062,6 +1071,16 @@ Subpath.closed -> bool
 ```
 
 Whether the last segment closes the subpath.
+
+### SubpathSource
+
+```python
+class SubpathSource(StrEnum):
+    RECTANGLE = "rectangle-operator"
+    SEGMENTS = "segments"
+```
+
+What the content wrote a subpath with: `re`, or `m` and its segments.
 
 ### Segment
 
