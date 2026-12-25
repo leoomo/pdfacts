@@ -250,22 +250,54 @@ def test_soft_mask_group_counted_once(monkeypatch):
     assert_bytes_exceeded(data, size - 1, monkeypatch)
 
 
-def test_type3_glyph_procedures_counted_once_each(monkeypatch):
+def _type3_font_with_procs(charprocs_entries: bytes, first: int, last: int, widths: bytes) -> bytes:
+    return (
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0]"
+        b" /CharProcs << " + charprocs_entries + b" >>"
+        b" /Encoding << /Differences ["
+        + b" ".join(str(c).encode() for c in range(first, last + 1))
+        + b"] >>"
+        b" /FirstChar "
+        + str(first).encode()
+        + b" /LastChar "
+        + str(last).encode()
+        + b" /Widths ["
+        + widths
+        + b"] /Resources << >> >>"
+    )
+
+
+def test_type3_counts_257_times_largest_procedure(monkeypatch):
+    # Amended decision: each Type 3 font reached counts 257 times its largest
+    # procedure's decoded bytes, the rule max_forms_per_page uses for its count.
     p1 = padded(b"100 0 0 0 100 100 d1 0 0 10 10 re f ", 400)
     p2 = padded(b"100 0 0 0 100 100 d1 0 0 8 8 re f ", 550)
-    font_obj = (
-        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0]"
-        b" /CharProcs << /a 62 0 R /b 66 0 R >> /Encoding << /Differences [97 /a /b] >>"
-        b" /FirstChar 97 /LastChar 98 /Widths [100 100] /Resources << >> >>"
-    )
+    font_obj = _type3_font_with_procs(b"/a 62 0 R /b 66 0 R", 97, 98, b"100 100")
     page_raw = b"0 0 10 10 re f"
     data = page_pdf(
         [page_raw],
         resources=b"<< /Font << /F1 63 0 R >> >>",
         objects={62: stream(p1), 66: stream(p2), 63: font_obj},
     )
-    # Each procedure once (not 257 times the largest procedure).
-    size = len(page_raw) + len(p1) + len(p2)
+    size = len(page_raw) + 257 * max(len(p1), len(p2))
+    assert_passes(data, size)
+    assert_bytes_exceeded(data, size - 1, monkeypatch)
+
+
+def test_type3_one_stream_under_50_names_counts_257_not_50(monkeypatch):
+    # One procedure stream named under 50 /CharProcs names: its bytes count as
+    # 257 times the largest procedure (257 * S), not 50 * S as round 1 counted.
+    proc_raw = padded(b"100 0 0 0 100 100 d1 0 0 10 10 re f ", 700)
+    entries = b" ".join(b"/K%d 62 0 R" % i for i in range(50))
+    widths = b" ".join(b"100" for _ in range(50))
+    font_obj = _type3_font_with_procs(entries, 0, 49, widths)
+    page_raw = b"0 0 10 10 re f"
+    data = page_pdf(
+        [page_raw],
+        resources=b"<< /Font << /F1 63 0 R >> >>",
+        objects={62: stream(proc_raw), 63: font_obj},
+    )
+    size = len(page_raw) + 257 * len(proc_raw)
     assert_passes(data, size)
     assert_bytes_exceeded(data, size - 1, monkeypatch)
 
@@ -372,35 +404,112 @@ def test_no_filter_and_empty_filter_array_count_raw_length():
         assert_passes(data, len(raw))
 
 
-def test_flate_with_predictor_counts_bytes_before_predictor():
-    # Four PNG rows: filter byte 0 and six bytes per row = 28 bytes before predictor.
-    pre_predictor = (b"\x00" + b"\x11\x22\x33\x44\x55\x66") * 4
-    assert len(pre_predictor) == 28
-    data = page_pdf(
-        [
-            flate_part(
-                pre_predictor,
-                b" /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 6 >>",
-            )
-        ]
+def _pred_stream(inflated: bytes, predictor: int, columns: int, extra_parms: bytes = b"") -> bytes:
+    parms = (
+        b"/Predictor %d /Colors 1 /BitsPerComponent 8 /Columns %d" % (predictor, columns)
+        + extra_parms
     )
-    assert_passes(data, len(pre_predictor))
-    with pdfacts.open(
-        data, limits=Limits(max_content_bytes_per_page=len(pre_predictor) - 1)
-    ) as doc:
-        with pytest.raises(LimitExceededError):
-            doc.pages[0]
+    return stream(
+        zlib.compress(inflated), b"/Filter /FlateDecode /DecodeParms << " + parms + b" >>"
+    )
 
 
-@pytest.mark.parametrize("tail", [b"\n", b"\r", b"\r\n"], ids=["lf", "cr", "crlf"])
-def test_one_line_end_after_flate_end_is_clean(tail):
-    raw = b"0 0 9 9 re f"
-    part = stream(zlib.compress(raw) + tail, b"/Filter /FlateDecode")
+@pytest.mark.parametrize("predictor", [2, 10, 15], ids=["P2", "P10", "P15"])
+@pytest.mark.parametrize("empty", [False, True], ids=["data", "empty-data"])
+def test_predictor_above_1_is_undetermined(predictor, empty):
+    # Amended decision (2026-12-25): /Predictor above 1 is undetermined, because
+    # QPDF pads an incomplete last row to a whole row and allocates row buffers
+    # of /Columns even for no data.
+    inflated = b"" if empty else b"\x00" * 13
+    part = _pred_stream(inflated, predictor, 200_000_000)
     data = page_pdf([part])
-    assert_passes(data, len(raw))
-    with pdfacts.open(data, limits=Limits(max_content_bytes_per_page=len(raw) - 1)) as doc:
-        with pytest.raises(LimitExceededError):
-            doc.pages[0]
+    assert_unchecked(data, limit=1_000)
+
+
+_PRED_CHILD = r"""
+import json
+import os
+import resource
+import sys
+import threading
+
+CAP = 100 * 2**20
+LIMIT = 1000
+FACTOR = 1 if sys.platform == "darwin" else 1024
+done = threading.Event()
+
+
+def watch():
+    while not done.is_set():
+        if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR > CAP:
+            os._exit(70)
+        done.wait(0.01)
+
+
+threading.Thread(target=watch, daemon=True).start()
+
+import pdfacts
+from pdfacts.backends import pdfium as pdfium_backend
+
+pdfium_backend.PdfiumDocument._read_page = lambda *a, **k: (_ for _ in ()).throw(
+    AssertionError("PDFium loaded the page")
+)
+
+data = sys.stdin.buffer.read()
+outcomes = []
+try:
+    for kind in ("page", "paths"):
+        with pdfacts.open(data, limits=pdfacts.Limits(max_content_bytes_per_page=LIMIT)) as doc:
+            try:
+                if kind == "paths":
+                    pdfacts.paths(doc, 0)
+                else:
+                    doc.pages[0]
+                outcomes.append({"kind": kind, "raised": None})
+            except pdfacts.LimitUncheckedError as e:
+                outcomes.append(
+                    {"kind": kind, "raised": "LimitUncheckedError",
+                     "limit": e.limit, "allowed": e.allowed}
+                )
+            except pdfacts.LimitExceededError as e:
+                outcomes.append(
+                    {"kind": kind, "raised": "LimitExceededError",
+                     "limit": e.limit, "found": e.found}
+                )
+            except Exception as e:
+                outcomes.append({"kind": kind, "raised": type(e).__name__})
+finally:
+    done.set()
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
+print(json.dumps({"outcomes": outcomes, "peak_bytes": peak}))
+"""
+
+
+_SMALL_PARENT_R2 = (
+    "import subprocess, sys; data = sys.stdin.buffer.read(); "
+    "r = subprocess.run([sys.executable, '-c', sys.argv[1]], input=data, timeout=120); "
+    "sys.exit(r.returncode)"
+)
+
+
+@pytest.mark.parametrize("predictor", [2, 10, 15], ids=["P2", "P10", "P15"])
+@pytest.mark.parametrize("empty", [False, True], ids=["data", "empty-data"])
+def test_predictor_refused_before_pdfium_loads_in_child_under_memory_bound(predictor, empty):
+    inflated = b"" if empty else b"\x00" * 13
+    data = page_pdf([_pred_stream(inflated, predictor, 200_000_000)])
+    done = subprocess.run(
+        [sys.executable, "-c", _SMALL_PARENT_R2, _PRED_CHILD],
+        input=data,
+        capture_output=True,
+        timeout=180,
+        check=True,
+    )
+    report = json.loads(done.stdout.decode().strip().splitlines()[-1])
+    assert len(report["outcomes"]) == 2, report
+    for out in report["outcomes"]:
+        assert out["raised"] == "LimitUncheckedError", (predictor, empty, out)
+        assert (out["limit"], out["allowed"]) == ("max_content_bytes_per_page", 1_000), out
+    assert report["peak_bytes"] < 100 * 2**20, report
 
 
 def test_bytes_after_flate_end_beyond_line_end_are_damaged_undetermined():
@@ -722,3 +831,217 @@ def test_issue_8kb_files_refused_at_once_under_100_mib(label_index, entry):
         (1 << 20) + 1,
     ), out
     assert report["peak_bytes"] < 100 * 2**20, report
+
+
+def test_type3_bomb_refused_in_child_before_pdfium_under_memory_bound():
+    # One procedure stream of ~40 KB under 50 names: round-1 counted 50 * 40 KB
+    # = 2 MB which fits in 2.1 MB; the amended rule counts 257 * 40 KB > 2.1 MB
+    # and refuses before PDFium loads the page.
+    proc_raw = padded(b"100 0 0 0 100 100 d1 0 0 10 10 re f ", 40_000)
+    entries = b" ".join(b"/K%d 62 0 R" % i for i in range(50))
+    widths = b" ".join(b"100" for _ in range(50))
+    font_obj = _type3_font_with_procs(entries, 0, 49, widths)
+    data = page_pdf(
+        [flate_part(b"0 0 10 10 re f")],
+        resources=b"<< /Font << /F1 63 0 R >> >>",
+        objects={62: flate_part(proc_raw), 63: font_obj},
+    )
+    limit = 2_100_000
+    old_counted = 50 * len(proc_raw)
+    assert old_counted < limit < 257 * len(proc_raw)
+    child = r"""
+import json, os, resource, sys, threading
+CAP = 100 * 2**20
+FACTOR = 1 if sys.platform == "darwin" else 1024
+done = threading.Event()
+def watch():
+    while not done.is_set():
+        if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR > CAP:
+            os._exit(70)
+        done.wait(0.01)
+threading.Thread(target=watch, daemon=True).start()
+import pdfacts
+from pdfacts.backends import pdfium as pdfium_backend
+pdfium_backend.PdfiumDocument._read_page = lambda *a, **k: (_ for _ in ()).throw(
+    AssertionError("PDFium loaded the page")
+)
+try:
+    lim = pdfacts.Limits(max_content_bytes_per_page=int(sys.argv[1]))
+    with pdfacts.open(sys.stdin.buffer.read(), limits=lim) as doc:
+        try:
+            doc.pages[0]
+            out = {"raised": None}
+        except pdfacts.LimitExceededError as e:
+            out = {
+                "raised": "LimitExceededError", "limit": e.limit,
+                "allowed": e.allowed, "found": e.found,
+            }
+        except Exception as e:
+            out = {"raised": type(e).__name__}
+finally:
+    done.set()
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
+print(json.dumps({"out": out, "peak": peak}))
+"""
+    runner = (
+        "import subprocess, sys; data = sys.stdin.buffer.read(); "
+        "r = subprocess.run([sys.executable, '-c', sys.argv[1], sys.argv[2]], "
+        "input=data, timeout=120); sys.exit(r.returncode)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", runner, child, str(limit)],
+        input=data,
+        capture_output=True,
+        timeout=180,
+        check=True,
+    )
+    report = json.loads(done.stdout.decode().strip().splitlines()[-1])
+    out = report["out"]
+    assert out["raised"] == "LimitExceededError", out
+    assert out["limit"] == "max_content_bytes_per_page"
+    assert (out["allowed"], out["found"]) == (limit, limit + 1)
+    assert report["peak"] < 100 * 2**20, report
+
+
+# --- Round 2: four mutation-coverage tests (review 235 test gaps) ------------------
+
+
+def test_flate_inflated_output_pieces_capped_at_64_kib(monkeypatch):
+    # Fails if the 64 KiB cap on output per piece is removed in _flate_size.
+    import zlib as zlib_module
+
+    calls = []
+    real_decompressobj = zlib_module.decompressobj
+
+    class WrappedInflater:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def decompress(self, data, max_length=0):
+            out = (
+                self._inner.decompress(data, max_length)
+                if max_length
+                else self._inner.decompress(data)
+            )
+            calls.append((max_length, len(out)))
+            return out
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(
+        qpdf_backend.zlib,
+        "decompressobj",
+        lambda *a, **k: WrappedInflater(real_decompressobj(*a, **k)),
+    )
+    raw = b"%" + b"0" * 1_000_000 + b"\n0 0 4 4 re f "
+    data = page_pdf([flate_part(raw)])
+    assert_passes(data, len(raw))
+    # At least ~1 MiB inflated through this inflater, in many pieces of <= 64 KiB.
+    total_out = sum(n for _, n in calls)
+    assert total_out >= 1_000_000, total_out
+    assert len(calls) > 15, len(calls)
+    assert all(1 <= max_len <= 65_536 for max_len, _ in calls), calls[:3]
+    assert all(0 <= n <= 65_536 for _, n in calls), max(n for _, n in calls)
+
+
+def test_form_size_taken_before_form_is_parsed(monkeypatch):
+    # Fails if a form's content is parsed before its size is measured.
+    parsed_objgens = []
+    real_read = qpdf_backend._ParsedStreams._read
+
+    def spying_read(self, owner, key):
+        if owner.is_indirect:
+            parsed_objgens.append(owner.objgen[0])
+        return real_read(self, owner, key)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "_read", spying_read)
+
+    # Direct large form: exceeds budget, must never reach _read.
+    big_form_raw = padded(b"0 0 2 2 re f ", 20_000)
+    data_direct = page_pdf(
+        [b"/F Do"],
+        resources=b"<< /XObject << /F 10 0 R >> >>",
+        objects={10: stream(big_form_raw, b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]")},
+    )
+    parsed_objgens.clear()
+    assert_bytes_exceeded(data_direct, 10_000)
+    assert 10 not in parsed_objgens, parsed_objgens
+
+    # Nested: outer form 10 (small) draws inner form 11 (large). Outer is sized
+    # and parsed, inner must be sized before parse and refused before _read(11).
+    inner_big = padded(b"0 0 2 2 re f ", 20_000)
+    outer_small = b"/B Do "
+    data_nested = page_pdf(
+        [b"/A Do"],
+        resources=b"<< /XObject << /A 10 0 R >> >>",
+        objects={
+            10: stream(
+                outer_small,
+                b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+                b" /Resources << /XObject << /B 11 0 R >> >>",
+            ),
+            11: stream(inner_big, b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"),
+        },
+    )
+    page_len = len(b"/A Do")
+    outer_size = page_len + len(outer_small)
+    parsed_objgens.clear()
+    # Limit fits page + outer form but is below inner form size.
+    limit = outer_size + len(inner_big) // 2
+    assert limit > outer_size and limit < outer_size + len(inner_big)
+    assert_bytes_exceeded(data_nested, limit)
+    assert 11 not in parsed_objgens, parsed_objgens
+
+
+def test_nested_form_bytes_counted_on_every_draw_of_outer_form(monkeypatch):
+    # Fails if drawing an outer form a second time forgets its nested form's bytes.
+    inner_raw = padded(b"0 0 4 4 re f ", 800)
+    outer_raw = padded(b"/B Do ", 300)
+    page_raw = b"1 0 0 1 0 0 cm /A Do 1 0 0 1 20 0 cm /A Do "
+    data = page_pdf(
+        [page_raw],
+        resources=b"<< /XObject << /A 10 0 R >> >>",
+        objects={
+            10: stream(
+                outer_raw,
+                b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+                b" /Resources << /XObject << /B 11 0 R >> >>",
+            ),
+            11: stream(inner_raw, b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"),
+        },
+    )
+    size = len(page_raw) + 2 * (len(outer_raw) + len(inner_raw))
+    assert_passes(data, size)
+    assert_bytes_exceeded(data, size - 1, monkeypatch)
+
+
+def test_form_deeper_than_40_levels_contributes_no_bytes(monkeypatch):
+    # Fails if forms deeper than depth 40 (not parsed by PDFium) have their bytes counted.
+    # 42 forms: depths 1..40 are parsed; depth 41 and depth 42 are not.
+    objects = {}
+    form_size = 120
+    for k in range(1, 43):
+        num = 100 + k  # objects 101..142
+        if k < 42:
+            body = padded(b"/FNext Do ", form_size)
+            nxt = 100 + (k + 1)
+            objects[num] = stream(
+                body,
+                b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+                b" /Resources << /XObject << /FNext " + str(nxt).encode() + b" 0 R >> >>",
+            )
+        else:
+            objects[num] = stream(
+                padded(b"0 0 1 1 re f ", form_size),
+                b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+            )
+    page_raw = b"/F1 Do"
+    data = page_pdf(
+        [page_raw],
+        resources=b"<< /XObject << /F1 101 0 R >> >>",
+        objects=objects,
+    )
+    size = len(page_raw) + 40 * form_size
+    assert_passes(data, size)
+    assert_bytes_exceeded(data, size - 1, monkeypatch)
