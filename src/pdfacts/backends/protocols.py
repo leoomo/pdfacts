@@ -761,6 +761,29 @@ class ContentStreamLength:
 
 
 @dataclass(frozen=True, slots=True)
+class ContentWalk:
+    """Result of one pre-load walk of a page's content (#213).
+
+    Exactly one of three outcomes holds:
+    - `exceeded` is a limit name ("max_content_bytes_per_page" or
+      "max_forms_per_page"): the walk stopped at the first stream where that
+      limit was passed before the other; `found` holds the count at that stop
+      for forms and `None` for bytes (core reports `allowed` plus one there).
+    - `detail` is not None: the byte size could not be determined, or the page
+      could not be walked as `max_forms_per_page` counts; `detail` says why.
+    - both `exceeded` and `detail` are None: the walk finished inside every
+      limit set, with `forms` (the count of max_forms_per_page) and
+      `content_bytes` (the decoded content bytes counted).
+    """
+
+    forms: int | None = None
+    content_bytes: int | None = None
+    exceeded: str | None = None
+    found: int | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class PageContents:
     """What a page writes in /Contents."""
 
@@ -1070,6 +1093,11 @@ class ObjectReader(Protocol):
 
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for the page; None when one cannot be read."""
+        ...
+
+    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+        """One pre-load walk of page `index` for max_forms (None for none)
+        and `max_bytes` decoded content bytes; a `ContentWalk` outcome."""
         ...
 
     def warnings(self) -> tuple[str, ...]: ...

@@ -8,6 +8,17 @@ may break callers.
 
 ### Added
 
+- `Limits.max_content_bytes_per_page` (`int | None = None`, #213): bounds the
+  decoded bytes of a page's content streams and of the forms, tiling
+  patterns, soft mask groups, Type 3 glyph procedures and normal appearances
+  its pre-load walk visits. Checked with `max_forms_per_page` before PDFium
+  loads the page, each stream sized before QPDF parses it and Flate inflated
+  in pieces of at most 64 KiB that are dropped, stopping at the first stream
+  that passes what is left (`LimitExceededError` with `found` the limit plus
+  one). Flate with a `/Predictor` other than 1, undetermined filters, data in
+  another file, damaged Flate and pages QPDF cannot walk give
+  `LimitUncheckedError`; Type 3 fonts count 257 times their largest procedure's
+  bytes. Off by default.
 - `Path.written_line_width`, `Path.matrix`, `Path.form_depth` and
   `Path.clip_count` on paths from `paths()`: the stroke width before any
   matrix (1.0 where the content sets no width; None where not stroked), the

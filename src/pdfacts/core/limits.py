@@ -59,6 +59,19 @@ class Limits:
       QPDF while something counted is reachable, and where a key of a
       dictionary the count reads, or its /Subtype or /Type, holds 0x80 or
       0xFF.
+    - `max_content_bytes_per_page`: Decoded bytes of one page's own content
+      streams together and of the forms, tiling patterns, soft mask groups,
+      Type 3 procedures (257 times the largest procedure's bytes per font)
+      and normal appearances that the pre-load walk visits. Counted by QPDF
+      before PDFium loads the page, each stream's size taken before QPDF
+      parses it and Flate inflated in pieces that are dropped, stopping at
+      the first stream that passes what is left. On LimitExceededError
+      `found` is the limit plus one. A Flate `/Predictor` other than 1,
+      filters other than Flate and leading ASCIIHex or ASCII85, data in
+      another file, damaged Flate and a page QPDF cannot walk leave the
+      size undetermined and raise LimitUncheckedError; ASCII filters are
+      decoded whole (ASCII85 can grow fourfold). Images and fonts are not
+      counted (docs/conventions.md, "Limits"; #213).
     """
 
     max_bytes: int | None = None
@@ -68,6 +81,7 @@ class Limits:
     max_render_pixels: int | None = None
     max_items_per_page: int | None = None
     max_forms_per_page: int | None = None
+    max_content_bytes_per_page: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):

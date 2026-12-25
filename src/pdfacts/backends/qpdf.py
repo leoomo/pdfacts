@@ -48,6 +48,7 @@ from pdfacts.backends.protocols import (
     ContentsForm,
     ContentStreamLength,
     ContentText,
+    ContentWalk,
     CryptFilterEntry,
     DecryptedBytes,
     DecryptedOtherwise,
@@ -1947,6 +1948,33 @@ class QpdfDocument:
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
             return found
+
+    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+        """One pre-load walk of page `index` for max_forms (None for none)
+        and `max_bytes` of decoded content bytes.
+
+        Uses _ParsedStreams' walk (#266), taking each stream's size before QPDF
+        parses it and stopping at the first limit passed (ContentWalk says
+        which limit or why a size is undetermined). Same view and warning rules
+        as parsed_streams(): FORMAT failures of page_object() as there.
+        """
+        objgen = self._annotated_page(index)
+        walker = _ParsedStreams(self._compressed(), max_forms=max_forms, max_bytes=max_bytes)
+        with _translated():
+            self.warnings()
+            page = self._unwalked.get_object(objgen)
+            walker.page(page, self._written_names)
+            fresh = [str(message) for message in self._unwalked.get_warnings()]
+            for message in fresh:
+                if message not in self._known_warnings:
+                    self._warnings.append(message)
+                    self._known_warnings.add(message)
+            rules = self._dup_rules_for(None)
+            if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
+                return ContentWalk(detail=_CB_UNCOUNTED)
+            if walker.outcome is not None:
+                return walker.outcome
+            return ContentWalk(detail=_CB_UNCOUNTED)
 
     def _written(self) -> set[bytes]:
         """The names the file writes where a key of the counted view can be
@@ -5630,6 +5658,22 @@ def _walk_path_operands(
         raise _CannotCount(_CONTENT_CUT)
 
 
+class _ByteWalkStop(Exception):
+    """Internal stop of a byte-budget walk; `outcome` is the ContentWalk to report."""
+
+    def __init__(self, outcome: ContentWalk) -> None:
+        super().__init__(outcome.exceeded or outcome.detail)
+        self.outcome = outcome
+
+
+class _SizeUndetermined(Exception):
+    """A stream's decoded byte size cannot be determined; `.detail` says why."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
 class _ParsedStreams:
     """What parsing a page makes PDFium parse, counted without parsing it.
 
@@ -5652,9 +5696,25 @@ class _ParsedStreams:
     drawing order does not affect it (#266). For a soft mask group, distinct
     fallback resources can lead to different forms. Each such context counts
     separately.
+
+    With `max_bytes` given (#213), the same walk also sums decoded content
+    bytes: the page's `/Contents` stream parts together (not the joining
+    spaces), each form each time it is drawn down to _FORM_DEPTH, tiling
+    patterns and soft mask groups under their `_defer` once-keys, 257 times
+    the largest glyph procedure's decoded bytes per Type 3 font the page
+    reaches, and each stream of each annotation's normal appearance per
+    annotation. Each stream's size is
+    taken before QPDF parses it, Flate in pieces that are dropped, stopping at
+    the first stream where `max_bytes` (or `max_forms` when also given) is passed.
     """
 
-    def __init__(self, compressed: frozenset[int]) -> None:
+    def __init__(
+        self,
+        compressed: frozenset[int],
+        *,
+        max_forms: int | None = None,
+        max_bytes: int | None = None,
+    ) -> None:
         # Where the parts of a page's /Contents are joined, apart from the
         # document, which a count must not change.
         self._scratch = pikepdf.new()
@@ -5672,6 +5732,17 @@ class _ParsedStreams:
         self._countable: dict[object, bool] = {}
         # The names holding 0x80 or 0xFF that the file writes, set by page().
         self._written = _WrittenNames(tuple)
+        self._max_forms = max_forms
+        self._max_bytes = max_bytes
+        self._bytes_used = 0
+        self._forms_used = 0
+        # Exact own decoded size per indirect stream whose size fit when sized.
+        self._sizes: dict[tuple[int, int], int] = {}
+        # (form count, repeat bytes) of one visit's subtree per _stream key.
+        self._subtrees: dict[tuple, tuple[int, int]] = {}
+        self._last_stream_bytes = 0
+        self._last_inner_bytes = 0
+        self.outcome: ContentWalk | None = None
 
     def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | None:
         """The count; None when QPDF cannot read one of the streams.
@@ -5688,6 +5759,9 @@ class _ParsedStreams:
         top = _Context(resources, ("page",), resources, ("page",), owner, owner)
         try:
             self._tree_names(page)
+            if self._max_bytes is not None:
+                # Size every page content part before joining or parsing them.
+                self._page_content_bytes(page)
             total = self._content(self._page_content(page), None, top, 0)
             annots = page.get("/Annots")
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
@@ -5701,21 +5775,37 @@ class _ParsedStreams:
             # What is parsed once for the page; counting one can defer more.
             while self._pending:
                 total += self._pending.pop()()
-            total += sum(font.count() for font in self._fonts.values())
+            if self._max_bytes is None:
+                total += sum(font.count() for font in self._fonts.values())
+            else:
+                # Glyph procedure bytes (257 x largest procedure bytes per font)
+                # were spent in _procedures; only their form count is added here.
+                for font in self._fonts.values():
+                    count = font.count()
+                    total += count
+                    self._add_forms(count)
+                self.outcome = ContentWalk(forms=total, content_bytes=self._bytes_used)
         except MemoryError:
             raise
+        except _ByteWalkStop as stop:
+            self.outcome = stop.outcome
+            return None
         except Exception:
             # pikepdf raises PdfError for a filter it does not know, TypeError
             # for an operator inside an array or a dictionary (measured, issue
             # G1), _CannotCount where the engines read an object differently,
             # and any exception where a warning filter makes one of its
             # warnings an error; none of them leaves a count.
+            if self._max_bytes is not None:
+                self.outcome = ContentWalk(detail=_CB_UNCOUNTED)
             return None
         finally:
             # Each waiting count holds this counter and QPDF's objects; none
             # outlives the page, whatever ended it, an interrupt among them.
             self._pending.clear()
             self._fonts.clear()
+            self._subtrees.clear()
+            self._sizes.clear()
         return total
 
     def _page_content(self, page: pikepdf.Dictionary) -> pikepdf.Stream:
@@ -5735,12 +5825,17 @@ class _ParsedStreams:
         return pikepdf.Stream(self._scratch, b" ".join(part.read_bytes() for part in parts))
 
     def _content(self, owner, key, context: _Context, depth: int) -> int:
-        """What parsing `owner` at `depth` makes PDFium parse besides it."""
+        """What parsing `owner` at `depth` makes PDFium parse besides it.
+
+        In byte-budget mode also records `self._last_inner_bytes`, the sum of
+        subtree bytes of its direct `Do` forms (once-only deferred items are
+        not part of it)."""
         self._reach(context)
         found, unsure = self._read(owner, key)
         if unsure and self._reaches_countable(context):
             raise _CannotCount(_IMAGE_END)
         total = 0
+        inner_bytes = 0
         for (operator, _), (name, times) in found.items():
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
@@ -5748,7 +5843,15 @@ class _ParsedStreams:
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
-                    total += times * self._stream(drawn, context.drawing(drawn), depth + 1)
+                    target = context.drawing(drawn)
+                    if self._max_bytes is None:
+                        total += times * self._stream(drawn, target, depth + 1)
+                    else:
+                        # Each draw is visited in turn so the walk stops on the
+                        # exact draw that first passes a limit.
+                        for _ in range(times):
+                            total += self._budget_stream(drawn, target, depth + 1)
+                            inner_bytes += self._last_stream_bytes
                 elif isinstance(drawn, pikepdf.Dictionary) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
@@ -5798,6 +5901,7 @@ class _ParsedStreams:
                     )
                 elif isinstance(pattern, pikepdf.Dictionary) and pattern.get("/PatternType") == 1:
                     _read_otherwise(pattern, self._compressed)
+        self._last_inner_bytes = inner_bytes if self._max_bytes is not None else 0
         return total
 
     def _read(self, owner, key) -> tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], bool]:
@@ -5953,15 +6057,26 @@ class _ParsedStreams:
         the others parse themselves only, so they are read with no resources."""
         procs = _dict_of(record.font.get("/CharProcs"))
         self._names(procs)
+        largest_bytes = 0
         for proc in procs.values() if procs is not None else ():
             if isinstance(proc, pikepdf.Stream):
+                if self._max_bytes is not None:
+                    # Size each procedure before decoding it for _PARSES_MORE
+                    # (bounded by what is left: a larger one passes the budget
+                    # multiplied by 257 too). Spend only below: 257 times the
+                    # largest procedure's bytes per font (#213 amended decision).
+                    proc_bytes = self._own_bytes(proc)
                 if _PARSES_MORE.search(proc.read_bytes()):
                     raise _CannotCount(
                         "a glyph procedure of a Type 3 font may make PDFium parse another stream"
                     )
-                record.largest = max(record.largest, self._stream(proc, _ALONE, 0))
+                record.largest = max(record.largest, self._plain_stream(proc, _ALONE, 0))
+                if self._max_bytes is not None:
+                    largest_bytes = max(largest_bytes, proc_bytes)
             else:
                 _read_otherwise(proc, self._compressed)
+        if self._max_bytes is not None:
+            self._spend(_TYPE3_CODES * largest_bytes)
         return 0
 
     def _first(self, key) -> bool:
@@ -5983,6 +6098,12 @@ class _ParsedStreams:
 
     def _stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
         """1 for the stream, and what parsing it at `depth` in `context` makes PDFium parse."""
+        if self._max_bytes is not None:
+            return self._budget_stream(stream, context, depth)
+        return self._plain_stream(stream, context, depth)
+
+    def _plain_stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
+        """The form count of one stream visit (#266), without byte budgeting."""
         if depth > _FORM_DEPTH:
             return 1
         key = (stream.objgen, depth, context.key, context.fallback_key)
@@ -5993,6 +6114,88 @@ class _ParsedStreams:
             counted = 1 + self._content(stream, stream.objgen, context, depth)
             self._counted[key] = counted
         return counted
+
+    def _budget_stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
+        """One visit to a stream in byte-budget mode: spends its subtree bytes
+        and charges its forms, returning the form count of the visit.
+
+        A cache miss spends its own bytes before walking (and so before
+        parsing) its forms; a cache hit spends the cached subtree bytes without
+        walking again, so a form drawn many times is inflated and sized once.
+        """
+        if depth > _FORM_DEPTH:
+            # Drawn deeper than _FORM_DEPTH: counted once and not parsed (#266),
+            # so its bytes are not counted.
+            self._add_forms(1)
+            self._last_stream_bytes = 0
+            return 1
+        key = (stream.objgen, depth, context.key, context.fallback_key)
+        known = self._subtrees.get(key)
+        if known is not None:
+            count, sub_bytes = known
+            self._add_forms(count)
+            self._spend(sub_bytes)
+            self._last_stream_bytes = sub_bytes
+            return count
+        self._add_forms(1)
+        size = self._own_bytes(stream)
+        self._spend(size)
+        inner = self._content(stream, stream.objgen, context, depth)
+        sub_bytes = size + self._last_inner_bytes
+        count = 1 + inner
+        self._subtrees[key] = (count, sub_bytes)
+        self._last_stream_bytes = sub_bytes
+        return count
+
+    def _page_content_bytes(self, page: pikepdf.Dictionary) -> None:
+        """Spend the decoded bytes of each stream part of /Contents, summing them
+        (the spaces PDFium puts between parts belong to no stream)."""
+        contents = page.get("/Contents")
+        if isinstance(contents, pikepdf.Stream):
+            self._spend(self._own_bytes(contents))
+        elif isinstance(contents, pikepdf.Array):
+            for part in contents:
+                if isinstance(part, pikepdf.Stream):
+                    self._spend(self._own_bytes(part))
+
+    def _own_bytes(self, stream: pikepdf.Stream) -> int:
+        """Exact decoded size of `stream` fitting the budget left; raises
+        _ByteWalkStop (exceeded or undetermined detail) otherwise."""
+        assert self._max_bytes is not None
+        objgen = stream.objgen if stream.is_indirect else None
+        if objgen is not None and objgen in self._sizes:
+            return self._sizes[objgen]
+        remaining = self._max_bytes - self._bytes_used
+        try:
+            size = _content_bytes_of(stream, remaining)
+        except _SizeUndetermined as err:
+            raise _ByteWalkStop(ContentWalk(detail=err.detail)) from None
+        if size > remaining:
+            raise _ByteWalkStop(
+                ContentWalk(exceeded="max_content_bytes_per_page", found=self._max_bytes + 1)
+            )
+        if objgen is not None:
+            self._sizes[objgen] = size
+        return size
+
+    def _spend(self, amount: int) -> None:
+        assert self._max_bytes is not None
+        if amount > self._max_bytes - self._bytes_used:
+            raise _ByteWalkStop(
+                ContentWalk(exceeded="max_content_bytes_per_page", found=self._max_bytes + 1)
+            )
+        self._bytes_used += amount
+
+    def _add_forms(self, count: int) -> None:
+        self._forms_used += count
+        if self._max_forms is not None and self._forms_used > self._max_forms:
+            raise _ByteWalkStop(
+                ContentWalk(
+                    exceeded="max_forms_per_page",
+                    found=self._forms_used,
+                    forms=self._forms_used,
+                )
+            )
 
 
 # The operators of text and of the graphics state the text depends on, with
@@ -10499,6 +10702,228 @@ def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -
         if len(data) <= bound and not inflater.eof:
             return None, "unreadable", _STREAM_DAMAGED
     return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
+
+
+# Sizing a content stream's decoded bytes for max_content_bytes_per_page (#213,
+# decision of 2026-12-24). Raw bytes are read decrypted and not filter-decoded,
+# so their size is bounded by the file's; Flate is inflated in pieces that are
+# counted and dropped, never more than what is left plus one byte.
+_CB_FLATE = b"/FlateDecode"
+_CB_HEX = b"/ASCIIHexDecode"
+_CB_A85 = b"/ASCII85Decode"
+_CB_ASCII_NAMES = (_CB_HEX, _CB_A85)
+# At most 64 KiB of inflated output is held at once, whatever the limit.
+_CB_PIECE = 65_536
+_CB_FILTER = "a content stream uses a filter or filter list whose size cannot be bounded"
+_CB_PREDICTOR = "a content stream uses /FlateDecode with /Predictor other than 1"
+_CB_ASCII = "the ASCIIHex or ASCII85 data of a content stream is malformed"
+_CB_UNCOUNTED = (
+    "QPDF cannot read a content stream of the page, or warns that it misread an"
+    " object of the file, or reads a name without bytes in one"
+)
+_CB_PDF_SPACE = frozenset(b"\x00\t\n\x0c\r ")
+
+
+def _cb_hex_table() -> tuple[int, ...]:
+    table = [-3] * 256
+    for digits in (b"0123456789abcdef", b"0123456789ABCDEF"):
+        for value, digit in enumerate(digits):
+            table[digit] = value
+    for white in _CB_PDF_SPACE:
+        table[white] = -1
+    table[0x3E] = -2  # '>', EOD marker
+    return tuple(table)
+
+
+_CB_HEX_VALUES = _cb_hex_table()
+
+
+def _content_filter_names(written: object) -> tuple[bytes, ...] | None:
+    """Filter names of `/Filter` in decode order (() for none);
+    None when `/Filter` is not a name or an array of names."""
+    if written is None:
+        return ()
+    if isinstance(written, pikepdf.Name):
+        return (bytes(written),)
+    if isinstance(written, pikepdf.Array):
+        out: list[bytes] = []
+        for item in written:
+            if not isinstance(item, pikepdf.Name):
+                return None
+            out.append(bytes(item))
+        return tuple(out)
+    return None
+
+
+def _ascii_hex(data: bytes) -> bytes | None:
+    """ASCIIHex decoded to '>' (later bytes ignored); None on a character outside it."""
+    out = bytearray()
+    high: int | None = None
+    for byte in data:
+        value = _CB_HEX_VALUES[byte]
+        if value == -2:
+            break
+        if value == -1:
+            continue
+        if value == -3:
+            return None
+        if high is None:
+            high = value
+        else:
+            out.append((high << 4) | value)
+            high = None
+    if high is not None:
+        out.append(high << 4)
+    return bytes(out)
+
+
+def _ascii_85(data: bytes) -> bytes | None:
+    """ASCII85 decoded to '~>' (or end); None on invalid characters, 'z' inside a group
+    or a group value above 0xFFFFFFFF."""
+    out = bytearray()
+    pos = 0
+    size = len(data)
+    acc = 0
+    count = 0
+    while pos < size:
+        byte = data[pos]
+        if byte in _CB_PDF_SPACE:
+            pos += 1
+            continue
+        if byte == 0x7E:  # '~'
+            if data[pos + 1 : pos + 2] != b">":
+                return None
+            pos += 2
+            break
+        if byte == 0x7A:  # 'z'
+            if count:
+                return None
+            out += b"\x00\x00\x00\x00"
+            pos += 1
+            continue
+        if not 33 <= byte <= 117:
+            return None
+        acc = acc * 85 + (byte - 33)
+        count += 1
+        pos += 1
+        if count == 5:
+            if acc > 0xFFFFFFFF:
+                return None
+            out += acc.to_bytes(4, "big")
+            acc = 0
+            count = 0
+    if count == 1:
+        return None
+    if count > 1:
+        value = acc
+        for _ in range(5 - count):
+            value = value * 85 + 84
+        if value > 0xFFFFFFFF:
+            return None
+        out += value.to_bytes(4, "big")[: count - 1]
+    return bytes(out)
+
+
+def _flate_size(data: bytes, remaining: int) -> int | None:
+    """Inflated size of Flate `data` under `remaining` bytes left.
+
+    Returns exact size when clean (no zlib error, end reached, at most one line
+    end LF, CR or CRLF after the end — real `/Length` values often include one)
+    and at most `remaining`; returns `remaining` plus one as soon as more than
+    `remaining` bytes have been inflated; returns None when damaged before
+    that. Each inflated piece is counted and dropped.
+    """
+    inflater = zlib.decompressobj()
+    total = 0
+    offset = 0
+    pending = b""
+    try:
+        while True:
+            if not pending:
+                if offset >= len(data):
+                    break
+                pending = data[offset : offset + _CB_PIECE]
+                offset += len(pending)
+            before = len(pending)
+            cap = min(remaining + 1 - total, _CB_PIECE, sys.maxsize)
+            piece = inflater.decompress(pending, cap)
+            produced = len(piece)
+            total += produced
+            del piece
+            if total > remaining:
+                return remaining + 1
+            if inflater.eof:
+                trailing = inflater.unused_data
+                if offset < len(data):
+                    trailing += data[offset:]
+                if trailing not in (b"", b"\n", b"\r", b"\r\n"):
+                    return None
+                return total
+            pending = inflater.unconsumed_tail
+            if not pending and offset >= len(data):
+                break
+            if produced == 0 and len(pending) == before:
+                return None
+    except zlib.error:
+        return None
+    return None
+
+
+def _flate_predictor_other_than_one(stream: pikepdf.Stream) -> bool:
+    """Whether a `/DecodeParms` dictionary of a Flate stream gives `/Predictor`
+    other than the integer 1 (above 1, non-integer, null or bool). QPDF pads an
+    incomplete last row to a whole row and allocates row buffers of `/Columns`,
+    so pre-predictor bytes do not bound decoded size (#213 amended decision of
+    2026-12-25). Only Flate uses `/Predictor` among our accepted filters."""
+    params = stream.get("/DecodeParms")
+    if isinstance(params, pikepdf.Dictionary):
+        candidates = [params]
+    elif isinstance(params, pikepdf.Array):
+        candidates = [
+            params[i] for i in range(len(params)) if isinstance(params[i], pikepdf.Dictionary)
+        ]
+    else:
+        return False
+    for parms in candidates:
+        if "/Predictor" in parms:
+            pred = _integer(parms.get("/Predictor"))
+            if pred is None or pred != 1:
+                return True
+    return False
+
+
+def _content_bytes_of(stream: pikepdf.Stream, remaining: int) -> int:
+    """Decoded byte size of `stream` for max_content_bytes_per_page: exact size
+    when at most `remaining` (for ASCII-only or unfiltered streams always exact),
+    else `remaining` plus one. Raises _SizeUndetermined when the size cannot be
+    bounded cleanly within these rules (#213 decision of 2026-12-24 as amended
+    2026-12-25)."""
+    if stream.get("/F") is not None or stream.get("/FFilter") is not None:
+        raise _SizeUndetermined(_STREAM_ELSEWHERE)
+    names = _content_filter_names(stream.get("/Filter"))
+    if names is None:
+        raise _SizeUndetermined(_CB_FILTER)
+    flate_at_end = bool(names) and names[-1] == _CB_FLATE
+    prefixes = names[:-1] if flate_at_end else names
+    if any(name not in _CB_ASCII_NAMES for name in prefixes):
+        raise _SizeUndetermined(_CB_FILTER)
+    if flate_at_end and _flate_predictor_other_than_one(stream):
+        raise _SizeUndetermined(_CB_PREDICTOR)
+    try:
+        data = stream.read_raw_bytes()
+    except (pikepdf.PdfError, RuntimeError):
+        raise _SizeUndetermined(_STREAM_UNREAD) from None
+    for name in prefixes:
+        decoded = _ascii_hex(data) if name == _CB_HEX else _ascii_85(data)
+        if decoded is None:
+            raise _SizeUndetermined(_CB_ASCII)
+        data = decoded
+    if not flate_at_end:
+        return len(data)
+    size = _flate_size(data, remaining)
+    if size is None:
+        raise _SizeUndetermined(_STREAM_DAMAGED)
+    return size
 
 
 def _scan(

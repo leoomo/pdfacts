@@ -30,9 +30,20 @@ allow more than that. For files from untrusted sources:
 - Limit its memory and its time from outside, and discard what an ended
   process had begun to give.
 - Set `Limits`. None is set by default. They bound what pdfacts reads, but do
-  not interrupt an engine that runs, do not contain a fault inside it, and do
-  not bound what a stream decodes to
-  ([#213](https://github.com/leoomo/pdfacts/issues/213)).
+  not interrupt an engine that runs and do not contain a fault inside it.
+  Decoded content bytes of a page are bounded only where
+  `max_content_bytes_per_page` is set
+  ([#213](https://github.com/leoomo/pdfacts/issues/213)): then QPDF sizes
+  counted content streams before PDFium loads the page and refuses a page
+  past the limit, where it can determine their size (undetermined sizes
+  refuse the page with `LimitUncheckedError`). Even with it set, streams
+  whose size fits are still parsed into whole arrays by QPDF (about 130
+  bytes per array content byte, within what the limit allows), ASCIIHex and
+  ASCII85 data are decoded whole before sizing (ASCII85 can grow fourfold,
+  as `z` does), and images, fonts, other streams and object streams decoded
+  at `open()` are not bounded by it; with `max_content_bytes_per_page` unset
+  (the default) no decoded stream size is bounded. An outer memory and time
+  bound on the process remains necessary for every setting.
 
 The versions are pinned exactly, so a fix in an engine reaches an ordinary
 installation only with a release of pdfacts. What is published about the
