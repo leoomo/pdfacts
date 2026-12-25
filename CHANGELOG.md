@@ -254,6 +254,12 @@ may break callers.
   text of the form or font QPDF finds under the whole name, and the colour of
   a path under a Pattern colour space PDFium selects by the cut name was given
   as known (#291).
+- Where QPDF stops at a parser limit with content left unread, a set
+  `max_forms_per_page` raises `LimitUncheckedError`. The pattern check leaves
+  the colours unknown and the path operand scan reports the affected content
+  as `unreadable`. Previously, after 15 parse errors, forms PDFium drew could
+  go uncounted and a pattern colour or line width could be given as known
+  (#311).
 - An object that writes many keys twice no longer takes time quadratic in
   its size: the rules of #195 parsed the whole object again for each of its
   duplicate-key warnings. 1600 keys written twice took about 20 s for
