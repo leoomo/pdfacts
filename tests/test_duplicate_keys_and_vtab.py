@@ -2545,6 +2545,9 @@ def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
 
 
 _LOST_V2 = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+# A font name written with more than the 254 bytes after its slash that PDFium
+# keeps: PDFium looks up the name cut short, so V2 and V3 are unknown (#291).
+_LONG_V2 = Unknown(UnknownReason.UNREADABLE, qpdf_backend._LONG_NAME)
 
 
 @pytest.mark.parametrize(
@@ -2859,10 +2862,12 @@ def test_r4_2_rect_edge_16777217_keeps_main_refusal():
         # (main e488974 measured ['C', 'unreadable', 'unreadable'] for n=84 dup).
         (84, "C", _LOST_V2, True),
         # Reviewer repro 3 cases where the duplicate can select a different font:
-        # expected = main e488974's answers measured on these exact inputs.
-        (85, "A", _LOST_V2, True),
+        # expected = main e488974's answers measured on these exact inputs; the
+        # names written with 256 bytes after the slash (85 escaped, 255 plain)
+        # are unknown from the content first (#291).
+        (85, "A", _LONG_V2, True),
         (254, "C", _LOST_V2, True),
-        (255, "D", _LOST_V2, True),
+        (255, "D", _LONG_V2, True),
     ],
     ids=["n84-control", "n85-escaped-use", "n254-plain", "n255-plain"],
 )
@@ -2898,9 +2903,12 @@ def test_r4_3_reviewer_font_key_lengths(n, expected_v1, expected_v23, expected_m
     ("n", "expected_texts"),
     [
         (84, ("C", "C", "C")),
-        (85, ("A", "C", "C")),
+        # 85 escaped and 255 plain are written with 256 bytes after the slash:
+        # PDFium finds no font, or the cut key's, where QPDF found the whole
+        # key's ("C" before #291).
+        (85, ("A", _LONG_V2, _LONG_V2)),
         (254, ("C", "C", "C")),
-        (255, ("D", "C", "C")),
+        (255, ("D", _LONG_V2, _LONG_V2)),
     ],
 )
 def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
@@ -2918,7 +2926,10 @@ def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
     with pdfacts.open(_page_pdf(b"BT " + use + b" 14 Tf (A) Tj ET", resources=resources)) as doc:
         for r, want in zip(("v1", "v2", "v3"), expected_texts, strict=True):
             a = pdfacts.glyphs(doc, 0, rules=r)
-            assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
+            if isinstance(want, Unknown):
+                assert a == want, (n, r, a)
+            else:
+                assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
         assert doc._qpdf.misread() is False
 
 
