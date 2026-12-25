@@ -62,6 +62,9 @@ may break callers.
 
 ### Changed
 
+- Clarified when an earlier read of a damaged object can affect later
+  answers on the same document. Open a fresh document for each independent
+  question. The reading rules are unchanged (#269).
 - On first use of a QPDF value (or `document.warnings`), `engines-disagree`
   makes every value from QPDF unknown for the document where: (1) a linear
   scan of the raw file bytes finds a run of PDF number characters (`0`-`9`,
