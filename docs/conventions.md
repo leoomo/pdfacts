@@ -579,9 +579,9 @@ inline image's header never count as string tokens for this rule, and where
 the stream holds a raw `0x0B` byte a `BI` outside strings refuses this rule's
 relaxation: header strings and an unfinished inline image (a `BI` without
 `ID`/`EI`) never hide a `0x0B` from the rule. Where the stream holds no `0x0B`
-byte this rule changes nothing from main; QPDF consumes an unfinished `BI`
-without `ID`/`EI` without emitting an operator, so main's own colour answer
-stands for such a stream too. Every raw `0x0B` outside
+byte this rule changes nothing; QPDF consumes an unfinished `BI`
+without `ID`/`EI` without emitting an operator, so the colours of such a
+stream are read as they are without this rule. Every raw `0x0B` outside
 a string token's span keeps the rule, also next to delimiters where the
 engines were measured to read alike (the maintainer's rule: "outside a
 string, the rule stays"). Byte `0x0B` inside inline image data is outside
@@ -1083,6 +1083,33 @@ the tree, whatever else the tree holds; false when there is no `/AcroForm`;
 unknown when the tree is invalid or cut, or the terminal field has no object
 number. A `Field` returned by `fields()` that has an object number equals the
 `field` of every widget of it whose check passed.
+
+Where QPDF gives a warning while building the field tree in a view opened
+for that build — resolving `/AcroForm` or `/Fields`, walking any node or
+`/Kids` or `/Parent`, reading `/V`, `/DV`, `/Ff` or any other entry, or
+converting a value to its plain form — `fields()` gives one `Unknown` with
+reason `unreadable` (detail `QPDF warns while reading the field tree of
+/AcroForm`) for the whole call, never partial known values beside an unread
+one. A clean `null` or missing `/AcroForm` still gives `()`; a clean `null` or
+missing `/V` on a tree built without warnings still gives `value` `None`; and
+`/Fields` written as `null` or missing and read without warning still gives
+the `invalid-in-file` of a non-array `/Fields`. The tree is built once in a
+QPDF view of its own and kept, so the answer does not depend on whether
+`widgets()` or another reader ran first or on how often `fields()` is called.
+Every warning that view gives is drained and recorded before the view closes,
+on every exit path including exceptions. A warning that QPDF mis-read an
+object while that view opens counts as a warning of the tree too: opening
+resolves the catalog, the root of the page tree and the object stream each is
+in, QPDF warns of an object only once, and its message does not say which
+value was lost, so a warning that has nothing to do with the form also makes
+the call `Unknown`. A duplicated key that "Limits" relaxes (#195) is no such
+warning, in the tree or while the view opens: the field reads the last value,
+as both engines do. QPDF's warning that
+a name has a stray `#` (`name with stray # will not work with PDF >= 1.2`) is
+drained and recorded too, and does not by itself make the whole call
+`Unknown`: QPDF keeps the name as written, and a name that has no bytes keeps
+its own `invalid-in-file` value answer above ("Text strings and names",
+`test_invalid_names.py`).
 
 Entries of a page's `/Annots` are counted before any is read, against the
 `max_items_per_page` limit; the deadline is checked when `widgets()` or
@@ -1776,7 +1803,7 @@ only as far as the engines were measured to read alike:
   2. Its key meets the non-empty plain name rule and its object's location,
      container and structure meet the bounds below (round 8):
      - The file's PDF header starts at byte 0 (`%PDF-` at byte 0 of the file):
-       any prefix before the header refuses, keeping main's answer.
+       any prefix before the header refuses: the warning counts as a mis-read.
      - The object is a type-1 entry (an uncompressed object) of the latest
        cross-reference section's xref table — never a type-2 object-stream
        entry. Its `N G obj` header stands **at exact byte `entry.offset`** of
@@ -1808,14 +1835,15 @@ only as far as the engines were measured to read alike:
      (`true`/`false`), `null`, strings (literal or hex), arrays and
      dictionaries are not relaxed as duplicated values because the smallest
      rule measured for the corpus duplicates does not need them. Anything
-     else keeps main's answer and `LimitUncheckedError` (where main raises it
-     under `max_forms_per_page`), at any depth. Objects in object streams and
+     else counts as a mis-read, with the answers a mis-read gives,
+     `LimitUncheckedError` under `max_forms_per_page` among them, at any depth. Objects in object streams and
      dictionaries in content streams never relax, whatever their values.
      References inside values are never resolved or verified (refusal over
      verification, as for #169). Integer bounds of 7 digits and `-` only
      follow measured engine differences outside them (raw CR vs LF and large
      rotation/rect numbers on earlier reviews; nesting above 32 here). Every
-     refusal leaves the duplicate counted as a mis-read, giving main's answer.
+     refusal leaves the duplicate counted as a mis-read, with the answers a
+     mis-read gives.
 
   Where those hold, the warning no longer counts as QPDF mis-reading an
   object anywhere that rule is used: `glyphs()`, `words()` and `lines()` of
@@ -1871,21 +1899,21 @@ only as far as the engines were measured to read alike:
   O): ...` from inline `BDC` property lists or any inline dictionary of a
   content stream) never relax: they count as warnings while reading the
   content for `V2`/`V3` text (`glyphs()`, `words()`, `lines()`) and for the
-  path-by-path colours QPDF confirms where a pattern colour is set, giving
-  main's answers. Object-form warnings that meet conditions 1 to 3 above (for
+  path-by-path colours QPDF confirms where a pattern colour is set; both are
+  then unknown, as for every warning there that is not relaxed. Object-form warnings that meet conditions 1 to 3 above (for
   example `/Length` written twice on an uncompressed font stream's dictionary
   at header byte 0) do not count when QPDF gives them while reading content;
   non-eligible duplicate-key warnings (object-stream objects included) and
   every non-duplicate warning (`QPDFFakeN`, `expected endstream`, `stream
-  dictionary lacks /Length key`, other mis-reads) count as on main. Every warning drained from
+  dictionary lacks /Length key`, other mis-reads) count as warnings there. Every warning drained from
   the joined content stream's scratch queue is collected into that step's
-  warnings without filtering, as on main: even a duplicated key whose decoded
+  warnings without filtering: even a duplicated key whose decoded
   name contains an object marker such as `/(object 1 0, offset 1)` therefore
   leaves V2/V3 text `unreadable` (`QPDF warns while it reads the content`).
 - **Warnings still given.** A relaxed warning that QPDF gives in the
   document's main QPDF views is kept in `Document.warnings` (each distinct
   message once, as QPDF's warnings are collected there). Otherwise
-  `Document.warnings` is collected exactly as on main: content warnings of a
+  #195 changes nothing in `Document.warnings`: content warnings of a
   joined scratch content stream are not newly moved into `Document.warnings`,
   warnings QPDF gives only inside a quiet per-value view are not among
   `Document.warnings`, and `inspect()`'s separate warnings stay in
@@ -1949,8 +1977,9 @@ pages, with the same text and paths as without limits (measured, #212):
 For #212's measurement one exception held: 16 pages of one file raised
 `LimitUncheckedError` with `max_forms_per_page`, for QPDF mis-read an object
 there, and without the limit their `TextRules.V2` text was unknown, `unreadable`.
-Since #195's relaxation (measured on #195's branch on the 171-file corpus set
-with `max_forms_per_page` 5,000 and `max_items_per_page` 50,000), no page of
+Since #195's relaxation (measured at 6257f66, the change that merged it, on
+169 of the 171 corpus files, the two others not at hand, with
+`max_forms_per_page` 5,000 and `max_items_per_page` 50,000), no page of
 those corpora raises `LimitUncheckedError` in that count (0 such pages; the
 same 10 files fail to open with or without the limits), and those 16 pages
 now have known `TextRules.V2` glyphs and words, with glyph counts equal to `V1`

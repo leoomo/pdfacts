@@ -143,7 +143,7 @@ may break callers.
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
     **only where all of this holds**: the file's PDF header starts at byte 0
-    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    (after any prefix the warning still counts as a mis-read); the object is a type-1 xref entry of the
     latest xref table (uncompressed, never an object-stream entry) and its exact
     `N G obj` header stands at its xref offset (PDF white space or `%` comments
     between `N`, `G` and `obj`, no search); the warned dictionary's span lies
@@ -161,9 +161,9 @@ may break callers.
     `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
     while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
     `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
-    lacks /Length key`, trailer warnings and any extra text keep main's answer,
-    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
-    raises it. `recover()` still fails on any warning on its rebuilt file.
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
@@ -177,11 +177,32 @@ may break callers.
   - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
     given in the document's main QPDF views is kept in `Document.warnings` (each
     distinct message once) while not counting as a mis-read. `Document.warnings`
-    otherwise stays as on main (no new collection of joined content warnings),
-    as do quiet-view warnings and `Inspection.warnings`.
+    is otherwise collected as before (no new collection of joined content
+    warnings), as are quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
+- `fields()` no longer reports a value QPDF failed to read as absent (#251).
+  The field tree is built once in a fresh QPDF view; if QPDF warns that it
+  mis-read an object while that view opens, or gives any warning while
+  building the tree (resolving `/AcroForm` or `/Fields`, walking nodes or
+  reading `/V`, `/DV`, `/Ff`, or converting any value of the tree), `fields()`
+  returns `Unknown` with reason `unreadable` for the whole call instead of
+  partial known values, `()` or `Field.value=None` for unread values. Clean
+  `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
+  unchanged. The answer does not depend on call order or on reuse of the
+  cached field tree, and all warnings of that view are drained and recorded
+  before it closes. Opening resolves the catalog, the root of the page tree
+  and the object stream each is in, so a mis-read there that has nothing to do
+  with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
+  and a duplicated key relaxed by #195 are recorded without making the call
+  `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
+  last value.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in
