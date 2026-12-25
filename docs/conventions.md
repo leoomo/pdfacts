@@ -509,6 +509,18 @@ appearance's colours are read in fresh prepared views of their own, so a
 warning QPDF gives once per view is heard the same way on every call whatever
 was read before, and a warning heard in a content's or an appearance's own
 colour walk leaves only that content's or appearance's colours unread (#243).
+Those fresh views still get the same prepared state without repeating its
+Python checks — only for files that pass open's page-tree and object-stream
+checks and whose unprepared view gave no warning at all at open up to and
+including that preparation, relaxed duplicate-key warnings of #195 included
+(warnings heard at open are handed to the document in this order:
+the walked view's warnings first, then the unwalked view's): for them open()
+records during its one page-tree preparation pass which page-tree objects
+and object streams file-level preparation loads and in what order, without
+a second page-tree walk, and each fresh view loads just those objects and
+streams in that order before its walk. Every other file runs full
+preparation on each fresh view as on #243, so a damaged object not listed in a
+plan can never silence its warning (#277).
 
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the

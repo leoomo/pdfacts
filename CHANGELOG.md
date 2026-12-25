@@ -71,6 +71,20 @@ may break callers.
   level; `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and
   lines", "Damaged files", #220).
 
+- `paths()` and `images()` fresh QPDF colour and pairing views load the page-tree
+  objects and object streams prepared once at `open()` in their original load
+  order instead of repeating the Python page-tree walk, cross-reference dict
+  rebuild and object-stream header re-parsing on every view. The replay plan
+  is used only on files that pass `open()`'s page-tree and object-stream
+  checks and whose unprepared view warns nothing at open through view
+  preparation (those warnings are handed to the document); every other file
+  runs full preparation on each fresh view (relaxed duplicate-key warnings
+  turn it off too). Open-time warnings heard during preparation are handed
+  to the document in this order: the walked view's warnings first, then the
+  unwalked view's, and the page-tree order is recorded during open's single
+  preparation pass. Answers, warning hearing and once-per-view warning
+  behaviour are unchanged (#277).
+
 - `paths()` no longer reports as known a line width, points or colour that
   PDFium substituted silently for a malformed path operand (#276). A listed
   path operator whose operands are wrong in type or count (`(3) w`, `cm` with

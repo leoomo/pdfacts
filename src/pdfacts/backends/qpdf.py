@@ -352,7 +352,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
-        tokens_read_otherwise: object = None,
+        prep_plan: tuple[tuple[tuple[int, int], ...], tuple[int, ...]] | None = None,
         initial_warnings: Sequence[str] = (),
         encrypt_objgen: tuple[int, int] | None = None,
         units: tuple[tuple[float | None, bool], ...] | None = (),
@@ -367,34 +367,29 @@ class QpdfDocument:
         self._pages = pages
         self._pages_as_written = pages_as_written
         self._objects_as_written = objects_as_written
-        # Lazy rule A verdict (#220 round 4): _RULE_A_UNCHECKED until first asked.
-        self._tokens_read_otherwise: object = (
-            tokens_read_otherwise if tokens_read_otherwise is not None else _RULE_A_UNCHECKED
-        )
+        self._tokens_read_otherwise: object = _RULE_A_UNCHECKED
         self._cross_reference = cross_reference
         # Plain data kept so that shared objects convert once (issue #36).
         self._kept = _Kept()
         self._warnings: list[str] = []
         # The same warnings as a set: a damaged file can give tens of thousands.
         self._known_warnings: set[str] = set()
-        # Walked view's open-time warnings collected before publishing (#220
-        # round 6), so lazy rule A never drains or can lose a warning batch.
         for message in initial_warnings:
             if message not in self._known_warnings:
                 self._warnings.append(message)
                 self._known_warnings.add(message)
-        # Frozen tuple of every warning QPDF gave at open() (walked view then
-        # unwalked view): rule A's tree/trailer mis-read check reads ONLY these,
-        # never warnings added by later reads (#220 round 12).
-        self._open_warnings: tuple[str, ...] = tuple(initial_warnings)
-        # Derived once at open from whole-string equality against QPDF's exact
-        # header warning, never a substring (#220 round 7).
+        # Rule A uses only the warnings recorded at open, in the same
+        # order as the initial document warnings. Later reads cannot change it.
+        self._open_warnings = tuple(initial_warnings)
         self._bad_pdf_header = _QPDF_HEADER_WARNING in self._open_warnings
         # One fresh prepared view shared by a paths()/images() colour-pairing batch's
         # pattern and appearance steps; its warnings list `said` holds every warning
         # drained from that view, never warnings from another view (#243).
         self._pairing_view: pikepdf.Pdf | None = None
         self._pairing_said: list[str] | None = None
+        # File-level preparation replay plan computed once at open (#277), or
+        # None to run full `_prepared` on fresh colour views (broken objects).
+        self._prep_plan = prep_plan
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
         # The fonts the text of the last page read used, whose dictionaries
@@ -450,7 +445,30 @@ class QpdfDocument:
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
                 walk_said, units, units_said = _read_units(walked, pages)
-                as_written, table, objects_as_written = _prepared(unwalked)
+                page_order: list[tuple[int, int]] = []
+                as_written, table, objects_as_written = _prepared(unwalked, page_order)
+                candidate_plan = None
+                if objects_as_written and pages == as_written and as_written is not None:
+                    candidate_plan = (
+                        tuple(page_order),
+                        tuple(
+                            dict.fromkeys(
+                                entry.obj_stream_number
+                                for entry in table.values()
+                                if entry.type == 2
+                            )
+                        ),
+                    )
+                # Round 2 (#277, review task 212): a damaged object the plan does
+                # not list (e.g. /Kids QPDF reads as null) can make open()'s
+                # unprepared view warn. Only use a replay plan when that view
+                # gave NO warning at all up to and including _prepared (and
+                # plan collection itself) — relaxed duplicate keys (#195) also
+                # turn it off. Warnings heard at open are handed to the document
+                # in this order: the walked view's warnings first, then the
+                # unwalked view's.
+                unwalked_warnings = [str(m) for m in unwalked.get_warnings()]
+                prep_plan = None if unwalked_warnings else candidate_plan
                 encrypt_dict = unwalked.trailer.get("/Encrypt")
                 encrypt_objgen = (
                     (int(encrypt_dict.objgen[0]), int(encrypt_dict.objgen[1]))
@@ -465,13 +483,12 @@ class QpdfDocument:
                     _KEPT_NAME.search(message) is None for message in units_said
                 ):
                     units = None
-                # Walked view's open-time strings in #288's order (walk, units,
-                # then the remaining walked warnings from #288's check), then
-                # the unwalked view's; rule A's open check and initial_warnings
-                # both use this exact open-time collection (#220 round 13).
-                rest_walked = [str(message) for message in walked.get_warnings()]
-                initial_walked = [*walk_said, *units_said, *rest_walked]
-                initial_unwalked = [str(message) for message in unwalked.get_warnings()]
+                # The preparation plan depends only on the warnings up to
+                # _prepared. Rule A also needs later open-time warnings, for
+                # example those raised by resolving /Encrypt.
+                rest = [str(m) for m in walked.get_warnings()]
+                unwalked_warnings.extend(str(m) for m in unwalked.get_warnings())
+                initial_warnings = [*walk_said, *units_said, *rest, *unwalked_warnings]
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -491,7 +508,8 @@ class QpdfDocument:
             len(table),
             data,
             password,
-            initial_warnings=[*initial_walked, *initial_unwalked],
+            prep_plan=prep_plan,
+            initial_warnings=initial_warnings,
             encrypt_objgen=encrypt_objgen,
             units=units,
         )
@@ -1380,7 +1398,7 @@ class QpdfDocument:
                 attempt_recovery=False,
                 inherit_page_attributes=False,
             )
-            _prepared(view)
+            self._prepare_colour_view(view)
             said: list[str] = []
             self._heard(said, view)
             self._pairing_view, self._pairing_said = view, said
@@ -1411,9 +1429,10 @@ class QpdfDocument:
         starts from the same unread object caches whatever earlier readers or
         pages decoded in `_unwalked`, so QPDF's warnings given once per view
         (such as an object stream's Flate warning) are heard on every call.
-        Warnings of `_prepared` are drained into `said` (when given) and into
+        Warnings of preparation are drained into `said` (when given) and into
         the document's deduplicated warnings before the block runs. Nothing in `_unwalked`
-        is read or resolved here.
+        is read or resolved here; for cleanly prepared files the view is
+        prepared by replaying open's file-level plan (#277).
         """
         sources: list[_Input] = []
         view: pikepdf.Pdf | None = None
@@ -1425,7 +1444,7 @@ class QpdfDocument:
                 attempt_recovery=False,
                 inherit_page_attributes=False,
             )
-            _prepared(view)
+            self._prepare_colour_view(view)
             self._heard(said, view)
             yield view
         finally:
@@ -1434,11 +1453,38 @@ class QpdfDocument:
                 with suppress(pikepdf.PasswordError, pikepdf.PdfError):
                     close_each(*closables)
 
+    def _prepare_colour_view(self, view: pikepdf.Pdf) -> None:
+        """Prepare a fresh colour or pairing view (#243, #277).
+
+        For a file whose open-time page-tree and object-stream checks passed,
+        open() computed once which indirect page-tree objects and object
+        streams QPDF loaded (in load order). Replay exactly those QPDF loads on
+        the fresh view instead of repeating the Python page-tree walk, xref
+        dict rebuild and object-stream header re-parsing: each fresh view still
+        starts with the same QPDF object and stream cache and hears the same
+        once-per-view warnings, with no call observing an earlier call.
+        A plan is only made when `unwalked` gave no warning at open up to and
+        including `_prepared` (its warnings are handed to the document). Files
+        with such warnings or failing those checks run full `_prepared`.
+        """
+        if self._prep_plan is None:
+            _prepared(view)
+            return
+        tree_order, objstm_numbers = self._prep_plan
+        for objgen in tree_order:
+            view.get_object(objgen)
+        for stream_num in objstm_numbers:
+            stream = view.get_object(stream_num, 0)
+            if isinstance(stream, pikepdf.Stream):
+                stream.get("/N")
+                stream.get("/First")
+                stream.read_bytes()
+
     def path_operand_fault(self, index: int) -> tuple[PathOperandFinding, ...]:
         """Findings of the path-operand scan on page content and selected appearances.
 
-        Runs in a fresh QPDF view of its own prepared with `_prepared(view)`
-        (like `_text_view`); never touches `_unwalked` or any shared view, so
+        Runs in a fresh QPDF view of its own, prepared like the colour views
+        (`_prepare_colour_view`, #277); never touches `_unwalked` or any shared view, so
         other facts cannot change. Open/preparation warnings are drained
         before scanning, as in `_text_view`, and never added to
         `self._warnings`, so `Document.warnings` does not gain warnings from
@@ -1469,7 +1515,7 @@ class QpdfDocument:
                         attempt_recovery=False,
                         inherit_page_attributes=False,
                     )
-                    _prepared(view)
+                    self._prepare_colour_view(view)
                     # Open/preparation warnings, not warnings of the scan itself.
                     view.get_warnings()
                     page = view.get_object(objgen)
@@ -2357,6 +2403,7 @@ _ObjStmParts = tuple[bytes, list[int], list[tuple[int, int]]]
 
 def _prepared(
     view: pikepdf.Pdf,
+    order_out: list[tuple[int, int]] | None = None,
 ) -> tuple[
     tuple[tuple[int, int] | None, ...] | None, Mapping[tuple[int, int], pikepdf.XrefEntry], bool
 ]:
@@ -2366,13 +2413,19 @@ def _prepared(
     in an order of its own, and what QPDF makes of an object can depend on what
     it resolved before: a stream whose /N is in another object stream reads
     only once that one is read (measured, QPDF 12.4.4). So a view the text is
-    read from is prepared the same way (QpdfDocument._text_view)."""
-    as_written = _page_objects_as_written(view)
+    read from is prepared the same way (QpdfDocument._text_view). `order_out`,
+    when given, collects the indirect page-tree objects in resolution order."""
+    if order_out is None:
+        as_written = _page_objects_as_written(view)
+    else:
+        as_written = _page_objects_as_written(view, order_out=order_out)
     table = view.get_xref_table()
     return as_written, table, _objects_as_written(view, table)
 
 
-def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, ...] | None:
+def _page_objects_as_written(
+    pdf: pikepdf.Pdf, *, order_out: list[tuple[int, int]] | None = None
+) -> tuple[tuple[int, int] | None, ...] | None:
     """The page objects in the order the file's page tree lists them.
 
     Read without QPDF's walk. A node with a /Kids array is a node of the tree,
@@ -2381,23 +2434,49 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
     lists, since it makes such a page an object of its own. None for the whole
     tree when an object is reached twice, by a loop or by a page listed twice:
     QPDF refuses a loop in the tree it walks, but it may walk another tree
-    than the one the catalog names.
+    than the one the catalog names. When `order_out` is given, the indirect
+    objects this walk resolves — the catalog's root Pages owner (`/Root`),
+    the `/Pages` nodes, indirect `/Kids` arrays and indirect kids — are
+    appended to it in first-resolution order (#277), so open() records the
+    fresh-view preparation order during its one page-tree pass rather than
+    walking the tree a second time.
     """
     pages: list[tuple[int, int] | None] = []
     seen: set[tuple[int, int]] = set()
-    stack: list[object] = [pdf.Root.get("/Pages")]
+    root = pdf.Root
+    stack: list[object] = [root.get("/Pages")]
+    recorded: set[tuple[int, int]] = set()
+
+    def note(obj: object) -> None:
+        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
+            og = obj.objgen
+            if og not in recorded and og[0] != 0 and order_out is not None:
+                recorded.add(og)
+                order_out.append(og)
+
+    if order_out is not None:
+        note(root)
     while stack:
         node = stack.pop()
         if not isinstance(node, pikepdf.Dictionary):
+            if order_out is not None:
+                note(node)
             pages.append(None)
             continue
         if node.is_indirect:
             if node.objgen in seen:
                 return None
             seen.add(node.objgen)
+        if order_out is not None:
+            note(node)
         kids = node.get("/Kids")
         if isinstance(kids, pikepdf.Array):
-            stack.extend(reversed(list(kids)))
+            items = list(kids)
+            if order_out is not None:
+                note(kids)
+                for item in items:
+                    note(item)
+            stack.extend(reversed(items))
         else:
             pages.append(node.objgen)
     return tuple(pages)
