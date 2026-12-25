@@ -524,12 +524,10 @@ annotation's facts unknown, `invalid-in-file`.
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
 Every colour of a content is unknown also where QPDF takes into a dictionary
-of the content what PDFium reads as content, as "Limits" sets out (#297): what
-PDFium reads there may set a pattern colour that QPDF does not see. The paths
-themselves, their points and their states, are PDFium's and stay known. Of
-the two gaps named there, the array inside an array holds here too: a pattern
-colour PDFium sets after its inner `]` is not seen, and the colour PDFium
-reports is given.
+or an array of the content what PDFium reads as content, as "Limits" sets out
+(#297): what PDFium reads there may set a pattern colour that QPDF does not
+see, as PDFium reads `[ [ 1 ] /Pattern cs /P scn ]`. The paths themselves,
+their points and their states, are PDFium's and stay known.
 
 Where a pattern colour is set in a content, the colour of a path's fill, or of
 its stroke, is known only where QPDF reads that colour as PDFium reports it.
@@ -1956,23 +1954,24 @@ compared, and where the two engines read different objects (see "Object
 identity") the count can miss what PDFium parses.
 
 Among the recoveries of a content stream, one refuses the page: a dictionary
-written as an operand of content that PDFium gives up before QPDF ends it.
-PDFium gives such a dictionary up at the first word that is not a name where a
-key belongs, or that begins no value it reads (an operator, or a closing
-bracket), and reads on after that word as content, where QPDF takes the words
-up to the `>>` into the dictionary, or, where none follows, the rest of the
-stream into one null (read in PDFium's source and measured, #297). Where those
-words, read as PDFium reads content, hold an operator, `max_forms_per_page`
-refuses the page with `LimitUncheckedError`. Operands alone refuse nothing, for
-the `>>` that ends the dictionary for QPDF is PDFium's last operand before the
-next operator, a null; nor does an array left open, which both engines read to
-the end. Two known gaps remain. A hex string holding a byte that is not a
-hexadecimal digit is ended there by QPDF and read on by PDFium to its `>` or the
-end of the stream, so that QPDF reads more than PDFium: `<41 / /Fx Do` counts a
-form PDFium does not draw. And an array inside an array written as an operand
-is ended by PDFium at the inner `]`, which reads the rest of the outer one as
-content, so that QPDF reads less than PDFium: `[ [ 1 ] /Fx Do ]` counts no form
-where PDFium draws one (measured, #297).
+or an array written as an operand of content that PDFium ends before QPDF
+does. PDFium gives a dictionary up at the first word that is not a name where
+a key belongs, or that begins no value it reads (an operator, or a closing
+bracket), and ends an array at the `]` of an array inside it, whose `[` it reads
+as nothing; then it reads on as content, where QPDF takes the words up to the
+dictionary's `>>`, or the array's own `]`, into the object, or, where none
+follows, the rest of the stream into one null (read in PDFium's source and
+measured, #297). Where those words, read as PDFium reads content, hold an
+operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`:
+`<< 1 /Fx Do /Fx Do` and `[ [ 1 ] /Fx Do ]` count no form where PDFium draws
+two and one. Operands alone refuse nothing, for the `>>` or `]` that ends the
+object for QPDF is PDFium's last operand before the next operator, a null, as
+in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
+the end, or an array inside a dictionary, which PDFium reads whole. A known
+gap remains where QPDF reads more than PDFium: a hex string holding a byte
+that is not a hexadecimal digit is ended there by QPDF and read on by PDFium to
+its `>` or the end of the stream, so that `<41 / /Fx Do` counts a form PDFium
+does not draw (measured, #297).
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
