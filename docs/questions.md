@@ -60,6 +60,10 @@ with pdfacts.open(data) as document:
 
 with pdfacts.open(data) as document:
     annotations = pdfacts.annotations(document, 0)
+    if isinstance(annotations, pdfacts.Unknown):
+        print(annotations.reason)
+    else:
+        print(len(annotations))
 ```
 
 Reopening isolates the second call from the first. It cannot repair the file.
