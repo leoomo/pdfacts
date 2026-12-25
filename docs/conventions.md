@@ -627,7 +627,7 @@ An absent `/DecodeParms` means default parameters for every filter, whether
 
 Anything else gives `Unknown` (`unreadable`). This applies to the streams the
 walk reads and to every object stream container. Two more checks run on those
-streams and containers (#169 round 8). First, `written_as` is known only when
+streams and containers (#169). First, `written_as` is known only when
 a valid PDF header (`_HEADER`, `%PDF-x.y` with digits) starts at byte 0: a
 prefix or a non-version header line at byte 0 makes `written_as` `Unknown`
 (`unreadable`) for every subpath in the document, and `/Filter` and `/DecodeParms` must be present identically in the

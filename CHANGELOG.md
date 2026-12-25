@@ -8,6 +8,15 @@ may break callers.
 
 ### Added
 
+- `Subpath.written_as` records how the PDF drew a subpath (#169).
+  `SubpathSource.RECTANGLE` means the content used the rectangle operator
+  `re`. `SubpathSource.SEGMENTS` means it used individual segments. The
+  geometric fields `shape`, `rect` and `quad` keep their previous meanings.
+  The new field is unknown when the content cannot be read reliably or the
+  two engines disagree. A caller-built subpath defaults to `not-read`.
+  Reading the field adds a content walk to `paths()` for page and appearance
+  paths. On the two corpora, the median paired CPU time for `paths()` rose
+  by 47% (see `docs/capabilities.md`). `images()` skips this walk.
 - `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
   font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
   with, a `DisplayColour` as a path has it. None where the font has no
@@ -342,41 +351,6 @@ may break callers.
   (#242, #244). A page QPDF does not warn of is unknown where QPDF has warned
   that it mis-read an object of the file, as before: that depends on whether a
   page or reader that resolved the object came first. The reason is unchanged.
-
-- `SubpathSource` (`rectangle-operator`, `segments`) and `Subpath.written_as`:
-  how a subpath was written, read from QPDF's content walk and checked against
-  PDFium's paths on page paths and appearance paths alike. Unknown with a
-  reason where the walk refuses or they disagree; `not-read` for a subpath a
-  caller builds. Each call's walks use QPDF views of their own (retired
-  whenever a walk warns, refuses or fails, never reused after a warning, and
-  never on a call after an interrupt) and `images()` runs none of these walks;
-  the walk also refuses where QPDF's resource or filter/decode-parameter
-  lookup does not follow the file's written reference generations, a content
-  part that decodes to nothing while its raw bytes hold words, an unfinished
-  inline image at the end of a stream, an `re` origin whose PDFium subpath
-  lacks four closed line edges, a `Do` or resource name with any byte outside
-  `0x21`..`0x7E` literal or `#XX` escaped, or any indirect reference at any
-  depth (or non-direct value) in `/Filter` or `/DecodeParms` — while a direct
-  inline `/DecodeParms` dictionary such as `<< /Predictor 1 >>` stays known
-  and `/Filter` and `/DecodeParms` must match in shape (a name filter with no
-  `/DecodeParms` or a dictionary; an array filter with no `/DecodeParms` or an
-  array of the same length; no filter with no `/DecodeParms` — an absent
-  `/DecodeParms` gives default parameters). Before any resolved value is
-  followed, every object stream container must be an uncompressed type-1
-  stream at generation 0 passing that direct-only and shape check; if any
-  fails, `written_as` is unknown for every subpath in the document, `written_as`
-  is known only when the PDF header starts at byte 0 so any prefix refuses for
-  the whole document, `/Filter` and `/DecodeParms` must be present identically
-  in the raw dictionary and QPDF's, and any numeric token longer than 10 bytes
-  in `/Filter` or `/DecodeParms` refuses, the byte-0 header must match
-  `%PDF-x.y`, and object-stream header number/offset tokens and `/Contents`
-  reference tokens — including indirect `/Contents` array bodies — must be at
-  most 10 bytes with QPDF's array members bound to the written streams).
-  While a retired walk view failed to close with `pikepdf.PdfError` or an
-  engine failure, `written_as` stays unknown without opening new walk views
-  until it closes at a later call or `close()`; `MemoryError` and programming
-  errors from closing propagate. `shape`, `rect` and `quad` are unchanged
-  ("Paths and images", #169).
 
 ## 0.3.0 (2026-12-24)
 

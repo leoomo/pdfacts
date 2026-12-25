@@ -289,8 +289,7 @@ def test_byte_0b_inside_a_string_does_not_refuse_written_as_outside_does(monkeyp
     assert written(inside) == [(R,)]
 
     # Outside a string, 0x0B makes an operand of `re` wrong for PDFium (#276),
-    # so after merging main paths() itself is Unknown(invalid-in-file) with
-    # main's detail; written_as cannot give a label on an unknown page.
+    # so the operand check refuses the page before the subpath walk.
     outside = page_file(b"10 10 \x0b20 5 re f", b"", None)
     expected = Unknown(UnknownReason.INVALID, "re with operands ISO 32000-1 does not allow")
     assert _paths(outside) == expected
@@ -798,8 +797,8 @@ def test_review_3_non_stream_part_of_contents_leaves_written_as_unreadable(array
 
 
 def test_review_4a_call_order_colours_unchanged_when_appearance_resources_warn():
-    # After #195/#318 on main, page colour is main's known blue and appearance
-    # colour is main's unreadable Unknown (measured equal to main paths()).
+    # The page sets blue before the appearance resolves a resource dictionary
+    # containing /Other#00. That misread leaves the appearance colour unknown.
     extra = {
         8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 200 200] /AP << /N 9 0 R >> >>",
         9: stream(
@@ -818,8 +817,8 @@ def test_review_4a_call_order_colours_unchanged_when_appearance_resources_warn()
 
 
 def test_review_4b_call_order_colours_unchanged_other_direction():
-    # Matches main paths() on this construction after #195/#318: both colours
-    # unreadable Unknown, independent of reading order (checked below).
+    # Resolving the page's /Fx exposes /Other#00 before either colour is
+    # established. Both the page and the appearance lose their colour.
     page_dict = (
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] "
         b"/Resources << /XObject 11 0 R >> /Contents 5 0 R /Annots [8 0 R] >>"
@@ -1858,8 +1857,8 @@ def test_r5_2_decode_parms_any_ref_any_depth_or_nondirect_value_refused(decode_e
         },
     )
     if decode_extra in (b"<< /Predictor (1) >>", b"<< /Predictor true >>"):
-        # Main's #276 path operand scan fails to decode the stream and makes
-        # whole paths() Unknown(unreadable), as on main alone (measured).
+        # A string or boolean Predictor prevents decoding the stream for
+        # the path operand check (#276).
         assert _paths(data) == Unknown(
             UnknownReason.UNREADABLE, "QPDF cannot read the content to check path operands"
         )
@@ -2637,9 +2636,16 @@ def test_r8_reviewer_four_cases_give_unreadable_never_wrong_label(which):
         if which in (1, 2, 3):
             # Rule A (#220) refuses document-wide (wrong-gen ref for case 1,
             # 257-byte run for cases 2 and 3): paths() is that Unknown.
-            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
-            assert d.trailer_size == p
-            assert p.detail in d.warnings
+            from test_tokens_read_otherwise import ref_detail
+
+            expected = (
+                Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(7, 0, 10, 1, 0))
+                if which == 1
+                else _rule_a_257_unknown()
+            )
+            assert p == expected
+            assert d.trailer_size == expected
+            assert expected.detail in d.warnings
             return
         assert isinstance(p, tuple) and p and p[0].subpaths
         sub = p[0].subpaths[0]
@@ -2814,8 +2820,10 @@ def test_r9_objstm_header_group(t):
     with pdfacts.open(data) as d:
         if t == b"0" * 254 + b"100":
             p = pdfacts.paths(d, 0)
-            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
-            assert p == d.trailer_size and p.detail in d.warnings
+            expected = _rule_a_257_unknown()
+            assert p == expected
+            assert d.trailer_size == expected
+            assert expected.detail in d.warnings
             return
         drawn_x, expected_label = (7.0, S) if t == b"10" else (5.0, R)
         sub = pdfacts.paths(d, 0)[0].subpaths[0]
@@ -2839,8 +2847,10 @@ def test_r9_contents_array_group(t, placement):
     with pdfacts.open(data) as d:
         if len(t) > 256:
             p = pdfacts.paths(d, 0)
-            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
-            assert p == d.trailer_size and p.detail in d.warnings
+            expected = _rule_a_257_unknown()
+            assert p == expected
+            assert d.trailer_size == expected
+            assert expected.detail in d.warnings
             return
         drawn_x, expected_label = (7.0, S) if t == b"5" else (5.0, R)
         sub = pdfacts.paths(d, 0)[0].subpaths[0]
