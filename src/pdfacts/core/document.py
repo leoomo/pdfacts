@@ -13,6 +13,7 @@ QPDF, and only where the two engines agree on the page (docs/conventions.md,
 from __future__ import annotations
 
 import math
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -45,6 +46,7 @@ from pdfacts.backends.protocols import (
     QuietAnnotation,
     RawBitmap,
     TextPaint,
+    WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
@@ -229,17 +231,22 @@ class FeatureAccess:
         self,
         qpdf: QpdfDocument,
         pdfium: PdfiumDocument,
-        qpdf_unknown: Unknown | None,
+        qpdf_unknown: Callable[[], Unknown | None],
         max_items_per_page: int | None,
         check_forms: Callable[[int], None],
     ) -> None:
         self._qpdf = qpdf
         self._pdfium = pdfium
-        self.qpdf_unknown = qpdf_unknown
+        self._qpdf_unknown_fn = qpdf_unknown
         self.max_items_per_page = max_items_per_page
         # Document._check_forms: what PDFium would parse, before it loads a page.
         self._check_forms = check_forms
         self._closed = False
+
+    @property
+    def qpdf_unknown(self) -> Unknown | None:
+        """Why every value from QPDF is unknown, computed lazily on first need."""
+        return self._qpdf_unknown_fn()
 
     def _qpdf_ready(self) -> QpdfDocument:
         if self._closed:
@@ -401,6 +408,35 @@ class FeatureAccess:
         """The colours QPDF reads for each path of an annotation's appearance."""
         return _qpdf_call(lambda: self._qpdf_ready().appearance_painted(index, position, cap))
 
+    def page_path_walk(self, index: int, cap: int) -> tuple[WalkedPath, ...] | None:
+        """QPDF's paths and subpath origins for written_as, None where refused."""
+        return _qpdf_call(lambda: self._qpdf_ready().page_path_walk(index, cap))
+
+    @contextmanager
+    def written_walk_session(self) -> Iterator[None]:
+        """One fresh QPDF view for the `written_as` walks of one reader pass.
+
+        Engine failures of the session itself become EngineError like every
+        other QPDF call; ordinary close failures of old walk views stay inside
+        the optional walk and are retained there for retry.
+        """
+        cm = _qpdf_call(lambda: self._qpdf_ready().written_walk_session())
+        _qpdf_call(cm.__enter__)
+        try:
+            yield
+        except BaseException:
+            tp, val, tb = sys.exc_info()
+            _qpdf_call(lambda: cm.__exit__(tp, val, tb))
+            raise
+        else:
+            _qpdf_call(lambda: cm.__exit__(None, None, None))
+
+    def appearance_path_walk(
+        self, index: int, position: int, cap: int
+    ) -> tuple[WalkedPath, ...] | None:
+        """As page_path_walk(), for the normal appearance at `position`."""
+        return _qpdf_call(lambda: self._qpdf_ready().appearance_path_walk(index, position, cap))
+
     def structure(self) -> FileStructure:
         """QPDF's objects by kind, encryption and each page's /Contents."""
         return _qpdf_call(self._qpdf_ready().structure)
@@ -428,7 +464,12 @@ class Document(_InThisProcess):
         # Use open(); this takes documents the engines have already opened.
         self._pdfium = opened.pdfium
         self._qpdf = opened.qpdf
-        self._qpdf_unknown = opened.qpdf_unknown
+        self._open_qpdf_unknown = opened.qpdf_unknown
+        # Rule A's span check is lazy (#220 round 4): run on first need, cached
+        # here so every read order gives the same verdict. When open() already
+        # made QPDF's values unknown (or QPDF failed to open), rule A never runs.
+        self._rule_a_checked = opened.qpdf_unknown is not None or opened.qpdf is None
+        self._rule_a_unknown: Unknown | None = None
         self._page_count = opened.page_count
         self._trailer_size = opened.trailer_size
         self._notes = list(opened.notes)
@@ -468,20 +509,51 @@ class Document(_InThisProcess):
         return self._pages
 
     @property
+    def _qpdf_unknown(self) -> Unknown | None:
+        """Why every value from QPDF is unknown, including lazy rule A."""
+        return self._qpdf_unknown_lazy()
+
+    def _qpdf_unknown_lazy(self) -> Unknown | None:
+        if self._open_qpdf_unknown is not None:
+            return self._open_qpdf_unknown
+        if not self._rule_a_checked:
+            with runtime.engine():
+                self._check_open()
+                if not self._rule_a_checked:
+                    assert self._qpdf is not None
+                    detail = _qpdf_call(self._qpdf.tokens_read_otherwise)
+                    unknown = (
+                        None if detail is None else Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+                    )
+                    # Publish the cached verdict first and `checked` last; the
+                    # warning note is derived from the cached verdict in
+                    # warnings() every time, so an interrupt at any line cannot
+                    # lose or duplicate it on retry.
+                    self._rule_a_unknown = unknown
+                    self._rule_a_checked = True
+        return self._rule_a_unknown
+
+    @property
     def trailer_size(self) -> int | Unknown:
         """The /Size of the trailer, as QPDF reads it."""
         self._check_open()
-        return self._trailer_size
+        unknown = self._qpdf_unknown
+        return self._trailer_size if unknown is None else unknown
 
     @property
     def warnings(self) -> tuple[str, ...]:
         """Why values from QPDF are unknown, where they are, and what QPDF reported."""
         self._check_open()
         reported: tuple[str, ...] = ()
-        if self._qpdf is not None:
-            with runtime.engine():
-                self._check_open()
+        with runtime.engine():
+            self._check_open()
+            unknown = self._qpdf_unknown_lazy()
+            if self._qpdf is not None:
                 reported = _qpdf_call(self._qpdf.warnings)
+        if unknown is not None and self._open_qpdf_unknown is None:
+            return (
+                (unknown.detail,) + tuple(n for n in self._notes if n != unknown.detail) + reported
+            )
         return tuple(self._notes) + reported
 
     @property
@@ -539,7 +611,7 @@ class Document(_InThisProcess):
             access = FeatureAccess(
                 self._qpdf,
                 self._pdfium,
-                self._qpdf_unknown,
+                self._qpdf_unknown_lazy,
                 self._max_items_per_page,
                 self._check_forms,
             )
@@ -778,6 +850,15 @@ def _open(
             _translated(pdfium.check_pages, lambda failure: _open_error(failure, password))
             revision = _pdfium_call(pdfium.security_handler_revision)
             qpdf, qpdf_unknown = _open_qpdf(data, password, page_count, revision)
+            if (
+                (limits.max_objects is not None or limits.max_forms_per_page is not None)
+                and qpdf is not None
+                and qpdf_unknown is None
+            ):
+                # Limits that need QPDF's values are checked at open(), so the
+                # lazy rule A verdict is needed now (cached on QpdfDocument).
+                if (detail := _qpdf_call(qpdf.tokens_read_otherwise)) is not None:
+                    qpdf_unknown = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
             trailer_size = _trailer_size(qpdf, qpdf_unknown)
             if limits.max_objects is not None:
                 if isinstance(trailer_size, Unknown):

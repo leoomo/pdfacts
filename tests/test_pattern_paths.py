@@ -663,7 +663,12 @@ def test_a_colour_pdfium_makes_up_is_unknown_where_qpdf_misses_the_pattern(shown
         21: stream(hidden),
         22: stream(RECT + b"f"),
     }
-    assert colours(build(objects, 1)) == [(FILL, None)]
+    # Rule A (#220): page 4 writes `21 1 R` while xref gives object 21 generation 0.
+    from test_tokens_read_otherwise import ref_detail
+
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(4, 0, 21, 1, 0))
+    with pdfacts.open(build(objects, 1)) as document:
+        assert paths(document, 0) == expected
 
 
 def test_a_colour_space_named_as_a_device_colour_space_is_not_looked_up():

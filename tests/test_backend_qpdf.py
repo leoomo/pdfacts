@@ -755,6 +755,7 @@ def test_it_implements_the_object_reader():
         "page_count",
         "trailer_size",
         "objects_as_written",
+        "tokens_read_otherwise",
         "security_handler_revision",
         "cross_reference_count",
         "page_object",
