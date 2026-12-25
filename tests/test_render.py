@@ -421,6 +421,26 @@ def test_a_render_asked_for_while_the_document_closes_is_refused_as_closed(monke
     assert isinstance(outcome, ClosedError)
 
 
+@pytest.mark.parametrize("close", [False, True])
+def test_render_checks_the_deadline_after_waiting_for_the_engine(monkeypatch, clock, close):
+    now = [0.0]
+    clock(lambda: now[0])
+    with pdfacts.open(cases.one_rectangle().data, limits=Limits(deadline_seconds=5)) as document:
+        page = document.pages[0]
+
+        def meanwhile() -> None:
+            now[0] = 6.0
+            if close:
+                document.close()
+
+        outcome = after_waiting(monkeypatch, page.render, meanwhile)
+        if close:
+            assert isinstance(outcome, ClosedError)
+        else:
+            assert isinstance(outcome, LimitExceededError)
+            assert (outcome.limit, outcome.allowed, outcome.found) == ("deadline_seconds", 5, 6.0)
+
+
 def test_a_closed_page_is_refused_before_its_arguments_are_looked_at():
     document = pdfacts.open(cases.one_rectangle().data)
     page = document.pages[0]

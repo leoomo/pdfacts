@@ -145,13 +145,14 @@ class Page(_InThisProcess):
         pixel may give one or raise; and a scale at which the page is more
         pixels than the engine addresses.
 
-        LimitExceededError for deadline_seconds, checked before the engine is
-        called, also for a page already given and on a rendering after one,
-        and when the pixels, counted from the region and the scale, exceed
-        max_render_pixels; the engine is not called then. A page
-        that max_forms_per_page refuses is not given out, so it is never
-        rendered (docs/conventions.md, "Limits"). Memory is otherwise the
-        caller's to limit.
+        Each call checks deadline_seconds after acquiring the engine lock,
+        even if the page was rendered before. The deadline does not interrupt
+        a render in progress. If the deadline has passed or the region at
+        this scale exceeds max_render_pixels, the call raises
+        LimitExceededError before rendering. The document withholds pages
+        refused by max_forms_per_page or max_content_bytes_per_page
+        (docs/conventions.md, "Limits"). The caller is responsible for
+        other memory limits.
         """
         self._document._check_open()
         scale = checked_scale(scale)

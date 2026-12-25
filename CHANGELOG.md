@@ -257,10 +257,10 @@ may break callers.
   ISO 32000-1 gives it (12.5.2), as `paths()` and `widgets()` do; it was
   unknown, `invalid-in-file` (#254). An `/F` that is not an integer or lies
   outside 32 bits stays unknown, `invalid-in-file`.
-- `Page.render()` raises `LimitExceededError` for `deadline_seconds` past the
-  deadline, as the readers do; it was given out past it (#254). The check runs
-  before the engine is called, on every rendering, also for a page already
-  given; a rendering that runs is not ended.
+- `Page.render()` now checks `deadline_seconds` before every render,
+  including repeat renders of a cached page (#254). If the deadline has
+  passed, the call raises `LimitExceededError`. The deadline does not
+  interrupt a render in progress.
 
 ### Fixed
 
