@@ -1092,6 +1092,19 @@ checked at run time:
 For this rotation rule a `/Rotate` that is not an integer, such as `(90)`, is
 not a multiple of 90 either, so it counts as 0 under the same rule.
 
+Rule A also applies when a name contains a raw `0x0B` or its slash
+immediately follows that byte in the current trailer, the catalog or the
+page tree (#316). QPDF takes the byte as white space. Where `/Count`
+is followed by `0x0B` and `1`, QPDF reads a count of one and PDFium
+reads a single name. The two engines can select different pages with the
+same visible box, rotation and page count, without a warning from QPDF
+(measured on a synthetic file). The check covers the trailer dictionary
+of a table or cross-reference stream and the objects reached in the
+page-tree walk, including indirect `/Kids` arrays, page dictionaries and
+objects held in object streams. It skips comments, strings, stream data
+and objects outside that walk. An escape `#0B` does not split a token.
+The separate rules for names in content streams are unchanged.
+
 When a check fails, the values that depend on it are unknown and the reason is
 stated. Facts read through PDFium are returned as usual, except paths and
 images, whose appearances cannot be checked without QPDF ("Paths and images").
@@ -1116,6 +1129,12 @@ files that open have no rule A finding and give `trailer_size`, `glyphs(V2)`,
 (comparison of `895875e` with `17a1561`). These include all 12 signed files
 with zero-padded hex `/Contents` and the form-corpus file with entries at
 cross-reference offset 0.
+
+With the name check (#316), all 171 files in the two corpora opened or
+failed to open as at `811262d`. The 104 forms and 64 general files that
+opened gave the same trailer sizes, fields and warnings. On their 1,566
+pages the references, geometry, `glyphs(V2)`, paths, images, annotations
+and widgets were unchanged.
 
 A known gap (measured): the cross-reference itself can make the engines
 resolve one object number to different objects. An object listed twice in one
