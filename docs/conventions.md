@@ -1020,6 +1020,23 @@ annotation's graphics are unknown ("Paths and images"); where its `/Subtype`
 is such a name and PDFium draws it, no graphics of the page are known, as
 where it has none.
 
+A name that an operator of a content stream looks up in the resources, the
+name `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` takes, is read by PDFium
+with no more than the first 254 bytes after its slash as it is written: it
+cuts a longer one and looks up what is left, where QPDF looks up the whole
+name (measured by rendering with PDFium 161.0.8216.0 for these operators and
+for `sh` and the properties of `BDC`, with names of 254, 255 and 256 bytes,
+#291). Where a stream gives such an operator a name written with more than 254
+bytes after its slash, what rests on the lookup is not taken from QPDF: after
+`Do`, `gs` or `Tf`, the text `TextRules.V2` and `V3` read from the content is
+unknown, `unreadable`; after `Do`, `cs`, `CS`, `scn` or `SCN`, the colours of
+the page are unknown, as where QPDF cannot read its content (the colours of
+glyphs already were, for such a name has more than 84 bytes); and after `Do`,
+`gs`, `scn`, `SCN` or `Tf`, `max_forms_per_page` refuses the page with
+`LimitUncheckedError`. A long name no operator looks up, such as the tag of
+`BMC`, changes nothing, and no fact rests on QPDF's lookup of the names of
+`sh`, `BDC` or `DP`.
+
 ### Fields and widgets
 
 `pdfacts.widgets(document, page_index)` returns the widgets of one page,
