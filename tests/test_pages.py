@@ -501,6 +501,49 @@ def test_the_deadline_is_checked_before_each_page_is_read(clock):
     )
 
 
+def test_the_deadline_is_checked_before_a_page_is_rendered(clock):
+    """A page already read renders no more past the deadline (#254)."""
+    now = [0.0]
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
+    page = document_.pages[0]
+    now[0] = 6.0
+    with pytest.raises(LimitExceededError) as raised:
+        page.render(1.0)
+    assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
+        "deadline_seconds",
+        5,
+        6.0,
+    )
+
+
+def test_the_deadline_is_checked_before_a_further_rendering(clock):
+    """A first rendering inside the deadline exempts no later one (#254)."""
+    now = [0.0]
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
+    page = document_.pages[0]
+    page.render(1.0)
+    now[0] = 6.0
+    with pytest.raises(LimitExceededError) as raised:
+        page.render(1.0)
+    assert (raised.value.limit, raised.value.allowed, raised.value.found) == (
+        "deadline_seconds",
+        5,
+        6.0,
+    )
+
+
+def test_a_rendering_inside_the_deadline_gives_the_bitmap(clock):
+    now = [0.0]
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
+    page = document_.pages[0]
+    now[0] = 4.0
+    bitmap = page.render(1.0)
+    assert (bitmap.width, bitmap.height) == (400, 300)
+
+
 def test_the_deadline_counts_from_the_start_of_open(clock):
     now = [100.0]
 

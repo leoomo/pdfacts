@@ -210,8 +210,10 @@ def test_the_rectangle_null_is_absent():
 
 
 def test_flags_absent():
+    """/F absent is 0, the value ISO 32000-1 (12.5.2) gives it, as the paths
+    and widgets readers read it (#254)."""
     data = page(listed(b"5 0 R"), {5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] >>"})
-    assert one(data)[0].annotation_flags == Unknown(UnknownReason.INVALID, "/F is absent")
+    assert one(data)[0].annotation_flags == 0
 
 
 def test_flags_as_written():
@@ -219,9 +221,46 @@ def test_flags_as_written():
     assert one(data)[0].annotation_flags == 32
 
 
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [(b"", 0), (b"/F 4", 4), (b"/F 4294967295", 4294967295)],
+    ids=["absent", "4", "2^32 - 1"],
+)
+def test_flags_of_the_annotation_and_its_paths_agree(written, expected):
+    """One name, one meaning: the annotation_flags of annotations() and of the
+    paths of its appearance come from the same /F, 0 where it is absent (#254)."""
+    data = page(
+        listed(b"5 0 R"),
+        {
+            5: b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] "
+            + written
+            + b" /AP << /N 6 0 R >> >>",
+            6: stream(b"0 0 10 10 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]"),
+        },
+    )
+    with pdfacts.open(data) as document:
+        (annotation,) = pdfacts.annotations(document, 0)
+        drawn = [p for p in pdfacts.paths(document, 0) if p.ref.annotation == annotation.ref]
+    assert annotation.annotation_flags == expected
+    assert drawn
+    for path in drawn:
+        assert path.annotation_flags == expected
+
+
 def test_flags_of_another_type():
     data = page(
         listed(b"5 0 R"), {5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F (4) >>"}
+    )
+    assert one(data)[0].annotation_flags == Unknown(
+        UnknownReason.INVALID, "the /F of the annotation is not a 32-bit integer"
+    )
+
+
+def test_a_flag_field_that_is_no_integer_is_invalid():
+    """/F 1.5 is a real: invalid-in-file, as before (#254 changed only the
+    absent /F)."""
+    data = page(
+        listed(b"5 0 R"), {5: b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 1.5 >>"}
     )
     assert one(data)[0].annotation_flags == Unknown(
         UnknownReason.INVALID, "the /F of the annotation is not a 32-bit integer"

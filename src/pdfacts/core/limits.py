@@ -28,8 +28,9 @@ class Limits:
       open() loads no page's content, though it reads each page's
       dictionary, and does not check it after it has begun; recover()
       checks it once the file is rebuilt and once the result is checked. Later
-      it is checked before a page is loaded and when a reader begins, also for
-      a page already given. A step that runs is not ended.
+      it is checked before a page is loaded or rendered, when a reader begins,
+      and after the forms are counted, also for a page already given. A step
+      that runs is not ended.
     - `max_render_pixels`: Pixels of one rendering, counted from the region
       and the scale; checked before the engine is called. Memory grows with
       the square of the scale, and a running engine call cannot be stopped.

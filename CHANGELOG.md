@@ -253,6 +253,14 @@ may break callers.
     distinct message once) while not counting as a mis-read. `Document.warnings`
     is otherwise collected as before (no new collection of joined content
     warnings), as are quiet-view warnings and `Inspection.warnings`.
+- `annotations()` gives `annotation_flags` 0 where `/F` is absent, the value
+  ISO 32000-1 gives it (12.5.2), as `paths()` and `widgets()` do; it was
+  unknown, `invalid-in-file` (#254). An `/F` that is not an integer or lies
+  outside 32 bits stays unknown, `invalid-in-file`.
+- `Page.render()` raises `LimitExceededError` for `deadline_seconds` past the
+  deadline, as the readers do; it was given out past it (#254). The check runs
+  before the engine is called, on every rendering, also for a page already
+  given; a rendering that runs is not ended.
 
 ### Fixed
 

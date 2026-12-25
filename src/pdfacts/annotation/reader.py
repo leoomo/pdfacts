@@ -152,7 +152,9 @@ def _rect(written: Written | None):
 def _flags(written: Written | None):
     return flags_of(
         written,
-        absent=Unknown(_INVALID, "/F is absent"),
+        # An absent /F is 0, the default ISO 32000-1 (12.5.2) gives it, as the
+        # paths and widgets readers read it (#254).
+        absent=0,
         detail="the /F of the annotation is not a 32-bit integer",
     )
 
