@@ -1968,11 +1968,11 @@ operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`:
 two and one. Operands alone refuse nothing, for the `>>` or `]` that ends the
 object for QPDF is PDFium's last operand before the next operator, a null, as
 in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
-the end, or an array inside a dictionary, which PDFium reads whole. A known
-gap remains where QPDF reads more than PDFium: a hex string holding a byte
-that is not a hexadecimal digit is ended there by QPDF and read on by PDFium to
-its `>` or the end of the stream, so that `<41 / /Fx Do` counts a form PDFium
-does not draw (measured, #297).
+the end. A known gap remains where QPDF reads more than PDFium: a hex string
+holding a byte that is not a hexadecimal digit is ended there by QPDF and read
+on by PDFium to its `>` or the end of the stream, so that `<41 / /Fx Do` counts
+a form PDFium does not draw (measured, #297). Another remains where QPDF reads
+less: QPDF stops reading a content stream after 15 errors; that gap is #311.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 
