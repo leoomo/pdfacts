@@ -697,12 +697,8 @@ def test_appearance_under_undecodable_filter_keeps_main_placeholder():
 
 
 def test_unclosed_dict_warning_boundary_for_issue_297():
-    # Boundary pin for issue #297 (review 221 blocking 3, decision of Lead:
-    # refused content warnings move to #297 because 8 of main's tests pin known
-    # answers there). `<<` is never closed: QPDF warns `parse error while
-    # reading object` and swallows the rest of the content, so the scan sees no
-    # operand fault and discards the warning. PDFium reads on and gives main's
-    # known rectangle with hairline width 0.0 and black fill and stroke.
+    # QPDF swallows the remaining operators. The pattern check detects the
+    # hidden content (#297), but the operand scan still misses (3) w (#317).
     data = _page_pdf(b"<< 1 n 5 w (3) w 10 10 30 30 re B")
     with pdfacts.open(data) as doc:
         got = pdfacts.paths(doc, 0)
@@ -713,8 +709,9 @@ def test_unclosed_dict_warning_boundary_for_issue_297():
     assert path.subpaths[0].rect == Rect(10.0, 10.0, 40.0, 40.0)
     assert path.stroke is True
     assert path.line_width == 0.0
-    assert path.fill_colour == DisplayColour(0, 0, 0, 255)
-    assert path.stroke_colour == DisplayColour(0, 0, 0, 255)
+    for colour in (path.fill_colour, path.stroke_colour):
+        assert isinstance(colour, Unknown)
+        assert colour.reason is UnknownReason.UNREADABLE
     assert any("parse error while reading object" in w for w in heard), heard
 
 

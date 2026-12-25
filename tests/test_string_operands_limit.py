@@ -351,13 +351,28 @@ def _inherited_resources_pdf(content: bytes, resources: bytes) -> bytes:
     ],
     ids=["Do", "gs"],
 )
-def test_refusal_explains_the_non_name_operand(operand, operator, resources, detail):
+@pytest.mark.parametrize(
+    "limits, name, allowed",
+    [
+        (Limits(max_forms_per_page=3), "max_forms_per_page", 3),
+        (Limits(max_content_bytes_per_page=1000), "max_content_bytes_per_page", 1000),
+        (
+            Limits(max_forms_per_page=3, max_content_bytes_per_page=1000),
+            "max_content_bytes_per_page",
+            1000,
+        ),
+    ],
+    ids=["forms", "bytes", "both"],
+)
+def test_refusal_explains_the_non_name_operand(
+    operand, operator, resources, detail, limits, name, allowed
+):
     data = _inherited_resources_pdf(operand + operator, resources)
-    with pdfacts.open(data, limits=Limits(max_forms_per_page=3)) as doc:
+    with pdfacts.open(data, limits=limits) as doc:
         with pytest.raises(LimitUncheckedError) as raised:
             doc.pages[1]
-        assert raised.value.limit == "max_forms_per_page"
-        assert raised.value.allowed == 3
+        assert raised.value.limit == name
+        assert raised.value.allowed == allowed
         assert raised.value.reason == Unknown(
             UnknownReason.UNREADABLE, f"cannot count page 1 because {detail}"
         )
@@ -373,12 +388,20 @@ def test_refusal_explains_the_non_name_operand(operand, operator, resources, det
     ],
     ids=["Do", "gs"],
 )
-def test_non_name_count_can_warn_about_an_unselected_resource(operator, resources):
+@pytest.mark.parametrize(
+    "limits",
+    [
+        Limits(max_forms_per_page=3),
+        Limits(max_content_bytes_per_page=1000),
+        Limits(max_forms_per_page=3, max_content_bytes_per_page=1000),
+    ],
+    ids=["forms", "bytes", "both"],
+)
+def test_non_name_count_can_warn_about_an_unselected_resource(operator, resources, limits):
     data = _inherited_resources_pdf(b"(F) " + operator, resources)
     with pdfacts.open(data) as doc:
         doc.pages[1]
         assert doc.warnings == ()
-    limits = Limits(max_forms_per_page=3)
     named = _inherited_resources_pdf(b"/F " + operator, resources)
     with pdfacts.open(named, limits=limits) as doc:
         doc.pages[1]

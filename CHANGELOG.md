@@ -8,6 +8,17 @@ may break callers.
 
 ### Added
 
+- `Limits.max_content_bytes_per_page` (`int | None = None`, #213): bounds the
+  decoded bytes of a page's content streams and of the forms, tiling
+  patterns, soft mask groups, Type 3 glyph procedures and normal appearances
+  its pre-load walk visits. Checked with `max_forms_per_page` before PDFium
+  loads the page, each stream sized before QPDF parses it and Flate inflated
+  in pieces of at most 64 KiB that are dropped, stopping at the first stream
+  that passes what is left (`LimitExceededError` with `found` the limit plus
+  one). Flate with a `/Predictor` other than 1, undetermined filters, data in
+  another file, damaged Flate and pages QPDF cannot walk give
+  `LimitUncheckedError`; Type 3 fonts count 257 times their largest procedure's
+  bytes. Off by default.
 - `Path.written_line_width`, `Path.matrix`, `Path.form_depth` and
   `Path.clip_count` on paths from `paths()`: the stroke width before any
   matrix (1.0 where the content sets no width; None where not stroked), the
@@ -245,9 +256,21 @@ may break callers.
 
 ### Fixed
 
-- `max_forms_per_page` no longer undercounts forms and soft mask groups
-  when an operator's name operand is a string or a boolean (#271): a page
-  with a non-name `Do` operand is refused with `LimitUncheckedError` where
+- A dictionary or an array written as an operand of content that PDFium ends
+  before QPDF does no longer hides what PDFium draws after it. PDFium gives a
+  dictionary up at a word that is not a name where a key belongs, or that
+  begins no value it reads, and ends an array at the `]` of an array inside
+  it; then it reads on as content, while QPDF takes the rest up to the
+  object's end, or the stream's, into the object. Where that rest holds an
+  operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`
+  and every colour of the content's paths is unknown. Before,
+  `<< 1 /Fx Do /Fx Do` counted no form where PDFium draws two,
+  `[ [ 1 ] /Fx Do ]` none where it draws one, and a pattern colour set after
+  such an operand left a colour PDFium made up for it given as known (#297).
+- The page walk used by `max_forms_per_page` and
+  `max_content_bytes_per_page` now accounts for forms and soft mask groups
+  when an operator takes a string or boolean in place of a name (#271).
+  A non-name `Do` operand gives `LimitUncheckedError` where
   `/XObject` resources hold a form, and a non-name `gs` operand where a
   state holds a mask `/G` group under a key beginning with `SMas`. The
   refusal identifies the operator and resource. Checking these groups can
