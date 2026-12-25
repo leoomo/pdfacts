@@ -75,6 +75,26 @@ def test_xobject_key_0b_with_both_content_spellings_refuses_w_fault(do_name: byt
     assert isinstance(pictures, tuple), pictures
 
 
+@pytest.mark.parametrize("high", [b"#80", b"#E4", b"#FF"])
+@pytest.mark.parametrize("fault", [False, True], ids=["rectangle", "bad-width"])
+def test_raw_vtab_in_a_non_utf8_form_name(high: bytes, fault: bool):
+    # The form name contains a single high byte followed by a vertical tab.
+    # Both spellings refer to the same bytes, even though no UTF-8 text does.
+    data = _pdf(
+        b"/F" + high + b"\x0b Do",
+        b"<< /F" + high + b"#0B 10 0 R >>",
+        {10: (b"(3) w " if fault else b"") + b"0 0 10 10 re f"},
+    )
+    with pdfacts.open(data) as doc:
+        assert _render_dark_pixels(doc) > 50
+        found = pdfacts.paths(doc, 0)
+    if fault:
+        assert found == _W_FAULT
+    else:
+        assert isinstance(found, tuple) and len(found) == 1, found
+        assert found[0].subpaths[0].rect == Rect(0.0, 0.0, 10.0, 10.0)
+
+
 def test_ambiguous_0x01_in_do_name_with_raw_0x0b_elsewhere_refuses_unreadable():
     # Content has a `#01` escape in the name (byte 0x01 in the decoded name) and
     # a raw 0x0B in a comment. On the scan's copy the name holds 0x01, and raw
