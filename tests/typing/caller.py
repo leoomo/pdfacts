@@ -4,7 +4,8 @@
 wheel, so that the types the wheel ships are those a caller sees (#252). It is
 not run: what it reads is not the point, only the type of each result.
 `assert_type` is used, not an annotated assignment, because an assignment
-accepts `Any` even in strict mode.
+accepts `Any` even in strict mode. Use `pdfacts.name(...)` for exported
+functions so test_reference.py can check coverage.
 """
 
 from __future__ import annotations
@@ -23,7 +24,10 @@ def read(data: bytes) -> None:
     assert_type(pdfacts.engine_info(), pdfacts.EngineInfo)
     assert_type(pdfacts.__version__, str)
 
-    with pdfacts.open(data, limits=pdfacts.Limits()) as document:
+    assert_type(pdfacts.Limits(), pdfacts.Limits)
+    limits = pdfacts.Limits(max_content_bytes_per_page=1024)
+    assert_type(limits.max_content_bytes_per_page, int | None)
+    with pdfacts.open(data, limits=limits) as document:
         assert_type(document, pdfacts.Document)
         page = document.pages[0]
         assert_type(page, pdfacts.Page)
@@ -34,10 +38,32 @@ def read(data: bytes) -> None:
         assert_type(glyphs, tuple[pdfacts.Glyph, ...] | Unknown)
         assert_type(pdfacts.words(document, 0, rules=rules), tuple[pdfacts.Word, ...] | Unknown)
         assert_type(pdfacts.lines(document, 0, rules=rules), tuple[pdfacts.Line, ...] | Unknown)
-        assert_type(pdfacts.paths(document, 0), tuple[pdfacts.Path, ...] | Unknown)
+        paths = pdfacts.paths(document, 0)
+        assert_type(paths, tuple[pdfacts.Path, ...] | Unknown)
+        if not isinstance(paths, Unknown):
+            for path in paths:
+                assert_type(path.written_line_width, float | None | Unknown)
+                assert_type(path.matrix, pdfacts.Matrix | None | Unknown)
+                assert_type(path.form_depth, int | Unknown)
+                assert_type(path.clip_count, int | Unknown)
+                assert_type(path.subpaths, tuple[pdfacts.Subpath, ...] | Unknown)
+                if not isinstance(path.subpaths, Unknown):
+                    for subpath in path.subpaths:
+                        assert_type(subpath.written_as, pdfacts.SubpathSource | Unknown)
         assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
         assert_type(pdfacts.annotations(document, 0), tuple[pdfacts.Annotation, ...] | Unknown)
+        streams = pdfacts.appearances(document, 0, max_bytes=1024)
+        assert_type(streams, tuple[pdfacts.AppearanceStream, ...] | Unknown)
+        if not isinstance(streams, Unknown):
+            for stream in streams:
+                assert_type(stream.annotation, pdfacts.AnnotationRef)
+                assert_type(stream.kind, pdfacts.AppearanceKind | None)
+                assert_type(stream.state, pdfacts.Name | None)
+                assert_type(stream.ref, pdfacts.ObjectRef | None)
+                assert_type(stream.bbox, pdfacts.Rect | None | Unknown)
+                assert_type(stream.matrix, pdfacts.Matrix | None | Unknown)
+                assert_type(stream.data, bytes | Unknown)
         assert_type(pdfacts.fields(document), tuple[pdfacts.Field, ...] | Unknown)
         assert_type(
             pdfacts.scripts(document, max_script_bytes=1024), tuple[pdfacts.Script, ...] | Unknown
@@ -50,6 +76,9 @@ def read(data: bytes) -> None:
         else:
             for glyph in glyphs:
                 assert_type(glyph, pdfacts.Glyph)
+                assert_type(glyph.quad, pdfacts.Quad | Unknown)
+                assert_type(glyph.font_name, pdfacts.Name | None | Unknown)
+                assert_type(glyph.fill_colour, pdfacts.DisplayColour | None | Unknown)
 
     assert_type(pdfacts.recover(data), pdfacts.Recovery)
     assert_type(pdfacts.decrypt(data, password=""), pdfacts.Decryption)
