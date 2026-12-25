@@ -2014,9 +2014,15 @@ inline-image rules stated above for `max_forms_per_page`:
   parsed by PDFium, so its bytes are not counted here;
 - each tiling pattern once per pattern stream, each soft mask group once per
   group and fallback resource context — the same once-for-the-page keys as
-  `max_forms_per_page` above — and each glyph procedure stream of each Type 3
-  font the page can reach once for that font (the procedure's decoded bytes,
-  not the `257 x largest` multiple `max_forms_per_page` uses for its count);
+  `max_forms_per_page` above — and each Type 3 font the page can reach as
+  **257 times its largest procedure's decoded bytes** (`256 + 1 = 257`, the
+  same multiple `max_forms_per_page` uses for its form count: PDFium parses
+  a glyph procedure again for each code that shows it, and 257 bounds that
+  work as it bounds `max_forms_per_page`'s count). Each procedure stream's
+  size is measured once to find the largest; one procedure stream named
+  under several `/CharProcs` names is one procedure stream of that size,
+  multiplied by 257 and not by the number of names (decision amended
+  2026-12-25 after review 235);
 - for each annotation, each stream of its normal appearance once for that
   annotation (hidden annotations too), so two annotations that share one
   appearance stream each add its bytes.
@@ -2051,10 +2057,17 @@ the file's size:
 - With `/FlateDecode` (alone, or last in a filter list after ASCII filters):
   the data is inflated in pieces of at most 64 KiB that are counted and
   dropped, never holding the whole decoded content and never inflating more
-  than what is left of the limit plus one byte. With a predictor in
-  `/DecodeParms` the bytes before the predictor is removed are counted (the
-  predictor step removes bytes per row and adds none). Flate data is damaged
-  for this limit when `zlib` raises an error on it, when its end is missing
+  than what is left of the limit plus one byte. A `/Predictor` other than the
+  integer 1 in a `/DecodeParms` dictionary of the stream makes the size
+  undetermined (`LimitUncheckedError`) and is refused when `/DecodeParms` is
+  read, before the stream is inflated for sizing and before PDFium loads the
+  page: QPDF pads an incomplete last row to a whole row and allocates row
+  buffers of `/Columns`, so pre-predictor bytes do not bound decoded size
+  (measured in review 235: 13 inflated bytes with `/Columns 200000000` took
+  813 MiB to 1.6 GB at page load; even empty Flate data allocates row
+  buffers). A `/Predictor` of 1 or an absent `/Predictor` is ordinary Flate
+  (decision amended 2026-12-25). Flate data is damaged for this limit when
+  `zlib` raises an error on it, when its end is missing
   (`eof` not reached after all input was fed), or when bytes other than one
   line end follow the end of the Flate stream. One line end — LF (`\n`), CR
   (`\r`) or CRLF (`\r\n`) — is accepted there because `/Length` of real
@@ -2064,8 +2077,11 @@ the file's size:
 - `/ASCIIHexDecode` and `/ASCII85Decode` are accepted alone, in filter lists
   of them, and before a single `/FlateDecode` at the end of a list. They are
   decoded whole in the order the list gives for decoding (EOD `>` or `~>`,
-  or end of data); their decoded output is never larger than their input.
-  Without a following Flate, the counted size is the length of that decoded
+  or end of data). ASCIIHex output is no larger than its input; ASCII85
+  output can grow fourfold (`z` becomes four zero bytes), so ASCII85 output
+  is at most four times the input's byte length (and at a following ASCII85
+  step in a list up to fourfold of that input again). Without a following
+  Flate, the counted size is the length of that decoded
   output; with Flate last, that output is inflated in pieces as above. Data
   that is not valid ASCIIHex or ASCII85 under those rules makes the size
   undetermined.
@@ -2104,9 +2120,13 @@ Errors raised, with their attributes:
 What remains per byte of content that fits: while pdfacts sizes one stream it
 holds that stream's raw decrypted bytes once, at most the size of the file,
 and decoded Flate bytes only in pieces of at most 64 KiB; ASCIIHex and
-ASCII85 outputs are held whole and are no larger than their input, and exact
-sizes found are kept as small integers for the rest of the walk so a form
-drawn many times is sized once. After a stream's size fits, QPDF still parses
+ASCII85 outputs are held whole before sizing, where ASCIIHex output is no
+larger than its input and ASCII85 output can grow fourfold (`z` becomes
+four bytes), so one ASCII85 decoding step can hold up to four times the raw
+stream's byte length (and a further ASCII85 step up to fourfold of that
+again) — memory bounded by a multiple of file size rather than by this
+content limit. Exact sizes found are kept as small integers for the rest
+of the walk so a form drawn many times is sized once. After a stream's size fits, QPDF still parses
 its operators and arrays and PDFium still parses the page. QPDF builds an
 array in a content stream whole before it hands operators out, at about 130
 bytes of memory for each byte of content in an array (measured in #213: an

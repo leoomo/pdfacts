@@ -3890,9 +3890,10 @@ class _ParsedStreams:
     With `max_bytes` given (#213), the same walk also sums decoded content
     bytes: the page's `/Contents` stream parts together (not the joining
     spaces), each form each time it is drawn down to _FORM_DEPTH, tiling
-    patterns and soft mask groups under their `_defer` once-keys, each Type 3
-    glyph procedure stream once per font the page reaches, and each stream of
-    each annotation's normal appearance per annotation. Each stream's size is
+    patterns and soft mask groups under their `_defer` once-keys, 257 times
+    the largest glyph procedure's decoded bytes per Type 3 font the page
+    reaches, and each stream of each annotation's normal appearance per
+    annotation. Each stream's size is
     taken before QPDF parses it, Flate in pieces that are dropped, stopping at
     the first stream where `max_bytes` (or `max_forms` when also given) is passed.
     """
@@ -3968,8 +3969,8 @@ class _ParsedStreams:
             if self._max_bytes is None:
                 total += sum(font.count() for font in self._fonts.values())
             else:
-                # Glyph procedure bytes were spent in _procedures; only their
-                # form count (257 x largest) is added here.
+                # Glyph procedure bytes (257 x largest procedure bytes per font)
+                # were spent in _procedures; only their form count is added here.
                 for font in self._fonts.values():
                     count = font.count()
                     total += count
@@ -4240,20 +4241,26 @@ class _ParsedStreams:
         the others parse themselves only, so they are read with no resources."""
         procs = _dict_of(record.font.get("/CharProcs"))
         self._names(procs)
+        largest_bytes = 0
         for proc in procs.values() if procs is not None else ():
             if isinstance(proc, pikepdf.Stream):
                 if self._max_bytes is not None:
-                    # Size and budget the procedure before decoding it for
-                    # _PARSES_MORE; its bytes count once here, so _plain_stream
-                    # below computes its form count without spending again.
-                    self._spend(self._own_bytes(proc))
+                    # Size each procedure before decoding it for _PARSES_MORE
+                    # (bounded by what is left: a larger one passes the budget
+                    # multiplied by 257 too). Spend only below: 257 times the
+                    # largest procedure's bytes per font (#213 amended decision).
+                    proc_bytes = self._own_bytes(proc)
                 if _PARSES_MORE.search(proc.read_bytes()):
                     raise _CannotCount(
                         "a glyph procedure of a Type 3 font may make PDFium parse another stream"
                     )
                 record.largest = max(record.largest, self._plain_stream(proc, _ALONE, 0))
+                if self._max_bytes is not None:
+                    largest_bytes = max(largest_bytes, proc_bytes)
             else:
                 _read_otherwise(proc, self._compressed)
+        if self._max_bytes is not None:
+            self._spend(_TYPE3_CODES * largest_bytes)
         return 0
 
     def _first(self, key) -> bool:
@@ -7654,6 +7661,7 @@ _CB_ASCII_NAMES = (_CB_HEX, _CB_A85)
 # At most 64 KiB of inflated output is held at once, whatever the limit.
 _CB_PIECE = 65_536
 _CB_FILTER = "a content stream uses a filter or filter list whose size cannot be bounded"
+_CB_PREDICTOR = "a content stream uses /FlateDecode with /Predictor other than 1"
 _CB_ASCII = "the ASCIIHex or ASCII85 data of a content stream is malformed"
 _CB_UNCOUNTED = (
     "QPDF cannot read a content stream of the page, or warns that it misread an"
@@ -7807,11 +7815,35 @@ def _flate_size(data: bytes, remaining: int) -> int | None:
     return None
 
 
+def _flate_predictor_other_than_one(stream: pikepdf.Stream) -> bool:
+    """Whether a `/DecodeParms` dictionary of a Flate stream gives `/Predictor`
+    other than the integer 1 (above 1, non-integer, null or bool). QPDF pads an
+    incomplete last row to a whole row and allocates row buffers of `/Columns`,
+    so pre-predictor bytes do not bound decoded size (#213 amended decision of
+    2026-12-25). Only Flate uses `/Predictor` among our accepted filters."""
+    params = stream.get("/DecodeParms")
+    if isinstance(params, pikepdf.Dictionary):
+        candidates = [params]
+    elif isinstance(params, pikepdf.Array):
+        candidates = [
+            params[i] for i in range(len(params)) if isinstance(params[i], pikepdf.Dictionary)
+        ]
+    else:
+        return False
+    for parms in candidates:
+        if "/Predictor" in parms:
+            pred = _integer(parms.get("/Predictor"))
+            if pred is None or pred != 1:
+                return True
+    return False
+
+
 def _content_bytes_of(stream: pikepdf.Stream, remaining: int) -> int:
     """Decoded byte size of `stream` for max_content_bytes_per_page: exact size
     when at most `remaining` (for ASCII-only or unfiltered streams always exact),
     else `remaining` plus one. Raises _SizeUndetermined when the size cannot be
-    bounded cleanly within these rules (#213 decision of 2026-12-24)."""
+    bounded cleanly within these rules (#213 decision of 2026-12-24 as amended
+    2026-12-25)."""
     if stream.get("/F") is not None or stream.get("/FFilter") is not None:
         raise _SizeUndetermined(_STREAM_ELSEWHERE)
     names = _content_filter_names(stream.get("/Filter"))
@@ -7821,6 +7853,8 @@ def _content_bytes_of(stream: pikepdf.Stream, remaining: int) -> int:
     prefixes = names[:-1] if flate_at_end else names
     if any(name not in _CB_ASCII_NAMES for name in prefixes):
         raise _SizeUndetermined(_CB_FILTER)
+    if flate_at_end and _flate_predictor_other_than_one(stream):
+        raise _SizeUndetermined(_CB_PREDICTOR)
     try:
         data = stream.read_raw_bytes()
     except (pikepdf.PdfError, RuntimeError):
