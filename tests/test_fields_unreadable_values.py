@@ -580,25 +580,46 @@ def _opened_damage_in_stream(acroform: bytes, field_in_stream: bool) -> bytes:
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "catalog_rule_a"),
     [
-        _opened_damage_direct(b"]"),
-        _opened_damage_direct(b"<< /Fields [5 0 R << /T (y) /FT /Tx /V ] >>] >>"),
-        _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=True),
-        _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=False),
-        _opened_damage_in_stream(b"6 0 R", field_in_stream=False),
-        _opened_damage_direct(b"<< /Fields ] >>"),
-    ],
-    ids=[
-        "acroform in the catalog",
-        "value of a direct field",
-        "catalog field and value in one object stream",
-        "catalog and value in one object stream",
-        "acroform in the catalog's object stream",
-        "fields in a direct acroform",
+        pytest.param(_opened_damage_direct(b"]"), True, id="acroform in the catalog"),
+        pytest.param(
+            _opened_damage_direct(b"<< /Fields [5 0 R << /T (y) /FT /Tx /V ] >>] >>"),
+            True,
+            id="value of a direct field",
+        ),
+        pytest.param(
+            _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=True),
+            False,
+            id="catalog field and value in one object stream",
+        ),
+        pytest.param(
+            _opened_damage_in_stream(b"<< /Fields [5 0 R] >>", field_in_stream=False),
+            False,
+            id="catalog and value in one object stream",
+        ),
+        pytest.param(
+            _opened_damage_in_stream(b"6 0 R", field_in_stream=False),
+            False,
+            id="acroform in the catalog's object stream",
+        ),
+        pytest.param(
+            _opened_damage_direct(b"<< /Fields ] >>"), True, id="fields in a direct acroform"
+        ),
     ],
 )
-def test_review206_damage_heard_while_the_view_opens_gives_whole_unknown(data):
+def test_review206_damage_heard_while_the_view_opens_gives_whole_unknown(data, catalog_rule_a):
+    if catalog_rule_a:
+        # The stray `]` sits directly in catalog object 1: QPDF warns at open that
+        # it mis-read object 1, so rule A (#220 round 12) makes every QPDF value
+        # Unknown(engines-disagree) in every prior-reader order.
+        rule_a_u = Unknown(UnknownReason.ENGINES_DISAGREE, "QPDF mis-read the catalog")
+        for prior, r1, r2 in _call_orders(data):
+            assert r1 == r2 == rule_a_u, (prior, r1)
+        with pdfacts.open(data) as doc:
+            pdfacts.fields(doc)
+            assert rule_a_u.detail in doc.warnings
+        return
     _assert_whole_unknown_in_all_orders(data)
     with pdfacts.open(data) as doc:
         pdfacts.fields(doc)

@@ -1862,6 +1862,19 @@ def test_an_image_entry_longer_than_pdfium_keeps_leaves_the_page_unchecked(writt
     width = b"%0*d" % (written, len(samples))
     content = b"BI /W " + width + b" /H 1 /CS /G /BPC 8 ID " + samples + b"EI"
     data = page_file(content, FX, BOX)
+    if written > 256:
+        # The file-wide numeric check (#220) runs before the page count.
+        from test_tokens_read_otherwise import raw_long_detail
+
+        with pytest.raises(LimitUncheckedError) as raised:
+            pdfacts.open(data, limits=Limits(max_forms_per_page=10))
+        assert raised.value.limit == "max_forms_per_page"
+        assert raised.value.reason == pdfacts.Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(written)
+        )
+        # The same width in a compressed stream reaches the page-level check.
+        packed = stream(zlib.compress(content), b"/Filter /FlateDecode")
+        data = page_file(b"", FX, {**BOX, 5: packed})
     if refused:
         unchecked(data)
     else:

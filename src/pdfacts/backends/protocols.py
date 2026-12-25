@@ -1010,6 +1010,10 @@ class ObjectReader(Protocol):
         """Whether each compressed object is named once in its stream, at its index."""
         ...
 
+    def tokens_read_otherwise(self) -> str | None:
+        """First number over 256 bytes or wrong-generation reference in syntax (#220)."""
+        ...
+
     def security_handler_revision(self) -> int | None:
         """/R of the security handler; None where the file is read as not encrypted."""
         ...
