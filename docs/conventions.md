@@ -1753,6 +1753,34 @@ Each of these that is counted once is counted once for the page, however
 often the forms that use it are drawn; drawing them in another order, with the
 state each drawing inherits unchanged, does not change the count (#266).
 
+For `Do` and `gs` where the operand at the name's place is not a name (or
+none stands there), the count refuses the page with `LimitUncheckedError`
+when PDFium could parse something from that operand: for `Do`, where a form
+stands in `/XObject` of the stream's resources or of those it falls back on;
+for `gs`, where a state in `/ExtGState` of either resources holds a mask
+`/G` group under any key whose first four bytes are `SMas` (found through the
+names the file writes, with the 32-key bound above, looked up by key without
+listing a state's entries). PDFium takes both operands with `GetString` and
+the last operand: a string gives its bytes and looks up a name of those exact
+bytes (not cut short like a name token), a boolean gives `true` or `false`,
+and numbers, arrays, dictionaries, `null` or no operand give the empty name,
+which PDFium was measured to find nothing for even when an empty name key
+exists. Refusing non-name operands wherever such forms or mask groups stand
+refuses some of these harmless cases too, which can only refuse more
+(measured with PDFium 161.0.8216.0 rendering and page objects, 2026-12-25,
+#271).
+
+When `gs` names a state, the count checks every key beginning with the four
+bytes `SMas` that the file writes in that state, by key and not only
+`/SMask`, and counts each mask `/G` group found under the same rules as an
+`/SMask` group above. A `Tf` whose operand is a string selects a font for
+PDFium by the string's bytes, the way a name does; where it selects a Type 3
+font the glyph procedures are already counted by the Type 3 reachability
+rule above, inside forms and with inherited resources alike, so a string
+operand of `Tf` is not refused by itself (name operands over 254 bytes after
+the slash stay refused under the overlong-name rule above) (measured
+2026-12-25, #271).
+
 A Type 3 font the page can reach counts 257 times its largest glyph
 procedure, once per page however often and wherever it is used (#266). The
 page reaches each Type 3 font in a `/Font` of the resources a counted stream
