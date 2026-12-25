@@ -41,6 +41,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
     TextPaint,
@@ -374,6 +375,12 @@ class FeatureAccess:
         return _qpdf_call(
             lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
         )
+
+    def path_operand_fault(self, index: int) -> tuple[PathOperandFinding, ...]:
+        """Findings of the path-operand scan over the page and its selected
+        appearances (for paths()), read in its own prepared QPDF view; adds
+        no warnings to Document.warnings."""
+        return _qpdf_call(lambda: self._qpdf_ready().path_operand_fault(index))
 
     @contextmanager
     def colour_pairing(self) -> Iterator[None]:
