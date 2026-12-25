@@ -69,6 +69,36 @@ may break callers.
   in arrays or dictionaries of an inline image header, as well as at the top
   level; `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and
   lines", "Damaged files", #220).
+
+- `paths()` no longer reports as known a line width, points or colour that
+  PDFium substituted silently for a malformed path operand (#276). A listed
+  path operator whose operands are wrong in type or count (`(3) w`, `cm` with
+  fewer than six numbers, `Do` without one name, `0 1 rg`) gives one
+  whole-page `Unknown` with reason `invalid-in-file`. A colour-operator fault
+  in a scope that sets a pattern colour keeps the answer of the colour rules
+  instead, and does not hide a later fault of another operator. `J` and `j`
+  accept whole-valued reals such as `1.0`. The scan reads a copy of the
+  content in which 0x80 and 0xFF are white space and a raw 0x0B byte is not,
+  as PDFium reads them; QPDF reads the opposite. Where the scan itself cannot
+  read the content, the page gives `Unknown` with reason `unreadable`, except
+  that an annotation whose facts are already unknown keeps its unknown
+  placeholder; a warning alone changes nothing. Content parse warnings, such
+  as an unclosed `<<` or an inline image QPDF ends early, are named as
+  boundaries (#297). `images()` does not change. The conventions also describe
+  a non-integer `/Rotate` under the page check rule and three omissions of
+  `TextRules.V1`, without changing either.
+
+- `PageGeometry.user_unit` is `Unknown(unreadable)` where QPDF warns that it
+  mis-read the `/UserUnit` of the pages, such as one that names a damaged
+  object; it was 1.0, the value of an absent key. A name with a stray `#`,
+  which QPDF keeps, is no such warning. `open()` reads the units of all
+  pages right after QPDF's walk of the page tree, so the answer does not
+  depend on what was read first. A mis-read the walk heard, such as a damaged
+  object in the page dictionary or its object stream, leaves the units unknown
+  too, except a duplicated key that #195 relaxes. QPDF's warning is then
+  among the document's warnings from `open()`, and like any mis-read it makes
+  `annotations()` and `widgets()` unknown and `max_forms_per_page` refuse on
+  every page, not only once the damaged page was read (#288).
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
   default may be added to one, and `PdfactsError` and `LimitError` may stop

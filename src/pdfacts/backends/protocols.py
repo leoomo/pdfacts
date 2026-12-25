@@ -58,6 +58,24 @@ class PageObject:
     user_unit: float | None
     # True when the key is there and holds anything but such a number.
     user_unit_invalid: bool
+    # True when QPDF warned while it read the /UserUnit of the pages: a
+    # damaged value reads as null, as an absent key does (#288).
+    user_unit_unreadable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PathOperandFinding:
+    """One finding of the path-operand scan for a page (#276)."""
+
+    # None for the page's content scope, or the position in /Annots of the
+    # annotation whose selected normal appearance stream was scanned.
+    appearance_index: int | None
+    # "invalid-in-file" for an operator operand fault, "unreadable" where an
+    # exception in the scan prevented checking the scope.
+    reason: str
+    detail: str
+    # Operator name of an operand fault; None for reason "unreadable".
+    operator: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

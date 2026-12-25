@@ -156,6 +156,176 @@ def test_a_user_unit_that_is_not_a_number_above_zero_is_invalid(text):
     assert user_unit.reason is UnknownReason.INVALID
 
 
+def two_pages_sharing_unit(written: bytes, unit: bytes) -> bytes:
+    """Two pages whose /UserUnit is `written`, with object 6 holding `unit`."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page % written,
+            4: page % written,
+            6: unit,
+        },
+        1,
+    )
+
+
+# Object 6 is an array close alone: QPDF warns and reads it as null, which is
+# also what an absent key gives (#288).
+UNREADABLE_UNIT = two_pages_sharing_unit(b"/UserUnit 6 0 R", b"]")
+
+
+@pytest.mark.parametrize("first", ["page 0", "page 1", "inspect"])
+def test_a_user_unit_qpdf_warns_of_is_unreadable_on_every_page_whatever_is_read_first(first):
+    with pdfacts.open(UNREADABLE_UNIT) as document_:
+        if first == "inspect":
+            pdfacts.inspect(document_)  # reads every object of the file
+        elif first == "page 1":
+            document_.pages[1]
+        units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+        for unit in units:
+            assert isinstance(unit, Unknown)
+            assert unit.reason is UnknownReason.UNREADABLE
+        # The warning is given once, as QPDF gives it, for object 6.
+        warned = [text for text in document_.warnings if "(object 6 0, offset" in text]
+        assert len(warned) == 1 and "unexpected array close" in warned[0]
+
+
+def one_page(written: bytes, objects: dict[int, bytes] | None = None) -> bytes:
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: page % written,
+            **(objects or {}),
+        },
+        1,
+    )
+
+
+def _in_object_stream() -> bytes:
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    }
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /UserUnit 6 0 R >>"
+    )
+    return build_with_object_stream(objects, [(3, page), (6, b"]")], {3: 0, 6: 1}, 1)
+
+
+# Where the walk of open() already resolved the damaged object (#288 review
+# 203): the page's own dictionary, an object /Resources shares, an object
+# stream that holds the page. Each warns that it reads an array close as null.
+@pytest.mark.parametrize(
+    "data",
+    [
+        one_page(b"/Resources << >> /UserUnit ]"),
+        one_page(b"/Resources 6 0 R /UserUnit 6 0 R", {6: b"]"}),
+        _in_object_stream(),
+        one_page(b"/Resources << >> /UserUnit 2 /Foo ]"),
+    ],
+    ids=["in the page", "shared with /Resources", "in an object stream", "beside a damaged key"],
+)
+def test_a_user_unit_the_walk_heard_damaged_is_unreadable(data):
+    with pdfacts.open(data) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        assert any("unexpected array close" in text for text in document_.warnings)
+
+
+# A key written twice in the page's dictionary warns in the walk. Where both
+# engines keep the last of two integers, the warning is relaxed (#195) and the
+# unit stays known; any other duplicate is a mis-read and leaves it unknown.
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (b"/Resources << >> /Rotate 0 /Rotate 0 /UserUnit 2", 2.0),
+        (b"/Resources << >> /UserUnit 2 /UserUnit 3", 3.0),
+        (b"/Resources << >> /Foo (a) /Foo (b) /UserUnit 2", None),
+    ],
+    ids=["relaxed beside", "relaxed unit", "not relaxed"],
+)
+def test_a_duplicated_key_in_the_walk_follows_the_relaxed_rule(written, expected):
+    with pdfacts.open(one_page(written)) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert any("duplicate" in text for text in document_.warnings)
+        if expected is None:
+            assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        else:
+            assert unit == expected
+
+
+# A name with a stray # is kept by QPDF, which loses nothing: it leaves the
+# units known, and a unit that is such a name is invalid, as for any name.
+def test_a_stray_hash_name_leaves_the_units_of_other_pages_known():
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    for written, first in (
+        (b"/UserUnit 2 /Foo /A#zz", 2.0),
+        (b"/UserUnit /A#zz", UnknownReason.INVALID),
+    ):
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                3: page % written,
+                4: page % b"",
+            },
+            1,
+        )
+        with pdfacts.open(data) as document_:
+            units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+            assert any("stray #" in text for text in document_.warnings)
+        if isinstance(first, float):
+            assert units[0] == first
+        else:
+            assert isinstance(units[0], Unknown) and units[0].reason is first
+        assert units[1] == 1.0
+
+
+def test_a_damaged_user_unit_refuses_every_page_alike_whatever_is_read_first():
+    # Three pages, only the middle one names the damaged object 6. The
+    # warning is heard in open(), so the form limit, which refuses a page
+    # where QPDF mis-read an object, refuses each page, in every order.
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            3: page % b"",
+            4: page % b"/UserUnit 6 0 R",
+            5: page % b"",
+            6: b"]",
+        },
+        1,
+    )
+    for order in ((0, 1, 2), (1, 0, 2), (2, 1, 0)):
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document_:
+            for index in order:
+                with pytest.raises(LimitUncheckedError):
+                    document_.pages[index]
+
+
+@pytest.mark.parametrize(
+    ("written", "unit", "expected"),
+    [
+        (b"/UserUnit 6 0 R", b"null", 1.0),
+        (b"/UserUnit null", b"null", 1.0),
+        (b"", b"null", 1.0),
+        (b"/UserUnit 6 0 R", b"2", 2.0),
+    ],
+)
+def test_a_clean_user_unit_is_read_as_written(written, unit, expected):
+    with pdfacts.open(two_pages_sharing_unit(written, unit)) as document_:
+        assert [document_.pages[index].geometry.user_unit for index in (1, 0)] == [
+            expected,
+            expected,
+        ]
+        assert document_.warnings == ()
+
+
 @pytest.mark.parametrize(("written", "expected"), [(-90, 270), (450, 90), (45, 0)])
 def test_rotations_as_written_pass_the_cross_check(written, expected):
     page = first_page(cases.rotated(written).data)

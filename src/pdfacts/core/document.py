@@ -41,6 +41,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
     TextPaint,
@@ -379,6 +380,12 @@ class FeatureAccess:
         return _qpdf_call(
             lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
         )
+
+    def path_operand_fault(self, index: int) -> tuple[PathOperandFinding, ...]:
+        """Findings of the path-operand scan over the page and its selected
+        appearances (for paths()), read in its own prepared QPDF view; adds
+        no warnings to Document.warnings."""
+        return _qpdf_call(lambda: self._qpdf_ready().path_operand_fault(index))
 
     @contextmanager
     def colour_pairing(self) -> Iterator[None]:
@@ -1071,6 +1078,10 @@ def _intersection(first: Box, second: Box) -> Box | None:
 
 def _user_unit(page: PageObject) -> float | Unknown:
     """1.0 when absent, the default ISO 32000 defines; unknown when not usable."""
+    if page.user_unit_unreadable:
+        return Unknown(
+            UnknownReason.UNREADABLE, "QPDF warns while it reads the /UserUnit of the pages"
+        )
     if page.user_unit_invalid:
         return Unknown(UnknownReason.INVALID, "UserUnit is not a number greater than 0")
     if page.user_unit is None:

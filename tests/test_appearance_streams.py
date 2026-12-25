@@ -773,7 +773,10 @@ import pdfacts
 
 with pdfacts.open(Path(sys.argv[1]).read_bytes()) as document:
     base_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
+    document.warnings
+    started = time.process_time()
     found = pdfacts.appearances(document, 0, BOUND)
+    read_cpu = time.process_time() - started
 done.set()
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
 base_rss = min(base_rss, peak)
@@ -788,12 +791,14 @@ print(json.dumps({
     "reasons": sorted(reasons) if reasons is not None else None,
     "peak_mb": peak / (1024 * 1024),
     "grown_mb": (peak - base_rss) / (1024 * 1024),
+    "read_cpu": read_cpu,
 }))
 """
 
 
-def test_large_inflating_appearance_streams_under_shared_bound_use_bounded_memory():
-    comp = zlib.compress(bytes(32 << 20), 1)
+def _read_inflating_appearances(megabytes: int) -> dict:
+    """Read, in a child, eight appearance streams of `megabytes` MiB each, inflated."""
+    comp = zlib.compress(bytes(megabytes << 20), 1)
     body = b"<< /Length %d /Filter /FlateDecode /BBox [0 0 10 10] >>\nstream\n%s\nendstream" % (
         len(comp),
         comp,
@@ -803,25 +808,31 @@ def test_large_inflating_appearance_streams_under_shared_bound_use_bounded_memor
     data = one_widget_file(b"/AP << /N << " + states + b" >> >>", objects)
     scratch = Path(__file__).resolve().parent.parent / "bench" / "out"
     scratch.mkdir(parents=True, exist_ok=True)
-    pdf_path = scratch / "appearance-bomb-192.pdf"
+    pdf_path = scratch / f"appearance-bomb-192-{megabytes}.pdf"
     pdf_path.write_bytes(data)
-
-    t0 = time.monotonic()
     proc = subprocess.run(
         [sys.executable, "-c", MEMORY_CHILD, str(pdf_path), str(1_200_000_000), "1000"],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
-    wall = time.monotonic() - t0
     assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
     summary = json.loads(proc.stdout.strip().splitlines()[-1])
     assert summary["count"] == 8 and summary["reasons"] == ["not-read"], summary
+    return summary
+
+
+def test_large_inflating_appearance_streams_under_shared_bound_use_bounded_memory():
+    large = _read_inflating_appearances(32)
     # What the read added to the process: 256 MiB of data is never inflated.
     # The process's own size before the read depends on the platform (about
     # 100 MiB on macOS, 140 MiB on Linux), so it is no bound.
-    assert summary["grown_mb"] < 32.0, summary
-    assert wall < 2.0, wall
+    assert large["grown_mb"] < 32.0, large
+    # Nor is it inflated and dropped: 32 times the data takes many times as
+    # long to inflate, a read that stops at the bound about as long. A bound
+    # in seconds would measure the machine (#304).
+    small = _read_inflating_appearances(1)
+    assert large["read_cpu"] < 3 * max(small["read_cpu"], 5e-3), (small, large)
 
 
 def test_non_utf8_state_name_listed_and_read():
