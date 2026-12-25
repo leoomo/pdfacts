@@ -697,21 +697,13 @@ def test_appearance_under_undecodable_filter_keeps_main_placeholder():
 
 
 def test_unclosed_dict_warning_boundary_for_issue_297():
-    # QPDF swallows the remaining operators. The pattern check detects the
-    # hidden content (#297), but the operand scan still misses (3) w (#317).
+    # Replay finds operators hidden from the operand scan (#317).
+    # The document still carries the original parse warning.
     data = _page_pdf(b"<< 1 n 5 w (3) w 10 10 30 30 re B")
     with pdfacts.open(data) as doc:
         got = pdfacts.paths(doc, 0)
         heard = list(doc.warnings)
-    assert isinstance(got, tuple), got
-    assert len(got) == 1
-    (path,) = got
-    assert path.subpaths[0].rect == Rect(10.0, 10.0, 40.0, 40.0)
-    assert path.stroke is True
-    assert path.line_width == 0.0
-    for colour in (path.fill_colour, path.stroke_colour):
-        assert isinstance(colour, Unknown)
-        assert colour.reason is UnknownReason.UNREADABLE
+    assert got == Unknown(UnknownReason.UNREADABLE, _SCAN_UNREAD_DETAIL)
     assert any("parse error while reading object" in w for w in heard), heard
 
 

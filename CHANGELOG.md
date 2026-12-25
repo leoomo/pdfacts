@@ -267,6 +267,13 @@ may break callers.
 
 ### Fixed
 
+- `paths()` now gives whole-page `Unknown` with reason `unreadable` when
+  the operand scan finds that PDFium reads an operator inside what QPDF
+  takes for a dictionary or array (#317). Previously a hidden `(3) w`
+  could give a known line width of 0. The rule also covers valid and
+  text-only operators. An annotation whose facts are already unknown
+  keeps its placeholder. A parse warning alone leaves the answer unchanged.
+  `images()` is unaffected.
 - A raw `0x0B` in a name or immediately before its slash in the trailer,
   catalog or page tree could make `PageRef` identify a different page from
   the one PDFium drew, even when both engines agreed on the page count and

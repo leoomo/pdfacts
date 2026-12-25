@@ -84,17 +84,21 @@ for _code in (0x7F, 0x9F, 0xAD):
 def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     """The paths the page draws, in drawing order; or why they are unknown.
 
-    On every page: `Unknown` with reason `invalid-in-file` for the whole page
-    where QPDF's reading finds a listed operator with operands wrong in type
-    or count — except that on a page (or selected appearance) that sets a
-    pattern colour, a fault in a colour operator keeps the documented pattern
-    colour answer and does not hide a later non-colour fault — and `Unknown`
-    with reason `unreadable` where QPDF reaches a parser limit with content
-    left unread or another exception stops the operand scan, unless that
-    scope is an annotation whose facts are already unknown
-    (docs/conventions.md, "Paths and images"). `images()` is not affected by
-    this check. Subpaths carry `written_as`, how QPDF's walk read their origin,
-    independent of `shape`, `rect` and `quad`.
+    Where QPDF reads a listed operator with operands wrong in type or count,
+    the whole page gives `Unknown` with reason `invalid-in-file`. On a page
+    or selected appearance that sets a pattern colour, a colour-operator
+    fault keeps the documented pattern colour answer and does not hide a
+    later fault in a non-colour operator.
+
+    An exception in the operand scan gives whole-page `Unknown` with reason
+    `unreadable`, unless the affected annotation's facts are already unknown.
+    This includes a parser limit that leaves content unread and a finding
+    that PDFium reads an operator where QPDF still reads a dictionary or
+    array, even if the operator has valid operands. A content parse warning
+    alone does not stop the scan. See docs/conventions.md, "Paths and images".
+
+    `images()` is unaffected by this check. Subpaths carry `written_as`, how
+    QPDF's walk read their origin, independent of `shape`, `rect` and `quad`.
 
     Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
