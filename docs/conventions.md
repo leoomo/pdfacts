@@ -2243,9 +2243,13 @@ an object by the rule above.
 
 What the limits do not hold:
 
-- What a stream decodes to. The operators of a content are read one after
+- What a stream decodes to, except for the content streams visited by the
+  page walk when `max_content_bytes_per_page` is set (#213). That limit is
+  off by default. It leaves images, font files, object streams and total
+  process memory unbounded. The operators of a content are read one after
   another and take no memory each, but the different names they use do, and one
   array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
+  That limit bounds such an array only by bounding the content it stands in.
 - The number of operators in a content, and so the time it takes to read.
 - An object stream is decoded before `max_objects` is checked, a page's content
   before `max_forms_per_page` is.
