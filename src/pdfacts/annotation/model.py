@@ -45,8 +45,8 @@ class Annotation:
     - `ref`: Which annotation: its page, its place in `/Annots`, its kind and
       its object.
     - `rect`: The `/Rect`, in user space.
-    - `annotation_flags`: The `/F` as written, from 0 to 2^32 - 1. Where it is
-      absent, 0 for a widget and unknown for any other annotation.
+    - `annotation_flags`: The `/F`, from 0 to 2^32 - 1; 0 where it is absent,
+      as ISO 32000-1 gives it (12.5.2).
     - `contents`: The `/Contents`, decoded. None where it is absent, unknown
       where it is not a string.
     - `colour`: The `/C`, of 0, 1, 3 or 4 components. None where it is absent,

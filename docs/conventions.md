@@ -1179,7 +1179,7 @@ codes in the same order.
 
 `annotations(document, page_index)` gives the annotations of a page other
 than widgets, in the order of the page's `/Annots`, each with its place and
-its object, its `/Rect` and `/F` as the file writes them, its `/Contents`
+its object, its `/Rect` as the file writes it, its `/F`, its `/Contents`
 decoded as "Text strings and names" decodes, its `/C` colour, the
 appearance its `/AP` selects as the widget reader selects a widget's, and
 the object its `/P` names (`written_page`). A
@@ -1195,7 +1195,7 @@ held to `max_items_per_page` as `widgets()` holds it, over the whole
 | Value | Rule |
 | --- | --- |
 | rect | `/Rect` as QPDF reads it, four numbers, in user space; unknown, `invalid-in-file`, where absent or not four numbers. PDFium is not asked: it gives zeros for a `/Rect` it cannot use, as for a widget's |
-| annotation_flags | `/F` as written, an integer from 0 to 2^32 - 1; unknown, `invalid-in-file`, where absent, not an integer, or outside 32 bits |
+| annotation_flags | `/F`, an integer from 0 to 2^32 - 1; 0 where absent, the value ISO 32000-1 (12.5.2) gives it, as `paths()` and `widgets()` give it; unknown, `invalid-in-file`, where not an integer or outside 32 bits |
 | contents | `/Contents` decoded as "Text strings and names" decodes; None where absent; unknown, `invalid-in-file`, where it is not a string |
 | colour | `/C`, 0, 1, 3 or 4 numbers each from 0 to 1, as the widget reader reads a colour of `/MK`, each number given as the nearest float and its range checked on that float; None where absent; unknown, `invalid-in-file`, where it is not such an array. PDFium's colour interface does not answer `/C` (measured, 2026-10-09), so the colour is as written, like a widget's `/V` |
 | appearance | the appearance QPDF selects as PDFium draws it, with the object it is written in (`ref`, an `ObjectRef`), its `/BBox`, in the appearance's own space, and its `/Matrix`, as a PDF matrix; None where `/AP` selects none, and None for the parts the selected stream does not name; unknown, `invalid-in-file`, where a part is written and is not exactly four, or six, finite numbers — a boolean is no number, and one bad part leaves the others and the object known; unknown, `unreadable`, where QPDF cannot tell which one PDFium draws |
@@ -1808,7 +1808,7 @@ What each entry raises (measured, 2026-10-06):
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_script_bytes` no `int`; `ValueError` for a negative `max_script_bytes`; the errors of `inspect()` |
 | `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; `EngineError` |
 | `fields()`, `inspect()` | `TypeError` where the argument is no `Document`; `ClosedError`; `LimitExceededError` for `deadline_seconds`; `EngineError` |
-| `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a pixel format that is no `PixelFormat`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `max_render_pixels`; `EngineError` |
+| `Page.render()` | `ClosedError`; `TypeError` for a scale that is not a number or a region that is not a `Rect`; `ValueError` for a scale that is not finite and above 0, a pixel format that is no `PixelFormat`, a region without area on the page, a page of more pixels than PDFium addresses at this scale, or less than a pixel left; `LimitExceededError` for `deadline_seconds` and `max_render_pixels`; `EngineError` |
 | `Document.page_count`, `trailer_size`, `pages`, entering `with`; `Page.index`, `ref`, `geometry` | `ClosedError` |
 | `Document.warnings` | `ClosedError`, `EngineError` |
 | `Document.close()`, leaving `with` | `EngineError` where an engine fails to close; the document is closed all the same, and a further `close()` does nothing |
@@ -2567,8 +2567,8 @@ What the limits do not hold:
 - An object stream is decoded before `max_objects` is checked, a page's content
   before `max_forms_per_page` is.
 - `deadline_seconds` counts from the start of `open()`. It is checked before a
-  page is loaded, when a reader begins, and after the forms are counted; a step
-  that runs is not ended.
+  page is loaded or rendered, when a reader begins, and after the forms are
+  counted; a step that runs is not ended.
 
 So such a service reads each file in a process of its own, and ends it from
 outside beyond a time and a memory.

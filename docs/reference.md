@@ -178,11 +178,14 @@ the page and the cut to whole pixels, so that a region narrower than a
 pixel may give one or raise; and a scale at which the page is more
 pixels than the engine addresses.
 
-LimitExceededError when the pixels, counted from the region and the
-scale, exceed max_render_pixels; the engine is not called then. A page
-that max_forms_per_page refuses is not given out, so it is never
-rendered (docs/conventions.md, "Limits"). Memory is otherwise the
-caller's to limit.
+Each call checks deadline_seconds after acquiring the engine lock,
+even if the page was rendered before. The deadline does not interrupt
+a render in progress. If the deadline has passed or the region at
+this scale exceeds max_render_pixels, the call raises
+LimitExceededError before rendering. The document withholds pages
+refused by max_forms_per_page or max_content_bytes_per_page
+(docs/conventions.md, "Limits"). The caller is responsible for
+other memory limits.
 
 ### PageGeometry
 
@@ -812,8 +815,8 @@ too, with the form's view of it besides.
 - `ref`: Which annotation: its page, its place in `/Annots`, its kind and
   its object.
 - `rect`: The `/Rect`, in user space.
-- `annotation_flags`: The `/F` as written, from 0 to 2^32 - 1. Where it is
-  absent, 0 for a widget and unknown for any other annotation.
+- `annotation_flags`: The `/F`, from 0 to 2^32 - 1; 0 where it is absent,
+  as ISO 32000-1 gives it (12.5.2).
 - `contents`: The `/Contents`, decoded. None where it is absent, unknown
   where it is not a string.
 - `colour`: The `/C`, of 0, 1, 3 or 4 components. None where it is absent,
@@ -1999,8 +2002,9 @@ None means no limit. Each is checked as early as it can be.
   open() loads no page's content, though it reads each page's
   dictionary, and does not check it after it has begun; recover()
   checks it once the file is rebuilt and once the result is checked. Later
-  it is checked before a page is loaded and when a reader begins, also for
-  a page already given. A step that runs is not ended.
+  it is checked before a page is loaded or rendered, when a reader begins,
+  and after the forms are counted, also for a page already given. A step
+  that runs is not ended.
 - `max_render_pixels`: Pixels of one rendering, counted from the region
   and the scale; checked before the engine is called. Memory grows with
   the square of the scale, and a running engine call cannot be stopped.
