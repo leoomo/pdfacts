@@ -251,11 +251,12 @@ def test_a_standard_font_whose_descriptor_gives_no_ascent_above_zero_takes_none_
 
 def test_an_ascent_above_zero_that_is_not_above_the_descent_leaves_the_box_unknown():
     # 5e-324 is above 0, so the heights are valid; its quotient with 1000 underflows to 0.0.
-    tiny = b"0." + b"0" * 323 + b"5"
-    glyph = simple(b"/Ascent " + tiny + b" /Descent 0")
-    assert glyph.quad == Unknown(UnknownReason.INVALID, NOT_ABOVE_DESCENT)
-    # What the font gives otherwise is read.
-    assert (glyph.text, glyph.origin.x, glyph.size) == ("A", 0.0, 10.0)
+    from test_tokens_read_otherwise import raw_long_detail
+
+    tiny = b"0." + b"0" * 323 + b"5"  # 326-byte number run: rule A raw scan refuses
+    assert shown({10: SIMPLE, 11: descriptor(b"/Ascent " + tiny + b" /Descent 0")}) == Unknown(
+        UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(tiny))
+    )
 
 
 # --- a Type 3 font --------------------------------------------------------------------
