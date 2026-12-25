@@ -109,7 +109,7 @@ may break callers.
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
     **only where all of this holds**: the file's PDF header starts at byte 0
-    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    (after any prefix the warning still counts as a mis-read); the object is a type-1 xref entry of the
     latest xref table (uncompressed, never an object-stream entry) and its exact
     `N G obj` header stands at its xref offset (PDF white space or `%` comments
     between `N`, `G` and `obj`, no search); the warned dictionary's span lies
@@ -127,9 +127,9 @@ may break callers.
     `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
     while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
     `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
-    lacks /Length key`, trailer warnings and any extra text keep main's answer,
-    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
-    raises it. `recover()` still fails on any warning on its rebuilt file.
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
@@ -143,8 +143,8 @@ may break callers.
   - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
     given in the document's main QPDF views is kept in `Document.warnings` (each
     distinct message once) while not counting as a mis-read. `Document.warnings`
-    otherwise stays as on main (no new collection of joined content warnings),
-    as do quiet-view warnings and `Inspection.warnings`.
+    is otherwise collected as before (no new collection of joined content
+    warnings), as are quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
