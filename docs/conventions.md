@@ -332,6 +332,11 @@ QPDF reads as null and PDFium follows (#220). Where the resources of a form are
 given so, a name in it can stand for another form for each of them, and the
 colour can be that of the other.
 
+This limitation concerns the colour check itself. Rule A under "Object
+identity" first makes the text unknown where it detects the generation
+mismatch (#220). The colour check still cannot resolve a disagreement about
+which object the cross-reference selects.
+
 The colour spaces are read in another view of their own, with its own limit of 8.
 The alpha of the fill colour is PDFium's and leaves out the transparency groups,
 which the fill alpha has. An unknown colour leaves the text known. The colours are read only
@@ -381,6 +386,7 @@ The text of the page is unknown as a whole:
 | `not-read` | a font of another subtype than Type1, MMType1, TrueType, Type3 and Type0; a Type0 font whose `/Encoding` is not `Identity-H`, vertical writing among them; an encoding of another name than the three above; a Type 3 font whose `/FontMatrix` turns or skews; a code of a standard 14 font without `/Widths` whose glyph its AFM file lacks |
 | `invalid-in-file` | an operator of text, `q`, `Q`, `cm` or `Do` with operands ISO 32000-1 does not allow; text shown before `Tf` or `gs` sets a font; `Tf` naming a font the resources do not hold; a font entry written against ISO 32000-1, among them `/Widths` without `/FirstChar` or not ending at `/LastChar`, and a simple font or a Type 3 font without `/Widths` that is not a standard 14 font; a form that draws itself; a form whose `/Matrix` is not six numbers |
 | `unreadable` | QPDF warns while it reads the content (apart from relaxed duplicate-key warnings of #195, "Limits"), or warns that it mis-read an object of the file (apart from the relaxed duplicate-key warnings of #195, "Limits"); QPDF cannot decode a stream the text needs, the content's or a font's; a form deeper than 40 levels |
+| `unreadable` | a number of more than 255 bytes in the content or in a form it draws, of which PDFium reads 255 (#220) |
 
 The words and lines of `TextRules.V2` are made of its glyphs by the rules of
 the first rule set, the steps and thresholds the same, with two differences.
@@ -508,6 +514,18 @@ appearance's colours are read in fresh prepared views of their own, so a
 warning QPDF gives once per view is heard the same way on every call whatever
 was read before, and a warning heard in a content's or an appearance's own
 colour walk leaves only that content's or appearance's colours unread (#243).
+Those fresh views still get the same prepared state without repeating its
+Python checks — only for files that pass open's page-tree and object-stream
+checks and whose unprepared view gave no warning at all at open up to and
+including that preparation, relaxed duplicate-key warnings of #195 included
+(warnings heard at open are handed to the document in this order:
+the walked view's warnings first, then the unwalked view's): for them open()
+records during its one page-tree preparation pass which page-tree objects
+and object streams file-level preparation loads and in what order, without
+a second page-tree walk, and each fresh view loads just those objects and
+streams in that order before its walk. Every other file runs full
+preparation on each fresh view as on #243, so a damaged object not listed in a
+plan can never silence its warning (#277).
 
 An appearance is placed on the page as ISO 32000-1 (12.5.5) places it: its
 `/BBox`, transformed by its `/Matrix`, is scaled and moved onto the
@@ -523,8 +541,120 @@ annotation's facts unknown, `invalid-in-file`.
 | points | where a point is not finite in user space, `invalid-in-file` |
 | cap, join, draw mode, points, matrix | where PDFium gives none |
 | an image's values | where PDFium gives no metadata, all of them but its corners; its colour space and bits per pixel where PDFium cannot decode it (it reports 0 bits per pixel), an image in a pattern colour space among them; a pixel size outside 1 to 2^31 - 1 is `invalid-in-file` |
+| written_as | where QPDF's walk refuses the content (`unreadable`), or its paths do not agree with PDFium's (`engines-disagree`); `not-read` for a subpath a caller builds |
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
+
+`written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
+for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
+for one written with `m` and the operators after it or begun after a close
+without `m` (`h`, or a closed `re`); a subpath begun after a close begins where
+that subpath began, as its move is placed above. A subpath a caller builds
+without it has Unknown, `not-read`. `shape`, `rect` and `quad` do not depend on
+it. QPDF reads it in its own walk of the content, separate from the walks of
+colours and of the pattern check and on QPDF views opened for that call
+alone: nothing that walk reads or any warning QPDF gives it changes a colour,
+a glyph, or a warning, `images()` runs no `written_as` walk at all, and no
+object QPDF resolved or warning it spent on one walk's view is reused by
+another walk. A call's clean view serves its walks only while every walk on
+it has returned paths with no warning: a walk that warns, refuses or fails
+retires that view before the next walk, which opens a new one, and the view
+of a call is closed when the next call opens its own view or when the
+document is closed. Only `pikepdf.PdfError` and `EngineFailure` from closing
+retired views are contained (`MemoryError` and programming errors propagate);
+while such a failed close leaves a retired view unclosed, walks give
+`written_as` unknown without opening new views until a retry at the next
+call or at `close()` closes it. Colours and the
+pattern check are asked as stated below, in the order they are asked without
+`written_as`. The walk is made for page content
+and for each appearance alike, forms where they are drawn, where PDFium gives
+a path, and its results are kept for that one call only. PDFium's paths and
+QPDF's are taken one for one in drawing order: painting, number of paths and
+the first point of each, and number of subpaths of a path and the first point
+of each, must agree within the tolerance the colours use, and an `re` origin
+must have in PDFium's segments a move and four straight line segments with
+only the last closing back to the move's point. Where they do not, or the walk
+refuses the content or QPDF warns on it, `written_as` is unknown with the
+reason in the table and no other fact changes.
+For `written_as` the walk looks up no pattern colour (colours keep every rule
+stated below, among them that any `0x0B` and an inline image refuse them); a
+byte `0x0B` refuses the walk only outside a string (literal with nested
+parentheses and escapes, or hex; a `%` comment runs to CR or LF, opens no
+string by a parenthesis in it and hides no `0x0B`, so a `0x0B` in a comment is
+outside a string). An inline image refuses the walk unless both engines end it
+at the same byte (the inline image rule of "Glyphs, words and lines", measured
+from the offset of the image's own `BI` token), a `BI`, `ID` or `EI` outside it
+refuses too, and an inline image left unfinished at the end of a stream (still
+in its header, after `ID`, or after its data before `EI`) refuses it too. Where
+a part of a page's `/Contents` is no stream to QPDF, the walk refuses the
+content. So does a content stream, or any part of a page's `/Contents` array,
+that decodes to nothing while its raw bytes hold words PDFium would read as
+operators (the rule `_read_alike` states: no such raw bytes, or raw bytes with
+no operator word and nothing before them). And so does a `Do` name whose lookup
+in QPDF does not follow the file's written references: every reference along
+the lookup — from `/Resources` where it is inherited (the page and its
+ancestors) through a form's own `/Resources` and `/XObject` to the name's
+entry, and each `/Parent` step of that inheritance — must resolve to the very
+object number and generation the file writes (checked against the file's raw
+bytes at its xref offsets, not against QPDF's resolved values, which turn a
+reference to a missing generation into a placeholder), QPDF must have found
+the name in the resource dictionary the file names rather than a fallback,
+and an entry naming a non-dictionary is never a drawn stream. A form drawn
+with such a resource mismatch refuses its walk whatever shape PDFium draws.
+Two more decode and dictionary differences refuse the walk without trying
+to verify every encoding (refuse first): a `Do` operand name or a name in raw
+PDF dictionary bytes (or a duplicate key in such a raw dictionary) holding
+any byte outside printable ASCII `0x21` to `0x7E`, whether that byte was
+written literally or as a `#XX` escape (page dictionaries including nested
+inline `/Resources` and `/XObject` dicts, `/Resources` and `/XObject` dicts,
+stream dictionaries and colour-space names in the content are checked). And
+every `/Filter` and `/DecodeParms` entry of a decoded stream (a lone
+`/Contents` stream, each `/Contents` array part, each form stream drawn and
+each appearance stream walked) is verified only when every value in it is
+direct: a name, a number, or a direct array or dictionary of those (checked
+against the file's raw bytes and QPDF's reading of those direct values). Any
+indirect reference anywhere inside them, at any depth — and any other value
+such as `null`, a string or a boolean — refuses the walk without following
+references and without generation checks; an inline `/DecodeParms`
+dictionary such as `<< /Predictor 1 >>` is direct and stays known. On top of
+direct-only values, `/Filter` and `/DecodeParms` must also match in shape.
+An absent `/DecodeParms` means default parameters for every filter, whether
+`/Filter` is a name or an array; both engines read it that way. The rule:
+
+- a name filter, with `/DecodeParms` absent or a dictionary;
+- an array filter, with `/DecodeParms` absent or an array of the same length;
+- no filter, with no `/DecodeParms`.
+
+Anything else gives `Unknown` (`unreadable`). This applies to the streams the
+walk reads and to every object stream container. Two more checks run on those
+streams and containers (#169). First, `written_as` is known only when
+a valid PDF header (`_HEADER`, `%PDF-x.y` with digits) starts at byte 0: a
+prefix or a non-version header line at byte 0 makes `written_as` `Unknown`
+(`unreadable`) for every subpath in the document, and `/Filter` and `/DecodeParms` must be present identically in the
+raw dictionary and QPDF's — a key present in only one refuses before any value
+is fetched. Second, every numeric token in a raw `/Filter` or `/DecodeParms`
+value (sign and decimal point included, at any nesting depth in arrays and
+dictionaries) must be at most 10 bytes long; a longer token gives `Unknown`
+(`unreadable`). The object-stream header pairs and the
+page's `/Contents` references are read with at most 10 digits per number
+(the header pairs of every object stream container slot at container
+precheck before any compressed entry is trusted, and the page's `/Contents`
+value, the body of an indirect `/Contents` array and every array member, with
+QPDF's array and every stream member bound to the written object number and
+generation and an indirect array bound to its reference); other references
+the walk follows must resolve in QPDF to the generation written, and a
+reference token PDFium may cut short is not read as a reference, so the walk
+refuses. Any failure of these gives `Unknown` (`unreadable`). Before any resolved value is
+followed, every object stream named by a type-2 cross-reference entry is
+checked: its container must be an uncompressed type-1 stream object at
+generation 0 whose own `/Filter` and `/DecodeParms` pass the direct-only rule
+and the shape rule above. If any object stream container fails that check,
+`written_as` is `Unknown` (`unreadable`) for every subpath in the document, even
+on pages that never read an entry of that container. Neither a Pattern colour space with
+a base nor a pattern whose colour QPDF does not read as PDFium reports refuses
+the walk. A move alone still refuses it. A path whose construction would hold
+more than 20,000 subpaths in the walk's temporary list of one path's subpaths
+also refuses the walk.
 
 `paths()` gives one `Unknown` with reason `invalid-in-file` for the whole page
 where QPDF's reading of the content finds one of the operators below with
@@ -574,6 +704,23 @@ check — as PDFium also read no `w` there — and leaves the page's answer
 unchanged (line width stays 1.0 on `3 w` then `0x0B` then ` 10 10 30 30 re S`,
 measured on PDFium 161.0.8216.0). The colour rules for `0x0B` in this section
 are unchanged.
+
+For the resource lookup of a `Do` only, a name read on the copy can hold
+`0x01` in place of a raw `0x0B` of the stream. When the stream's decoded
+bytes hold neither a raw `0x01` byte nor the escape `#01`, each `0x01` in a
+`Do` name on the copy came from raw `0x0B` (raw `0x01` and `#01` are the only
+other sources of a decoded `0x01` in a name, and neither is rewritten by the
+copy's byte replacement): the name is then looked up in `/XObject` with each
+such `0x01` read back as `0x0B` — the name PDFium reads — in the drawing
+context and its fallback. A `Do` name on the copy with no `0x01` is looked up
+by its bytes unchanged (a name written `/X#0B` therefore looks up the name
+holding `0x0B`). Where the decoded stream holds raw `0x0B` together with a
+raw `0x01` byte or `#01` and a `Do` name on the copy contains `0x01`, the scan
+cannot tell which original byte that `0x01` stood for and refuses the page:
+`paths()` gives whole-page `Unknown` with reason `unreadable` and detail
+`QPDF cannot read the content to check path operands` (as for an exception in
+that scope's scan). The copy, its byte lengths and every other operator's
+check do not change.
 
 The rule runs on **every page**, whatever `page_uses_pattern` answers
 (`True`, `False` or `None`). It covers the page's content (its `/Contents`
@@ -632,6 +779,11 @@ while looking for that first non-exempt fault, so a non-exempt fault in
 another scope still makes the page unknown. `images()` neither runs this
 scan nor changes its answer, and `paths()` keeps an earlier whole-page
 `Unknown` from the checks above where it already fails before giving paths.
+
+Where QPDF stops at a parser limit with content left unread ("Limits",
+#311), the pattern check leaves every colour of that content unknown.
+The operand scan raises an exception at such a stop, so the same rule for
+an `unreadable` scope applies even when QPDF saw no faulty operand.
 
 Two boundaries of this scan are stated explicitly and not closed here:
 
@@ -834,6 +986,8 @@ checked at run time:
 | on open | both engines report the same number of pages |
 | on open, before the object streams | both engines read the file as encrypted, with the same revision of the security handler (`/R`), or both as not. QPDF takes `/Encrypt` from the newest trailer only, PDFium from the newest trailer that writes it, so an update whose trailer leaves it out hides the encryption from QPDF, which reads the file as not encrypted, or cannot open it where it needs an object stream to find the pages, while PDFium decrypts it (measured). Where this does not hold, every value from QPDF is unknown for the document; the facts read through PDFium are given as usual, though PDFium may be the engine that reads the encryption wrongly, where the cross-reference gives it another encryption dictionary than QPDF (the known gap below; measured). The check compares `/R` only. Where the newest trailer writes `/Encrypt null` or a reference to no object, neither engine decrypts the file: both read the encrypted bytes, `open()` gives the facts of those bytes with nothing to say so, and `recover()` refuses such a file (measured) |
 | on open | every object stream the cross-reference names can be read, and its header names every object once, never object 0, at the index the cross-reference gives. QPDF keeps the last of two objects with one number and finds an object by the number in the header; PDFium takes what sits at the index. Where this does not hold, every value from QPDF is unknown for the document |
+| on open | the object offsets in an object stream's header lie before the end of its data, none is repeated, and they increase in header order. Where this does not hold, every value from QPDF is unknown for the document, `invalid-in-file` (#220) |
+| on first need of a value from QPDF or of the document's warnings, cached (rule A) | refused (every value from QPDF unknown for the document, `engines-disagree`, with a detail saying what was found, while facts read through PDFium such as `visible_box`, `TextRules.V1` and rendering are given as usual) where any of these holds; excused as stated below. Excused (never refused by rule A): a run of 256 number characters or fewer; a run of number characters of any length lying wholly inside a single-line hex string (a `<` not preceded by `<`, then only hex digits, space, tab, form feed or NUL with no CR or LF, then `>`); a cross-reference entry at byte offset 0; and, in an object span, bracket or delimiter nesting, an unclosed string and a span ending before `stream` or `endobj` (those are not findings by themselves). Refused — (1) raw number-character runs: a run of PDF number characters (`0`-`9`, `+`, `-`, `.`) longer than 256 bytes anywhere in the file's raw bytes, in comments, literal strings and uncompressed stream data included; stated over-refusal boundary examples refused by this rule include an unfiltered RGB `#333333` image area of 86 pixels wide or more, a grey image's 257 equal pixels of value 48–57, an ASCIIHex image area on one unwrapped line, 300 dot leaders or 300 dashes in uncompressed comments/XMP/attachments, 512 zeros of a Type 1 font on one line and hex strings wrapped at 512 digits; (2) header, object span and object stream checks: PDF header origin starting after byte 1023, without `%PDF-x.y` there, or where QPDF gave its missing-header warning at open; an object stream holding compressed objects that does not decode cleanly; a header token of an object stream of more than 256 bytes (detail names the stream and token byte length; a token past 4,300 digits is refused at open as `invalid-in-file`); an uncompressed object of the latest cross-reference at non-zero offset whose span does not open with the matching `n g obj` header (PDF comments count as white space); a reference `n g R` in an uncompressed span or compressed slot whose number the cross-reference gives with another generation and not with `g` (signs and leading zeros read by value); or a number token of more than 256 bytes inside a compressed slot; (3) open-time mis-read warnings: where QPDF warned during `open()` (only warnings from `open()`, never from later reads) that it mis-read the trailer, the catalog, a node of the page tree or an object writing `/Kids` with `#xx` escapes decoded — EXCEPT from this open-warning check warnings ending `expected endobj`, warnings of a name with a stray `#` that QPDF keeps (in the trailer too), relaxed duplicate-key warnings of #195 and duplicated-key warnings generally. The verdict is computed once on first need and cached, so read order cannot change it |
 | before a value from QPDF is used for a page or an annotation | the object at the same position is the same in both engines. For a page, PDFium not exposing object numbers, that means the same visible box, within 0.001, and the same rotation. QPDF's visible box is its media box, US letter where it has none it can use, intersected with its crop box, corners in order; its rotation is taken modulo 360, and a value that is not a multiple of 90 counts as 0. For an annotation: PDFium reads a widget at the same index, and the widget's own dictionary agrees: rectangle, flags, /T, /AS, /Parent, /V, /DV, /TU, /FT; the page's annotation counts are equal |
 
 For this rotation rule a `/Rotate` that is not an integer, such as `(90)`, is
@@ -852,6 +1006,17 @@ No PDFium call gives an object number, so the check of the object streams is
 made on QPDF's side alone. Measured: all 104 corpus files pass it; 93 of them
 use object streams. All 104 pass the check of the encryption too; 14 of them
 are encrypted.
+
+Measured on both corpora (#220): none of the 168 corpus files that open
+writes a number of more than 256 bytes or a reference with another
+generation; the longest number is 16 bytes long, of 377437 references read.
+Measured on both corpora with rule A as stated above (104 form files and
+64 of 67 general files that open; all 171 inputs hash-verified): all 168
+files that open have no rule A finding and give `trailer_size`, `glyphs(V2)`,
+`paths()`, `images()` and warnings identical to those before the change
+(comparison of `895875e` with `17a1561`). These include all 12 signed files
+with zero-padded hex `/Contents` and the form-corpus file with entries at
+cross-reference offset 0.
 
 A known gap (measured): the cross-reference itself can make the engines
 resolve one object number to different objects. An object listed twice in one
@@ -1603,6 +1768,17 @@ Reason: recovery rewrites the file. Object numbers may change and the bytes and
 their hash do change. Facts read from recovered bytes describe the recovered
 file, so the caller has to hold those bytes.
 
+Where rule A has made every value from QPDF unknown, `recover()`, `Rewrite`
+and an `EditSession.apply()` without a `Decrypt` write QPDF's reading as usual
+and verify the rewritten file as `open()` opens it (#220). When QPDF's rewrite
+removes what rule A refuses — for a reference whose generation the
+cross-reference does not give, QPDF reads null and writes null — the result
+passes verification and gives no separate warning about rule A on the input.
+When what rule A refuses survives the rewrite — a number of more than 256
+bytes is written again in the output — verification refuses it with
+`RecoveryFailedError`, because the recovered file gives warnings, for
+`recover()` and `EditSession.apply()` alike.
+
 A recovery can lose pages, or objects a page uses, and still succeed, and the
 library cannot tell: the engine that rebuilds the file has repaired its page
 tree before anything can be read, so the number of pages the damaged file was
@@ -1976,16 +2152,21 @@ entry of the header is written with more than 255 bytes, of which PDFium
 keeps the first 255, and an `ID` with no `BI` header before it, where QPDF
 begins an image and PDFium does not, is such an image too, and so is an `ID`
 after a header of an odd number of items, which PDFium takes for the value of
-the last entry (read in PDFium's source and measured, 2026-12-24). The other entries of an `/ExtGState` are
-not read: each state is looked up under the keys PDFium takes as `/Font` or
-`/SMask`, those whose first four bytes are `Font` or `SMas`, that the file
-writes, and where it writes more than 32 such names other than the key
-itself, the page that looks a state up is refused with
+the last entry (read in PDFium's source and measured, 2026-12-24).
+
+The Type 3 font check looks up keys beginning with `Font` in each graphics
+state it examines. To decide whether anything counted is reachable when the
+end of an inline image is uncertain, the count also checks for soft masks
+under keys beginning with `SMas`. These checks look up the names the file
+writes, without listing the other entries of the state. If the file writes
+more than 32 names with the relevant prefix besides `/Font` or `/SMask`
+itself, a page that needs that set of keys is refused with
 `LimitUncheckedError`. The names a file writes, there and for the bytes
 0x80 and 0xFF, are read in each object the cross-reference places, from its
 offset after the header to where the object closes, and in each object
 stream; where objects that do not close would have the file read more than
-four times, a page that needs those names is refused with `LimitUncheckedError`. Where PDFium parses less, the count is an upper bound.
+four times, a page that needs those names is refused with `LimitUncheckedError`.
+Where PDFium parses less, the count is an upper bound.
 PDFium parses only the appearance it selects.
 
 A warning of QPDF counts here as one that **it mis-read an object of the
@@ -2132,6 +2313,15 @@ only as far as the engines were measured to read alike:
   `Inspection.warnings` (they are not moved into `Document.warnings`).
   `recover()` and `decrypt()` warning lists are unchanged; only what counts as
   a mis-read of an uncompressed object changes.
+
+Where QPDF reaches a parser limit and leaves anything beyond white space
+and comments after its last item, `max_forms_per_page` refuses the page
+with `LimitUncheckedError` (#311). PDFium can draw what follows. For example,
+after 15 stray `>>` tokens QPDF stops at its default error limit and misses
+every `/Fx Do` that follows. Errors add up across the joined parts of
+`/Contents`. The last error itself can be the unread item, so even a stream
+that ends with its fifteenth `>>` is refused. pdfacts leaves QPDF's
+process-wide limits as it finds them.
 
 Where QPDF cannot count, because it cannot open the file, the check of object
 streams failed, the engines read the encryption differently, the engines count

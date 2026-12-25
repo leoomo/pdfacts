@@ -372,6 +372,21 @@ class Painted:
 
 
 @dataclass(frozen=True, slots=True)
+class WalkedPath:
+    """A path from QPDF's content walk for `written_as` (backends/qpdf.py).
+
+    Painting as PDFium reports it (fill mode and stroke), the path's first
+    point, and for each subpath its first point in the path's space and how it
+    begins: "re" for `re`, "m" for `m`, "h" for one begun after a close.
+    """
+
+    fill_mode: int
+    stroked: bool
+    first: tuple[float, float]
+    subpaths: tuple[tuple[float, float, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SelectedAppearance:
     """The normal appearance QPDF selects for an annotation, as the file writes it."""
 
@@ -1008,6 +1023,10 @@ class ObjectReader(Protocol):
 
     def objects_as_written(self) -> bool:
         """Whether each compressed object is named once in its stream, at its index."""
+        ...
+
+    def tokens_read_otherwise(self) -> str | None:
+        """First number over 256 bytes or wrong-generation reference in syntax (#220)."""
         ...
 
     def security_handler_revision(self) -> int | None:

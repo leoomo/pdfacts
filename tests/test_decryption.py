@@ -866,8 +866,14 @@ def test_an_unreadable_encryption_dictionary():
     number = int(re.findall(rb"/Encrypt (\d+) 0 R", trailer)[0])
     header = b"\n%d 0 obj" % number
     assert RC4.count(header) == 1
-    with pytest.raises(DecryptionFailedError, match="QPDF warns that it mis-read an object"):
+    # Rule A (#220): broken `N 0 obj` header at its xref offset refuses QPDF values.
+    expected_detail = (
+        f"every value from QPDF is unknown: object {number} 0 cannot be checked for "
+        "numbers and generations: no matching n g obj header at its cross-reference offset"
+    )
+    with pytest.raises(DecryptionFailedError) as raised:
         pdfacts.decrypt(RC4.replace(header, b"\n%d 0 ob|" % number))
+    assert raised.value.detail == expected_detail
 
 
 def test_a_damaged_page_is_refused_as_open_refuses_it():

@@ -261,13 +261,16 @@ def test_a_name_of_84_bytes_is_read_by_both():
 
 
 def test_a_form_that_one_engine_draws():
-    """/X is a form for QPDF's reader alone, /Y, by a generation the file does
-    not have, for PDFium alone: one text each, at one place."""
+    """/Y by a generation the file does not have: rule A (#220) refuses QPDF text."""
     x = A_RED.replace(b"/Subtype /Form", b"/Subtype (/Form)")
     names = resources(b"/XObject << /X 7 0 R /Y 8 1 R >>")
     data = file(b"/X Do /Y Do", objects={3: names, 7: x, 8: B_BLUE})
-    assert [glyph.text for glyph in read(data)] == ["a"]
-    assert reasons(data) == {UNREADABLE}
+    from test_tokens_read_otherwise import ref_detail
+
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(3, 0, 8, 1, 0))
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V3) == expected
 
 
 def test_a_form_in_an_object_stream():
@@ -534,24 +537,48 @@ def test_an_image_whose_size_says_where_it_ends_costs_nothing(image):
     ],
 )
 def test_another_image_leaves_the_colours_unknown(image):
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max((len(m.group(0)) for m in _re.finditer(rb"[0-9+\-.]+", image)), default=0)
+    if longest > 256:
+        # Long numeric run in image dict/stream bytes: rule A raw scan refuses.
+        with pdfacts.open(file(b"1 0 0 rg " + image + TEXT)) as document:
+            assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+        return
     assert reasons(file(b"1 0 0 rg " + image + TEXT)) == {UNREADABLE}
 
 
 def test_a_name_that_draws_nothing_for_qpdf():
-    """A reference of a generation the object has not is null for QPDF."""
+    """A reference of a generation the object has not: rule A (#220) refuses."""
+    from test_tokens_read_otherwise import ref_detail
+
     broken = {
         3: resources(b"/XObject << /Y 8 1 R >>"),
         8: stream(b"/Pattern cs 0 0 1 1 re f", FORM),
     }
-    assert reasons(file(b"1 0 0 rg " + TEXT + b"/Y Do", objects=broken)) == {UNREADABLE}
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(3, 0, 8, 1, 0))
+    with pdfacts.open(file(b"1 0 0 rg " + TEXT + b"/Y Do", objects=broken)) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == expected
 
 
 def test_an_image_pdfium_ends_before_qpdf_does():
     """The width is spelled so that the engines read two numbers or keys."""
     drawn = {7: DRAWN_RED, 8: DRAWN_BLUE}
+    from test_tokens_read_otherwise import raw_long_detail
+
     for width in (b"/#57 112", b"/W " + b"0" * 256 + b"112"):
         content = b"BI " + width + b" /H 1 /IM true ID Z EI /Y Do [ \x01 EI /X Do"
-        assert reasons(file(content, objects=drawn)) == {UNREADABLE}
+        if width == b"/W " + b"0" * 256 + b"112":
+            with pdfacts.open(file(content, objects=drawn)) as document:
+                assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+                    UnknownReason.ENGINES_DISAGREE, raw_long_detail(259)
+                )
+        else:
+            assert reasons(file(content, objects=drawn)) == {UNREADABLE}
     # QPDF drops the byte after ID, which is not white space here.
     names = {3: resources(b"/XObject << /Y 8 0 R /Y#FF 7 0 R >>"), **drawn}
     for after in (b"%", b"("):
