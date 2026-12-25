@@ -1390,7 +1390,7 @@ class QpdfDocument:
                     scratch = pikepdf.new()
                     # One 0x80/0xFF-adjusted copy per indirect stream for this
                     # scan call, however often a form is drawn (review 221).
-                    copies: dict[tuple[int, int], pikepdf.Object] = {}
+                    copies: dict[tuple[int, int], tuple[pikepdf.Stream, bool, bool]] = {}
 
                     def page_join() -> pikepdf.Stream:
                         contents = page.get("/Contents")
@@ -3741,32 +3741,49 @@ _SCAN_REWRITE_MAP = bytes.maketrans(b"\x80\xff\x0b", b"  \x01")
 _PATH_SCAN_UNREAD_DETAIL = "QPDF cannot read the content to check path operands"
 
 
-def _as_pdfium_reads(owner: pikepdf.Stream, scratch: pikepdf.Pdf) -> pikepdf.Stream:
-    """`owner`, or where its decoded bytes hold any of 0x80, 0xFF and 0x0B a
-    stream of those bytes with 0x80 and 0xFF replaced by space and 0x0B by
-    0x01, apart from the document (`_SCAN_REWRITE_MAP`)."""
-    data = owner.read_bytes()
-    if _SCAN_REWRITE_BYTES.search(data) is None:
-        return owner
-    return pikepdf.Stream(scratch, data.translate(_SCAN_REWRITE_MAP))
+class _PathNameUnknown(Exception):
+    """Internal stop of a scope's scan: a Do name on the copy cannot be mapped
+    to one PDFium name (#307). Caught as a scope exception like any other in
+    the scan, which gives whole-page Unknown(unreadable)."""
 
 
 def _pdfium_stream_for(
     owner: pikepdf.Stream,
     scratch: pikepdf.Pdf,
-    copies: dict[tuple[int, int], pikepdf.Object],
-) -> pikepdf.Stream:
-    """`_as_pdfium_reads`, computed once per indirect stream of the scan's view
-    and kept for the rest of the scan call (keyed by objgen; direct streams
-    such as the joined page content are not cached here)."""
+    copies: dict[tuple[int, int], tuple[pikepdf.Stream, bool, bool]],
+) -> tuple[pikepdf.Stream, bool, bool]:
+    """`(stream for the scan, vtab_active, ambiguous_01)` for `owner`, computed
+    once per indirect stream of the scan's view and kept for the scan call.
+
+    `vtab_active` is whether the decoded bytes hold raw 0x0B (so the copy
+    rewrote raw 0x0B to 0x01); `ambiguous_01` is whether they also hold a byte
+    0x01 or the escape `#01`, either of which also yields 0x01 in a QPDF name
+    on the copy (#307). Direct streams (the joined page content) are not cached."""
     if not owner.is_indirect:
-        return _as_pdfium_reads(owner, scratch)
+        return _copy_with_flags(owner, scratch)
     key = owner.objgen
     found = copies.get(key)
     if found is None:
-        found = _as_pdfium_reads(owner, scratch)
+        found = _copy_with_flags(owner, scratch)
         copies[key] = found
     return found
+
+
+def _copy_with_flags(
+    owner: pikepdf.Stream, scratch: pikepdf.Pdf
+) -> tuple[pikepdf.Stream, bool, bool]:
+    """Return the stream and the flags needed to recover a Do name (#307).
+
+    On a copy, replace 0x80 and 0xFF with spaces and 0x0B with 0x01.
+    Keep the original stream when none of these bytes occurs.
+    """
+    data = owner.read_bytes()
+    stream = (
+        owner
+        if _SCAN_REWRITE_BYTES.search(data) is None
+        else pikepdf.Stream(scratch, data.translate(_SCAN_REWRITE_MAP))
+    )
+    return stream, b"\x0b" in data, (b"\x01" in data or b"#01" in data)
 
 
 def _path_num(value: object) -> bool:
@@ -3842,7 +3859,7 @@ def _walk_path_operands(
     depth: int,
     entered: tuple,
     scratch: pikepdf.Pdf,
-    copies: dict[tuple[int, int], pikepdf.Object],
+    copies: dict[tuple[int, int], tuple[pikepdf.Stream, bool, bool]],
     colour_fault: list[tuple[str, str]],
 ) -> None:
     """Walk `owner` (and forms drawn by `Do` within depth < _FORM_DEPTH).
@@ -3854,6 +3871,7 @@ def _walk_path_operands(
     images and operators outside the list are skipped. Any other exception
     from reading or walking propagates to the caller (#276 point 4: an
     exception in the scan means the scope cannot be checked)."""
+    parsed_owner, vtab_active, ambiguous_01 = _pdfium_stream_for(owner, scratch, copies)
 
     def read(op: str | None, operands: list, count: int) -> None:
         if op is None:
@@ -3867,7 +3885,20 @@ def _walk_path_operands(
             raise _PathOperandFault(op, detail)
         if op == "Do":
             # Operands passed _path_operands_ok: exactly one Name.
-            drawn, _ = context.lookup("/XObject", operands[0])
+            name = operands[0]
+            if vtab_active and b"\x01" in (raw_name := bytes(name)):
+                # A 0x01 in the copy's name can be a raw 0x0B of the stream or
+                # a real 0x01 (raw or `#01`). Map back only when unambiguous
+                # (#307); otherwise cannot tell and refuse via scan exception.
+                if ambiguous_01:
+                    raise _PathNameUnknown("Do name byte 0x01 on the copy is ambiguous")
+                # Rebuild a PDF name from bytes. A dictionary key converted
+                # to Python text need not round-trip through UTF-8.
+                restored = raw_name.replace(b"\x01", b"\x0b")
+                name = _name_of(restored)
+                if bytes(name) != restored:
+                    raise _PathNameUnknown("Do name bytes cannot be restored")
+            drawn, _ = context.lookup("/XObject", name)
             if isinstance(drawn, pikepdf.Stream) and _subtype_is(drawn.get("/Subtype"), b"Form"):
                 key = drawn.objgen if drawn.is_indirect else None
                 if depth < _FORM_DEPTH and (key is None or key not in entered):
@@ -3877,7 +3908,6 @@ def _walk_path_operands(
                         drawn, inner, depth + 1, next_entered, scratch, copies, colour_fault
                     )
 
-    parsed_owner = _pdfium_stream_for(owner, scratch, copies)
     _parse_content(parsed_owner, read, _PATH_OPS_MAP, strict=True)
 
 

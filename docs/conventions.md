@@ -587,6 +587,23 @@ unchanged (line width stays 1.0 on `3 w` then `0x0B` then ` 10 10 30 30 re S`,
 measured on PDFium 161.0.8216.0). The colour rules for `0x0B` in this section
 are unchanged.
 
+For the resource lookup of a `Do` only, a name read on the copy can hold
+`0x01` in place of a raw `0x0B` of the stream. When the stream's decoded
+bytes hold neither a raw `0x01` byte nor the escape `#01`, each `0x01` in a
+`Do` name on the copy came from raw `0x0B` (raw `0x01` and `#01` are the only
+other sources of a decoded `0x01` in a name, and neither is rewritten by the
+copy's byte replacement): the name is then looked up in `/XObject` with each
+such `0x01` read back as `0x0B` — the name PDFium reads — in the drawing
+context and its fallback. A `Do` name on the copy with no `0x01` is looked up
+by its bytes unchanged (a name written `/X#0B` therefore looks up the name
+holding `0x0B`). Where the decoded stream holds raw `0x0B` together with a
+raw `0x01` byte or `#01` and a `Do` name on the copy contains `0x01`, the scan
+cannot tell which original byte that `0x01` stood for and refuses the page:
+`paths()` gives whole-page `Unknown` with reason `unreadable` and detail
+`QPDF cannot read the content to check path operands` (as for an exception in
+that scope's scan). The copy, its byte lengths and every other operator's
+check do not change.
+
 The rule runs on **every page**, whatever `page_uses_pattern` answers
 (`True`, `False` or `None`). It covers the page's content (its `/Contents`
 parts joined with a space as PDFium joins them) and the form XObjects it draws
