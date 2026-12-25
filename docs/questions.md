@@ -47,6 +47,28 @@ with pdfacts.open(data) as document:
 
 Decide by `reason`, which is part of the interface. `detail` is written for people.
 
+## Why did the same question give a different answer on a second call?
+
+On a damaged file, reading another page can reveal that QPDF misread an
+object. A later call that relies on the same view of the file can then give
+`Unknown` or fail a limit check. Reading `document.warnings` does not clear
+that history. For independent questions, open the same bytes separately.
+
+```python
+with pdfacts.open(data) as document:
+    text = pdfacts.glyphs(document, 1, rules=pdfacts.TextRules.V2)
+
+with pdfacts.open(data) as document:
+    annotations = pdfacts.annotations(document, 0)
+    if isinstance(annotations, pdfacts.Unknown):
+        print(annotations.reason)
+    else:
+        print(len(annotations))
+```
+
+Reopening isolates the second call from the first. It cannot repair the file.
+See [Reading order within a document](conventions.md#limits).
+
 ## Why does a coordinate not match another library?
 
 pdfacts gives user space, the coordinates written in the file: the origin is at the
