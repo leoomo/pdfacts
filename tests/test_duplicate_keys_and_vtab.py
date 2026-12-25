@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import re
 import struct
+import time
 import zlib
 from functools import lru_cache
 
@@ -636,6 +637,25 @@ def test_object_dup_key_relaxed_in_each_place(name: str, swap: bool):
         q.close()
 
 
+# Where a mis-read duplicate sits in an object the field tree's own QPDF view
+# resolves, when it opens (the catalog, the root of the page tree) or while it
+# builds the tree (/AcroForm, its /Fields, the fields), fields() is one Unknown
+# for the whole call (#251).
+_FIELD_TREE_UNREAD = Unknown(
+    UnknownReason.UNREADABLE, "QPDF warns while reading the field tree of /AcroForm"
+)
+_IN_THE_FIELD_TREE_VIEW = {
+    "field_T",
+    "field_V",
+    "field_FT",
+    "catalog_Lang",
+    "pages_inherited_MediaBox",
+    "AcroForm_Fields_twice",
+    "catalog_AcroForm_twice",
+    "field_Kids_twice",
+}
+
+
 @pytest.mark.parametrize("name", _STR_PLACE_NAMES)
 @pytest.mark.parametrize("swap", [False, True], ids=["A-then-B", "B-then-A"])
 def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
@@ -648,7 +668,10 @@ def test_object_dup_key_string_values_keep_main_refusal(name: str, swap: bool):
         assert isinstance(ann, Unknown) and ann.reason is UnknownReason.UNREADABLE, ann
         ins = pdfacts.inspect(doc)
         assert isinstance(ins.objects, Unknown), ins.objects
-        assert isinstance(pdfacts.fields(doc), tuple)
+        if name in _IN_THE_FIELD_TREE_VIEW:
+            assert pdfacts.fields(doc) == _FIELD_TREE_UNREAD
+        else:
+            assert isinstance(pdfacts.fields(doc), tuple)
         dw = list(doc.warnings)
         assert _has_dup_warning(dw, key, OBJ_DUP_SENTENCE), dw
     with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
@@ -732,7 +755,10 @@ def test_object_dup_key_with_ref_values_keeps_main_answers(name: str, swap: bool
         else:
             assert isinstance(ann, tuple) and len(ann) == 0
         assert wid_lost and wid == lost
-        assert isinstance(flds, tuple) and len(flds) == f_len
+        if name in _IN_THE_FIELD_TREE_VIEW:
+            assert flds == _FIELD_TREE_UNREAD
+        else:
+            assert isinstance(flds, tuple) and len(flds) == f_len
         assert g2 == lost
         ins = pdfacts.inspect(doc)
         assert ins.objects == ins_u and ins.active_content == ins_u
@@ -1301,10 +1327,8 @@ def test_pdfium_blind_inline_field_dict_existing_fields_unchanged(swap: bool):
         1,
     )
     with pdfacts.open(data) as doc:
-        flds = pdfacts.fields(doc)
-        assert isinstance(flds, tuple) and len(flds) == 1, flds
-        assert flds[0].name == ("inlineF2" if not swap else "inlineF"), flds
-        assert flds[0].type == (FieldType.CHECKBOX if v2 == b"/Btn" else FieldType.TEXT), flds
+        # The duplicated /FT and /T are mis-read while the tree is built (#251).
+        assert pdfacts.fields(doc) == _FIELD_TREE_UNREAD
         q_dw = list(doc.warnings)
         assert _has_dup_warning(q_dw, b"/FT", OBJ_DUP_SENTENCE)
     q = qpdf_backend.QpdfDocument.open(data, None)
@@ -1866,7 +1890,6 @@ def test_vtab_in_joined_content_streams_string_colours_known(order: int):
         pytest.param(b"BT /F1 12 Tf [(L)\x0b(R)] TJ ET", id="between-TJ-elems-next-to-paren"),
         pytest.param(b"BT\x0b/F1 12 Tf (AB) Tj ET", id="between-BT-and-slash"),
         pytest.param(b"BT /F1 12 Tf (A) Tj\x0b(B) Tj ET", id="between-two-shows"),
-        pytest.param(b"0\x0b0 m 40 0 l S", id="between-digits"),
     ],
 )
 def test_vtab_outside_string_keeps_rule_even_next_to_delimiters(snippet: bytes):
@@ -1880,6 +1903,27 @@ def test_vtab_outside_string_keeps_rule_even_next_to_delimiters(snippet: bytes):
         p = pdfacts.paths(doc, 0)
         assert isinstance(p, tuple) and p
         assert all(x.fill_colour == UNPAIRED_FILL_UNKNOWN for x in p), p
+
+
+def test_vtab_between_digits_gives_unknown_paths_on_m():
+    # 0\x0b0 before m: QPDF takes 0x0B for white space and reads `0 0 m`, PDFium
+    # does not. Rendered with PDFium 161.0.8216.0 this draws only the page's two
+    # _PC rectangles, pixel-identical to _PC alone (clean `0 0 m 40 0 l S` draws
+    # a third path instead). In the operand scan's copy 0x0B is replaced by
+    # non-white-space 0x01, so m reaches the scan without its two numbers.
+    data = _pattern_page_with_content(_PC + b"0\x0b0 m 40 0 l S")
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        images = pdfacts.images(doc, 0)
+    assert found == Unknown(UnknownReason.INVALID, "m with operands ISO 32000-1 does not allow"), (
+        found
+    )
+    assert isinstance(images, tuple), images
 
 
 @pytest.mark.parametrize(
@@ -2302,7 +2346,10 @@ def test_vtab_string_scan_memory_stays_small_for_many_strings():
     import tracemalloc
 
     # 100k strings each holding a raw 0x0B inside the string token (~0.6 MB of stream).
-    chunk = b"(a\x0b) 0 0 m 1 0 l S "
+    # The string sits in a text-showing operator so it is consumed by Tj: written
+    # bare before `0 0 m`, it would be a third operand of `m` and #276 gives the
+    # page Unknown before the stream is read.
+    chunk = b"BT (a\x0b) Tj ET "
     content = _PC + chunk * 100_000
     data = _pattern_page_with_content(content)
     with pdfacts.open(data) as doc:
@@ -2521,6 +2568,9 @@ def test_r2_2_unfinished_bi_convention_qualified_and_behaviour_matches_main():
 
 
 _LOST_V2 = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
+# A font name written with more than the 254 bytes after its slash that PDFium
+# keeps: PDFium looks up the name cut short, so V2 and V3 are unknown (#291).
+_LONG_V2 = Unknown(UnknownReason.UNREADABLE, qpdf_backend._LONG_NAME)
 
 
 @pytest.mark.parametrize(
@@ -2692,18 +2742,27 @@ def test_r3_normal_short_scalars_and_keywords_still_relax():
 def test_r3_vtab_lf_only_comments_linear_time():
     import time
 
-    data = _page_pdf(b"%abc\n" * 80_000 + b"(x\x0b) Tj")
-    q = qpdf_backend.QpdfDocument.open(data, None)
-    try:
-        # Content stream is object 3 in _page_pdf.
-        s = q._unwalked.get_object((3, 0))
-        t0 = time.process_time()
-        res = qpdf_backend._vtab_outside_string(s)
-        dt = time.process_time() - t0
-    finally:
-        q.close()
-    assert res is False  # the only 0x0B is inside the string `(x\x0b)`
-    assert dt < 0.12, f"80k LF-only comments took {dt:.4f}s CPU (quadratic comment scan)"
+    def scan(count: int) -> float:
+        data = _page_pdf(b"%abc\n" * count + b"(x\x0b) Tj")
+        q = qpdf_backend.QpdfDocument.open(data, None)
+        try:
+            # Content stream is object 3 in _page_pdf.
+            s = q._unwalked.get_object((3, 0))
+            t0 = time.process_time()
+            res = qpdf_backend._vtab_outside_string(s)
+            dt = time.process_time() - t0
+        finally:
+            q.close()
+        assert res is False  # the only 0x0B is inside the string `(x\x0b)`
+        return dt
+
+    # Eight times the comments: a linear scan takes about eight times as long,
+    # a quadratic one sixty-four. A ratio, not a bound in seconds, so that a
+    # slow or emulated host does not fail it (#303). The best of three runs
+    # each keeps a pause of the host out of the ratio.
+    small = min(scan(10_000) for _ in range(3))
+    large = min(scan(80_000) for _ in range(3))
+    assert large < 24 * max(small, 1e-4), (small, large)
 
 
 # --- Fourth review of #195 (task 165 at 759e4b2): narrow allowlist -------------
@@ -2826,10 +2885,12 @@ def test_r4_2_rect_edge_16777217_keeps_main_refusal():
         # (main e488974 measured ['C', 'unreadable', 'unreadable'] for n=84 dup).
         (84, "C", _LOST_V2, True),
         # Reviewer repro 3 cases where the duplicate can select a different font:
-        # expected = main e488974's answers measured on these exact inputs.
-        (85, "A", _LOST_V2, True),
+        # expected = main e488974's answers measured on these exact inputs; the
+        # names written with 256 bytes after the slash (85 escaped, 255 plain)
+        # are unknown from the content first (#291).
+        (85, "A", _LONG_V2, True),
         (254, "C", _LOST_V2, True),
-        (255, "D", _LOST_V2, True),
+        (255, "D", _LONG_V2, True),
     ],
     ids=["n84-control", "n85-escaped-use", "n254-plain", "n255-plain"],
 )
@@ -2865,9 +2926,12 @@ def test_r4_3_reviewer_font_key_lengths(n, expected_v1, expected_v23, expected_m
     ("n", "expected_texts"),
     [
         (84, ("C", "C", "C")),
-        (85, ("A", "C", "C")),
+        # 85 escaped and 255 plain are written with 256 bytes after the slash:
+        # PDFium finds no font, or the cut key's, where QPDF found the whole
+        # key's ("C" before #291).
+        (85, ("A", _LONG_V2, _LONG_V2)),
         (254, ("C", "C", "C")),
-        (255, ("D", "C", "C")),
+        (255, ("D", _LONG_V2, _LONG_V2)),
     ],
 )
 def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
@@ -2885,7 +2949,10 @@ def test_r4_3_font_controls_without_duplicate_unchanged(n, expected_texts):
     with pdfacts.open(_page_pdf(b"BT " + use + b" 14 Tf (A) Tj ET", resources=resources)) as doc:
         for r, want in zip(("v1", "v2", "v3"), expected_texts, strict=True):
             a = pdfacts.glyphs(doc, 0, rules=r)
-            assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
+            if isinstance(want, Unknown):
+                assert a == want, (n, r, a)
+            else:
+                assert not isinstance(a, Unknown) and a[0].text == want, (n, r, a)
         assert doc._qpdf.misread() is False
 
 
@@ -3409,3 +3476,32 @@ def test_r9_relaxed_requires_exact_stream_prefix_live():
             assert qpdf_backend._DUP_KEY_OBJECT.fullmatch(bad) is None, bad
     finally:
         q.close()
+
+
+def _many_duplicated_keys(count: int) -> bytes:
+    entries = b" ".join(b"/K%d 1 /K%d 2" % (i, i) for i in range(count))
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [5 0 R] >>",
+            5: b"<< /Subtype /Widget /Rect [1 1 4 4] /T (x) /FT /Tx " + entries + b" >>",
+        },
+        1,
+    )
+
+
+def test_many_duplicated_keys_in_one_object_take_linear_time():
+    # Each of the keys written twice gives its own warning; judging them
+    # parsed the object again for each, so 1600 keys took about 20 s (#295).
+    # Every duplicate is a relaxed integer pair, so the field is known.
+    for count in (800, 1600):
+        data = _many_duplicated_keys(count)
+        with pdfacts.open(data) as doc:
+            started = time.process_time()
+            found = pdfacts.fields(doc)
+            pdfacts.annotations(doc, 0)
+            spent = time.process_time() - started
+            assert isinstance(found, tuple) and len(found) == 1, found
+            assert sum("duplicated key /K" in text for text in doc.warnings) == count
+        assert spent < 1.0, (count, spent)

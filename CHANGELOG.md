@@ -45,6 +45,35 @@ may break callers.
 
 ### Changed
 
+- `paths()` no longer reports as known a line width, points or colour that
+  PDFium substituted silently for a malformed path operand (#276). A listed
+  path operator whose operands are wrong in type or count (`(3) w`, `cm` with
+  fewer than six numbers, `Do` without one name, `0 1 rg`) gives one
+  whole-page `Unknown` with reason `invalid-in-file`. A colour-operator fault
+  in a scope that sets a pattern colour keeps the answer of the colour rules
+  instead, and does not hide a later fault of another operator. `J` and `j`
+  accept whole-valued reals such as `1.0`. The scan reads a copy of the
+  content in which 0x80 and 0xFF are white space and a raw 0x0B byte is not,
+  as PDFium reads them; QPDF reads the opposite. Where the scan itself cannot
+  read the content, the page gives `Unknown` with reason `unreadable`, except
+  that an annotation whose facts are already unknown keeps its unknown
+  placeholder; a warning alone changes nothing. Content parse warnings, such
+  as an unclosed `<<` or an inline image QPDF ends early, are named as
+  boundaries (#297). `images()` does not change. The conventions also describe
+  a non-integer `/Rotate` under the page check rule and three omissions of
+  `TextRules.V1`, without changing either.
+
+- `PageGeometry.user_unit` is `Unknown(unreadable)` where QPDF warns that it
+  mis-read the `/UserUnit` of the pages, such as one that names a damaged
+  object; it was 1.0, the value of an absent key. A name with a stray `#`,
+  which QPDF keeps, is no such warning. `open()` reads the units of all
+  pages right after QPDF's walk of the page tree, so the answer does not
+  depend on what was read first. A mis-read the walk heard, such as a damaged
+  object in the page dictionary or its object stream, leaves the units unknown
+  too, except a duplicated key that #195 relaxes. QPDF's warning is then
+  among the document's warnings from `open()`, and like any mis-read it makes
+  `annotations()` and `widgets()` unknown and `max_forms_per_page` refuse on
+  every page, not only once the damaged page was read (#288).
 - The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
   longer covers the constructors of the error classes: a parameter without a
   default may be added to one, and `PdfactsError` and `LimitError` may stop
@@ -120,7 +149,7 @@ may break callers.
     `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
     `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
     **only where all of this holds**: the file's PDF header starts at byte 0
-    (any prefix keeps main's refusal); the object is a type-1 xref entry of the
+    (after any prefix the warning still counts as a mis-read); the object is a type-1 xref entry of the
     latest xref table (uncompressed, never an object-stream entry) and its exact
     `N G obj` header stands at its xref offset (PDF white space or `%` comments
     between `N`, `G` and `obj`, no search); the warned dictionary's span lies
@@ -138,9 +167,9 @@ may break callers.
     `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
     while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
     `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
-    lacks /Length key`, trailer warnings and any extra text keep main's answer,
-    and `LimitUncheckedError` under `max_forms_per_page` is kept wherever main
-    raises it. `recover()` still fails on any warning on its rebuilt file.
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
   - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
     span (literal with nested parentheses/escapes or hex outside inline
     images, scanned token by token on each decoded stream with constant
@@ -154,8 +183,8 @@ may break callers.
   - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
     given in the document's main QPDF views is kept in `Document.warnings` (each
     distinct message once) while not counting as a mis-read. `Document.warnings`
-    otherwise stays as on main (no new collection of joined content warnings),
-    as do quiet-view warnings and `Inspection.warnings`.
+    is otherwise collected as before (no new collection of joined content
+    warnings), as are quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
@@ -183,25 +212,55 @@ may break callers.
   the form of `/Fx\xff Do` and the pattern of `scn\x80`, which PDFium draws,
   were left out of the count (#266).
 - `max_forms_per_page` refuses a page with `LimitUncheckedError` where a key
-  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80
-  or 0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in
-  the name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a
-  form. It
-  refuses one too where an inline image may end elsewhere for PDFium than
+  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80 or
+  0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in the
+  name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a form.
+  It refuses one too where an inline image may end elsewhere for PDFium than
   where QPDF ends it and the resources hold something counted: an unfiltered
-  image whose size is known must end where PDFium's size ends it, and the
-  data of any other must not hold `EI`, nor the rest of the stream an `EI`
-  that ends no image; the size is unknown where an entry of the header is
-  written with more than the 255 bytes PDFium keeps, and an `ID` with no `BI`
-  header before it, or after a header of an odd number of items, counts as
-  such an image (#266). And it refuses a page that looks an
-  `/ExtGState` up where the file writes more than 32 names other than `/Font`
-  whose first four bytes are `Font`, or other than `/SMask` whose first four
-  bytes are `SMas`: each is looked up in each state, whose other entries are
-  not read. The names a file writes are read in each object from its offset
-  after the header to where it closes; where objects that do not close
-  would have the file read more than four times, a page that needs them is
-  refused (#266).
+  image whose size is known must end where PDFium's size ends it, and the data
+  of any other must not hold `EI`, nor the rest of the stream an `EI` that
+  ends no image; the size is unknown where an entry of the header is written
+  with more than the 255 bytes PDFium keeps, and an `ID` with no `BI` header
+  before it, or after a header of an odd number of items, counts as such an
+  image (#266). And it refuses a page that looks an `/ExtGState` up where the
+  file writes more than 32 names other than `/Font` whose first four bytes are
+  `Font`, or other than `/SMask` whose first four bytes are `SMas`: each is
+  looked up in each state, whose other entries are not read. The names a file
+  writes are read in each object from its offset after the header to where it
+  closes; where objects that do not close would have the file read more than
+  four times, a page that needs them is refused (#266).
+- A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
+  resources, written with more than the 254 bytes after its slash that PDFium
+  keeps, is no longer compared whole: PDFium looks up the name cut short.
+  After `Do`, `gs` or `Tf` the text `TextRules.V2` and `V3` read from the
+  content is unknown, `unreadable`; after `Do`, `cs`, `CS`, `scn` or `SCN` the
+  colours of the page are unknown; after `Do`, `gs`, `scn`, `SCN` or `Tf`
+  `max_forms_per_page` refuses the page with `LimitUncheckedError`. Before, a
+  form PDFium draws under the cut name was not counted, V2 and V3 read the
+  text of the form or font QPDF finds under the whole name, and the colour of
+  a path under a Pattern colour space PDFium selects by the cut name was given
+  as known (#291).
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
+- `fields()` no longer reports a value QPDF failed to read as absent (#251).
+  The field tree is built once in a fresh QPDF view; if QPDF warns that it
+  mis-read an object while that view opens, or gives any warning while
+  building the tree (resolving `/AcroForm` or `/Fields`, walking nodes or
+  reading `/V`, `/DV`, `/Ff`, or converting any value of the tree), `fields()`
+  returns `Unknown` with reason `unreadable` for the whole call instead of
+  partial known values, `()` or `Field.value=None` for unread values. Clean
+  `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
+  unchanged. The answer does not depend on call order or on reuse of the
+  cached field tree, and all warnings of that view are drained and recorded
+  before it closes. Opening resolves the catalog, the root of the page tree
+  and the object stream each is in, so a mis-read there that has nothing to do
+  with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
+  and a duplicated key relaxed by #195 are recorded without making the call
+  `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
+  last value.
 - Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
   instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
   data and BSD-3-Clause for the Adobe Glyph List bundled in

@@ -591,6 +591,17 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
 
+`Unknown` with reason `unreadable` for the whole call where QPDF warns
+that it mis-read an object while the field tree's own view opens, or warns
+while building the tree in that view — resolving `/AcroForm` or
+`/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
+value of the tree. Clean `null` or missing `/V` still gives `None` and a
+clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
+a name has a stray `#` does not by itself give this whole-call unknown:
+such a name keeps its own `invalid-in-file` rule ("Text strings and
+names"); nor does a duplicated key that "Limits" relaxes (#195), whose
+last value is read.
+
 Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
 and EngineError (docs/conventions.md, "Errors").
 
@@ -968,6 +979,16 @@ paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown
 ```
 
 The paths the page draws, in drawing order; or why they are unknown.
+
+On every page: `Unknown` with reason `invalid-in-file` for the whole page
+where QPDF's reading finds a listed operator with operands wrong in type
+or count — except that on a page (or selected appearance) that sets a
+pattern colour, a fault in a colour operator keeps the documented pattern
+colour answer and does not hide a later non-colour fault — and `Unknown`
+with reason `unreadable` where an exception in the operand scan stops a
+scope, unless that scope is an annotation whose facts are already unknown
+(docs/conventions.md, "Paths and images"). `images()` is not affected by
+this check.
 
 Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
 deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
