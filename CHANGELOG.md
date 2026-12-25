@@ -8,6 +8,25 @@ may break callers.
 
 ### Added
 
+- `Limits.max_content_bytes_per_page` (`int | None = None`, #213): bounds the
+  decoded bytes of a page's content streams and of the forms, tiling
+  patterns, soft mask groups, Type 3 glyph procedures and normal appearances
+  its pre-load walk visits. Checked with `max_forms_per_page` before PDFium
+  loads the page, each stream sized before QPDF parses it and Flate inflated
+  in pieces of at most 64 KiB that are dropped, stopping at the first stream
+  that passes what is left (`LimitExceededError` with `found` the limit plus
+  one). Flate with a `/Predictor` other than 1, undetermined filters, data in
+  another file, damaged Flate and pages QPDF cannot walk give
+  `LimitUncheckedError`; Type 3 fonts count 257 times their largest procedure's
+  bytes. Off by default.
+- `Path.written_line_width`, `Path.matrix`, `Path.form_depth` and
+  `Path.clip_count` on paths from `paths()`: the stroke width before any
+  matrix (1.0 where the content sets no width; None where not stroked), the
+  `Matrix` from the path's own space to user space (forms and appearance
+  placement included), how many forms hold the path, and how many clipping
+  paths PDFium counts (counted, not applied). Each is `Unknown` where PDFium
+  gives none, never a value such as -1, and defaults to `Unknown` with reason
+  `not-read` on a `Path` a caller builds (#207).
 - `Subpath.written_as` records how the PDF drew a subpath (#169).
   `SubpathSource.RECTANGLE` means the content used the rectangle operator
   `re`. `SubpathSource.SEGMENTS` means it used individual segments. The
@@ -240,6 +259,74 @@ may break callers.
 
 ### Fixed
 
+- A dictionary or an array written as an operand of content that PDFium ends
+  before QPDF does no longer hides what PDFium draws after it. PDFium gives a
+  dictionary up at a word that is not a name where a key belongs, or that
+  begins no value it reads, and ends an array at the `]` of an array inside
+  it; then it reads on as content, while QPDF takes the rest up to the
+  object's end, or the stream's, into the object. Where that rest holds an
+  operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`
+  and every colour of the content's paths is unknown. Before,
+  `<< 1 /Fx Do /Fx Do` counted no form where PDFium draws two,
+  `[ [ 1 ] /Fx Do ]` none where it draws one, and a pattern colour set after
+  such an operand left a colour PDFium made up for it given as known (#297).
+- The page walk used by `max_forms_per_page` and
+  `max_content_bytes_per_page` now accounts for forms and soft mask groups
+  when an operator takes a string or boolean in place of a name (#271).
+  A non-name `Do` operand gives `LimitUncheckedError` where
+  `/XObject` resources hold a form, and a non-name `gs` operand where a
+  state holds a mask `/G` group under a key beginning with `SMas`. The
+  refusal identifies the operator and resource. Checking these groups can
+  add QPDF warnings about unselected objects to `Document.warnings`. A `gs`
+  naming a state now also checks every `SMas`-prefixed key from
+  `mask_keys()` (looked up by key), not only `/SMask`, so mask groups under
+  those keys count. A string operand of `Tf` selects its font for PDFium
+  like a name; Type 3 glyph procedures were already counted by #266's
+  reachability rule and tests now pin this, including inside forms and with
+  inherited resources. Overlong name operands stay refused under #291's
+  name-length bound.
+- `max_forms_per_page` no longer depends on the order in which a page draws
+  the forms that use a tiling pattern or a soft mask group, where each drawing
+  inherits the same state. Each was counted again with every drawing of the
+  form that met it first, so two forms drawn as AAB and as BAA counted 7 and 5.
+  A soft mask group now counts for each resources its names fall back on.
+- `max_forms_per_page` counts a Type 3 font for being reachable, not for being
+  selected: each Type 3 font in a `/Font` that a counted stream's resources
+  hold, or that the array of an `/ExtGState` there refers to under a key whose
+  first four bytes are `Font`, which PDFium takes as `/Font`, counts once for
+  the page, as 257 times its largest glyph procedure (every code, and one parse
+  more). A font written in place is known by the object that holds it. Before,
+  its glyph procedures were counted from where the page selects it, their
+  names and the font's encoding, and PDFium could parse more: it takes a
+  font's name from operands and keys QPDF reads otherwise, a boolean among
+  them. The page is refused with `LimitUncheckedError` where such a font has a
+  glyph procedure whose bytes hold `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`, in a
+  comment too, and where its `/Font` holds an object QPDF mis-reads, also
+  where the page does not use it (#266).
+- `max_forms_per_page` reads the bytes 0x80 and 0xFF as white space, as PDFium
+  does, where it splits a stream into names and operators: a name ends at one,
+  and an operator is told after one. QPDF reads them as part of a token, so
+  the form of `/Fx\xff Do` and the pattern of `scn\x80`, which PDFium draws,
+  were left out of the count (#266).
+- `max_forms_per_page` refuses a page with `LimitUncheckedError` where a key
+  of a dictionary the count reads, or its `/Subtype` or `/Type`, holds 0x80 or
+  0xFF, written as the byte or as `#80` or `#FF`: QPDF keeps the byte in the
+  name, so `/Subtype /Type3\xff` hid a Type 3 font and a key `/Fx\xff` a form.
+  It refuses one too where an inline image may end elsewhere for PDFium than
+  where QPDF ends it and the resources hold something counted: an unfiltered
+  image whose size is known must end where PDFium's size ends it, and the data
+  of any other must not hold `EI`, nor the rest of the stream an `EI` that
+  ends no image; the size is unknown where an entry of the header is written
+  with more than the 255 bytes PDFium keeps, and an `ID` with no `BI` header
+  before it, or after a header of an odd number of items, counts as such an
+  image (#266). The font check looks up keys beginning with `Font`.
+  The check for resources reachable after an uncertain image also looks for
+  mask groups under keys beginning with `SMas`. A page that needs either set
+  of keys is refused if the file writes more than 32 alternatives to the
+  corresponding `/Font` or `/SMask` key. The names a file
+  writes are read in each object from its offset after the header to where it
+  closes; where objects that do not close would have the file read more than
+  four times, a page that needs them is refused (#266).
 - `paths()` checks the operands inside a form drawn by `Do` when the
   resource name contains a raw `0x0B`, just as it does for the spelling
   `#0B`. The scan could previously skip the form and report a line width

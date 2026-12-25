@@ -545,6 +545,104 @@ annotation's facts unknown, `invalid-in-file`.
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
+Each `Path` also says how it was drawn (`written_line_width`, `matrix`,
+`form_depth` and `clip_count`). For a `Path` that caller code builds itself
+these four are `Unknown` with reason `not-read` by default. None of them
+changes the other facts of `paths()`.
+
+- `written_line_width` is the width of the stroke before any matrix, as PDFium
+  reads it in the path's own space. It is 1.0 where the content sets no width,
+  the initial value of the graphics state; it is None where the path is not
+  stroked. It is unknown, `unreadable`, where PDFium gives no line width or no
+  draw mode for the path, and `invalid-in-file` where that width is negative.
+  Unlike `line_width`, it is not scaled by any matrix, so a transform that
+  leaves `line_width` unknown by scaling unevenly leaves `written_line_width`
+  known.
+- `matrix` (`Path.matrix`) is the `Matrix` from the space the path was written
+  in to page user space, the forms around it included. For a path in an
+  appearance, `Path.matrix` also includes the appearance's `/Matrix` and its
+  placement from `/BBox` onto `/Rect`, as the path's points do. Applying
+  `Path.matrix` to a point of the path as written gives the point in user
+  space. `Path.matrix` is unknown, `unreadable`, where PDFium gives no matrix
+  for the path or for a form that holds it, or where that matrix is not finite.
+- `form_depth` is how many forms lie between the page's content, or the
+  appearance, and the path: 0 for a path of the page's own content or directly
+  in an appearance, 1 inside one form, 2 inside a form drawn by that form, and
+  so on. Where a form lies deeper than PDFium reads forms (40 levels), the
+  page's or the annotation's facts are unknown as the table above says.
+- `clip_count` is how many clipping paths apply to the path, as PDFium counts
+  them: `FPDFPageObj_GetClipPath` on the path object and
+  `FPDFClipPath_CountPaths` on what that gives, where `-1` (PDFium's answer for
+  an object with no clip path) is given as 0. It is unknown, `unreadable`,
+  where PDFium gives no clip path handle or a negative count other than `-1`;
+  a failure of one path's clip count never stops `paths()` or changes another
+  fact of the path. The clips themselves are not read and not applied: a path
+  is given as the content draws it, and a clipped path may be visible in part
+  or not at all. `clip_count` follows these rules for what PDFium counts:
+
+  - **No clip.** A path with no clip entries has `clip_count` 0.
+  - **Text clips.** Text shown in a text-clipping render mode (`Tr` modes 4 to
+    7, where `Tr 7` adds text to the clipping path without painting it) with a
+    font set, and still in a text-clipping mode at `ET`, is held by PDFium as
+    text entries in the clip rather than path entries: a text clip (`Tr 7`) is
+    not counted, and text in other `Tr` modes sets no clip.
+  - **Text clip prevents dropping.** While text clips are on a path's clip
+    state, the single-rectangle drop under **Containing rectangle dropped**
+    does not run, so a lone rectangle entry is still counted there even though
+    the text clips themselves are not.
+  - **Containing rectangle dropped.** After a content stream is read, PDFium
+    removes the whole clip state of a path object when that object has exactly
+    one clip entry, no text clips, that one entry is a rectangle with sides
+    parallel to the axes where it is held, and that rectangle contains the
+    path's box, edges included. Such a rectangle clip that contains the path's
+    box is not counted: `clip_count` is 0. The path's box is its bounds as
+    PDFium holds them (including its stroke width where the path is stroked);
+    for an unstroked filled rectangle it is that rectangle's own bounds.
+  - **Rectangle clip merge.** Adding a clip entry with `W` or `W*` (`W*` counts
+    the same as `W`) first looks only at the immediately preceding clip entry,
+    if there is one. When that preceding entry is a rectangle whose box
+    contains the bounding box of the new clip path, PDFium removes that
+    preceding entry and then appends the new one. So an inner rectangle inside
+    an outer rectangle replaces the outer one, while one that sticks out of it
+    leaves two entries; a rectangle followed by a triangle whose box fits in
+    it is replaced by the triangle; and a triangle followed by a rectangle
+    keeps both.
+  - **Non-rectangle clip kept.** A clip entry that is not a rectangle (such as
+    a triangle) is kept as its own entry and is not removed by the drop in
+    **Containing rectangle dropped** even where it contains the path's box.
+  - **Empty path at W.** `W` or `W*` on an empty current path sets no clip and
+    adds no entry.
+  - **Move-only path at W.** `W` or `W*` on a current path that holds only a
+    move (`m`) adds one degenerate entry (a zero-size entry at the origin of
+    the space compared, which PDFium does not treat as a rectangle here), so
+    it counts as one entry and is not dropped or replaced as a rectangle.
+  - **q and Q.** `q` saves the current clip state (entries and text clips) and
+    `Q` restores what `q` saved; a `Q` with nothing saved changes nothing.
+  - **Form and appearance /BBox.** For a path directly in a form's content or
+    in an appearance stream, its clip list starts with the form's or stream's
+    `/BBox` as one rectangle entry (where `/BBox` is written), to which the
+    merge and drop rules above apply. For a path of the page's own content the
+    clip list starts empty; a page's `/MediaBox` is not a clip entry.
+  - **Clip around Do.** A clip set before `Do` in the caller is held on the
+    form's own page object and not on paths inside that form. Paths in the
+    caller's content before and after `Do` keep their own clip list across
+    `Do`.
+  - **Coordinates compared.** Containment is tested on the coordinates PDFium
+    holds the clip and the path's box in: page coordinates for a path of the
+    page's content; the form's coordinates for a path directly in a form (its
+    `/BBox` through the form's `/Matrix`, and inner paths and clips through
+    any `cm` in the form and then `/Matrix`, without the caller's `cm` around
+    `Do`); and the appearance stream's own coordinates for a path directly in
+    an appearance (with `cm` in that stream, before the appearance's `/Matrix`
+    and its placement on `/Rect`).
+
+Every colour of a content is unknown also where QPDF takes into a dictionary
+or an array of the content what PDFium reads as content, as "Limits" sets out
+(#297): what PDFium reads there may set a pattern colour that QPDF does not
+see, as PDFium reads `[ [ 1 ] /Pattern cs /P scn ]`. The paths themselves,
+their points and their states, are PDFium's and stay known unless the operand
+check below or another rule makes them unknown.
+
 `written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
 for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
 for one written with `m` and the operators after it or begun after a close
@@ -787,19 +885,20 @@ an `unreadable` scope applies even when QPDF saw no faulty operand.
 
 Two boundaries of this scan are stated explicitly and not closed here:
 
-- **Content parse warnings, such as an unclosed `<<` dictionary (issue
-  #297, for the maintainer's decision):** where QPDF stops reading an
+- **Content parse warnings, such as an unclosed `<<` dictionary (issues
+  #297 and #317):** where QPDF stops reading an
   operator and warns `parse error while reading object` — for example
   `<< 1 n 5 w (3) w 10 10 30 30 re B`, where QPDF swallows the rest of the
   content into the unclosed dictionary while PDFium reads on — the scan
   sees no operand fault in the tokens QPDF did emit and discards the
   warning, so `paths()` gives the answer the rules above give. That answer
   can hold a value PDFium made from tokens QPDF swallowed (there a known
-  rectangle with `line_width` 0.0 and known black fill and stroke colours).
+  rectangle with `line_width` 0.0. Its fill and stroke colours are unknown
+  because the colour rules read the unclosed dictionary as PDFium does, #297).
   Unlike an object mis-read, **no rule above makes line width or geometry
   unknown on such a warning**. Making content warnings give whole-page
   `Unknown` `unreadable` changes eight existing tests in the suite that pin
-  known answers on malformed contents and is left to issue #297.
+  known answers on malformed contents and is left to issue #317.
 - **Inline image data ended early by QPDF:** QPDF ends an inline image's
   data at an `EI` token it reads while PDFium reads the data length its
   header declares. Where raw inline image data holds `EI` followed by
@@ -1700,6 +1799,14 @@ What each entry raises (measured, 2026-10-06):
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
 
+With `max_content_bytes_per_page` set (#213), `open()` also raises
+`LimitUncheckedError` if QPDF's values are unknown for the whole document.
+This includes the file-wide check for engine disagreement (#220). If both
+page limits need those values, the error names `max_forms_per_page` first.
+When a page is first read, `pages[i]` and readers that use it can raise
+`LimitExceededError` or `LimitUncheckedError` for the byte limit (see
+"Limits").
+
 A `Document`, a `Page` and a `Pages` are not copied and not pickled:
 `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
 would share the engines' handles with the original.
@@ -2052,19 +2159,83 @@ annotations:
 
 - each form each time it is drawn, down to 40 levels below the content that
   draws it; one drawn deeper counts once and is not parsed;
-- a tiling pattern and a soft mask group once, when first used, and the glyph
-  procedures of a Type 3 font once, all of them, when the font is first
-  selected, or, for a font without `/Resources`, once for each place it is
-  selected;
+- a tiling pattern once, when first used, a soft mask group once per
+  fallback resource context, and each Type 3 font the page can reach, as
+  below;
 - for each annotation, each stream of its normal appearance, hidden
   annotations too;
 - a page's content and an appearance each start their own 40 levels; a
   pattern, a soft mask group and a glyph procedure are counted as if they did
   too, which can only count more.
 
+Each of these that is counted once is counted once for the page, however
+often the forms that use it are drawn; drawing them in another order, with the
+state each drawing inherits unchanged, does not change the count (#266).
+
+For `Do` and `gs` where the operand at the name's place is not a name (or
+none stands there), the count refuses the page with `LimitUncheckedError`
+when PDFium could parse something from that operand: for `Do`, where a form
+stands in `/XObject` of the stream's resources or of those it falls back on;
+for `gs`, where a state in `/ExtGState` of either resources holds a mask
+`/G` group under any key whose first four bytes are `SMas` (found through the
+names the file writes, with the 32-key bound below, looked up by key without
+listing a state's entries). PDFium takes both operands with `GetString` and
+the last operand: a string gives its bytes and looks up a name of those exact
+bytes (not cut short like a name token), a boolean gives `true` or `false`,
+and numbers, arrays, dictionaries, `null` or no operand give the empty name,
+which PDFium was measured to find nothing for even when an empty name key
+exists. Refusing non-name operands wherever such forms or mask groups stand
+refuses some of these harmless cases too, which can only refuse more
+(measured with PDFium 161.0.8216.0 rendering and page objects, 2026-12-25,
+#271).
+
+Both `max_forms_per_page` and `max_content_bytes_per_page` use this
+check. If the page walk refuses a non-name operand, the error names the
+byte limit when it is set, otherwise the form limit. The check lists the values of
+each resource group they examine, `/XObject` for `Do` and `/ExtGState` for
+`gs`, in the stream's resources and those it falls back on. This can
+resolve unselected objects. The Type 3 check already resolves the states
+themselves (#266). Within each state, `gs` checks only keys beginning
+with `SMas` and their masks' `/G` values. In synthetic files with inherited
+resources, a malformed unused XObject and a malformed `/G` under an
+unselected state's `/SMasExtra` each added one QPDF warning to
+`Document.warnings` with a string operand. Naming the intact resource or
+leaving both limits unset added none. The misread took precedence in the
+error, caused the next page to be refused too and made `annotations()`
+on an already counted page return `Unknown`. A refusal for the operand
+alone names the operator and resource in the error and adds no warning
+(measured 2026-12-25, #271).
+
+When `gs` names a state, the count checks every key beginning with the four
+bytes `SMas` that the file writes in that state, by key and not only
+`/SMask`, and counts each mask `/G` group found under the same rules as an
+`/SMask` group above. A `Tf` whose operand is a string selects a font for
+PDFium by the string's bytes, the way a name does; where it selects a Type 3
+font the glyph procedures are already counted by the Type 3 reachability
+rule below, inside forms and with inherited resources alike, so a string
+operand of `Tf` is not refused by itself (name operands over 254 bytes after
+the slash stay refused under the overlong-name rule above) (measured
+2026-12-25, #271).
+
+A Type 3 font the page can reach counts 257 times its largest glyph
+procedure, once per page however often and wherever it is used (#266). The
+page reaches each Type 3 font in a `/Font` of the resources a counted stream
+uses or falls back on, and each one the array of an `/ExtGState` there refers
+to under a key whose first four bytes are `Font`, which PDFium takes as
+`/Font`, whether or not it is selected; a font written in place is one font for the
+object that holds it and its place in that object. 257 is every code and one
+parse more, which PDFium was measured to make where it loads them all. Where a
+glyph procedure of such a font holds `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`
+among its bytes, in a comment or a string too, it may make PDFium parse another
+stream, and the page is refused with `LimitUncheckedError`; any other procedure
+parses itself only and counts 1 (read in PDFium's source and measured,
+2026-12-24).
+
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
-without them, a form uses those of what draws it, an appearance and a soft
-mask group the page's, a pattern none; where the resources in use lack the
+without them, a form uses those of what draws it, an appearance the page's, a
+soft mask group those its context falls back on, the page's or a Type 3
+font's, a glyph procedure those of its font or of where the font was
+selected, a pattern none; where the resources in use lack the
 kind of name (`/XObject`, `/Font`, ...), PDFium looks in the page's, except for
 a pattern. Where PDFium reads leniently, so does the count (measured,
 2026-10-01): a stream's dictionary wherever a dictionary is expected, and a
@@ -2073,9 +2244,39 @@ a stream's dictionary at `/Resources`, at a group of names and at `/AP`, not
 at an `/ExtGState` or a font; taking it everywhere counts the same or more,
 never less. A page's resources are inherited through the page tree, and the
 parts of `/Contents` are read as one stream. The name an operator uses is
-taken next to it, as PDFium takes it. Where PDFium parses less, the count is an
-upper bound: it parses only the glyphs it shows and the one appearance it
-selects.
+taken next to it, as PDFium takes it, and the bytes 0x80 and 0xFF, which PDFium
+reads as white space and QPDF as part of a token, are read as white space: a
+name ends at one, and an operator is told after one (read in PDFium's source
+and measured, 2026-12-24). Outside the tokens of content, the page is refused
+with `LimitUncheckedError` instead. Where a key of a dictionary the count
+reads, or its `/Subtype` or `/Type`, holds 0x80 or 0xFF, written as the byte
+or as `#80` or `#FF`, which QPDF gives alike: PDFium ends the name there. And
+where an inline image may end elsewhere for PDFium than where QPDF ends it,
+while the resources the stream uses or falls back on hold a form, a Type 3
+font, a soft mask group or a tiling pattern: an unfiltered image whose size
+PDFium takes from its header must end there, followed only by white space,
+and the data of any other image must not hold `EI`, nor the rest of the
+stream an `EI` that ends no image for QPDF. The size is not taken where an
+entry of the header is written with more than 255 bytes, of which PDFium
+keeps the first 255, and an `ID` with no `BI` header before it, where QPDF
+begins an image and PDFium does not, is such an image too, and so is an `ID`
+after a header of an odd number of items, which PDFium takes for the value of
+the last entry (read in PDFium's source and measured, 2026-12-24).
+
+The Type 3 font check looks up keys beginning with `Font` in each graphics
+state it examines. To decide whether anything counted is reachable when the
+end of an inline image is uncertain, the count also checks for soft masks
+under keys beginning with `SMas`. These checks look up the names the file
+writes, without listing the other entries of the state. If the file writes
+more than 32 names with the relevant prefix besides `/Font` or `/SMask`
+itself, a page that needs that set of keys is refused with
+`LimitUncheckedError`. The names a file writes, there and for the bytes
+0x80 and 0xFF, are read in each object the cross-reference places, from its
+offset after the header to where the object closes, and in each object
+stream; where objects that do not close would have the file read more than
+four times, a page that needs those names is refused with `LimitUncheckedError`.
+Where PDFium parses less, the count is an upper bound.
+PDFium parses only the appearance it selects.
 
 A warning of QPDF counts here as one that **it mis-read an object of the
 file** where the warning names an object and its offset in the form `(object N
@@ -2287,6 +2488,26 @@ it. A known gap: a page is counted before the engines' views of it are
 compared, and where the two engines read different objects (see "Object
 identity") the count can miss what PDFium parses.
 
+Among the recoveries of a content stream, one refuses the page: a dictionary
+or an array written as an operand of content that PDFium ends before QPDF
+does. PDFium gives a dictionary up at the first word that is not a name where
+a key belongs, or that begins no value it reads (an operator, or a closing
+bracket), and ends an array at the `]` of an array inside it, whose `[` it reads
+as nothing; then it reads on as content, where QPDF takes the words up to the
+dictionary's `>>`, or the array's own `]`, into the object, or, where none
+follows, the rest of the stream into one null (read in PDFium's source and
+measured, #297). Where those words, read as PDFium reads content, hold an
+operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`:
+`<< 1 /Fx Do /Fx Do` and `[ [ 1 ] /Fx Do ]` count no form where PDFium draws
+two and one. Operands alone refuse nothing, for the `>>` or `]` that ends the
+object for QPDF is PDFium's last operand before the next operator, a null, as
+in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
+the end. A known gap remains where QPDF reads more than PDFium: a hex string
+holding a byte that is not a hexadecimal digit is ended there by QPDF and read
+on by PDFium to its `>` or the end of the stream, so that `<41 / /Fx Do` counts
+a form PDFium does not draw (measured, #297). The separate case where QPDF
+reaches its parser error limit is tracked in #311.
+
 The numbers are passed in by the caller. The library has no built-in defaults.
 
 A service that takes files from strangers should set them. These values let
@@ -2316,9 +2537,13 @@ an object by the rule above.
 
 What the limits do not hold:
 
-- What a stream decodes to. The operators of a content are read one after
+- What a stream decodes to, except for the content streams visited by the
+  page walk when `max_content_bytes_per_page` is set (#213). That limit is
+  off by default. It leaves images, font files, object streams and total
+  process memory unbounded. The operators of a content are read one after
   another and take no memory each, but the different names they use do, and one
   array is held as a whole: an array of 8 MiB takes about 1 GiB (measured).
+  That limit bounds such an array only by bounding the content it stands in.
 - The number of operators in a content, and so the time it takes to read.
 - An object stream is decoded before `max_objects` is checked, a page's content
   before `max_forms_per_page` is.
@@ -2332,6 +2557,170 @@ outside beyond a time and a memory.
 For annotations, the number of items is the length of the page's `/Annots`,
 checked before any entry is read; the deadline is also checked when
 `widgets()` or `fields()` begins.
+
+`Limits.max_content_bytes_per_page` (`int | None`, `None` by default, #213)
+bounds the decoded bytes of the content of one page that the pre-load walk
+visits, summed over that walk. It is off when it is `None`: no stream is sized
+or decoded for it and no walk runs that would not run without it. Like the
+other count limits it takes a positive `int` (`0` or a negative number raises
+`ValueError`; a `bool`, a `float` or another type raises `TypeError`, and
+large `int` values beyond `sys.maxsize` are accepted and clamped inside the
+inflater).
+
+What is counted is the decoded content of the content streams of the page and
+of the streams the walk of `max_forms_per_page` visits, in that walk and as
+often, under the name-lookup, resource, `/Subtype` and `0x80`/`0xFF` and
+inline-image rules stated above for `max_forms_per_page`:
+
+- the page's own content: the decoded bytes of all stream parts of `/Contents`
+  summed together (the single spaces PDFium puts between parts when joining
+  them belong to no stream and are not counted);
+- each form each time it is drawn, down to the 40 levels below the content
+  that draws it; a form drawn deeper than 40 levels counts once and is not
+  parsed by PDFium, so its bytes are not counted here;
+- each tiling pattern once per pattern stream, each soft mask group once per
+  group and fallback resource context — the same once-for-the-page keys as
+  `max_forms_per_page` above — and each Type 3 font the page can reach as
+  **257 times its largest procedure's decoded bytes** (`256 + 1 = 257`, the
+  same multiple `max_forms_per_page` uses for its form count: PDFium parses
+  a glyph procedure again for each code that shows it, and 257 bounds that
+  work as it bounds `max_forms_per_page`'s count). Each procedure stream's
+  size is measured once to find the largest; one procedure stream named
+  under several `/CharProcs` names is one procedure stream of that size,
+  multiplied by 257 and not by the number of names;
+- for each annotation, each stream of its normal appearance once for that
+  annotation (hidden annotations too), so two annotations that share one
+  appearance stream each add its bytes.
+
+So the number bounds both the largest single counted content stream and the
+sum of all of them on the page. Images, fonts and every other stream outside
+this walk are not counted, and the number of forms is not bounded by this
+limit.
+
+When and where it is checked: at the same places as `max_forms_per_page`,
+before PDFium loads the page — before the page is given by `pages[i]` or
+iteration and so before its geometry, a rendering, `paths()`, `images()`,
+text, `annotations()` or `widgets()` reads the page. Like `max_forms_per_page`
+a page that passes is remembered for that document and not walked again, and
+a page that raises is not remembered as passed. The deadline is checked after
+this walk, as after the count. In the walk a stream's decoded byte size is
+taken **before QPDF parses it** into operators and arrays (and before page
+content parts are joined or decoded for parsing). Either limit alone starts
+this pre-load check: with only `max_forms_per_page` set it is the unchanged
+count of #266 above; with `max_content_bytes_per_page` set (alone or together
+with `max_forms_per_page`) it is this walk, and with only
+`max_content_bytes_per_page` set the form count never refuses a page. With
+both set one walk checks both and stops at whichever limit is passed first in
+the walk.
+
+How one stream's size is found: its raw data, decrypted and not
+filter-decoded, is read with QPDF (`read_raw_bytes`), so its size is bounded by
+the file's size:
+
+- With no `/Filter` or an empty `/Filter` array: the size is the length of the
+  decrypted raw bytes.
+- With `/FlateDecode` (alone, or last in a filter list after ASCII filters):
+  the data is inflated in pieces of at most 64 KiB that are counted and
+  dropped, never holding the whole decoded content and never inflating more
+  than what is left of the limit plus one byte. A `/Predictor` other than the
+  integer 1 in a `/DecodeParms` dictionary of the stream makes the size
+  undetermined (`LimitUncheckedError`) and is refused when `/DecodeParms` is
+  read, before the stream is inflated for sizing and before PDFium loads the
+  page: QPDF pads an incomplete last row to a whole row and allocates row
+  buffers of `/Columns`, so pre-predictor bytes do not bound decoded size
+  (measured: 13 inflated bytes with `/Columns 200000000` took 813 MiB to
+  1.6 GB at page load; even empty Flate data allocates row buffers). A
+  `/Predictor` of 1 or an absent `/Predictor` is ordinary Flate. Flate data is damaged for this limit when
+  `zlib` raises an error on it, when its end is missing
+  (`eof` not reached after all input was fed), or when bytes other than one
+  line end follow the end of the Flate stream. One line end — LF (`\n`), CR
+  (`\r`) or CRLF (`\r\n`) — is accepted there because `/Length` of real
+  files often counts it (measured on the general corpus). Damaged Flate data
+  makes the size undetermined when it is reached before the limit is passed,
+  and gives `LimitExceededError` when the limit was already passed earlier.
+- `/ASCIIHexDecode` and `/ASCII85Decode` are accepted alone, in filter lists
+  of them, and before a single `/FlateDecode` at the end of a list. They are
+  decoded whole in the order the list gives for decoding (EOD `>` or `~>`,
+  or end of data). ASCIIHex output is no larger than its input; ASCII85
+  output can grow fourfold (`z` becomes four zero bytes), so ASCII85 output
+  is at most four times the input's byte length (and at a following ASCII85
+  step in a list up to fourfold of that input again). Without a following
+  Flate, the counted size is the length of that decoded
+  output; with Flate last, that output is inflated in pieces as above. Data
+  that is not valid ASCIIHex or ASCII85 under those rules makes the size
+  undetermined.
+- Every other filter (`/LZWDecode`, `/RunLengthDecode`, an image filter such
+  as `/DCTDecode`, `/Crypt`, an unknown filter name), a list with
+  `/FlateDecode` anywhere but last or with two `/FlateDecode` entries, a
+  `/Filter` that is not a name or an array of names, a non-name entry in such
+  an array, an external filter `/FFilter`, or a stream with `/F` whose data
+  is in another file leaves the size undetermined.
+
+Errors raised, with their attributes:
+
+- When a stream pushes the counted sum past the limit the walk stops at once
+  and the page is refused with `LimitExceededError`: `limit` is
+  `"max_content_bytes_per_page"`, `allowed` is the limit and `found` is
+  `allowed` plus one, because the walk stops at the first stream that passes
+  what is left and does not count the bytes after it (`LimitExceededError`
+  documents `found` so). A file at the limit — counted bytes exactly equal to
+  `max_content_bytes_per_page` — passes and is read as without the limit.
+- When a size is undetermined, or when QPDF cannot walk the page as
+  `max_forms_per_page` counts (a stream QPDF cannot read, a warning it
+  mis-read an object under the rule above, a name without bytes or a name
+  written with bytes QPDF and PDFium split differently, as above), the page
+  is refused with `LimitUncheckedError`: `limit` is
+  `"max_content_bytes_per_page"`, `allowed` is the limit and `reason` is an
+  `Unknown` with reason `unreadable` whose `detail` says which cause applied.
+  Neither error loads the page in PDFium. At `open()`, where every value from
+  QPDF is unknown, `open()` raises `LimitUncheckedError` with `reason` equal
+  to that `Unknown` and `limit` `"max_forms_per_page"` when that limit is also
+  set and `"max_content_bytes_per_page"` when only this one is set.
+- With both limits set and `max_forms_per_page` passed first in the walk, the
+  page is refused with `LimitExceededError` with `limit` equal to
+  `"max_forms_per_page"`, `allowed` equal to that limit and `found` equal to
+  the form count at the stream where the walk stopped.
+
+What remains per byte of content that fits: while pdfacts sizes one stream it
+holds that stream's raw decrypted bytes once, at most the size of the file,
+and decoded Flate bytes only in pieces of at most 64 KiB; ASCIIHex and
+ASCII85 outputs are held whole before sizing, where ASCIIHex output is no
+larger than its input and ASCII85 output can grow fourfold (`z` becomes
+four bytes), so one ASCII85 decoding step can hold up to four times the raw
+stream's byte length (and a further ASCII85 step up to fourfold of that
+again) — memory bounded by a multiple of file size rather than by this
+content limit. Exact sizes found are kept as small integers for the rest
+of the walk so a form drawn many times is sized once. After a stream's size fits, QPDF still parses
+its operators and arrays and PDFium still parses the page. QPDF builds an
+array in a content stream whole before it hands operators out, at about 130
+bytes of memory for each byte of content in an array (measured in #213: an
+array of 4 million numbers in about 8 MB of content). Bounding content bytes
+bounds that array memory only by bounding what it is multiplied from. The
+limit does not bound the memory of images, fonts or other streams, the number
+of distinct names in a content or array, object streams decoded at `open()`,
+or the time any step takes, and an outer memory and time bound on a separate
+process per document remains necessary (SECURITY.md).
+
+Measured largest values on the two corpora (measured 2026-12-25): a page's value
+is the sum of its counted bytes above, obtained from this walk per page with
+the byte limit set far above any page, without loading the page in PDFium;
+each corpus file was opened with its `password` from `general.csv` where that
+manifest gives one and without a password for the forms corpus. On the forms
+corpus the largest value one page needs is **1,746,566 bytes**: all 104 files
+opened and all 467 pages had a determined size, with 0 undetermined pages. On
+the general corpus the largest value one page needs is **2,664,256 bytes**: 64
+of the 67 files opened (the 3 that did not fail with `DamagedFileError` with
+or without this limit) and all 1,099 of their pages had a determined size,
+with 0 undetermined pages. These are the same 168 files and 1,566 pages that
+open in the table above. Setting `max_content_bytes_per_page` to a corpus's
+largest value refuses 0 pages of that corpus (`0` `LimitExceededError` and
+`0` `LimitUncheckedError` over `pages[i]`, `paths()` and `images()`, and
+`paths()` and `images()` equal to without this limit); setting it to
+2,664,256 on both corpora likewise refuses 0 of the 1,566 pages and changes
+no `paths()` or `images()`. With the limit off (`None`), every page's
+`paths()`, `images()`, `ref` and geometry and every open result were the same
+as before this limit was added, on all 171 manifest entries, the 3
+`DamagedFileError` open failures included.
 
 ## Rendering
 

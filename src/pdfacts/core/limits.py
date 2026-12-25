@@ -48,11 +48,30 @@ class Limits:
       /Annots is read whole for it. Counted by QPDF before PDFium loads the
       page, since the parsing is one engine call that cannot be stopped. The
       count is an estimate from QPDF's reading: where the engines read a file
-      differently it can differ from what PDFium parses, and the glyph
-      procedures of a Type 3 font can be counted again where they are drawn
-      with other inherited resources or by a form drawn more than once, so
-      the count can depend on the order of the drawing (#266). When QPDF
-      cannot count them, the page is refused with LimitUncheckedError.
+      differently it can differ from what PDFium parses. Drawings in another
+      order, each inheriting the same state, count the same, and it counts
+      more than PDFium parses where an exact count is not simple, as for the
+      glyph procedures of a Type 3 font, which count for every Type 3 font
+      the page can reach, whether or not it is selected (#266). When QPDF
+      cannot count them, the page is refused with LimitUncheckedError, also
+      where a glyph procedure of such a font may make PDFium parse another
+      stream, where an inline image may end elsewhere for PDFium than for
+      QPDF while something counted is reachable, and where a key of a
+      dictionary the count reads, or its /Subtype or /Type, holds 0x80 or
+      0xFF.
+    - `max_content_bytes_per_page`: Decoded bytes of one page's own content
+      streams together and of the forms, tiling patterns, soft mask groups,
+      Type 3 procedures (257 times the largest procedure's bytes per font)
+      and normal appearances that the pre-load walk visits. Counted by QPDF
+      before PDFium loads the page, each stream's size taken before QPDF
+      parses it and Flate inflated in pieces that are dropped, stopping at
+      the first stream that passes what is left. On LimitExceededError
+      `found` is the limit plus one. A Flate `/Predictor` other than 1,
+      filters other than Flate and leading ASCIIHex or ASCII85, data in
+      another file, damaged Flate and a page QPDF cannot walk leave the
+      size undetermined and raise LimitUncheckedError; ASCII filters are
+      decoded whole (ASCII85 can grow fourfold). Images and fonts are not
+      counted (docs/conventions.md, "Limits"; #213).
     """
 
     max_bytes: int | None = None
@@ -62,6 +81,7 @@ class Limits:
     max_render_pixels: int | None = None
     max_items_per_page: int | None = None
     max_forms_per_page: int | None = None
+    max_content_bytes_per_page: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):

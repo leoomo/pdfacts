@@ -95,6 +95,13 @@ def test_the_form_count_refuses_a_name_pdfium_cuts(op, length, key):
     page is refused, whichever of them the resources hold."""
     looked_up = cut(length) if key == "cut" else name(length)
     data = page(*counted_case(op, name(length), looked_up))
+    if op == "Tf" and length == 254:
+        # After #266 a Type 3 font counts by reachability (257 times its
+        # 1-parse glyph procedure = 257), whether Tf selects it or not.
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=257)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == 257
+        return
     with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
         if length == 254:
             document.pages[0]

@@ -41,8 +41,9 @@ Raises EmptyInputError, NotPdfError or DamagedFileError for input that is
 not a readable PDF, PasswordRequiredError when a password is needed or
 wrong, LimitExceededError when a limit is exceeded, LimitUncheckedError
 when max_objects is set and the object count is unknown or
-max_forms_per_page is set and QPDF cannot count, and EngineError
-when an engine fails otherwise. MemoryError passes unchanged.
+max_forms_per_page or max_content_bytes_per_page is set and QPDF cannot
+count, and EngineError when an engine fails otherwise. MemoryError passes
+unchanged.
 
 ### Document
 
@@ -1021,6 +1022,18 @@ class Path:
     line_cap: LineCap | None | Unknown
     line_join: LineJoin | None | Unknown
     annotation_flags: int | None | Unknown
+    written_line_width: float | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    matrix: Matrix | None | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    form_depth: int | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
+    clip_count: int | Unknown = Unknown(
+        UnknownReason.NOT_READ, "a path built by a caller, not read from a file"
+    )
 ```
 
 A path the page draws, in user space.
@@ -1038,6 +1051,17 @@ A path the page draws, in user space.
   stroked.
 - `annotation_flags`: The `/F` of the annotation whose appearance draws
   the path; None for the page's content.
+- `written_line_width`: The width of the stroke before any matrix, as
+  PDFium reads it in the path's own space; 1.0 where the content sets no
+  width, the initial value of the graphics state; None where the path is
+  not stroked.
+- `matrix`: The `Matrix` from the space the path was written in to user
+  space, the forms around it included; for a path in an appearance, its
+  placement on the page included.
+- `form_depth`: How many forms lie between the page's content, or the
+  appearance, and the path; 0 for neither.
+- `clip_count`: How many clipping paths apply to the path, as PDFium
+  counts them; clips are counted, not applied.
 
 ### Subpath
 
@@ -1957,6 +1981,7 @@ class Limits:
     max_render_pixels: int | None = None
     max_items_per_page: int | None = None
     max_forms_per_page: int | None = None
+    max_content_bytes_per_page: int | None = None
 ```
 
 None means no limit. Each is checked as early as it can be.
@@ -1994,11 +2019,30 @@ None means no limit. Each is checked as early as it can be.
   /Annots is read whole for it. Counted by QPDF before PDFium loads the
   page, since the parsing is one engine call that cannot be stopped. The
   count is an estimate from QPDF's reading: where the engines read a file
-  differently it can differ from what PDFium parses, and the glyph
-  procedures of a Type 3 font can be counted again where they are drawn
-  with other inherited resources or by a form drawn more than once, so
-  the count can depend on the order of the drawing (#266). When QPDF
-  cannot count them, the page is refused with LimitUncheckedError.
+  differently it can differ from what PDFium parses. Drawings in another
+  order, each inheriting the same state, count the same, and it counts
+  more than PDFium parses where an exact count is not simple, as for the
+  glyph procedures of a Type 3 font, which count for every Type 3 font
+  the page can reach, whether or not it is selected (#266). When QPDF
+  cannot count them, the page is refused with LimitUncheckedError, also
+  where a glyph procedure of such a font may make PDFium parse another
+  stream, where an inline image may end elsewhere for PDFium than for
+  QPDF while something counted is reachable, and where a key of a
+  dictionary the count reads, or its /Subtype or /Type, holds 0x80 or
+  0xFF.
+- `max_content_bytes_per_page`: Decoded bytes of one page's own content
+  streams together and of the forms, tiling patterns, soft mask groups,
+  Type 3 procedures (257 times the largest procedure's bytes per font)
+  and normal appearances that the pre-load walk visits. Counted by QPDF
+  before PDFium loads the page, each stream's size taken before QPDF
+  parses it and Flate inflated in pieces that are dropped, stopping at
+  the first stream that passes what is left. On LimitExceededError
+  `found` is the limit plus one. A Flate `/Predictor` other than 1,
+  filters other than Flate and leading ASCIIHex or ASCII85, data in
+  another file, damaged Flate and a page QPDF cannot walk leave the
+  size undetermined and raise LimitUncheckedError; ASCII filters are
+  decoded whole (ASCII85 can grow fourfold). Images and fonts are not
+  counted (docs/conventions.md, "Limits"; #213).
 
 ## Errors
 
@@ -2086,6 +2130,12 @@ class LimitExceededError(LimitError):
 A limit set by the caller was exceeded.
 
 - `found`: What was found when it was, which can be less than the whole.
+  For `max_content_bytes_per_page` it is always `allowed` plus one, because
+  the pre-load walk stops at the first stream that passes what is left of
+  the limit and does not measure the bytes after it. When both
+  `max_forms_per_page` and `max_content_bytes_per_page` are checked in one
+  pre-load walk and `max_forms_per_page` passes first, `found` is the form
+  count at the stream where the walk stopped.
 
 ### LimitUncheckedError
 

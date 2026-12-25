@@ -14,7 +14,7 @@ import sys
 import warnings
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -26,7 +26,13 @@ from pikepdf.settings import qpdf_limit_errors
 
 from pdfacts.backends.closing import Closable, close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
-from pdfacts.backends.fonts import Font, FontEntries, FontInvalid, FontNotRead, font_of
+from pdfacts.backends.fonts import (
+    Font,
+    FontEntries,
+    FontInvalid,
+    FontNotRead,
+    font_of,
+)
 from pdfacts.backends.protocols import (
     Action,
     ActionPlace,
@@ -42,6 +48,7 @@ from pdfacts.backends.protocols import (
     ContentsForm,
     ContentStreamLength,
     ContentText,
+    ContentWalk,
     CryptFilterEntry,
     DecryptedBytes,
     DecryptedOtherwise,
@@ -437,6 +444,7 @@ class QpdfDocument:
         self._prep_plan = prep_plan
         # The numbers of the compressed objects, read once (parsed_streams).
         self._compressed_objects: frozenset[int] | None = None
+        self._written_names = _WrittenNames(self._written)
         # The fonts the text of the last page read used, whose dictionaries
         # are indirect objects, by those objects: the next page takes them
         # instead of reading them again. Replaced at the end of each page
@@ -1903,17 +1911,19 @@ class QpdfDocument:
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
 
-        Counted as PDFium parses them (_ParsedStreams), without parsing
-        anything for PDFium: each form each time it is drawn, down to
-        _FORM_DEPTH; a tiling pattern, a soft mask group and the glyph
-        procedures of a Type 3 font once, when first used; every stream of
-        each annotation's normal appearance. None when the count cannot be
+        _ParsedStreams counts every drawing of a form down to _FORM_DEPTH,
+        each tiling pattern once per page and each soft mask group once per
+        fallback resource context. Each reachable Type 3 font counts as 257
+        times its largest glyph procedure (_Type3Font). The count includes
+        every stream of each annotation's normal appearance.
+        None when the count cannot be
         had: a content stream QPDF cannot read, a warning of QPDF's parser
         about an object it mis-read, or an object the two engines read
         differently (measured, 2026-10-01: a stream-object body inside an
         object stream, which QPDF reads as a dictionary and PDFium parses as
         a stream); a name without bytes that an operator of a content stream
-        names (_content_name). A FORMAT failure as page_object() gives one.
+        names (_content_name). A FORMAT failure as page_object() gives one,
+        or with the reason for refusing a non-name operand of Do or gs.
         """
         objgen = self._annotated_page(index)
         with _translated():
@@ -1921,7 +1931,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed()).page(page)
+            found = _ParsedStreams(self._compressed()).page(page, self._written_names)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -1939,7 +1949,58 @@ class QpdfDocument:
             rules = self._dup_rules_for(None)
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
+            if isinstance(found, str):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"cannot count page {index} because {found}"
+                )
             return found
+
+    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+        """One pre-load walk of page `index` for max_forms (None for none)
+        and `max_bytes` of decoded content bytes.
+
+        Uses _ParsedStreams' walk (#266), taking each stream's size before QPDF
+        parses it and stopping at the first limit passed (ContentWalk says
+        which limit or why a size is undetermined). Same view and warning rules
+        as parsed_streams(): FORMAT failures of page_object() as there.
+        """
+        objgen = self._annotated_page(index)
+        walker = _ParsedStreams(self._compressed(), max_forms=max_forms, max_bytes=max_bytes)
+        with _translated():
+            self.warnings()
+            page = self._unwalked.get_object(objgen)
+            found = walker.page(page, self._written_names)
+            fresh = [str(message) for message in self._unwalked.get_warnings()]
+            for message in fresh:
+                if message not in self._known_warnings:
+                    self._warnings.append(message)
+                    self._known_warnings.add(message)
+            rules = self._dup_rules_for(None)
+            if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
+                return ContentWalk(detail=_CB_UNCOUNTED)
+            if isinstance(found, str):
+                return ContentWalk(detail=f"cannot count page {index} because {found}")
+            if walker.outcome is not None:
+                return walker.outcome
+            return ContentWalk(detail=_CB_UNCOUNTED)
+
+    def _written(self) -> set[bytes]:
+        """The names the file writes where a key of the counted view can be
+        written (_file_names).
+
+        open() has read each object stream on this view already
+        (_objects_as_written), and a document whose object streams it could
+        not read is not counted.
+        """
+        with _translated():
+            table = self._unwalked.get_xref_table()
+
+        def object_stream(number: int) -> bytes:
+            with _translated():
+                return self._unwalked.get_object(number, 0).read_bytes()
+
+        # Outside _translated, which would make _CannotCount a failure of QPDF.
+        return _file_names(self._data, table, object_stream)
 
     def _compressed(self) -> frozenset[int]:
         """The numbers of the objects the cross-reference holds in object streams.
@@ -4328,13 +4389,33 @@ class _Context:
     key that names it, for the counts kept per context.
     """
 
-    __slots__ = ("resources", "key", "fallback", "fallback_key", "_lookups")
+    __slots__ = (
+        "resources",
+        "key",
+        "fallback",
+        "fallback_key",
+        "owner",
+        "fallback_owner",
+        "_lookups",
+    )
 
-    def __init__(self, resources, key, fallback, fallback_key) -> None:
+    def __init__(
+        self,
+        resources,
+        key,
+        fallback,
+        fallback_key,
+        owner: tuple | None = None,
+        fallback_owner: tuple | None = None,
+    ) -> None:
         self.resources = resources
         self.key = key
         self.fallback = fallback
         self.fallback_key = fallback_key
+        # What each of the two resources is in the file (_owner): the object
+        # that holds it, and the path inside that object; None where unknown.
+        self.owner = owner
+        self.fallback_owner = fallback_owner
         # The names looked up here, so that a stream that repeats one does not
         # have it looked up each time; no more than _KEPT_NAMES of them.
         self._lookups: dict[tuple[str, bytes], tuple[object, tuple | None]] = {}
@@ -4343,7 +4424,14 @@ class _Context:
         """The context of a form drawn here: its own /Resources, else these."""
         own = _dict_of(stream.get("/Resources"))
         if own is not None:
-            return _Context(own, ("own", stream.objgen), self.fallback, self.fallback_key)
+            return _Context(
+                own,
+                ("own", stream.objgen),
+                self.fallback,
+                self.fallback_key,
+                _owner(own, ("obj", stream.objgen, "/Resources")),
+                self.fallback_owner,
+            )
         return self
 
     def lookup(
@@ -4376,6 +4464,24 @@ class _Context:
         return None, None
 
 
+def _owner(value: object, holder: tuple | None) -> tuple | None:
+    """What `value` is in the file, the same however it is reached: its object
+    where it has one; else `holder`, the object that holds it written in place
+    and the path inside that object, or None where that is unknown (#266)."""
+    if isinstance(value, pikepdf.Object) and value.is_indirect:
+        return ("obj", value.objgen)
+    return holder
+
+
+def _within(holder: tuple | None, *path: object) -> tuple | None:
+    """The path `path` further inside what `holder` names."""
+    return None if holder is None else (*holder, *path)
+
+
+# The context of a stream with no resources and no fallback: a tiling pattern
+# (_ParsedStreams._content), and a glyph procedure that looks up no name.
+_ALONE = _Context(None, ("none",), None, None)
+
 # White space for both engines: QPDF takes 0x0B for it too, PDFium 0x80 and 0xFF.
 _BLANK = rb"[\x00\t\n\x0c\r ]"
 # Possessive runs keep the check linear even for long rows of % characters.
@@ -4389,9 +4495,10 @@ _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
 _MAX_OPERANDS = 7
 # How many names a context keeps the objects of.
 _KEPT_NAMES = 4096
-# The operators after which PDFium parses another content stream, and those
-# that may set a pattern colour.
+# The operators after which PDFium parses another content stream, and Tf,
+# whose name is only checked (_ParsedStreams._read).
 _PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
+# The operators that may set a pattern colour.
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
 # The most bytes of a name's syntax, its slash among them, that PDFium keeps
 # of an operand: it cuts a longer one and looks up what is left (measured,
@@ -4407,6 +4514,153 @@ _LONG_NAME = (
     "a name an operator looks up in the resources is written with more than"
     f" the {_PDFIUM_NAME - 1} bytes after its slash that PDFium keeps"
 )
+
+
+# Where a dictionary or an array written as an operand of content ends for
+# PDFium (core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216,
+# ReadNextObject and GetNextWord; #297). PDFium gives up a dictionary at the
+# first word that is not a name where a key belongs, or that does not begin a
+# value it reads (an operator, or a closing bracket), and ends an array at the
+# ] of an array inside it, whose [ it reads as nothing; then it reads on as
+# content. QPDF takes the words up to the dictionary's >>, or the array's own
+# ], into it, or, where none follows, the rest of the stream, which it reads as
+# one null.
+_HIDDEN_BY_OPERAND = "QPDF takes into an operand of the content what PDFium reads as content"
+_PDFIUM_SPACE = frozenset(b"\x00\t\n\x0c\r \x80\xff")
+_PDFIUM_DELIMITERS = frozenset(b"()<>[]{}/%")
+_PDFIUM_NUMERIC = frozenset(b"0123456789+-.")
+# CPDF_SyntaxParser::kParserMaxRecursionDepth.
+_PDFIUM_DEPTH = 64
+
+
+class _PdfiumWords:
+    """PDFium's words of content from `pos` to `end`, read as it reads an
+    operand: `word` is the last word read, empty at the end."""
+
+    __slots__ = ("data", "pos", "end", "word")
+
+    def __init__(self, data: bytes, pos: int, end: int) -> None:
+        self.data, self.pos, self.end, self.word = data, pos, end, b""
+
+    def next(self) -> bool:
+        """The next word into `word`; whether it is a number."""
+        data, pos, end = self.data, self.pos, self.end
+        while True:
+            while pos < end and data[pos] in _PDFIUM_SPACE:
+                pos += 1
+            if pos < end and data[pos] == 0x25:
+                while pos < end and data[pos] not in b"\r\n":
+                    pos += 1
+                continue
+            break
+        if pos >= end:
+            self.pos, self.word = pos, b""
+            return True
+        start = pos
+        pos += 1
+        ch = data[start]
+        if ch in _PDFIUM_DELIMITERS:
+            if ch == 0x2F:
+                while (
+                    pos < end
+                    and data[pos] not in _PDFIUM_SPACE
+                    and (data[pos] not in _PDFIUM_DELIMITERS)
+                ):
+                    pos += 1
+            elif ch in b"<>" and pos < end and data[pos] == ch:
+                pos += 1
+            self.pos, self.word = pos, data[start:pos]
+            return False
+        while pos < end and data[pos] not in _PDFIUM_SPACE and data[pos] not in _PDFIUM_DELIMITERS:
+            pos += 1
+        self.pos, self.word = pos, data[start:pos]
+        return all(byte in _PDFIUM_NUMERIC for byte in self.word)
+
+    def skip_string(self) -> None:
+        """Past a string whose ( was the last word, as PDFium's ReadString."""
+        data, pos, end, level = self.data, self.pos, self.end, 0
+        while pos < end:
+            ch = data[pos]
+            pos += 1
+            if ch == 0x5C:
+                pos += 1
+            elif ch == 0x28:
+                level += 1
+            elif ch == 0x29:
+                if not level:
+                    break
+                level -= 1
+        self.pos = min(pos, end)
+
+    def skip_hex(self) -> None:
+        """Past a hexadecimal string whose < was the last word."""
+        found = self.data.find(b">", self.pos, self.end)
+        self.pos = self.end if found < 0 else found + 1
+
+    def object(self, nested_array: bool, in_array: bool, level: int) -> bool:
+        """Whether PDFium reads an object here (ReadNextObject)."""
+        is_number = self.next()
+        word = self.word
+        if not word or level > _PDFIUM_DEPTH:
+            return False
+        if is_number:
+            return True
+        if word == b"<<":
+            while True:
+                self.next()
+                if self.word == b">>":
+                    return True
+                if not self.word.startswith(b"/"):
+                    return False
+                if not self.object(True, in_array, level + 1):
+                    return False
+        if word == b"[":
+            if not nested_array and in_array:
+                return False
+            while True:
+                if self.object(nested_array, True, level + 1):
+                    continue
+                if not self.word or self.word == b"]":
+                    return True
+        if word.startswith(b"/"):
+            return True
+        if word == b"(":
+            self.skip_string()
+            return True
+        if word == b"<":
+            self.skip_hex()
+            return True
+        return word in (b"true", b"false", b"null")
+
+
+def _operand_hides(data: bytes, offset: int, length: int) -> bool:
+    """Whether the dictionary or array QPDF reads at `offset` for `length`
+    bytes holds an operator that PDFium, having ended the object before it,
+    reads as content (CPDF_StreamContentParser::Parse, ParseNextElement).
+    Operands alone change nothing it looks up: the >> or ] that ends the
+    object for QPDF is a null operand for PDFium, the last before the next
+    operator."""
+    end = offset + length
+    words = _PdfiumWords(data, offset, end)
+    words.object(False, False, 0)
+    while True:
+        before = words.pos
+        is_number = words.next()
+        word = words.word
+        if not word:
+            return False
+        if word[0] in _PDFIUM_DELIMITERS and word[0] != 0x2F:
+            words.pos = before
+            words.object(False, False, 0)
+        elif not (is_number or word[0] == 0x2F or word in (b"true", b"false", b"null")):
+            return True
+
+
+def _may_hold_objects(unparsed: bytes) -> bool:
+    """Whether an array QPDF writes as `unparsed` may hold an array or a
+    dictionary: a [ after its own, or a <<. A string holding one is read
+    again for nothing."""
+    return b"[" in unparsed[1:] or b"<<" in unparsed
 
 
 class _ContentParser(pikepdf.StreamParser):
@@ -4432,7 +4686,18 @@ class _ContentParser(pikepdf.StreamParser):
     looks up the name cut short, QPDF the whole one (#291).
 
     `fault` says what is wrong with the content: such an operand, an operator
-    that is not UTF-8, or an EI before the ID of its BI.
+    that is not UTF-8, or an EI before the ID of its BI. Without `strict`, it is
+    also _HIDDEN_BY_OPERAND where QPDF takes into an operand dictionary or
+    array, or into the null it reads for one that is not closed, what PDFium
+    reads as content (_operand_hides), and the reading stops there. A strict reader
+    is not given it: the text refuses a content QPDF warns of, and every
+    operand that holds an operator, on its own.
+
+    `image(header, offset, length)`, where given, is called for each inline
+    image QPDF reads when `ops_map` passes over BI: the operands between BI
+    and ID, and where QPDF's data of the image begins and how long it is;
+    with None for both where the stream ends after ID before QPDF finds an
+    image. The operands of a BI that no ID follows are operands as any.
 
     Once `read` returns true or raises it is not called again; QPDF reads on,
     so that its warnings are those of the whole stream, and `raised` holds
@@ -4442,6 +4707,8 @@ class _ContentParser(pikepdf.StreamParser):
 
     __slots__ = (
         "_read",
+        "_source",
+        "_data",
         "_ops_map",
         "_strict",
         "_headers",
@@ -4455,6 +4722,9 @@ class _ContentParser(pikepdf.StreamParser):
         "_syntax_bytes",
         "long_number",
         "_stopped",
+        "_image",
+        "_header",
+        "_after_id",
         "_long",
         "_lookups",
         "end",
@@ -4468,13 +4738,25 @@ class _ContentParser(pikepdf.StreamParser):
         ops_map=None,
         *,
         strict: bool = False,
+        image=None,
         inline: list | None = None,
         syntax_bytes: bytes | None = None,
         lookups: frozenset[str] = frozenset(),
+        source=None,
     ) -> None:
         super().__init__()
         self._read = read
+        self._image = image
+        # The operands since a BI, while no other operator has come; and
+        # whether an ID has ended them, so that an image is awaited.
+        self._header: list | None = None
+        self._after_id = False
         self._syntax_bytes = syntax_bytes
+        # What gives the bytes of the content, read once and only where an
+        # operand may be a dictionary PDFium ends earlier.
+        # A strict reader is not given _HIDDEN_BY_OPERAND (see above).
+        self._source = None if strict else source
+        self._data: bytes | None = None
         self._ops_map = ops_map
         self._lookups = lookups
         self._strict = strict
@@ -4530,6 +4812,24 @@ class _ContentParser(pikepdf.StreamParser):
             return
         if is_operator:
             op = bytes(item)
+            if self._image is not None:
+                if self._after_id:
+                    # QPDF reads an image right after ID, or the stream ends.
+                    self._give_image(None, None)
+                if op == b"ID" and self._header is not None:
+                    self._after_id = True
+                    if len(self._header) % 2:
+                        # The header owes the last key its value: PDFium takes
+                        # this ID for it and begins no image, QPDF begins one
+                        # (the review of #266, task 219).
+                        self._give_image(None, None)
+                elif op == b"ID":
+                    # QPDF begins an image at any ID, PDFium only after BI's
+                    # header: where they end it is not known (the review of
+                    # #266, round 8b).
+                    self._give_image(None, None)
+                else:
+                    self._header = [] if op == b"BI" else None
             if self._inline:
                 if self._inline == 1:
                     if op == b"EI":
@@ -4566,6 +4866,14 @@ class _ContentParser(pikepdf.StreamParser):
                     return
                 self._give(name, operands, count)
             return
+        if self._image is not None:
+            if self._after_id:
+                if type(item) is pikepdf.Object and item._type_code == _INLINE_IMAGE:
+                    self._give_image(offset, length)
+            elif self._header is not None:
+                # PDFium keeps the first bytes of a longer word only
+                # (_PDFIUM_WORD); None leaves the size uncertain.
+                self._header.append(item if length is None or length <= _PDFIUM_WORD else None)
         if self._inline:
             if (
                 self._inline == 2
@@ -4577,6 +4885,30 @@ class _ContentParser(pikepdf.StreamParser):
                     self._inline_list.append((self._bi_offset, offset, length))
                 self._give(None, [offset, length], 2)
             return
+        if (
+            length > 4
+            and self._source is not None
+            and (
+                item is None
+                # Every dictionary: what QPDF holds cannot tell where PDFium
+                # gives it up, for a later key written twice replaces the
+                # value it gives it up at (the review of #297, task 236).
+                or isinstance(item, pikepdf.Dictionary)
+                # An array that may hold an array or a dictionary.
+                or (isinstance(item, pikepdf.Array) and _may_hold_objects(item.unparse()))
+            )
+        ):
+            if self._data is None:
+                self._data = self._source()
+            data = self._data
+            if data[offset : offset + 1] == b"[" or data[offset : offset + 2] == b"<<":
+                hides = _operand_hides(data, offset, length)
+            else:
+                hides = False
+            if hides:
+                self.fault = _HIDDEN_BY_OPERAND
+                self._stopped = True
+                return
         self._count += 1
         if length > _PDFIUM_NAME and isinstance(item, pikepdf.Name):
             self._long = True
@@ -4597,7 +4929,21 @@ class _ContentParser(pikepdf.StreamParser):
             self._stopped = True
             self.raised = error
 
+    def _give_image(self, offset: int | None, length: int | None) -> None:
+        header, self._header, self._after_id = self._header, None, False
+        if self._stopped:
+            return
+        try:
+            self._image(header, offset, length)
+        except MemoryError:
+            raise
+        except Exception as error:
+            self._stopped = True
+            self.raised = error
+
     def handle_eof(self) -> None:
+        if self._after_id:
+            self._give_image(None, None)
         if self._has_operands:
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
@@ -4608,19 +4954,21 @@ def _parse_content(
     ops_map=None,
     *,
     strict: bool = False,
+    image=None,
     inline: list | None = None,
     end_state: list[int] | None = None,
     long_flag: list[bool] | None = None,
     lookups: frozenset[str] = frozenset(),
 ) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
-    raised, if it did; a failure of the reading itself comes before it. Gives
+    or `image` raised, if either did. A failure of the read itself comes first. Gives
     the parser's `fault`. With `inline` given, each inline image is also added
     to it as (offset of its BI token, offset of its data, length of data).
     With `end_state` given, the parser's inline-image state at EOF (0 outside
     one; 1 to 3 inside its header, after ID, after its data) is appended to
     it. With `long_flag` given, appends whether a number of more than 255
-    bytes was seen anywhere in the stream (#220, rule B). `lookups` names
+    bytes was seen anywhere in the stream, inside aggregate operands such
+    as TJ arrays included (#220, rule B). `lookups` names
     operators whose long written names #291 treats as mis-lookups."""
     syntax_bytes = None
     if long_flag is not None:
@@ -4632,9 +4980,11 @@ def _parse_content(
         read,
         ops_map,
         strict=strict,
+        image=image,
         inline=inline,
         syntax_bytes=syntax_bytes,
         lookups=lookups,
+        source=owner.read_bytes,
     )
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
@@ -4665,6 +5015,433 @@ def _parse_content(
         if _CONTENT_END.fullmatch(owner.read_bytes(), parser.end) is None:
             parser.fault = _CONTENT_CUT
     return parser.fault
+
+
+class _Type3Font:
+    """A Type 3 font a page can reach, and what loading its glyphs makes
+    PDFium parse, at most.
+
+    Which font is selected where, and which codes are shown with it, is not
+    looked at (#266): PDFium takes a font's name from operands and keys that
+    QPDF can read otherwise, in more ways than a count can follow. So each
+    code of the font counts, 256, and one parse more, which PDFium was
+    measured to make where it loads all of them (CPDF_Font::CheckFontMetrics,
+    core/fpdfapi/font/cpdf_font.cpp, chromium/8216, lines 199-237); each as
+    the font's largest glyph procedure. A procedure that may parse another
+    stream makes the page uncountable (_PARSES_MORE), so one that is counted
+    parses itself only, wherever the font is selected. PDFium loads a code
+    once for the font and keeps it (CPDF_Type3Font::LoadChar,
+    core/fpdfapi/font/cpdf_type3font.cpp, lines 104-107 and 147-148), so the
+    font counts once for the page.
+    """
+
+    __slots__ = ("font", "largest")
+
+    def __init__(self, font: pikepdf.Dictionary) -> None:
+        self.font = font
+        # The largest count of one of its procedures.
+        self.largest = 0
+
+    def count(self) -> int:
+        """Each code as the largest procedure."""
+        return _TYPE3_CODES * self.largest
+
+
+# Every code of a Type 3 font, and the parse more PDFium was measured to make
+# where it loads all of them (#266).
+_TYPE3_CODES = 256 + 1
+# What a glyph procedure holds where it may make PDFium parse another stream,
+# looked for in its bytes as they are, not as operators: Tf and gs select a
+# font, Do draws a form, sh a shading and scn or SCN a pattern, however the
+# operator is written next to what PDFium reads as white space, and in a
+# string or a comment too, where the page is refused all the same (#266).
+_PARSES_MORE = re.compile(rb"Tf|gs|Do|sh|scn|SCN")
+# The bytes PDFium reads as white space and QPDF as part of a token, a name
+# or an operator (kPDFCharTypes, core/fpdfapi/parser/fpdf_parser_utility.cpp,
+# chromium/8216, line 28). The count reads them as spaces, as PDFium does: a
+# name ends at one, and an operator is told after one (#266). In a string or
+# a comment that changes nothing the count looks at.
+_PDFIUM_WHITE = re.compile(rb"[\x80\xff]")
+_AS_SPACES = bytes.maketrans(b"\x80\xff", b"  ")
+# The bytes PDFium reads as white space (kPDFCharTypes, as above).
+_PDFIUM_SPACES = b"\x00\t\n\x0c\r \x80\xff"
+# How many bytes of a word PDFium's content parser keeps; it drops the rest
+# (CPDF_StreamParser, kMaxWordLength, chromium/8216; _whole_name).
+_PDFIUM_WORD = 255
+# The keys of an inline image's header PDFium reads abbreviated, by their full
+# names (kInlineKeyAbbr, core/fpdfapi/page/cpdf_streamcontentparser.cpp,
+# chromium/8216, lines 189-193), and the colour spaces PDFium takes by name
+# with their components (lines 704-714, ComponentCount).
+_INLINE_KEYS = {
+    "/BPC": "/BitsPerComponent", "/CS": "/ColorSpace", "/D": "/Decode",
+    "/DP": "/DecodeParms", "/F": "/Filter", "/H": "/Height", "/IM": "/ImageMask",
+    "/I": "/Interpolate", "/W": "/Width",
+}  # fmt: skip
+_INLINE_COMPONENTS = {
+    "/G": 1, "/DeviceGray": 1, "/RGB": 3, "/DeviceRGB": 3, "/CMYK": 4, "/DeviceCMYK": 4,
+}  # fmt: skip
+_IMAGE_END = (
+    "an inline image may end elsewhere for PDFium than for QPDF, where the"
+    " resources hold a stream that is counted"
+)
+# A name as QPDF reads it: up to a byte that ends a name for QPDF (measured,
+# QPDF 12.4.4: white space with \x00 and \x0b, and the delimiters); # and two
+# hex digits are their byte, and a # without them a zero byte (measured,
+# with the warning "name with stray #").
+_ANY_NAME = re.compile(rb"/([^\x00\t\n\x0b\x0c\r %()/<>\[\]{}]*)")
+_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})?")
+# What _object_names looks at in an object as the file writes it.
+_OBJECT_TOKEN = re.compile(rb"\(|%|<<|>>|<|\[|\]|endobj|/[^\x00\t\n\x0b\x0c\r %()/<>\[\]{}]*")
+_STRING_STOP = re.compile(rb"[()\\]")
+_LINE_END = re.compile(rb"[\r\n]")
+_HEX_END = re.compile(rb">")
+_WHITE_NAME = (
+    "a name in a dictionary the count reads holds 0x80 or 0xFF, which PDFium"
+    " reads as white space and QPDF as part of the name"
+)
+
+
+def _inline_size(header: list | None) -> int | None:
+    """How many bytes of data PDFium takes for an unfiltered inline image
+    whose header holds `header`; None where the image has a filter or its
+    size is not certain.
+
+    ReadInlineStream (core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216,
+    lines 156-249): with no /ColorSpace, 1 bit and 1 component whatever the
+    header says; else the components of the colour space and /BPC; the rows
+    of /Width rounded up to bytes, times /Height. A header that writes a key
+    twice, a colour space taken from the resources or written as an array,
+    a value that is not an integer from 0, and an entry written with more
+    bytes than PDFium keeps of a word (None, _PDFIUM_WORD) leave the size
+    uncertain.
+    """
+    if header is None or len(header) % 2 or any(item is None for item in header):
+        return None
+    entries = {}
+    for key, value in zip(header[::2], header[1::2], strict=True):
+        if not isinstance(key, pikepdf.Name):
+            return None
+        full = _INLINE_KEYS.get(str(key), str(key))
+        if full in entries:
+            return None
+        entries[full] = value
+    if "/Filter" in entries:
+        return None
+    bits, components = 1, 1
+    if "/ColorSpace" in entries:
+        space = entries["/ColorSpace"]
+        if not isinstance(space, pikepdf.Name) or str(space) not in _INLINE_COMPONENTS:
+            return None
+        bits, components = entries.get("/BitsPerComponent"), _INLINE_COMPONENTS[str(space)]
+    numbers = (entries.get("/Width"), entries.get("/Height"), bits)
+    if not all(type(number) is int and number >= 0 for number in numbers):
+        return None
+    width, height, _ = numbers
+    row = bits * components * width + 7
+    size = row // 8 * height
+    return size if row < 2**32 and size < 2**32 else None
+
+
+def _images_unsure(data: bytes, images: list[tuple[list | None, int | None, int | None]]) -> bool:
+    """Whether an inline image may end elsewhere for PDFium than where QPDF
+    ended it. `data` are the stream's bytes as written; each image is its
+    header, and where QPDF's data of it begins and how long it is, both None
+    where QPDF found no image after ID. QPDF's EI follows the data.
+
+    Where PDFium's size of an image is known (_inline_size), QPDF's data must
+    hold it and then only white space, so that both read the same EI.
+    Otherwise PDFium decodes the image, or sizes it by a colour space, to
+    find where its data ends, and then takes the next EI: QPDF's data must
+    not hold the bytes EI, where PDFium may end before QPDF, and each EI
+    after it must be one that ends an image for QPDF, where PDFium may end
+    after QPDF; ending at a later image's EI, PDFium parses less than QPDF
+    and then the same (the review of #266).
+    """
+    ends = {offset + length for _, offset, length in images if offset is not None}
+    tail = None
+    for header, offset, length in images:
+        if offset is None or length is None:
+            return True
+        image = data[offset : offset + length]
+        size = _inline_size(header)
+        if size is not None:
+            if length < size or image[size:].translate(None, _PDFIUM_SPACES):
+                return True
+        elif b"EI" in image:
+            return True
+        elif tail is None:
+            tail = offset + length
+    if tail is not None:
+        for found in re.finditer(rb"EI", data[tail:]):
+            if tail + found.start() not in ends:
+                return True
+    return False
+
+
+# How many names other than the key itself that PDFium takes as /Font or
+# /SMask by their first four bytes a file may write; each is looked up in
+# each state. The corpora write at most 8 for /Font and none for /SMask.
+_KEPT_KEYS = 32
+_MANY_KEYS = (
+    f"the file writes more than {_KEPT_KEYS} names PDFium takes as /Font, or as /SMask,"
+    " other than the key itself"
+)
+
+# A non-name operand of Do or gs is refused where PDFium could parse what the
+# resources hold for that operator (#271). PDFium takes the operand with
+# GetString: a string gives its bytes and a boolean its word; other operands
+# give the empty name. Refusing all non-name operands where forms or mask
+# groups stand is an over-refusal that can only refuse more, never undercount.
+_UNNAMED_DO = "Do has no name operand and /XObject contains a form"
+_UNNAMED_GS = "gs has no name operand and a state in /ExtGState has a mask group"
+
+
+class _UnnamedOperand(_CannotCount):
+    """A deliberate refusal whose reason the caller can use (#271)."""
+
+
+class _WrittenNames:
+    """The keys a file writes that the count looks up, for the pages of one
+    document (QpdfDocument._written_names): those holding 0x80 or 0xFF, and
+    those PDFium takes as /Font or /SMask by their first four bytes.
+
+    PDFium ends a name at 0x80 or 0xFF, QPDF does not: /Subtype /Type3\xff
+    is a Type 3 font for PDFium and none for QPDF, and /Fx\xff a key that
+    PDFium reads as /Fx. QPDF gives the name decoded, so a byte written #FF
+    is refused alike (the review of #266). PDFium tells a key of an
+    /ExtGState by its first four bytes (ProcessExtGS,
+    core/fpdfapi/page/cpdf_allstates.cpp, chromium/8216, lines 81
+    and 110).
+
+    The keys of a dictionary are not listed, which makes QPDF resolve every
+    value and so read objects the page does not otherwise read, whose
+    warnings would refuse every page (#62). The names are taken once from
+    what the file writes (_file_names), and each is looked up with `in`,
+    which resolves the value of that key only (measured, QPDF 12.4.4).
+    """
+
+    __slots__ = ("_names", "_white", "_font", "_mask", "_clean", "_failed")
+
+    def __init__(self, names: Callable[[], Iterable[bytes]]) -> None:
+        self._names = names
+        self._white: frozenset[str] | None = None
+        self._font: tuple[str, ...] = ()
+        self._mask: tuple[str, ...] = ()
+        self._clean: set[tuple[int, int]] = set()
+        self._failed: str | None = None
+
+    def _load(self) -> frozenset[str]:
+        """The keys holding 0x80 or 0xFF, the others found with them;
+        _CannotCount for every page where the names cannot be taken."""
+        if self._failed is not None:
+            raise _CannotCount(self._failed)
+        if self._white is None:
+            white, font, mask = set(), set(), set()
+            try:
+                names = self._names()
+            except _CannotCount as error:
+                self._failed = str(error)
+                raise
+            for written in names:
+                name = _qpdf_name(written) if b"#" in written else written
+                if _PDFIUM_WHITE.search(name) is not None:
+                    white.add(_pikepdf_key(name))
+                if name[:4] == b"Font":
+                    font.add(_pikepdf_key(name))
+                elif name[:4] == b"SMas":
+                    mask.add(_pikepdf_key(name))
+            self._font, self._mask = tuple(sorted(font)), tuple(sorted(mask))
+            self._white = frozenset(white)
+        return self._white
+
+    def font_keys(self) -> tuple[str, ...]:
+        """The keys PDFium takes as an /ExtGState's /Font, /Font among them."""
+        self._load()
+        if sum(key != "/Font" for key in self._font) > _KEPT_KEYS:
+            raise _CannotCount(_MANY_KEYS)
+        return self._font
+
+    def mask_keys(self) -> tuple[str, ...]:
+        """The keys PDFium takes as an /ExtGState's /SMask, /SMask among them."""
+        self._load()
+        if sum(key != "/SMask" for key in self._mask) > _KEPT_KEYS:
+            raise _CannotCount(_MANY_KEYS)
+        return self._mask
+
+    def refuse(self, value: object) -> None:
+        """Refuse to count where `value`, a dictionary or a stream's, has a
+        key that holds 0x80 or 0xFF, or a /Subtype or /Type that does."""
+        white = self._load()
+        if not white:
+            # No name the file writes, key or value, holds either byte.
+            return
+        dictionary = _dict_of(value)
+        if dictionary is None:
+            return
+        indirect = dictionary.is_indirect
+        if indirect and dictionary.objgen in self._clean:
+            return
+        for name in ("/Subtype", "/Type"):
+            item = dictionary.get(name)
+            if isinstance(item, pikepdf.Name) and _white_in(str(item)):
+                raise _CannotCount(_WHITE_NAME)
+        if any(key in dictionary for key in white):
+            raise _CannotCount(_WHITE_NAME)
+        if indirect:
+            self._clean.add(dictionary.objgen)
+
+
+def _qpdf_name(written: bytes) -> bytes:
+    """A name as written, without the slash, as QPDF decodes it (_NAME_ESCAPE)."""
+    return _NAME_ESCAPE.sub(
+        lambda m: bytes([int(m.group(1), 16)]) if m.group(1) else b"\x00", written
+    )
+
+
+def _pikepdf_key(name: bytes) -> str:
+    """A decoded name as pikepdf gives it as a key."""
+    return "/" + name.decode("utf-8", "surrogateescape")
+
+
+# How many times the bytes of a file the scan for written names may read, in
+# all; objects that do not close make it read on into the next (_file_names).
+_SCANS = 4
+_OVERLAPPING = (
+    f"the objects of the file overlap or do not close so that their names would be read"
+    f" more than {_SCANS} times"
+)
+
+
+def _file_names(
+    data: bytes, table: Mapping[tuple[int, int], pikepdf.XrefEntry], object_stream
+) -> set[bytes]:
+    """The names a file writes where a key of a dictionary QPDF reads can be
+    written, without the slash: in each object the cross-reference `table`
+    places in `data`, from its offset, which counts from the header as
+    QPDF's does, to where it closes (_object_names, which reads no stream's
+    data), and in each object stream it names, whose data
+    `object_stream(number)` gives. Names that are no key are among them.
+
+    An object is read to where it closes, not to the next offset, which may
+    lie inside it, in a string of a dictionary (the review of #266, round
+    8b). An object that does not close reads on; where the objects would
+    read more than _SCANS times the bytes of the file, _CannotCount, as the
+    names cannot be taken in time.
+    """
+    heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
+    header = heading.start() if heading else 0
+    offsets = sorted({entry.offset for entry in table.values() if entry.type == 1 and entry.offset})
+    budget = _SCANS * len(data)
+    found: set[bytes] = set()
+    for offset in offsets:
+        start = header + offset
+        names, stop = _object_names(data, start, min(len(data), start + budget))
+        budget -= stop - start
+        if budget <= 0 and stop < len(data):
+            raise _CannotCount(_OVERLAPPING)
+        found.update(names)
+    numbers = sorted({entry.obj_stream_number for entry in table.values() if entry.type == 2})
+    for number in numbers:
+        found.update(_ANY_NAME.findall(object_stream(number)))
+    return found
+
+
+def _object_names(data: bytes, start: int, end: int) -> tuple[list[bytes], int]:
+    """The names, without the slash, that the object written at `start` in
+    `data` writes before `end`: outside its strings and comments, up to where
+    its dictionary or array closes, and so not in the data of a stream, whose
+    bytes would give names no dictionary holds. An object that does not
+    close before `end` gives every name up to it, which can only give more.
+    Also where the reading stopped.
+
+    Strings nest their parentheses and a backslash escapes the next byte; a
+    comment runs to the end of its line; a hex string ends at its >; as QPDF
+    reads them (ISO 32000-1, 7.2 and 7.3)."""
+    names: list[bytes] = []
+    depth = 0
+    at = start
+    while at < end:
+        found = _OBJECT_TOKEN.search(data, at, end)
+        if found is None:
+            break
+        token = found.group()
+        at = found.end()
+        if token == b"(":
+            nesting = 1
+            while nesting and at < end:
+                stop = _STRING_STOP.search(data, at, end)
+                if stop is None:
+                    at = end
+                    break
+                at = stop.end()
+                byte = data[stop.start()]
+                if byte == 0x5C:
+                    at += 1
+                else:
+                    nesting += 1 if byte == 0x28 else -1
+        elif token == b"%" or token == b"<":
+            stop = (_LINE_END if token == b"%" else _HEX_END).search(data, at, end)
+            at = stop.end() if stop is not None else end
+        elif token in (b"<<", b"["):
+            depth += 1
+        elif token in (b">>", b"]"):
+            depth -= 1
+            if depth == 0:
+                break
+        elif token == b"endobj":
+            if depth <= 0:
+                break
+        else:
+            names.append(token[1:])
+    return names, min(at, end)
+
+
+def _white_in(name: str) -> bool:
+    """Whether the bytes of `name`, as pikepdf gives it, hold 0x80 or 0xFF."""
+    return _PDFIUM_WHITE.search(name.encode("utf-8", "surrogateescape")) is not None
+
+
+def _holds_countable(resources: object, written: _WrittenNames) -> bool:
+    """Whether `resources` hold anything a stream that uses them can make PDFium
+    parse: a form, a Type 3 font, the group of a soft mask or a tiling pattern,
+    under any key (#266). The members of a group are taken with values(), as
+    _normal_appearances takes them; a state's entries only under the keys
+    PDFium takes as /SMask or /Font that the file writes (`written`), not
+    listed, which would resolve every value."""
+    resources = _dict_of(resources)
+    if resources is None:
+        return False
+    group = _dict_of(resources.get("/XObject"))
+    for value in group.values() if group is not None else ():
+        drawn = _dict_of(value)
+        if drawn is not None and _subtype_is(drawn.get("/Subtype"), b"Form"):
+            return True
+    group = _dict_of(resources.get("/Font"))
+    for value in group.values() if group is not None else ():
+        font = _dict_of(value)
+        if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
+            return True
+    group = _dict_of(resources.get("/Pattern"))
+    for value in group.values() if group is not None else ():
+        pattern = _dict_of(value)
+        if pattern is not None and pattern.get("/PatternType") == 1:
+            return True
+    group = _dict_of(resources.get("/ExtGState"))
+    for value in group.values() if group is not None else ():
+        state = _dict_of(value)
+        if state is None:
+            continue
+        for key in written.mask_keys():
+            mask = _dict_of(state[key]) if key in state else None
+            if mask is not None and mask.get("/G") is not None:
+                return True
+        for key in written.font_keys():
+            entry = state[key] if key in state else None
+            for item in entry if isinstance(entry, pikepdf.Array) else ():
+                font = _dict_of(item)
+                if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
+                    return True
+    return False
 
 
 # Path operators checked for operand type and count by paths() (#276): fixed
@@ -4901,53 +5678,160 @@ def _walk_path_operands(
         raise _CannotCount(_CONTENT_CUT)
 
 
+class _ByteWalkStop(Exception):
+    """Internal stop of a byte-budget walk; `outcome` is the ContentWalk to report."""
+
+    def __init__(self, outcome: ContentWalk) -> None:
+        super().__init__(outcome.exceeded or outcome.detail)
+        self.outcome = outcome
+
+
+class _SizeUndetermined(Exception):
+    """A stream's decoded byte size cannot be determined; `.detail` says why."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
 class _ParsedStreams:
     """What parsing a page makes PDFium parse, counted without parsing it.
 
     Measured with PDFium 153.0.7999.0 (issue G1): a form is parsed each time it
     is drawn; a tiling pattern and a soft mask group once, when first used,
-    however often they are used; a Type 3 font's glyph procedures once, and
-    only those shown (all of them are counted here: an upper bound); an
-    annotation's normal appearance once per annotation, also when two
-    annotations share it (every stream of /N is counted here, whichever one
-    PDFium selects: an upper bound). Names are looked up as PDFium looks them
-    up (_Context), and a stream is counted once per depth and per context.
+    however often they are used; an annotation's normal appearance once per
+    annotation, also when two annotations share it (every stream of /N is
+    counted here, whichever one PDFium selects: an upper bound). Names are
+    looked up as PDFium looks them up (_Context), and a stream is counted once
+    per depth and per context.
+
+    A Type 3 font counts for each font the page can reach (_Type3Font): those
+    of the /Font of every resources a stream counted here uses, and those an
+    array of any /ExtGState there refers to.
+
+    The bytes PDFium reads as white space and QPDF does not are read as
+    spaces (_PDFIUM_WHITE).
+
+    The count defers shared resources until after the page content, so
+    drawing order does not affect it (#266). For a soft mask group, distinct
+    fallback resources can lead to different forms. Each such context counts
+    separately.
+
+    With `max_bytes` given (#213), the same walk also sums decoded content
+    bytes: the page's `/Contents` stream parts together (not the joining
+    spaces), each form each time it is drawn down to _FORM_DEPTH, tiling
+    patterns and soft mask groups under their `_defer` once-keys, 257 times
+    the largest glyph procedure's decoded bytes per Type 3 font the page
+    reaches, and each stream of each annotation's normal appearance per
+    annotation. Each stream's size is
+    taken before QPDF parses it, Flate in pieces that are dropped, stopping at
+    the first stream where `max_bytes` (or `max_forms` when also given) is passed.
     """
 
-    def __init__(self, compressed: frozenset[int]) -> None:
+    def __init__(
+        self,
+        compressed: frozenset[int],
+        *,
+        max_forms: int | None = None,
+        max_bytes: int | None = None,
+    ) -> None:
         # Where the parts of a page's /Contents are joined, apart from the
         # document, which a count must not change.
         self._scratch = pikepdf.new()
         self._compressed = compressed
-        self._instructions: dict[tuple[int, int], dict] = {}
+        self._instructions: dict[
+            tuple[int, int],
+            tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], frozenset[str], bool],
+        ] = {}
+        # The count of a stream at a depth in a context.
         self._counted: dict[tuple, int] = {}
-        # Patterns, soft mask groups and Type 3 fonts already counted, and
-        # where each font was counted.
+        # Deduplicate deferred work per page, including the fallback
+        # resource context in the key for a soft mask group (_defer).
         self._once: set = set()
+        self._pending: list[Callable[[], int]] = []
+        self._fonts: dict[object, _Type3Font] = {}
+        # Whether the resources of each context hold anything counted
+        # (_reaches_countable), by their owner or key.
+        self._countable: dict[object, bool] = {}
+        # The names holding 0x80 or 0xFF that the file writes, set by page().
+        self._written = _WrittenNames(tuple)
+        self._max_forms = max_forms
+        self._max_bytes = max_bytes
+        self._bytes_used = 0
+        self._forms_used = 0
+        # Exact own decoded size per indirect stream whose size fit when sized.
+        self._sizes: dict[tuple[int, int], int] = {}
+        # (form count, repeat bytes) of one visit's subtree per _stream key.
+        self._subtrees: dict[tuple, tuple[int, int]] = {}
+        self._last_stream_bytes = 0
+        self._last_inner_bytes = 0
+        self.outcome: ContentWalk | None = None
 
-    def page(self, page: pikepdf.Dictionary) -> int | None:
-        """The count; None when QPDF cannot read one of the streams.
+    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | str | None:
+        """The count, the reason for refusing a non-name operand, or None.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
         as it decodes: PDFium draws the same part (measured, issue G1).
+        `written` are the names holding 0x80 or 0xFF that the file writes.
         """
-        resources = _dict_of(_inherited(page, "/Resources"))
-        top = _Context(resources, ("page",), resources, ("page",))
+        self._written = written
+        written, node = _inherited_from(page, "/Resources")
+        resources = _dict_of(written)
+        holder = ("obj", node.objgen, "/Resources") if node.is_indirect else None
+        owner = _owner(resources, holder)
+        top = _Context(resources, ("page",), resources, ("page",), owner, owner)
         try:
+            self._tree_names(page)
+            if self._max_bytes is not None:
+                # Size every page content part before joining or parsing them.
+                self._page_content_bytes(page)
             total = self._content(self._page_content(page), None, top, 0)
             annots = page.get("/Annots")
             for annot in annots if isinstance(annots, pikepdf.Array) else ():
+                self._names(annot)
+                ap = _dict_of(annot.get("/AP")) if isinstance(annot, pikepdf.Dictionary) else None
+                self._names(ap)
+                self._names(ap.get("/N") if ap is not None else None)
                 for appearance in _normal_appearances(annot, self._compressed):
+                    self._names(appearance)
                     total += self._stream(appearance, top.drawing(appearance), 0)
+            # What is parsed once for the page; counting one can defer more.
+            while self._pending:
+                total += self._pending.pop()()
+            if self._max_bytes is None:
+                total += sum(font.count() for font in self._fonts.values())
+            else:
+                # Glyph procedure bytes (257 x largest procedure bytes per font)
+                # were spent in _procedures; only their form count is added here.
+                for font in self._fonts.values():
+                    count = font.count()
+                    total += count
+                    self._add_forms(count)
+                self.outcome = ContentWalk(forms=total, content_bytes=self._bytes_used)
         except MemoryError:
             raise
+        except _ByteWalkStop as stop:
+            self.outcome = stop.outcome
+            return None
+        except _UnnamedOperand as refusal:
+            # Let the caller collect and check QPDF's warnings first.
+            return str(refusal)
         except Exception:
             # pikepdf raises PdfError for a filter it does not know, TypeError
             # for an operator inside an array or a dictionary (measured, issue
             # G1), _CannotCount where the engines read an object differently,
             # and any exception where a warning filter makes one of its
             # warnings an error; none of them leaves a count.
+            if self._max_bytes is not None:
+                self.outcome = ContentWalk(detail=_CB_UNCOUNTED)
             return None
+        finally:
+            # Each waiting count holds this counter and QPDF's objects; none
+            # outlives the page, whatever ended it, an interrupt among them.
+            self._pending.clear()
+            self._fonts.clear()
+            self._subtrees.clear()
+            self._sizes.clear()
         return total
 
     def _page_content(self, page: pikepdf.Dictionary) -> pikepdf.Stream:
@@ -4967,15 +5851,35 @@ class _ParsedStreams:
         return pikepdf.Stream(self._scratch, b" ".join(part.read_bytes() for part in parts))
 
     def _content(self, owner, key, context: _Context, depth: int) -> int:
-        """What parsing `owner` at `depth` makes PDFium parse besides it."""
+        """What parsing `owner` at `depth` makes PDFium parse besides it.
+
+        In byte-budget mode also records `self._last_inner_bytes`, the sum of
+        subtree bytes of its direct `Do` forms (once-only deferred items are
+        not part of it)."""
+        self._reach(context)
+        found, unnamed, unsure = self._read(owner, key)
+        if unnamed:
+            self._refuse_unnamed(unnamed, context)
+        if unsure and self._reaches_countable(context):
+            raise _CannotCount(_IMAGE_END)
         total = 0
-        for (operator, _), (name, times) in self._read(owner, key).items():
+        inner_bytes = 0
+        for (operator, _), (name, times) in found.items():
             if operator == "Do":
                 drawn, _ = context.lookup("/XObject", name)
+                self._names(drawn)
                 if isinstance(drawn, pikepdf.Stream) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
-                    total += times * self._stream(drawn, context.drawing(drawn), depth + 1)
+                    target = context.drawing(drawn)
+                    if self._max_bytes is None:
+                        total += times * self._stream(drawn, target, depth + 1)
+                    else:
+                        # Each draw is visited in turn so the walk stops on the
+                        # exact draw that first passes a limit.
+                        for _ in range(times):
+                            total += self._budget_stream(drawn, target, depth + 1)
+                            inner_bytes += self._last_stream_bytes
                 elif isinstance(drawn, pikepdf.Dictionary) and _subtype_is(
                     drawn.get("/Subtype"), b"Form"
                 ):
@@ -4983,48 +5887,78 @@ class _ParsedStreams:
             elif operator == "gs":
                 state, _ = context.lookup("/ExtGState", name)
                 state = _dict_of(state)
-                mask = state.get("/SMask") if state is not None else None
-                mask = _dict_of(mask)
-                group = mask.get("/G") if mask is not None else None
-                if isinstance(group, pikepdf.Stream) and self._first(("mask", group.objgen)):
-                    # Its own /Resources, else the page's (measured, issue G1).
-                    page = _Context(
-                        context.fallback,
-                        context.fallback_key,
-                        context.fallback,
-                        context.fallback_key,
-                    )
-                    total += self._stream(group, page.drawing(group), 0)
-                else:
-                    _read_otherwise(group, self._compressed)
-            elif operator in ("scn", "SCN"):
+                # PDFium takes an /ExtGState key as /SMask by its first four
+                # bytes `SMas` (ProcessExtGS, cpdf_allstates.cpp), so look up
+                # every mask key the file writes (`mask_keys`), by key alone
+                # and never listing the state's entries (#271). Each group
+                # stream found is deferred once for the page (#266's rule).
+                for mkey in self._written.mask_keys() if state is not None else ():
+                    if mkey not in state:
+                        continue
+                    mask = _dict_of(state[mkey])
+                    self._names(mask)
+                    group = mask.get("/G") if mask is not None else None
+                    self._names(group)
+                    if isinstance(group, pikepdf.Stream):
+                        # Its own /Resources, else the page's (measured, issue G1);
+                        # parsed with no font, when the page is rendered
+                        # (CPDF_RenderStatus::LoadSMask,
+                        # core/fpdfapi/render/cpdf_renderstatus.cpp, lines 1451-1452).
+                        page = _Context(
+                            context.fallback,
+                            context.fallback_key,
+                            context.fallback,
+                            context.fallback_key,
+                            context.fallback_owner,
+                            context.fallback_owner,
+                        )
+                        # Its names fall back on the page's resources, or a
+                        # glyph's: counted once for each (the review of #266).
+                        self._defer(
+                            ("mask", group.objgen, context.fallback_key),
+                            lambda group=group, page=page: self._stream(
+                                group, page.drawing(group), 0
+                            ),
+                        )
+                    else:
+                        _read_otherwise(group, self._compressed)
+            else:  # scn, SCN
                 pattern, _ = context.lookup("/Pattern", name)
-                if (
-                    isinstance(pattern, pikepdf.Stream)
-                    and pattern.get("/PatternType") == 1
-                    and self._first(("pattern", pattern.objgen))
-                ):
-                    # Its own /Resources or none, and no fallback (measured).
-                    alone = _Context(None, ("none",), None, None)
-                    total += self._stream(pattern, alone.drawing(pattern), 0)
+                self._names(pattern)
+                if isinstance(pattern, pikepdf.Stream) and pattern.get("/PatternType") == 1:
+                    # Its own /Resources or none, and no fallback (measured);
+                    # parsed when the page is rendered (CPDF_TilingPattern::Load,
+                    # core/fpdfapi/page/cpdf_tilingpattern.cpp, lines 52-56).
+                    alone = _ALONE
+                    self._defer(
+                        ("pattern", pattern.objgen),
+                        lambda pattern=pattern, alone=alone: self._stream(
+                            pattern, alone.drawing(pattern), 0
+                        ),
+                    )
                 elif isinstance(pattern, pikepdf.Dictionary) and pattern.get("/PatternType") == 1:
                     _read_otherwise(pattern, self._compressed)
-            else:  # Tf
-                font, holder = context.lookup("/Font", name)
-                font = _dict_of(font)
-                if font is not None and _subtype_is(font.get("/Subtype"), b"Type3"):
-                    total += self._type3(
-                        font, (holder, name) if not font.is_indirect else font.objgen, context
-                    )
+        self._last_inner_bytes = inner_bytes if self._max_bytes is not None else 0
         return total
 
-    def _read(self, owner, key) -> dict[tuple[str, bytes], tuple[pikepdf.Name, int]]:
+    def _read(
+        self, owner, key
+    ) -> tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], frozenset[str], bool]:
         """The operators of `owner` that make PDFium parse more, each with the
-        name it takes and how often it takes it. A stream is read once, in
-        however many contexts it is drawn."""
+        name it takes and how often it takes it; the `Do`/`gs` operators among
+        them whose operand at the name's place is not a name (or is missing);
+        and whether an inline image of it may end elsewhere for PDFium
+        (_images_unsure). A stream is read once, in however many contexts it
+        is drawn."""
         if key is not None and key in self._instructions:
             return self._instructions[key]
         found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
+        unnamed: set[str] = set()
+        data = owner.read_bytes()
+        images: list[tuple[list | None, int | None, int | None]] = []
+
+        def image(header: list | None, offset, length) -> None:
+            images.append((header, offset, length))
 
         def read(op: str | None, operands: list, count: int) -> None:
             if op is None:
@@ -5035,27 +5969,226 @@ class _ParsedStreams:
             # last operand of Do, gs and scn, the one before the size of Tf.
             at = 2 if op == "Tf" else 1
             if count < at or not isinstance(operands[-at], pikepdf.Name):
+                if op in ("Do", "gs"):
+                    unnamed.add(op)
                 return
             name = _content_name(operands[-at])
+            if op == "Tf":
+                # A Type 3 font counts where the page can reach it (_reach);
+                # the name of Tf is only checked to have bytes.
+                return
             place = (op, bytes(name))
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
 
-        if fault := _parse_content(owner, read, _PARSE_OPS_MAP, lookups=_PARSE_LOOKUPS):
+        # The inline images are judged by the bytes as written; the
+        # translation keeps their offsets.
+        if fault := _parse_content(
+            self._as_pdfium_reads(owner, data),
+            read,
+            _PARSE_OPS_MAP,
+            image=image,
+            lookups=_PARSE_LOOKUPS,
+        ):
             raise _CannotCount(fault)
+        unsure = _images_unsure(data, images)
+        answer = (found, frozenset(unnamed), unsure)
         if key is not None:
-            self._instructions[key] = found
-        return found
+            self._instructions[key] = answer
+        return answer
+
+    def _refuse_unnamed(self, unnamed: frozenset[str], context: _Context) -> None:
+        """Refuse to count where an operator in `unnamed` (a `Do` or `gs` whose
+        operand is not a name) may make PDFium parse what resources hold.
+
+        PDFium takes the operand of `Do` and `gs` with GetString: a string
+        gives its bytes (looked up whole, not cut like a name token) and a
+        boolean its word (`true` or `false`); other operands give the empty
+        name (measured with PDFium 161.0.8216.0 rendering, 2026-12-25). Both
+        nameless and string/boolean operands are refused where resources
+        hold what PDFium would parse: a form for `Do` (in `/XObject` of the
+        stream's or fallback resources), a mask group for `gs` (under any
+        key `mask_keys` gives in a state of `/ExtGState`). Entries of a
+        state are looked up by key, never listed (#62). `Tf` needs no such
+        refusal: Type 3 fonts are already counted where reachable (_reach).
+        """
+        res_dicts = [
+            res for res in (context.resources, context.fallback) if _dict_of(res) is not None
+        ]
+        if "Do" in unnamed:
+            for res in res_dicts:
+                group = _dict_of(res.get("/XObject"))
+                for value in group.values() if group is not None else ():
+                    drawn = _dict_of(value)
+                    if drawn is not None and _subtype_is(drawn.get("/Subtype"), b"Form"):
+                        raise _UnnamedOperand(_UNNAMED_DO)
+        if "gs" in unnamed:
+            keys = self._written.mask_keys()
+            for res in res_dicts:
+                states = _dict_of(res.get("/ExtGState"))
+                for value in states.values() if states is not None else ():
+                    state = _dict_of(value)
+                    if state is None:
+                        continue
+                    for mkey in keys:
+                        if mkey not in state:
+                            continue
+                        mask = _dict_of(state[mkey])
+                        if mask is not None and mask.get("/G") is not None:
+                            raise _UnnamedOperand(_UNNAMED_GS)
+
+    def _as_pdfium_reads(self, owner, data: bytes) -> pikepdf.Stream:
+        """`owner`, or, where its decoded bytes `data` hold 0x80 or 0xFF, a
+        stream of those bytes with each of them a space (_PDFIUM_WHITE), apart
+        from the document."""
+        if _PDFIUM_WHITE.search(data) is None:
+            return owner
+        return pikepdf.Stream(self._scratch, data.translate(_AS_SPACES))
+
+    def _tree_names(self, page: pikepdf.Dictionary) -> None:
+        """_names for the page and each ancestor its /Parent leads to, which
+        it may inherit /Resources from."""
+        node: object = page
+        while isinstance(node, pikepdf.Dictionary):
+            if node.is_indirect and not self._first(("tree", node.objgen)):
+                break
+            self._names(node)
+            node = node.get("/Parent")
+
+    def _names(self, value: object) -> None:
+        """Refuse a name of `value` that holds 0x80 or 0xFF (_WrittenNames)."""
+        self._written.refuse(value)
+
+    def _reaches_countable(self, context: _Context) -> bool:
+        """Whether the resources of `context`, or those it falls back on, hold
+        anything that is counted (_holds_countable)."""
+        for resources, owner, where in (
+            (context.resources, context.owner, context.key),
+            (context.fallback, context.fallback_owner, context.fallback_key),
+        ):
+            name = owner if owner is not None else where
+            found = self._countable.get(name)
+            if found is None:
+                found = self._countable[name] = _holds_countable(resources, self._written)
+            if found:
+                return True
+        return False
+
+    def _reach(self, context: _Context) -> None:
+        """Take each Type 3 font a stream in `context` can reach, whether or
+        not it is selected: in the /Font of its resources and of those it
+        falls back on, and in the array of any /ExtGState there under a key
+        PDFium takes as /Font, whether or not a gs names it. Each is
+        resolved, so that QPDF warns of one it mis-reads (issue #62's rule).
+        The members of a group are taken with items(): a key that is no UTF-8
+        comes with surrogate escapes, which get() refuses (measured, issue
+        G1). A state's entries are not listed, which would resolve every
+        value: only the keys PDFium takes as /Font that the file writes are
+        looked up (_WrittenNames)."""
+        for resources, owner, where in (
+            (context.resources, context.owner, context.key),
+            (context.fallback, context.fallback_owner, context.fallback_key),
+        ):
+            resources = _dict_of(resources)
+            if resources is None or not self._first(("reach", owner or where)):
+                continue
+            self._names(resources)
+            for kind in ("/XObject", "/Pattern"):
+                self._names(resources.get(kind))
+            written = resources.get("/Font")
+            fonts = _dict_of(written)
+            self._names(fonts)
+            within = _owner(written, _within(owner, "/Font"))
+            for name, value in fonts.items() if fonts is not None else ():
+                self._reached(value, _within(within, name))
+            written = resources.get("/ExtGState")
+            states = _dict_of(written)
+            self._names(states)
+            within = _owner(written, _within(owner, "/ExtGState"))
+            for name, value in states.items() if states is not None else ():
+                state = _dict_of(value)
+                self._names(state)
+                at = _owner(value, _within(within, name))
+                for entry in self._written.font_keys() if state is not None else ():
+                    if entry not in state:
+                        continue
+                    item = state[entry]
+                    array = _owner(item, _within(at, entry))
+                    for index, font in enumerate(item if isinstance(item, pikepdf.Array) else ()):
+                        self._reached(font, _within(array, index))
+
+    def _reached(self, value: object, holder: tuple | None) -> None:
+        """Count `value` where it is a Type 3 font, once for the page.
+
+        A font written in place is known by `holder`, the object that holds it
+        and the path inside that object, not by the way it was reached, which a
+        cycle of resources makes endless (the review of #266); where that is
+        unknown, the page is uncountable."""
+        font = _dict_of(value)
+        self._names(font)
+        if font is None or not _subtype_is(font.get("/Subtype"), b"Type3"):
+            return
+        key = _owner(font, holder)
+        if key is None:
+            raise _CannotCount("a Type 3 font written in place in an object that is not known")
+        if key not in self._fonts:
+            record = self._fonts[key] = _Type3Font(font)
+            self._defer(("glyphs", key), lambda: self._procedures(record))
+
+    def _procedures(self, record: _Type3Font) -> int:
+        """Read the font's glyph procedures: the largest count of one, counted
+        with the font, after the content (_Type3Font.count). One that may make
+        PDFium parse another stream (_PARSES_MORE) makes the page uncountable;
+        the others parse themselves only, so they are read with no resources."""
+        procs = _dict_of(record.font.get("/CharProcs"))
+        self._names(procs)
+        largest_bytes = 0
+        for proc in procs.values() if procs is not None else ():
+            if isinstance(proc, pikepdf.Stream):
+                if self._max_bytes is not None:
+                    # Size each procedure before decoding it for _PARSES_MORE
+                    # (bounded by what is left: a larger one passes the budget
+                    # multiplied by 257 too). Spend only below: 257 times the
+                    # largest procedure's bytes per font (#213 amended decision).
+                    proc_bytes = self._own_bytes(proc)
+                if _PARSES_MORE.search(proc.read_bytes()):
+                    raise _CannotCount(
+                        "a glyph procedure of a Type 3 font may make PDFium parse another stream"
+                    )
+                record.largest = max(record.largest, self._plain_stream(proc, _ALONE, 0))
+                if self._max_bytes is not None:
+                    largest_bytes = max(largest_bytes, proc_bytes)
+            else:
+                _read_otherwise(proc, self._compressed)
+        if self._max_bytes is not None:
+            self._spend(_TYPE3_CODES * largest_bytes)
+        return 0
 
     def _first(self, key) -> bool:
-        """Whether `key` is met for the first time."""
+        """Whether `key` is met for the first time on the page."""
         if key in self._once:
             return False
         self._once.add(key)
         return True
 
+    def _defer(self, key, count: Callable[[], int]) -> None:
+        """Count `count()` once for the page, after the content, where `key` is new.
+
+        Not in the subtotal of the stream that meets it first: that is
+        multiplied by the times the stream is drawn, and which stream meets it
+        first depends on the order of the drawing (#266).
+        """
+        if self._first(key):
+            self._pending.append(count)
+
     def _stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
         """1 for the stream, and what parsing it at `depth` in `context` makes PDFium parse."""
+        if self._max_bytes is not None:
+            return self._budget_stream(stream, context, depth)
+        return self._plain_stream(stream, context, depth)
+
+    def _plain_stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
+        """The form count of one stream visit (#266), without byte budgeting."""
         if depth > _FORM_DEPTH:
             return 1
         key = (stream.objgen, depth, context.key, context.fallback_key)
@@ -5067,31 +6200,87 @@ class _ParsedStreams:
             self._counted[key] = counted
         return counted
 
-    def _type3(self, font: pikepdf.Dictionary, font_key, context: _Context) -> int:
-        """A Type 3 font's glyph procedures, each counted once.
+    def _budget_stream(self, stream: pikepdf.Stream, context: _Context, depth: int) -> int:
+        """One visit to a stream in byte-budget mode: spends its subtree bytes
+        and charges its forms, returning the form count of the visit.
 
-        With its own /Resources a glyph uses those, and the font is counted
-        once. Without them a glyph uses the resources of where the font was
-        selected before it is shown (measured, issue G1): the font is counted
-        once for each place it is selected, an upper bound.
+        A cache miss spends its own bytes before walking (and so before
+        parsing) its forms; a cache hit spends the cached subtree bytes without
+        walking again, so a form drawn many times is inflated and sized once.
         """
-        own = _dict_of(font.get("/Resources"))
-        if own is not None:
-            where = ("font", font_key)
-            glyphs = _Context(own, where, own, where)
-        else:
-            where = ("font", font_key, context.key)
-            glyphs = _Context(context.resources, context.key, context.resources, context.key)
-        if not self._first(where):
-            return 0
-        procs = _dict_of(font.get("/CharProcs"))
-        total = 0
-        for proc in procs.values() if procs is not None else ():
-            if isinstance(proc, pikepdf.Stream):
-                total += self._stream(proc, glyphs.drawing(proc), 0)
-            else:
-                _read_otherwise(proc, self._compressed)
-        return total
+        if depth > _FORM_DEPTH:
+            # Drawn deeper than _FORM_DEPTH: counted once and not parsed (#266),
+            # so its bytes are not counted.
+            self._add_forms(1)
+            self._last_stream_bytes = 0
+            return 1
+        key = (stream.objgen, depth, context.key, context.fallback_key)
+        known = self._subtrees.get(key)
+        if known is not None:
+            count, sub_bytes = known
+            self._add_forms(count)
+            self._spend(sub_bytes)
+            self._last_stream_bytes = sub_bytes
+            return count
+        self._add_forms(1)
+        size = self._own_bytes(stream)
+        self._spend(size)
+        inner = self._content(stream, stream.objgen, context, depth)
+        sub_bytes = size + self._last_inner_bytes
+        count = 1 + inner
+        self._subtrees[key] = (count, sub_bytes)
+        self._last_stream_bytes = sub_bytes
+        return count
+
+    def _page_content_bytes(self, page: pikepdf.Dictionary) -> None:
+        """Spend the decoded bytes of each stream part of /Contents, summing them
+        (the spaces PDFium puts between parts belong to no stream)."""
+        contents = page.get("/Contents")
+        if isinstance(contents, pikepdf.Stream):
+            self._spend(self._own_bytes(contents))
+        elif isinstance(contents, pikepdf.Array):
+            for part in contents:
+                if isinstance(part, pikepdf.Stream):
+                    self._spend(self._own_bytes(part))
+
+    def _own_bytes(self, stream: pikepdf.Stream) -> int:
+        """Exact decoded size of `stream` fitting the budget left; raises
+        _ByteWalkStop (exceeded or undetermined detail) otherwise."""
+        assert self._max_bytes is not None
+        objgen = stream.objgen if stream.is_indirect else None
+        if objgen is not None and objgen in self._sizes:
+            return self._sizes[objgen]
+        remaining = self._max_bytes - self._bytes_used
+        try:
+            size = _content_bytes_of(stream, remaining)
+        except _SizeUndetermined as err:
+            raise _ByteWalkStop(ContentWalk(detail=err.detail)) from None
+        if size > remaining:
+            raise _ByteWalkStop(
+                ContentWalk(exceeded="max_content_bytes_per_page", found=self._max_bytes + 1)
+            )
+        if objgen is not None:
+            self._sizes[objgen] = size
+        return size
+
+    def _spend(self, amount: int) -> None:
+        assert self._max_bytes is not None
+        if amount > self._max_bytes - self._bytes_used:
+            raise _ByteWalkStop(
+                ContentWalk(exceeded="max_content_bytes_per_page", found=self._max_bytes + 1)
+            )
+        self._bytes_used += amount
+
+    def _add_forms(self, count: int) -> None:
+        self._forms_used += count
+        if self._max_forms is not None and self._forms_used > self._max_forms:
+            raise _ByteWalkStop(
+                ContentWalk(
+                    exceeded="max_forms_per_page",
+                    found=self._forms_used,
+                    forms=self._forms_used,
+                )
+            )
 
 
 # The operators of text and of the graphics state the text depends on, with
@@ -9598,6 +10787,228 @@ def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -
         if len(data) <= bound and not inflater.eof:
             return None, "unreadable", _STREAM_DAMAGED
     return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
+
+
+# Sizing a content stream's decoded bytes for max_content_bytes_per_page (#213,
+# decision of 2026-12-24). Raw bytes are read decrypted and not filter-decoded,
+# so their size is bounded by the file's; Flate is inflated in pieces that are
+# counted and dropped, never more than what is left plus one byte.
+_CB_FLATE = b"/FlateDecode"
+_CB_HEX = b"/ASCIIHexDecode"
+_CB_A85 = b"/ASCII85Decode"
+_CB_ASCII_NAMES = (_CB_HEX, _CB_A85)
+# At most 64 KiB of inflated output is held at once, whatever the limit.
+_CB_PIECE = 65_536
+_CB_FILTER = "a content stream uses a filter or filter list whose size cannot be bounded"
+_CB_PREDICTOR = "a content stream uses /FlateDecode with /Predictor other than 1"
+_CB_ASCII = "the ASCIIHex or ASCII85 data of a content stream is malformed"
+_CB_UNCOUNTED = (
+    "QPDF cannot read a content stream of the page, or warns that it misread an"
+    " object of the file, or reads a name without bytes in one"
+)
+_CB_PDF_SPACE = frozenset(b"\x00\t\n\x0c\r ")
+
+
+def _cb_hex_table() -> tuple[int, ...]:
+    table = [-3] * 256
+    for digits in (b"0123456789abcdef", b"0123456789ABCDEF"):
+        for value, digit in enumerate(digits):
+            table[digit] = value
+    for white in _CB_PDF_SPACE:
+        table[white] = -1
+    table[0x3E] = -2  # '>', EOD marker
+    return tuple(table)
+
+
+_CB_HEX_VALUES = _cb_hex_table()
+
+
+def _content_filter_names(written: object) -> tuple[bytes, ...] | None:
+    """Filter names of `/Filter` in decode order (() for none);
+    None when `/Filter` is not a name or an array of names."""
+    if written is None:
+        return ()
+    if isinstance(written, pikepdf.Name):
+        return (bytes(written),)
+    if isinstance(written, pikepdf.Array):
+        out: list[bytes] = []
+        for item in written:
+            if not isinstance(item, pikepdf.Name):
+                return None
+            out.append(bytes(item))
+        return tuple(out)
+    return None
+
+
+def _ascii_hex(data: bytes) -> bytes | None:
+    """ASCIIHex decoded to '>' (later bytes ignored); None on a character outside it."""
+    out = bytearray()
+    high: int | None = None
+    for byte in data:
+        value = _CB_HEX_VALUES[byte]
+        if value == -2:
+            break
+        if value == -1:
+            continue
+        if value == -3:
+            return None
+        if high is None:
+            high = value
+        else:
+            out.append((high << 4) | value)
+            high = None
+    if high is not None:
+        out.append(high << 4)
+    return bytes(out)
+
+
+def _ascii_85(data: bytes) -> bytes | None:
+    """ASCII85 decoded to '~>' (or end); None on invalid characters, 'z' inside a group
+    or a group value above 0xFFFFFFFF."""
+    out = bytearray()
+    pos = 0
+    size = len(data)
+    acc = 0
+    count = 0
+    while pos < size:
+        byte = data[pos]
+        if byte in _CB_PDF_SPACE:
+            pos += 1
+            continue
+        if byte == 0x7E:  # '~'
+            if data[pos + 1 : pos + 2] != b">":
+                return None
+            pos += 2
+            break
+        if byte == 0x7A:  # 'z'
+            if count:
+                return None
+            out += b"\x00\x00\x00\x00"
+            pos += 1
+            continue
+        if not 33 <= byte <= 117:
+            return None
+        acc = acc * 85 + (byte - 33)
+        count += 1
+        pos += 1
+        if count == 5:
+            if acc > 0xFFFFFFFF:
+                return None
+            out += acc.to_bytes(4, "big")
+            acc = 0
+            count = 0
+    if count == 1:
+        return None
+    if count > 1:
+        value = acc
+        for _ in range(5 - count):
+            value = value * 85 + 84
+        if value > 0xFFFFFFFF:
+            return None
+        out += value.to_bytes(4, "big")[: count - 1]
+    return bytes(out)
+
+
+def _flate_size(data: bytes, remaining: int) -> int | None:
+    """Inflated size of Flate `data` under `remaining` bytes left.
+
+    Returns exact size when clean (no zlib error, end reached, at most one line
+    end LF, CR or CRLF after the end — real `/Length` values often include one)
+    and at most `remaining`; returns `remaining` plus one as soon as more than
+    `remaining` bytes have been inflated; returns None when damaged before
+    that. Each inflated piece is counted and dropped.
+    """
+    inflater = zlib.decompressobj()
+    total = 0
+    offset = 0
+    pending = b""
+    try:
+        while True:
+            if not pending:
+                if offset >= len(data):
+                    break
+                pending = data[offset : offset + _CB_PIECE]
+                offset += len(pending)
+            before = len(pending)
+            cap = min(remaining + 1 - total, _CB_PIECE, sys.maxsize)
+            piece = inflater.decompress(pending, cap)
+            produced = len(piece)
+            total += produced
+            del piece
+            if total > remaining:
+                return remaining + 1
+            if inflater.eof:
+                trailing = inflater.unused_data
+                if offset < len(data):
+                    trailing += data[offset:]
+                if trailing not in (b"", b"\n", b"\r", b"\r\n"):
+                    return None
+                return total
+            pending = inflater.unconsumed_tail
+            if not pending and offset >= len(data):
+                break
+            if produced == 0 and len(pending) == before:
+                return None
+    except zlib.error:
+        return None
+    return None
+
+
+def _flate_predictor_other_than_one(stream: pikepdf.Stream) -> bool:
+    """Whether a `/DecodeParms` dictionary of a Flate stream gives `/Predictor`
+    other than the integer 1 (above 1, non-integer, null or bool). QPDF pads an
+    incomplete last row to a whole row and allocates row buffers of `/Columns`,
+    so pre-predictor bytes do not bound decoded size (#213 amended decision of
+    2026-12-25). Only Flate uses `/Predictor` among our accepted filters."""
+    params = stream.get("/DecodeParms")
+    if isinstance(params, pikepdf.Dictionary):
+        candidates = [params]
+    elif isinstance(params, pikepdf.Array):
+        candidates = [
+            params[i] for i in range(len(params)) if isinstance(params[i], pikepdf.Dictionary)
+        ]
+    else:
+        return False
+    for parms in candidates:
+        if "/Predictor" in parms:
+            pred = _integer(parms.get("/Predictor"))
+            if pred is None or pred != 1:
+                return True
+    return False
+
+
+def _content_bytes_of(stream: pikepdf.Stream, remaining: int) -> int:
+    """Decoded byte size of `stream` for max_content_bytes_per_page: exact size
+    when at most `remaining` (for ASCII-only or unfiltered streams always exact),
+    else `remaining` plus one. Raises _SizeUndetermined when the size cannot be
+    bounded cleanly within these rules (#213 decision of 2026-12-24 as amended
+    2026-12-25)."""
+    if stream.get("/F") is not None or stream.get("/FFilter") is not None:
+        raise _SizeUndetermined(_STREAM_ELSEWHERE)
+    names = _content_filter_names(stream.get("/Filter"))
+    if names is None:
+        raise _SizeUndetermined(_CB_FILTER)
+    flate_at_end = bool(names) and names[-1] == _CB_FLATE
+    prefixes = names[:-1] if flate_at_end else names
+    if any(name not in _CB_ASCII_NAMES for name in prefixes):
+        raise _SizeUndetermined(_CB_FILTER)
+    if flate_at_end and _flate_predictor_other_than_one(stream):
+        raise _SizeUndetermined(_CB_PREDICTOR)
+    try:
+        data = stream.read_raw_bytes()
+    except (pikepdf.PdfError, RuntimeError):
+        raise _SizeUndetermined(_STREAM_UNREAD) from None
+    for name in prefixes:
+        decoded = _ascii_hex(data) if name == _CB_HEX else _ascii_85(data)
+        if decoded is None:
+            raise _SizeUndetermined(_CB_ASCII)
+        data = decoded
+    if not flate_at_end:
+        return len(data)
+    size = _flate_size(data, remaining)
+    if size is None:
+        raise _SizeUndetermined(_STREAM_DAMAGED)
+    return size
 
 
 def _scan(
