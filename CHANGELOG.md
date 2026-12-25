@@ -273,6 +273,21 @@ may break callers.
   `<< 1 /Fx Do /Fx Do` counted no form where PDFium draws two,
   `[ [ 1 ] /Fx Do ]` none where it draws one, and a pattern colour set after
   such an operand left a colour PDFium made up for it given as known (#297).
+- The page walk used by `max_forms_per_page` and
+  `max_content_bytes_per_page` now accounts for forms and soft mask groups
+  when an operator takes a string or boolean in place of a name (#271).
+  A non-name `Do` operand gives `LimitUncheckedError` where
+  `/XObject` resources hold a form, and a non-name `gs` operand where a
+  state holds a mask `/G` group under a key beginning with `SMas`. The
+  refusal identifies the operator and resource. Checking these groups can
+  add QPDF warnings about unselected objects to `Document.warnings`. A `gs`
+  naming a state now also checks every `SMas`-prefixed key from
+  `mask_keys()` (looked up by key), not only `/SMask`, so mask groups under
+  those keys count. A string operand of `Tf` selects its font for PDFium
+  like a name; Type 3 glyph procedures were already counted by #266's
+  reachability rule and tests now pin this, including inside forms and with
+  inherited resources. Overlong name operands stay refused under #291's
+  name-length bound.
 - `max_forms_per_page` no longer depends on the order in which a page draws
   the forms that use a tiling pattern or a soft mask group, where each drawing
   inherits the same state. Each was counted again with every drawing of the

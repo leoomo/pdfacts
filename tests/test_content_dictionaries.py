@@ -105,7 +105,6 @@ def test_fifty_forms_after_an_unclosed_dictionary_leave_the_page_unchecked():
         b"<< /A [ 1 >> /Fx Do",
         b"<< /A /B /Fx Do >>",
         b"<< /A 1 /B 2 /Fx Do",
-        b"<< 1 /Fx >> Do",
         b"<< 1 >> /Fx Do",
         b"<< /A 1 >> /Fx Do",
         b"/Fx Do << 1",
@@ -118,6 +117,24 @@ def test_a_dictionary_that_hides_no_operator_from_pdfium_is_counted(content):
     or at its end; operands alone, before the >> PDFium reads as a null."""
     data = page(content)
     assert counted(data) == drawn(data)
+
+
+@pytest.mark.parametrize("operand", [b"<< 1 /Fx >>", b"[ [ 1 ] /Fx /Fx ]"])
+def test_do_after_an_aggregate_needs_its_own_name(operand):
+    """Neither aggregate hides an operator (#297). Do needs a name of its own (#271)."""
+    unnamed = page(operand + b" Do")
+    assert drawn(unnamed) == 0
+    with pytest.raises(LimitUncheckedError) as raised:
+        counted(unnamed)
+    assert raised.value.limit == "max_forms_per_page"
+    assert raised.value.reason == Unknown(
+        pdfacts.UnknownReason.UNREADABLE,
+        "cannot count page 0 because Do has no name operand and /XObject contains a form",
+    )
+
+    named = page(operand + b" /Fx Do")
+    assert drawn(named) == 1
+    assert counted(named) == 1
 
 
 def rendered_at(data: bytes, x: int, y: int) -> tuple[int, int, int]:
@@ -190,7 +207,6 @@ def test_a_form_drawn_after_an_inner_array_leaves_the_page_unchecked(content, fo
     [
         b"[ [ 1 ] (a) ] TJ /Fx Do",
         b"[ [ 1 ] ] /Fx Do",
-        b"[ [ 1 ] /Fx /Fx ] Do",
         b"[ << /A [ 1 ] >> /Fx Do ]",
     ],
 )

@@ -1930,7 +1930,8 @@ class QpdfDocument:
         differently (measured, 2026-10-01: a stream-object body inside an
         object stream, which QPDF reads as a dictionary and PDFium parses as
         a stream); a name without bytes that an operator of a content stream
-        names (_content_name). A FORMAT failure as page_object() gives one.
+        names (_content_name). A FORMAT failure as page_object() gives one,
+        or with the reason for refusing a non-name operand of Do or gs.
         """
         objgen = self._annotated_page(index)
         with _translated():
@@ -1955,6 +1956,10 @@ class QpdfDocument:
             rules = self._dup_rules_for(None)
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
+            if isinstance(found, str):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"cannot count page {index} because {found}"
+                )
             return found
 
     def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
@@ -1971,7 +1976,7 @@ class QpdfDocument:
         with _translated():
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            walker.page(page, self._written_names)
+            found = walker.page(page, self._written_names)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -1980,6 +1985,8 @@ class QpdfDocument:
             rules = self._dup_rules_for(None)
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return ContentWalk(detail=_CB_UNCOUNTED)
+            if isinstance(found, str):
+                return ContentWalk(detail=f"cannot count page {index} because {found}")
             if walker.outcome is not None:
                 return walker.outcome
             return ContentWalk(detail=_CB_UNCOUNTED)
@@ -5250,6 +5257,18 @@ _MANY_KEYS = (
     " other than the key itself"
 )
 
+# A non-name operand of Do or gs is refused where PDFium could parse what the
+# resources hold for that operator (#271). PDFium takes the operand with
+# GetString: a string gives its bytes and a boolean its word; other operands
+# give the empty name. Refusing all non-name operands where forms or mask
+# groups stand is an over-refusal that can only refuse more, never undercount.
+_UNNAMED_DO = "Do has no name operand and /XObject contains a form"
+_UNNAMED_GS = "gs has no name operand and a state in /ExtGState has a mask group"
+
+
+class _UnnamedOperand(_CannotCount):
+    """A deliberate refusal whose reason the caller can use (#271)."""
+
 
 class _WrittenNames:
     """The keys a file writes that the count looks up, for the pages of one
@@ -5790,7 +5809,10 @@ class _ParsedStreams:
         # document, which a count must not change.
         self._scratch = pikepdf.new()
         self._compressed = compressed
-        self._instructions: dict[tuple[int, int], dict] = {}
+        self._instructions: dict[
+            tuple[int, int],
+            tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], frozenset[str], bool],
+        ] = {}
         # The count of a stream at a depth in a context.
         self._counted: dict[tuple, int] = {}
         # Deduplicate deferred work per page, including the fallback
@@ -5815,8 +5837,8 @@ class _ParsedStreams:
         self._last_inner_bytes = 0
         self.outcome: ContentWalk | None = None
 
-    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | None:
-        """The count; None when QPDF cannot read one of the streams.
+    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | str | None:
+        """The count, the reason for refusing a non-name operand, or None.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
         as it decodes: PDFium draws the same part (measured, issue G1).
@@ -5861,6 +5883,9 @@ class _ParsedStreams:
         except _ByteWalkStop as stop:
             self.outcome = stop.outcome
             return None
+        except _UnnamedOperand as refusal:
+            # Let the caller collect and check QPDF's warnings first.
+            return str(refusal)
         except Exception:
             # pikepdf raises PdfError for a filter it does not know, TypeError
             # for an operator inside an array or a dictionary (measured, issue
@@ -5902,7 +5927,9 @@ class _ParsedStreams:
         subtree bytes of its direct `Do` forms (once-only deferred items are
         not part of it)."""
         self._reach(context)
-        found, unsure = self._read(owner, key)
+        found, unnamed, unsure = self._read(owner, key)
+        if unnamed:
+            self._refuse_unnamed(unnamed, context)
         if unsure and self._reaches_countable(context):
             raise _CannotCount(_IMAGE_END)
         total = 0
@@ -5930,32 +5957,41 @@ class _ParsedStreams:
             elif operator == "gs":
                 state, _ = context.lookup("/ExtGState", name)
                 state = _dict_of(state)
-                mask = state.get("/SMask") if state is not None else None
-                mask = _dict_of(mask)
-                self._names(mask)
-                group = mask.get("/G") if mask is not None else None
-                self._names(group)
-                if isinstance(group, pikepdf.Stream):
-                    # Its own /Resources, else the page's (measured, issue G1);
-                    # parsed with no font, when the page is rendered
-                    # (CPDF_RenderStatus::LoadSMask,
-                    # core/fpdfapi/render/cpdf_renderstatus.cpp, lines 1451-1452).
-                    page = _Context(
-                        context.fallback,
-                        context.fallback_key,
-                        context.fallback,
-                        context.fallback_key,
-                        context.fallback_owner,
-                        context.fallback_owner,
-                    )
-                    # Its names fall back on the page's resources, or a
-                    # glyph's: counted once for each (the review of #266).
-                    self._defer(
-                        ("mask", group.objgen, context.fallback_key),
-                        lambda group=group, page=page: self._stream(group, page.drawing(group), 0),
-                    )
-                else:
-                    _read_otherwise(group, self._compressed)
+                # PDFium takes an /ExtGState key as /SMask by its first four
+                # bytes `SMas` (ProcessExtGS, cpdf_allstates.cpp), so look up
+                # every mask key the file writes (`mask_keys`), by key alone
+                # and never listing the state's entries (#271). Each group
+                # stream found is deferred once for the page (#266's rule).
+                for mkey in self._written.mask_keys() if state is not None else ():
+                    if mkey not in state:
+                        continue
+                    mask = _dict_of(state[mkey])
+                    self._names(mask)
+                    group = mask.get("/G") if mask is not None else None
+                    self._names(group)
+                    if isinstance(group, pikepdf.Stream):
+                        # Its own /Resources, else the page's (measured, issue G1);
+                        # parsed with no font, when the page is rendered
+                        # (CPDF_RenderStatus::LoadSMask,
+                        # core/fpdfapi/render/cpdf_renderstatus.cpp, lines 1451-1452).
+                        page = _Context(
+                            context.fallback,
+                            context.fallback_key,
+                            context.fallback,
+                            context.fallback_key,
+                            context.fallback_owner,
+                            context.fallback_owner,
+                        )
+                        # Its names fall back on the page's resources, or a
+                        # glyph's: counted once for each (the review of #266).
+                        self._defer(
+                            ("mask", group.objgen, context.fallback_key),
+                            lambda group=group, page=page: self._stream(
+                                group, page.drawing(group), 0
+                            ),
+                        )
+                    else:
+                        _read_otherwise(group, self._compressed)
             else:  # scn, SCN
                 pattern, _ = context.lookup("/Pattern", name)
                 self._names(pattern)
@@ -5975,14 +6011,19 @@ class _ParsedStreams:
         self._last_inner_bytes = inner_bytes if self._max_bytes is not None else 0
         return total
 
-    def _read(self, owner, key) -> tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], bool]:
+    def _read(
+        self, owner, key
+    ) -> tuple[dict[tuple[str, bytes], tuple[pikepdf.Name, int]], frozenset[str], bool]:
         """The operators of `owner` that make PDFium parse more, each with the
-        name it takes and how often it takes it; and whether an inline image
-        of it may end elsewhere for PDFium (_images_unsure). A stream is
-        read once, in however many contexts it is drawn."""
+        name it takes and how often it takes it; the `Do`/`gs` operators among
+        them whose operand at the name's place is not a name (or is missing);
+        and whether an inline image of it may end elsewhere for PDFium
+        (_images_unsure). A stream is read once, in however many contexts it
+        is drawn."""
         if key is not None and key in self._instructions:
             return self._instructions[key]
         found: dict[tuple[str, bytes], tuple[pikepdf.Name, int]] = {}
+        unnamed: set[str] = set()
         data = owner.read_bytes()
         images: list[tuple[list | None, int | None, int | None]] = []
 
@@ -5998,6 +6039,8 @@ class _ParsedStreams:
             # last operand of Do, gs and scn, the one before the size of Tf.
             at = 2 if op == "Tf" else 1
             if count < at or not isinstance(operands[-at], pikepdf.Name):
+                if op in ("Do", "gs"):
+                    unnamed.add(op)
                 return
             name = _content_name(operands[-at])
             if op == "Tf":
@@ -6019,9 +6062,50 @@ class _ParsedStreams:
         ):
             raise _CannotCount(fault)
         unsure = _images_unsure(data, images)
+        answer = (found, frozenset(unnamed), unsure)
         if key is not None:
-            self._instructions[key] = (found, unsure)
-        return found, unsure
+            self._instructions[key] = answer
+        return answer
+
+    def _refuse_unnamed(self, unnamed: frozenset[str], context: _Context) -> None:
+        """Refuse to count where an operator in `unnamed` (a `Do` or `gs` whose
+        operand is not a name) may make PDFium parse what resources hold.
+
+        PDFium takes the operand of `Do` and `gs` with GetString: a string
+        gives its bytes (looked up whole, not cut like a name token) and a
+        boolean its word (`true` or `false`); other operands give the empty
+        name (measured with PDFium 161.0.8216.0 rendering, 2026-12-25). Both
+        nameless and string/boolean operands are refused where resources
+        hold what PDFium would parse: a form for `Do` (in `/XObject` of the
+        stream's or fallback resources), a mask group for `gs` (under any
+        key `mask_keys` gives in a state of `/ExtGState`). Entries of a
+        state are looked up by key, never listed (#62). `Tf` needs no such
+        refusal: Type 3 fonts are already counted where reachable (_reach).
+        """
+        res_dicts = [
+            res for res in (context.resources, context.fallback) if _dict_of(res) is not None
+        ]
+        if "Do" in unnamed:
+            for res in res_dicts:
+                group = _dict_of(res.get("/XObject"))
+                for value in group.values() if group is not None else ():
+                    drawn = _dict_of(value)
+                    if drawn is not None and _subtype_is(drawn.get("/Subtype"), b"Form"):
+                        raise _UnnamedOperand(_UNNAMED_DO)
+        if "gs" in unnamed:
+            keys = self._written.mask_keys()
+            for res in res_dicts:
+                states = _dict_of(res.get("/ExtGState"))
+                for value in states.values() if states is not None else ():
+                    state = _dict_of(value)
+                    if state is None:
+                        continue
+                    for mkey in keys:
+                        if mkey not in state:
+                            continue
+                        mask = _dict_of(state[mkey])
+                        if mask is not None and mask.get("/G") is not None:
+                            raise _UnnamedOperand(_UNNAMED_GS)
 
     def _as_pdfium_reads(self, owner, data: bytes) -> pikepdf.Stream:
         """`owner`, or, where its decoded bytes `data` hold 0x80 or 0xFF, a
