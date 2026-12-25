@@ -259,6 +259,12 @@ may break callers.
 
 ### Fixed
 
+- A raw `0x0B` in a name or immediately before its slash in the trailer,
+  catalog or page tree could make `PageRef` identify a different page from
+  the one PDFium drew, even when both engines agreed on the page count and
+  boxes. In that case the object identity check now gives `Unknown` with
+  reason `engines-disagree` for values from QPDF. Rendering, the visible
+  box and `TextRules.V1` remain available (#316).
 - A dictionary or an array written as an operand of content that PDFium ends
   before QPDF does no longer hides what PDFium draws after it. PDFium gives a
   dictionary up at a word that is not a name where a key belongs, or that

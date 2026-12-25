@@ -404,6 +404,7 @@ class QpdfDocument:
         cross_reference: int,
         data: bytes,
         password: str | None,
+        page_tree: tuple[tuple[int, int], ...],
         prep_plan: tuple[tuple[tuple[int, int], ...], tuple[int, ...]] | None = None,
         initial_warnings: Sequence[str] = (),
         encrypt_objgen: tuple[int, int] | None = None,
@@ -418,6 +419,9 @@ class QpdfDocument:
         # in proportion to the page count for each access to its page list.
         self._pages = pages
         self._pages_as_written = pages_as_written
+        # The catalog and page-tree objects reached at open, even when a
+        # warning prevents replaying the preparation plan (#316).
+        self._page_tree = page_tree
         self._objects_as_written = objects_as_written
         self._tokens_read_otherwise: object = _RULE_A_UNCHECKED
         self._cross_reference = cross_reference
@@ -510,10 +514,11 @@ class QpdfDocument:
                 walk_said, units, units_said = _read_units(walked, pages)
                 page_order: list[tuple[int, int]] = []
                 as_written, table, objects_as_written = _prepared(unwalked, page_order)
+                page_tree = tuple(page_order)
                 candidate_plan = None
                 if objects_as_written and pages == as_written and as_written is not None:
                     candidate_plan = (
-                        tuple(page_order),
+                        page_tree,
                         tuple(
                             dict.fromkeys(
                                 entry.obj_stream_number
@@ -571,6 +576,7 @@ class QpdfDocument:
             len(table),
             data,
             password,
+            page_tree=page_tree,
             prep_plan=prep_plan,
             initial_warnings=initial_warnings,
             encrypt_objgen=encrypt_objgen,
@@ -604,7 +610,8 @@ class QpdfDocument:
         None. Computed lazily on first call and cached, so read order cannot
         change the answer and `open()` alone does not run it. Checks the raw
         file bytes, cross-reference spans and decoded object streams for
-        >256-byte numbers and wrong-generation references, and checks ONLY the
+        >256-byte numbers, wrong-generation references and raw vertical tabs
+        in or next to names on the way to a page (#316). Checks ONLY the
         warning messages QPDF gave at `open()` (both views' open-time warnings
         frozen on `self._open_warnings`, never `warnings()` at read time) for a
         mis-read trailer, catalog, page-tree node or page writing `/Kids`.
@@ -620,6 +627,7 @@ class QpdfDocument:
                         self._data,
                         self._unwalked,
                         self._unwalked.get_xref_table(),
+                        page_tree=set(self._page_tree),
                         bad_pdf_header=self._bad_pdf_header,
                     )
                     if detail is None:
@@ -2306,17 +2314,23 @@ def _startxref_elsewhere(data: bytes, revisions: list[tuple[int, int]]) -> bool:
     end, section = revisions[-1]
     heading = _HEADER.search(data, 0, 1024 + len(b"%PDF-9.9"))
     header = heading.start() if heading else 0
-    named = None
-    for word in _STARTXREF_WORD.finditer(data, max(end, len(data) - _STARTXREF_WINDOW)):
-        found = _STARTXREF.match(data, word.start())
-        offset = None if found is None else _readable_offset(data, found.end())
-        if offset is not None:
-            named = header + offset
-    if named is None or named >= len(data):
+    named = _last_section_offset(data, header, end)
+    if named is None:
         return False
     theirs = _SECTION.match(data, named, named + _REACH)
     ours = _SECTION.match(data, section, section + _REACH)
     return theirs is not None and theirs.end() != ours.end()
+
+
+def _last_section_offset(data: bytes, header: int, start: int) -> int | None:
+    """Where the last readable startxref from 'start' points inside the file."""
+    named = None
+    for word in _STARTXREF_WORD.finditer(data, max(start, len(data) - _STARTXREF_WINDOW)):
+        found = _STARTXREF.match(data, word.start())
+        offset = None if found is None else _readable_offset(data, found.end())
+        if offset is not None:
+            named = header + offset
+    return named if named is not None and named < len(data) else None
 
 
 def _readable_offset(data: bytes, at: int) -> int | None:
@@ -3187,11 +3201,52 @@ def _check_syntax_span(
     return None
 
 
+def _split_tree_name(data: bytes, start: int, end: int) -> bool:
+    """A raw vertical tab within a name or just before its slash (#316).
+
+    QPDF splits at the byte, PDFium keeps it. The syntax scanner keeps it
+    too, so /Count followed by 0x0B and 1 is one name. A #0B escape has no
+    such effect. Look only inside the dictionary or array, skipping comments,
+    strings and any stream data following the dictionary.
+    """
+    if data.find(b"\x0b", start, end) < 0:
+        return False
+    depth = 0
+    for kind, s, e in _span_tokens(data, start, end):
+        if kind == 2 and e - s == 6 and data[s:e] in (b"stream", b"endobj"):
+            break
+        if kind != 0:
+            continue
+        if data[s] == 0x2F:  # '/'
+            if (s > start and data[s - 1] == 0x0B) or data.find(b"\x0b", s, e) >= 0:
+                return True
+        elif data[s] == 0x5B or data.startswith(b"<<", s, e):  # '[' or '<<'
+            depth += 1
+        elif data[s] == 0x5D or data.startswith(b">>", s, e):  # ']' or '>>'
+            depth -= 1
+            if depth == 0:
+                break
+    return False
+
+
+def _split_trailer_name(data: bytes, header: int) -> bool:
+    """Check the active trailer, including a cross-reference stream whose
+    own object need not appear in the table. Follow startxref from the
+    header rather than looking for 'trailer' in arbitrary stream data."""
+    section = _last_section_offset(data, header, 0)
+    if section is None or not _SECTION.match(data, section, section + _REACH):
+        return False
+    # The first dictionary is the trailer after a classic table, or the
+    # stream dictionary after the indirect object header.
+    return _split_tree_name(data, section, len(data))
+
+
 def _tokens_read_otherwise(
     data: bytes,
     pdf: pikepdf.Pdf,
     table: Mapping[tuple[int, int], pikepdf.XrefEntry],
     *,
+    page_tree: set[tuple[int, int]],
     bad_pdf_header: bool = False,
 ) -> str | None:
     """Rule A (#220, lazy) file-span and number checks: the detail of a finding, or
@@ -3209,7 +3264,8 @@ def _tokens_read_otherwise(
     also checked for >256-byte numbers (hidden inside compressed data); strings,
     hex strings, names and comments are skipped by the tokenizer, and bracket or
     string-closing damage is judged by open-time mis-read warnings on the
-    trailer, catalog and page tree, not here."""
+    trailer, catalog and page tree. In these objects alone also check the
+    spelling of names for raw 0x0B (#316), using the same decoded slots."""
     raw_run_len = _first_unexcused_long_run(data)
     if raw_run_len is not None:
         run_len = raw_run_len
@@ -3259,16 +3315,30 @@ def _tokens_read_otherwise(
     }
 
     best: tuple[tuple[int, int], str] | None = None
+    split_name: str | None = None
 
     def note(key: tuple[int, int], detail: str) -> None:
         nonlocal best
         best = _keep_earlier(best, key, detail)
 
+    def check_object(
+        buf: bytes, start: int, end: int, number: int, gen: int, *, stop_at_keyword: bool
+    ) -> None:
+        nonlocal split_name
+        detail = _check_syntax_span(
+            buf, start, end, number, gen, gens_by_num, stop_at_keyword=stop_at_keyword
+        )
+        if detail is not None:
+            note((number, gen), detail)
+        elif split_name is None and (number, gen) in page_tree:
+            if _split_tree_name(buf, start, end):
+                split_name = f"object {number} {gen} of the catalog or page tree"
+
     # Group entries by start so the header regex is matched once per distinct
     # offset (#220 round 11: thousands of entries at one offset never rescan
     # the whitespace/comments before the header once per entry). Only the entry
     # whose object number and generation equal the header's can match, so at
-    # most one syntax-span tokenization runs per distinct offset as well.
+    # most one object is checked per distinct offset as well.
     by_start: dict[int, list[tuple[int, int]]] = {}
     for onum, ogen, start in uncompressed:
         by_start.setdefault(start, []).append((onum, ogen))
@@ -3296,11 +3366,7 @@ def _tokens_read_otherwise(
                     ),
                 )
                 continue
-            detail = _check_syntax_span(
-                data, m.end(), span_end, onum, ogen, gens_by_num, stop_at_keyword=True
-            )
-            if detail is not None:
-                note((onum, ogen), detail)
+            check_object(data, m.end(), span_end, onum, ogen, stop_at_keyword=True)
 
     for stm_num in sorted(by_stm):
         slots = sorted(by_stm[stm_num])
@@ -3344,15 +3410,20 @@ def _tokens_read_otherwise(
                     _uncertain_detail(onum, ogen, "span outside its decoded object stream"),
                 )
                 continue
-            detail = _check_syntax_span(
-                body, start, finish, onum, ogen, gens_by_num, stop_at_keyword=False
-            )
-            if detail is not None:
-                note((onum, ogen), detail)
+            check_object(body, start, finish, onum, ogen, stop_at_keyword=False)
         # Release this decoded body before the next stream is decoded.
         parts = None
         body = None
-    return None if best is None else best[1]
+    if best is not None:
+        return best[1]
+    if split_name is None and _split_trailer_name(data, header):
+        split_name = "the trailer"
+    if split_name is not None:
+        return (
+            f"in {split_name}, QPDF treats a raw 0x0B in or next to a name as white space "
+            "and PDFium does not, so they may select different pages"
+        )
+    return None
 
 
 # --- widgets and their fields, as written ---------------------------------------
