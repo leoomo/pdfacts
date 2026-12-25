@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import struct
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -58,6 +59,8 @@ def build_with_object_stream(
     compressed: Sequence[tuple[int, bytes]],
     indices: Mapping[int, int],
     root: int,
+    *,
+    deflate: bool = False,
 ) -> bytes:
     """A file with one object stream and a cross-reference stream.
 
@@ -68,7 +71,8 @@ def build_with_object_stream(
     that index, whatever the header holds there. The object stream is
     object 7 and the cross-reference stream object 8, as in the script of the
     issue; the arguments do not use these numbers. Entries are
-    /W [1 4 2].
+    /W [1 4 2]. With `deflate`, the object stream is compressed with
+    /FlateDecode, so that what it holds is not in the file's bytes.
     """
     body = b""
     offsets: list[int] = []
@@ -83,6 +87,11 @@ def build_with_object_stream(
         + b" "
     )
     data = head + body
+    first = len(head)
+    entries = b""
+    if deflate:
+        data = zlib.compress(data)
+        entries = b" /Filter /FlateDecode"
     out = bytearray(HEADER)
     where: dict[int, int] = {}
     for number in sorted(objects):
@@ -90,8 +99,8 @@ def build_with_object_stream(
         out += b"%d 0 obj\n%s\nendobj\n" % (number, objects[number])
     where[7] = len(out)
     out += (
-        b"7 0 obj\n<< /Type /ObjStm /N %d /First %d /Length %d >>\nstream\n%s\nendstream\nendobj\n"
-        % (len(compressed), len(head), len(data), data)
+        b"7 0 obj\n<< /Type /ObjStm /N %d /First %d /Length %d%s >>\n"
+        b"stream\n%s\nendstream\nendobj\n" % (len(compressed), first, len(data), entries, data)
     )
     size = max([*objects, 7, 8, *indices]) + 1
     at = len(out)

@@ -2143,19 +2143,38 @@ annotations:
 
 - each form each time it is drawn, down to 40 levels below the content that
   draws it; one drawn deeper counts once and is not parsed;
-- a tiling pattern and a soft mask group once, when first used, and the glyph
-  procedures of a Type 3 font once, all of them, when the font is first
-  selected, or, for a font without `/Resources`, once for each place it is
-  selected;
+- a tiling pattern once, when first used, a soft mask group once per
+  fallback resource context, and each Type 3 font the page can reach, as
+  below;
 - for each annotation, each stream of its normal appearance, hidden
   annotations too;
 - a page's content and an appearance each start their own 40 levels; a
   pattern, a soft mask group and a glyph procedure are counted as if they did
   too, which can only count more.
 
+Each of these that is counted once is counted once for the page, however
+often the forms that use it are drawn; drawing them in another order, with the
+state each drawing inherits unchanged, does not change the count (#266).
+
+A Type 3 font the page can reach counts 257 times its largest glyph
+procedure, once per page however often and wherever it is used (#266). The
+page reaches each Type 3 font in a `/Font` of the resources a counted stream
+uses or falls back on, and each one the array of an `/ExtGState` there refers
+to under a key whose first four bytes are `Font`, which PDFium takes as
+`/Font`, whether or not it is selected; a font written in place is one font for the
+object that holds it and its place in that object. 257 is every code and one
+parse more, which PDFium was measured to make where it loads them all. Where a
+glyph procedure of such a font holds `Tf`, `gs`, `Do`, `sh`, `scn` or `SCN`
+among its bytes, in a comment or a string too, it may make PDFium parse another
+stream, and the page is refused with `LimitUncheckedError`; any other procedure
+parses itself only and counts 1 (read in PDFium's source and measured,
+2026-12-24).
+
 Names are looked up as PDFium looks them up: in a stream's own `/Resources`;
-without them, a form uses those of what draws it, an appearance and a soft
-mask group the page's, a pattern none; where the resources in use lack the
+without them, a form uses those of what draws it, an appearance the page's, a
+soft mask group those its context falls back on, the page's or a Type 3
+font's, a glyph procedure those of its font or of where the font was
+selected, a pattern none; where the resources in use lack the
 kind of name (`/XObject`, `/Font`, ...), PDFium looks in the page's, except for
 a pattern. Where PDFium reads leniently, so does the count (measured,
 2026-10-01): a stream's dictionary wherever a dictionary is expected, and a
@@ -2164,9 +2183,39 @@ a stream's dictionary at `/Resources`, at a group of names and at `/AP`, not
 at an `/ExtGState` or a font; taking it everywhere counts the same or more,
 never less. A page's resources are inherited through the page tree, and the
 parts of `/Contents` are read as one stream. The name an operator uses is
-taken next to it, as PDFium takes it. Where PDFium parses less, the count is an
-upper bound: it parses only the glyphs it shows and the one appearance it
-selects.
+taken next to it, as PDFium takes it, and the bytes 0x80 and 0xFF, which PDFium
+reads as white space and QPDF as part of a token, are read as white space: a
+name ends at one, and an operator is told after one (read in PDFium's source
+and measured, 2026-12-24). Outside the tokens of content, the page is refused
+with `LimitUncheckedError` instead. Where a key of a dictionary the count
+reads, or its `/Subtype` or `/Type`, holds 0x80 or 0xFF, written as the byte
+or as `#80` or `#FF`, which QPDF gives alike: PDFium ends the name there. And
+where an inline image may end elsewhere for PDFium than where QPDF ends it,
+while the resources the stream uses or falls back on hold a form, a Type 3
+font, a soft mask group or a tiling pattern: an unfiltered image whose size
+PDFium takes from its header must end there, followed only by white space,
+and the data of any other image must not hold `EI`, nor the rest of the
+stream an `EI` that ends no image for QPDF. The size is not taken where an
+entry of the header is written with more than 255 bytes, of which PDFium
+keeps the first 255, and an `ID` with no `BI` header before it, where QPDF
+begins an image and PDFium does not, is such an image too, and so is an `ID`
+after a header of an odd number of items, which PDFium takes for the value of
+the last entry (read in PDFium's source and measured, 2026-12-24).
+
+The Type 3 font check looks up keys beginning with `Font` in each graphics
+state it examines. To decide whether anything counted is reachable when the
+end of an inline image is uncertain, the count also checks for soft masks
+under keys beginning with `SMas`. These checks look up the names the file
+writes, without listing the other entries of the state. If the file writes
+more than 32 names with the relevant prefix besides `/Font` or `/SMask`
+itself, a page that needs that set of keys is refused with
+`LimitUncheckedError`. The names a file writes, there and for the bytes
+0x80 and 0xFF, are read in each object the cross-reference places, from its
+offset after the header to where the object closes, and in each object
+stream; where objects that do not close would have the file read more than
+four times, a page that needs those names is refused with `LimitUncheckedError`.
+Where PDFium parses less, the count is an upper bound.
+PDFium parses only the appearance it selects.
 
 A warning of QPDF counts here as one that **it mis-read an object of the
 file** where the warning names an object and its offset in the form `(object N
