@@ -701,51 +701,60 @@ Files that gave their expected whole-file error:
 - `test-xref-missing.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
 <!-- general-corpus-table:end -->
 
-### Cost of `paths()` and `images()` after sharing view preparation (#277, measured 2026-12-24)
+### Cost of `paths()` and `images()` after sharing view preparation (#277, measured 2026-12-25)
 
-Branch `graphics/fresh-view-preparation` at code commit `fa5ffcf` (round 2;
-main `0780a8b` merged into the branch; comparison baseline is `main` `0780a8b`,
-which already contains #243's merge `3d2f860` and round 2's open-warning gate).
-Method: file bytes read before opening, per-page `time.process_time()` around
-`pdfacts.paths(d, i)` and `pdfacts.images(d, i)` separately after touching
-`d.pages[i].geometry`, run in sequential child processes (one Python process
-at a time) from `git archive 0780a8b src` vs branch `src` (`pdfacts.__file__`
-asserted). Host: shared and loaded (load1 median 5.68, range 2.90–8.74 across
-the 120 paired child runs), so absolute CPU seconds varied run to run; only
-interleaved ratios are meaningful.
+Branch `graphics/fresh-view-preparation` at code commit `e472f48` (round 3;
+main `296e04f` merged into the branch; comparison baseline is `main` `296e04f`).
+Round 3 records the page-tree load order during `open()`'s single Python
+page-tree pass (`_page_objects_as_written`) instead of walking the page tree a
+second time for the plan, and hands open-time warnings to the document in
+`main`'s order (walked view first, then unwalked). Method for corpus CPU: file
+bytes read before opening, per-page `time.process_time()` around
+`pdfacts.open(data)` and separately around `pdfacts.paths(d, i)` and
+`pdfacts.images(d, i)` after touching `d.pages[i].geometry`, run in sequential
+child processes (one Python process at a time) from `git archive 296e04f src`
+vs branch `src` (`pdfacts.__file__` asserted). Host: shared and loaded (load1
+median 8.92, range 6.80–13.03 across the 120 paired child runs), so absolute
+CPU seconds varied run to run; only interleaved ratios are meaningful.
 
-- 5 alternating rounds × 12 slices (168 files that open): ratio of median
-  round-sum CPU branch/main `paths` 0.7785 (18.412 vs 23.651 s), `images`
-  0.7692 (18.107 vs 23.539 s), combined 0.7739 (36.519 vs 47.189 s; median
-  per-round combined ratio 0.7779); forms combined ratio of medians 0.9016,
-  general combined 0.6700 (median per-file combined ratio: forms 0.9121,
-  general 0.8743).
-- Round 2 disables the replay plan on files whose unprepared view gave any
-  warning at open through view preparation; those files run full
-  preparation on every fresh view as on #243, so damaged files pay main's
-  preparation cost rather than the plan's.
+- 5 alternating rounds × 12 slices (168 files that open):
+  - `open()` CPU branch/main ratio of medians **1.0108** overall (1.848 vs 1.829 s;
+    forms 1.0115, general 1.0501 — sub-0.05 s sums), i.e. back at `main` parity
+    (round 2's second page-tree walk had made `open()` ~1.5× `main`).
+  - `paths()` CPU ratio **0.7879** (28.149 vs 35.725 s), `images()` **0.7870**
+    (27.945 vs 35.508 s), combined `paths`+`images` **0.7875**; forms combined
+    0.9193, general combined 0.7211.
+- 20,000-page synthetic PDF (built by code, classic xref, 20,000 `/Page`
+  objects, one shared content stream), strictly interleaved A/B sequential
+  child processes (`time.process_time()`), 6 pairs × 4 opens inside each:
+  - `open()` CPU median `main` **1.4022 s** vs branch **1.3953 s**, ratio
+    **0.9950** (parity); single-page `paths()` on the first and last page
+    combined median `main` 2.0718 s vs branch 0.4246 s, ratio **0.2049**.
 
-Equality with `main` `0780a8b` and order independence on all 171
+Equality with `main` `296e04f` and order independence on all 171
 SHA-256-verified-manifest corpus files (104 forms opened 104, 67 general
 opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
 
-- `paths()` and `images()` on every page: branch order PI vs `main` PI: **0
-  differing files**; branch IP vs `main` IP: **0**; branch PI vs branch IP:
-  **0**; `main` PI vs `main` IP: **0**; in branch PIP, the first `paths` equals
-  PI's `paths` on **0 differing files**, and in IPP `paths` before `images`
-  equals `paths` after `images` on every page of every file.
+- `paths()` and `images()` on every page: branch PI vs `main` PI: **0 differing
+  files**; branch IP vs `main` IP: **0**; branch PI vs branch IP: **0**; `main`
+  PI vs `main` IP: **0**. `Document.warnings` read immediately after `open()`
+  (order included, before any reader) is identical to `main`'s on all 168
+  files that open (0 differing files).
 - Every public reader (`paths`, `images`, `glyphs` V1/V2/V3, `words` V1/V2,
   `lines` V1, `annotations`, `widgets`, `fields`, `inspect`, `trailer_size`)
   on page 0 of every file plus document readers, in orders A, reversed B and
-  rotated C: `main` vs branch is **0 differing files in every order**
-  (`main_A=br_A`, `main_B=br_B`, `main_C=br_C`). `br_A` vs `br_B` differs on one
-  file (`general` id 48, `annotations` and `widgets`) — **identical to
-  `main_A` vs `main_B` on `main` itself** (a pre-existing order dependence on
-  `main`); branch's values in A and B equal `main`'s in A and B exactly.
-- Round-2 tests (`tests/test_fresh_view_preparation.py`) include the reviewer's
-  damaged `/Kids` fixture (object 6 with 20 stray `)`, plus `>`, nested-array
-  and unclosed variants on `/Page` and `/Pages` nodes): all give the damaged
-  colour `Unknown(unreadable)` matching `main`, and clean `[5 0 R]` controls
-  keep their known blue and green fills. Full suite on commit `fa5ffcf` (same
-  code as the round-2 release commit): 7,221 passed.
+  rotated C on one shared document per order: `main` vs branch is **0
+  differing files in every order** (`main_A=br_A`, `main_B=br_B`, `main_C=br_C`),
+  and `br_A` vs `br_B` and `main_A` vs `main_B` are also **0 differing files**
+  on this `main` (the order quirk seen on older `main` `0780a8b` general id 48
+  no longer reproduces on `296e04f`). Post-open `Document.warnings` order is
+  identical across A and B (0 differing files).
+- Round-3 tests (`tests/test_fresh_view_preparation.py`) pin exact `Document.warnings`
+  tuple order after `open()` on a constructed file where `walked` and
+  `unwalked` both warn with disjoint messages (red before fix), the unchanged
+  zero-warning plan gate for #195 relaxed duplicate-key warnings, and the
+  construction-derived recorded `tree_order` with a single page-tree pass at
+  open. Full suite on code commit `e472f48` (code-identical to the release
+  commit): 7,537 passed; `ruff check`, `ruff format --check`,
+  `check_architecture.py` and `reference.py --check` all clean.
 
