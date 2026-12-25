@@ -759,10 +759,18 @@ def test_a_filter_written_otherwise(entries, script):
         NOT_READ, "the stream has a filter other than one /FlateDecode without a predictor"
     )
     with pdfacts.open(data) as document:
-        first, second = pdfacts.scripts(document, max_script_bytes=5 if script else 2)
-    assert first.script == (script or refused)
-    # What is refused leaves the bound to the others.
-    assert second.script == "ok"
+        got = pdfacts.scripts(document, max_script_bytes=5 if script else 2)
+    if entries == b"/Filter [21 1 R]":
+        # Rule A (#220): `21 1 R` with xref generation 0 refuses QPDF script values.
+        from test_tokens_read_otherwise import ref_detail
+
+        rule_a_u = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(20, 0, 21, 1, 0))
+        assert got == rule_a_u, got
+    else:
+        first, second = got
+        assert first.script == (script or refused)
+        # What is refused leaves the bound to the others.
+        assert second.script == "ok"
 
 
 @pytest.mark.parametrize("bound", [sys.maxsize - 1, sys.maxsize, 2**128])

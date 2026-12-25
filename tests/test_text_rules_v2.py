@@ -202,8 +202,15 @@ def test_a_box_beyond_what_a_float_holds_at_a_known_origin():
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+X /FirstChar 65 /LastChar 65"
         b" /Widths [1" + b"0" * 300 + b".0] /FontDescriptor 9 0 R >>"
     )
-    found = v2(page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font}))
-    assert (found[0].origin.x, found[0].quad) == (0.0, BEYOND)
+    # /Widths entry has a 303-byte number run: rule A raw scan refuses V2 text.
+    from test_tokens_read_otherwise import raw_long_detail
+
+    with pdfacts.open(
+        page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font})
+    ) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(303)
+        )
 
 
 def test_a_font_without_ascent_or_descent_and_one_whose_ascent_is_below():

@@ -412,7 +412,18 @@ def digits(first: bytes, zeros: int) -> bytes:
 def test_a_size_that_is_no_float(rules, matrix, detail):
     """Text the content's numbers give no size is in no word and no line (#235)."""
     data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(len(m.group(0)) for m in _re.finditer(rb"[0-9+\-.]+", matrix))
     with pdfacts.open(data) as document:
+        if longest > 256:
+            # Rule A (#220) raw number-run scan refuses before text.
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
         assert [glyph.text for glyph in found] == ["A", "B"]
         why = Unknown(UnknownReason.UNREADABLE, detail)
@@ -434,7 +445,21 @@ def test_a_step_beyond_a_float_begins_a_line(rules):
         b" /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>"
     )
     data = page_file(show, objects=objects)
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(
+        len(m.group(0))
+        for blob in (font, descriptor, show)
+        for m in _re.finditer(rb"[0-9+\-.]+", blob)
+    )
     with pdfacts.open(data) as document:
+        if longest > 256:
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
         assert isinstance(found[0].quad, Quad)
         assert texts(lines(document, 0, rules=rules)) == ["A", "BB"]
