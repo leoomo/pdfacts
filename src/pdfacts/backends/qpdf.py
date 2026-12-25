@@ -3786,46 +3786,6 @@ def _copy_with_flags(
     return stream, b"\x0b" in data, (b"\x01" in data or b"#01" in data)
 
 
-def _entry_for_key_bytes(dictionary: pikepdf.Dictionary, key_bytes: bytes) -> object:
-    """Entry of `dictionary` under name bytes `key_bytes` (leading `/` included).
-
-    Uses `pikepdf.Name` when an exact round trip holds; else matches keys by
-    their encoded bytes (`surrogateescape`), returning None when not found."""
-    if key_bytes.startswith(b"/") and all(b < 128 for b in key_bytes):
-        try:
-            name = pikepdf.Name(key_bytes.decode("ascii"))
-        except (TypeError, ValueError, pikepdf.PdfError):
-            name = None
-        if name is not None and bytes(name) == key_bytes:
-            return dictionary.get(name)
-    for key in dictionary.keys():
-        try:
-            kb = key.encode("utf-8", "surrogateescape")
-        except UnicodeError:
-            continue
-        if kb == key_bytes:
-            return dictionary.get(key)
-    return None
-
-
-def _xobject_for_key_bytes(context: _Context, key_bytes: bytes) -> object:
-    """`/XObject` entry for exact name bytes `key_bytes` looked up as
-    `_Context.lookup` does (its own `/Resources`, then the fallback when
-    `/XObject` is absent there)."""
-    resources = _dict_of(context.resources)
-    group = resources.get("/XObject") if resources is not None else None
-    dictionary = _dict_of(group)
-    if dictionary is not None:
-        return _entry_for_key_bytes(dictionary, key_bytes)
-    if context.fallback is not None and context.fallback_key != context.key:
-        fb = _dict_of(context.fallback)
-        fgroup = fb.get("/XObject") if fb is not None else None
-        fdictionary = _dict_of(fgroup)
-        if fdictionary is not None:
-            return _entry_for_key_bytes(fdictionary, key_bytes)
-    return None
-
-
 def _path_num(value: object) -> bool:
     return isinstance(value, (int, Decimal)) and not isinstance(value, bool)
 
@@ -3925,16 +3885,20 @@ def _walk_path_operands(
             raise _PathOperandFault(op, detail)
         if op == "Do":
             # Operands passed _path_operands_ok: exactly one Name.
-            raw_name = bytes(operands[0])
-            if vtab_active and b"\x01" in raw_name:
+            name = operands[0]
+            if vtab_active and b"\x01" in (raw_name := bytes(name)):
                 # A 0x01 in the copy's name can be a raw 0x0B of the stream or
                 # a real 0x01 (raw or `#01`). Map back only when unambiguous
                 # (#307); otherwise cannot tell and refuse via scan exception.
                 if ambiguous_01:
                     raise _PathNameUnknown("Do name byte 0x01 on the copy is ambiguous")
-                drawn = _xobject_for_key_bytes(context, raw_name.replace(b"\x01", b"\x0b"))
-            else:
-                drawn, _ = context.lookup("/XObject", operands[0])
+                # Rebuild a PDF name from bytes. A dictionary key converted
+                # to Python text need not round-trip through UTF-8.
+                restored = raw_name.replace(b"\x01", b"\x0b")
+                name = _name_of(restored)
+                if bytes(name) != restored:
+                    raise _PathNameUnknown("Do name bytes cannot be restored")
+            drawn, _ = context.lookup("/XObject", name)
             if isinstance(drawn, pikepdf.Stream) and _subtype_is(drawn.get("/Subtype"), b"Form"):
                 key = drawn.objgen if drawn.is_indirect else None
                 if depth < _FORM_DEPTH and (key is None or key not in entered):
