@@ -773,6 +773,7 @@ import pdfacts
 
 with pdfacts.open(Path(sys.argv[1]).read_bytes()) as document:
     base_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * FACTOR
+    document.warnings
     started = time.process_time()
     found = pdfacts.appearances(document, 0, BOUND)
     read_cpu = time.process_time() - started
@@ -2712,16 +2713,20 @@ def _r8_header_files():
 
 @pytest.mark.parametrize("lim", [None, 2], ids=["no-limit", "limit-2"])
 def test_r8_finding1_header_at_1024_qpdf_cannot_find_gives_unbound_refusal(lim):
-    from pdfacts.backends.qpdf import _AP_SPANS_UNBOUND
 
     d1024, _v17, _plain = _r8_header_files()
-    # Expected: QPDF missed the header at 1024 (warns can't find PDF header), so the raw
-    # array origin is unaccounted -> documented unbound refusal for both limits.
+    # Under #220 rule A a header at byte 1024 (past 1023) with QPDF's missing-header
+    # warning makes every public QPDF value Unknown(engines-disagree); #192's own
+    # header-origin rule is still checked directly below.
+    rule_a = Unknown(
+        UnknownReason.ENGINES_DISAGREE,
+        "object 1 0 cannot be checked for numbers and generations: "
+        "PDF header origin is past byte 1023 or QPDF cannot find the PDF header",
+    )
     limits = None if lim is None else pdfacts.Limits(max_items_per_page=lim)
     with pdfacts.open(d1024, limits=limits) as doc:
         found = pdfacts.appearances(doc, 0, 10)
-    assert isinstance(found, Unknown) and found.reason is UnknownReason.UNREADABLE, found
-    assert found.detail == _AP_SPANS_UNBOUND, found
+    assert found == rule_a, found
     # Unit check on origin rule after public behaviour: start 1024 refused, QPDF warning refused.
     assert qpdf_backend._pdf_header_offset(d1024, ["stream <input>: can't find PDF header"]) is None
     assert qpdf_backend._pdf_header_offset(d1024, []) is None
@@ -2896,20 +2901,18 @@ def test_r9_compressed_page_rejected_header_origin_still_known_A(monkeypatch):
         1,
     )
     data = data.split(b"startxref")[0].ljust(2048) + data[1024:]
+    rule_a = Unknown(
+        UnknownReason.ENGINES_DISAGREE,
+        "object 1 0 cannot be checked for numbers and generations: "
+        "PDF header origin is past byte 1023 or QPDF cannot find the PDF header",
+    )
     with pdfacts.open(data) as doc:
-        assert any("can't find PDF header" in w for w in doc.warnings), doc.warnings
         r = pdfacts.appearances(doc, 0, 10)
         r2 = pdfacts.appearances(doc, 0, 10)
-    assert r == r2
-    assert isinstance(r, tuple) and len(r) == 1, r
-    row = r[0]
-    assert row.kind is pdfacts.AppearanceKind.NORMAL and row.state is None, row
-    assert row.ref == ObjectRef(object_number=20, generation=0), row.ref
-    assert row.bbox is None and row.matrix is None and row.data == b"A", row
-    assert row.annotation.kind == "Text" and row.annotation.annotation_index == 0, row.annotation
-    assert row.annotation.object_number is None and row.annotation.generation is None, (
-        row.annotation
-    )
+        assert any("can't find PDF header" in w for w in doc.warnings), doc.warnings
+    # Public appearances are rule A's Unknown on a file QPDF reports as missing
+    # its header (#220 round 12).
+    assert r == r2 == rule_a, (r, r2)
 
 
 def test_r9_annot_header_origin_interrupt_before_ready_next_read_still_A_B_B():

@@ -34,6 +34,57 @@ may break callers.
 
 ### Changed
 
+- On first use of a QPDF value (or `document.warnings`), `engines-disagree`
+  makes every value from QPDF unknown for the document where: (1) a linear
+  scan of the raw file bytes finds a run of PDF number characters (`0`-`9`,
+  `+`, `-`, `.`) longer than 256 bytes — comments, literal strings and stream
+  data included (a stated over-refusal boundary, e.g. dark grey `#333333`
+  image areas, dot leaders and wrapped hex strings; detail reports the run's
+  length), except a run lying wholly inside a single-line hex string (`<`
+  not preceded by `<`, hex digits and space/tab/form feed/NUL only, no CR/LF,
+  then `>`); (2) an object-stream header token exceeds 256 bytes, an object
+  stream cannot be decoded cleanly, or an object or compressed slot writes a
+  number over 256 bytes or a reference `n g R` (signs and leading zeros
+  included) whose number the cross-reference gives with another generation
+  and not `g`, or an uncompressed object's span lacks a matching `n g obj`
+  header at its cross-reference offset (header matched once per distinct
+  offset). Type-1 entries at cross-reference offset 0 are skipped; bracket
+  nesting, unclosed strings and a span ending before `endobj` are not
+  findings of their own. Rule A also refuses where QPDF warned at open that
+  it mis-read the trailer, the catalog, a page-tree node, or a page object
+  that writes `/Kids` (`#xx` decoded), judged only on the warnings gathered
+  in `open()` (never later read warnings) and excluding #195's relaxed
+  duplicate-key warnings, names with a stray `#` QPDF keeps (in the trailer
+  too), duplicated-key warnings and `expected endobj` warnings. The PDF header origin must
+  start at byte ≤ 1023 with a `%PDF-x.y` version there and no QPDF header
+  warning. The facts read through PDFium (the visible box, `TextRules.V1`,
+  rendering) are given as usual; `inspect()` returns an `Inspection` whose
+  fields are that unknown, `scripts()` returns that unknown, and
+  `decrypt()` raises `DecryptionFailedError`. `recover()` and
+  `EditSession.apply()` still write QPDF's reading and verify it: when QPDF's
+  rewrite removes the cause they succeed with no separate rule A warning,
+  and when a refused number survives the rewrite verification raises
+  `RecoveryFailedError`. The text of `TextRules.V2` and `V3` is unknown,
+  `unreadable`, where a content stream or a form it draws writes a number of
+  more than 255 bytes — inside `TJ` arrays and other aggregate operands, and
+  in arrays or dictionaries of an inline image header, as well as at the top
+  level; `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and
+  lines", "Damaged files", #220).
+
+- `paths()` and `images()` fresh QPDF colour and pairing views load the page-tree
+  objects and object streams prepared once at `open()` in their original load
+  order instead of repeating the Python page-tree walk, cross-reference dict
+  rebuild and object-stream header re-parsing on every view. The replay plan
+  is used only on files that pass `open()`'s page-tree and object-stream
+  checks and whose unprepared view warns nothing at open through view
+  preparation (those warnings are handed to the document); every other file
+  runs full preparation on each fresh view (relaxed duplicate-key warnings
+  turn it off too). Open-time warnings heard during preparation are handed
+  to the document in this order: the walked view's warnings first, then the
+  unwalked view's, and the page-tree order is recorded during open's single
+  preparation pass. Answers, warning hearing and once-per-view warning
+  behaviour are unchanged (#277).
+
 - `paths()` no longer reports as known a line width, points or colour that
   PDFium substituted silently for a malformed path operand (#276). A listed
   path operator whose operands are wrong in type or count (`(3) w`, `cm` with
@@ -177,6 +228,12 @@ may break callers.
 
 ### Fixed
 
+- `paths()` checks the operands inside a form drawn by `Do` when the
+  resource name contains a raw `0x0B`, just as it does for the spelling
+  `#0B`. The scan could previously skip the form and report a line width
+  PDFium had substituted. If the scan cannot distinguish `0x0B` from
+  `0x01` in the name, the page's paths are `Unknown` with reason
+  `unreadable` (#307).
 - A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
   resources, written with more than the 254 bytes after its slash that PDFium
   keeps, is no longer compared whole: PDFium looks up the name cut short.
