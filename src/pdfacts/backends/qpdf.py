@@ -1910,12 +1910,12 @@ class QpdfDocument:
     def parsed_streams(self, index: int) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
 
-        Counted as PDFium parses them (_ParsedStreams), without parsing
-        anything for PDFium: each form each time it is drawn, down to
-        _FORM_DEPTH; a tiling pattern and a soft mask group once for the
-        page; a Type 3 font's codes PDFium may load, each once and as its
-        largest glyph procedure (_Type3Font); every stream of each
-        annotation's normal appearance. None when the count cannot be
+        _ParsedStreams counts every drawing of a form down to _FORM_DEPTH,
+        each tiling pattern once per page and each soft mask group once per
+        fallback resource context. Each reachable Type 3 font counts as 257
+        times its largest glyph procedure (_Type3Font). The count includes
+        every stream of each annotation's normal appearance.
+        None when the count cannot be
         had: a content stream QPDF cannot read, a warning of QPDF's parser
         about an object it mis-read, or an object the two engines read
         differently (measured, 2026-10-01: a stream-object body inside an
@@ -5463,9 +5463,10 @@ class _ParsedStreams:
     The bytes PDFium reads as white space and QPDF does not are read as
     spaces (_PDFIUM_WHITE).
 
-    What is parsed once is counted once for the page, after the content and
-    apart from the forms that use it, so the count does not depend on the order
-    in which the page draws them (#266).
+    The count defers shared resources until after the page content, so
+    drawing order does not affect it (#266). For a soft mask group, distinct
+    fallback resources can lead to different forms. Each such context counts
+    separately.
     """
 
     def __init__(self, compressed: frozenset[int]) -> None:
@@ -5476,9 +5477,8 @@ class _ParsedStreams:
         self._instructions: dict[tuple[int, int], dict] = {}
         # The count of a stream at a depth in a context.
         self._counted: dict[tuple, int] = {}
-        # The patterns, soft mask groups, resources searched for Type 3 fonts
-        # and Type 3 fonts met on the page; each is counted once,
-        # after the content (_defer).
+        # Deduplicate deferred work per page, including the fallback
+        # resource context in the key for a soft mask group (_defer).
         self._once: set = set()
         self._pending: list[Callable[[], int]] = []
         self._fonts: dict[object, _Type3Font] = {}
