@@ -1957,3 +1957,94 @@ def test_220r11_stated_over_refusals_have_honest_run_detail(stream_bytes, run_le
         objs[30] = stream(stream_bytes)
     with pdfacts.open(build(objs, 1)) as d:
         assert d.trailer_size == Unknown(DISAGREE, raw_long_detail(run_len))
+
+
+def _r12_trailer_pdf(extra_entries: bytes) -> bytes:
+    """Classic-xref PDF from construction whose trailer dictionary writes
+    `/Root 1 0 R` and `extra_entries`."""
+    objs = _standard_objects()
+    objs[5] = b"<< /Type /Catalog /Pages 2 0 R >>"  # alternative Root target 5
+    size = max(objs) + 1
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num in sorted(objs):
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (num, objs[num])
+    table = len(out)
+    out += b"xref\n0 %d\n" % size + b"0000000000 65535 f \n"
+    for num in range(1, size):
+        if num in offsets:
+            out += b"%010d 00000 n \n" % offsets[num]
+        else:
+            out += b"0000000000 00000 f \n"
+    out += (
+        b"trailer\n<< /Size %d /Root 1 0 R " % size
+        + extra_entries
+        + b" >>\nstartxref\n%d\n%%%%EOF\n" % table
+    )
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    ("place", "damage"),
+    [
+        ("catalog", b"] << /Pages 9 0 R >>"),
+        ("catalog", b"{"),
+        ("catalog", b"foo"),
+        ("catalog", b"nul"),
+        ("trailer", b"/X ] << /Root 5 0 R >>"),
+        ("trailer", b"/Y {"),
+        ("trailer", b"/Y foo"),
+    ],
+    ids=[
+        "catalog-bracket",
+        "catalog-curly-open",
+        "catalog-word-foo",
+        "catalog-word-nul",
+        "trailer-bracket",
+        "trailer-curly-open",
+        "trailer-word-foo",
+    ],
+)
+def test_220r12_misread_trailer_or_catalog_refused_engines_disagree(place, damage):
+    if place == "catalog":
+        objs = _standard_objects()
+        objs[1] = b"<< /Type /Catalog /Pages 2 0 R /Y " + damage + b" >>"
+        data = build(objs, 1)
+        detail = "QPDF mis-read the catalog"
+    else:
+        data = _r12_trailer_pdf(damage)
+        detail = "QPDF mis-read the trailer"
+    expected = Unknown(DISAGREE, detail)
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected
+        assert d.pages[0].ref.object_number == expected
+        assert detail in d.warnings
+
+
+@pytest.mark.parametrize(
+    "body30",
+    [
+        b"]",  # lone close bracket in an unused object
+        b"<< /A (unclosed >>",  # unclosed literal string in an unused object
+        b"<< /A [1 2 3 >>",  # unclosed array in an unused object
+    ],
+    ids=["lone-close-bracket", "unclosed-string", "unclosed-array"],
+)
+def test_220r12_harmless_damage_outside_tree_not_refused(body30):
+    objs = _standard_objects()
+    objs[30] = body30
+    expected_size = max(objs) + 1
+    with pdfacts.open(build(objs, 1)) as d:
+        assert d.trailer_size == expected_size
+        assert d.pages[0].ref.object_number == 4
+
+
+def test_220r12_offset_0_entry_not_refused_by_rule_a():
+    from test_inspection import at_offset_0
+
+    objs = _standard_objects()
+    expected_size = max(objs) + 1
+    data = at_offset_0(build(objs, 1), 12)  # 12 0 obj header also stands elsewhere
+    with pdfacts.open(data) as d:
+        assert d.trailer_size == expected_size
