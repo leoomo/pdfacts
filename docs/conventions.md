@@ -545,6 +545,97 @@ annotation's facts unknown, `invalid-in-file`.
 | everything of the page | where a form in the page's content lies deeper than PDFium reads forms, 40 levels |
 | everything of an annotation | where a form in its appearance lies deeper than 40 levels |
 
+Each `Path` also says how it was drawn (`written_line_width`, `matrix`,
+`form_depth` and `clip_count`). For a `Path` that caller code builds itself
+these four are `Unknown` with reason `not-read` by default. None of them
+changes the other facts of `paths()`.
+
+- `written_line_width` is the width of the stroke before any matrix, as PDFium
+  reads it in the path's own space. It is 1.0 where the content sets no width,
+  the initial value of the graphics state; it is None where the path is not
+  stroked. It is unknown, `unreadable`, where PDFium gives no line width or no
+  draw mode for the path, and `invalid-in-file` where that width is negative.
+  Unlike `line_width`, it is not scaled by any matrix, so a transform that
+  leaves `line_width` unknown by scaling unevenly leaves `written_line_width`
+  known.
+- `matrix` (`Path.matrix`) is the `Matrix` from the space the path was written
+  in to page user space, the forms around it included. For a path in an
+  appearance, `Path.matrix` also includes the appearance's `/Matrix` and its
+  placement from `/BBox` onto `/Rect`, as the path's points do. Applying
+  `Path.matrix` to a point of the path as written gives the point in user
+  space. `Path.matrix` is unknown, `unreadable`, where PDFium gives no matrix
+  for the path or for a form that holds it, or where that matrix is not finite.
+- `form_depth` is how many forms lie between the page's content, or the
+  appearance, and the path: 0 for a path of the page's own content or directly
+  in an appearance, 1 inside one form, 2 inside a form drawn by that form, and
+  so on. Where a form lies deeper than PDFium reads forms (40 levels), the
+  page's or the annotation's facts are unknown as the table above says.
+- `clip_count` is how many clipping paths apply to the path, as PDFium counts
+  them: `FPDFPageObj_GetClipPath` on the path object and
+  `FPDFClipPath_CountPaths` on what that gives, where `-1` (PDFium's answer for
+  an object with no clip path) is given as 0. It is unknown, `unreadable`,
+  where PDFium gives no clip path handle or a negative count other than `-1`;
+  a failure of one path's clip count never stops `paths()` or changes another
+  fact of the path. The clips themselves are not read and not applied: a path
+  is given as the content draws it, and a clipped path may be visible in part
+  or not at all. `clip_count` follows these rules for what PDFium counts:
+
+  - **No clip.** A path with no clip entries has `clip_count` 0.
+  - **Text clips.** Text shown in a text-clipping render mode (`Tr` modes 4 to
+    7, where `Tr 7` adds text to the clipping path without painting it) with a
+    font set, and still in a text-clipping mode at `ET`, is held by PDFium as
+    text entries in the clip rather than path entries: a text clip (`Tr 7`) is
+    not counted, and text in other `Tr` modes sets no clip.
+  - **Text clip prevents dropping.** While text clips are on a path's clip
+    state, the single-rectangle drop under **Containing rectangle dropped**
+    does not run, so a lone rectangle entry is still counted there even though
+    the text clips themselves are not.
+  - **Containing rectangle dropped.** After a content stream is read, PDFium
+    removes the whole clip state of a path object when that object has exactly
+    one clip entry, no text clips, that one entry is a rectangle with sides
+    parallel to the axes where it is held, and that rectangle contains the
+    path's box, edges included. Such a rectangle clip that contains the path's
+    box is not counted: `clip_count` is 0. The path's box is its bounds as
+    PDFium holds them (including its stroke width where the path is stroked);
+    for an unstroked filled rectangle it is that rectangle's own bounds.
+  - **Rectangle clip merge.** Adding a clip entry with `W` or `W*` (`W*` counts
+    the same as `W`) first looks only at the immediately preceding clip entry,
+    if there is one. When that preceding entry is a rectangle whose box
+    contains the bounding box of the new clip path, PDFium removes that
+    preceding entry and then appends the new one. So an inner rectangle inside
+    an outer rectangle replaces the outer one, while one that sticks out of it
+    leaves two entries; a rectangle followed by a triangle whose box fits in
+    it is replaced by the triangle; and a triangle followed by a rectangle
+    keeps both.
+  - **Non-rectangle clip kept.** A clip entry that is not a rectangle (such as
+    a triangle) is kept as its own entry and is not removed by the drop in
+    **Containing rectangle dropped** even where it contains the path's box.
+  - **Empty path at W.** `W` or `W*` on an empty current path sets no clip and
+    adds no entry.
+  - **Move-only path at W.** `W` or `W*` on a current path that holds only a
+    move (`m`) adds one degenerate entry (a zero-size entry at the origin of
+    the space compared, which PDFium does not treat as a rectangle here), so
+    it counts as one entry and is not dropped or replaced as a rectangle.
+  - **q and Q.** `q` saves the current clip state (entries and text clips) and
+    `Q` restores what `q` saved; a `Q` with nothing saved changes nothing.
+  - **Form and appearance /BBox.** For a path directly in a form's content or
+    in an appearance stream, its clip list starts with the form's or stream's
+    `/BBox` as one rectangle entry (where `/BBox` is written), to which the
+    merge and drop rules above apply. For a path of the page's own content the
+    clip list starts empty; a page's `/MediaBox` is not a clip entry.
+  - **Clip around Do.** A clip set before `Do` in the caller is held on the
+    form's own page object and not on paths inside that form. Paths in the
+    caller's content before and after `Do` keep their own clip list across
+    `Do`.
+  - **Coordinates compared.** Containment is tested on the coordinates PDFium
+    holds the clip and the path's box in: page coordinates for a path of the
+    page's content; the form's coordinates for a path directly in a form (its
+    `/BBox` through the form's `/Matrix`, and inner paths and clips through
+    any `cm` in the form and then `/Matrix`, without the caller's `cm` around
+    `Do`); and the appearance stream's own coordinates for a path directly in
+    an appearance (with `cm` in that stream, before the appearance's `/Matrix`
+    and its placement on `/Rect`).
+
 `written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
 for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
 for one written with `m` and the operators after it or begun after a close

@@ -882,7 +882,9 @@ def _walk(
     if not budget.take():
         return False
     found.objects.append(
-        _path(obj, matrix) if kind == pdfium_c.FPDF_PAGEOBJ_PATH else _image(obj, matrix, page)
+        _path(obj, matrix, level)
+        if kind == pdfium_c.FPDF_PAGEOBJ_PATH
+        else _image(obj, matrix, page)
     )
     return True
 
@@ -908,7 +910,7 @@ def _then(first: Transform, second: Transform) -> Transform:
     )
 
 
-def _path(obj: pdfium_c.FPDF_PAGEOBJECT, matrix: Transform | None) -> DrawnPath:
+def _path(obj: pdfium_c.FPDF_PAGEOBJECT, matrix: Transform | None, level: int) -> DrawnPath:
     fill_mode, stroke = ctypes.c_int(), ctypes.c_int()
     drawn = pdfium_c.FPDFPath_GetDrawMode(obj, ctypes.byref(fill_mode), ctypes.byref(stroke))
     width, phase = ctypes.c_float(), ctypes.c_float()
@@ -926,7 +928,26 @@ def _path(obj: pdfium_c.FPDF_PAGEOBJECT, matrix: Transform | None) -> DrawnPath:
         dash_phase=phase.value if has_phase else None,
         cap=_style(pdfium_c.FPDFPageObj_GetLineCap(obj)),
         join=_style(pdfium_c.FPDFPageObj_GetLineJoin(obj)),
+        form_depth=level,
+        clip_count=_clip_count(obj),
     )
+
+
+def _clip_count(obj: pdfium_c.FPDF_PAGEOBJECT) -> int | None:
+    """Path clips PDFium counts for `obj`; None where PDFium gives none.
+
+    The clip handle is borrowed and stays in this module (the caller never
+    takes ownership, and never closes it). FPDFClipPath_CountPaths returns
+    -1 when the clip path has none, given here as 0; any other negative
+    number, or a NULL clip handle, fails this path's count alone (None).
+    """
+    clip = pdfium_c.FPDFPageObj_GetClipPath(obj)
+    if not clip:
+        return None
+    count = pdfium_c.FPDFClipPath_CountPaths(clip)
+    if count == -1:
+        return 0
+    return count if count >= 0 else None
 
 
 def _style(value: int) -> int | None:
