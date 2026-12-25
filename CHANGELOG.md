@@ -211,13 +211,12 @@ may break callers.
   - Replace `Colour` with `PixelFormat`, `Bitmap.colour` with
     `Bitmap.pixel_format` and `Page.render(colour=...)` with
     `Page.render(pixel_format=...)`.
-  - In development builds, `scripts(document, max_bytes=N)` became
-    `scripts(document, max_script_bytes=N)`. The input file limit remains
-    `Limits.max_bytes`.
-- `scripts()` takes its allowance by name only:
-  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
-  page reader's call, but it reads the whole file, here with an allowance of
-  zero bytes (#254).
+  - Replace both 0.3.0 calls, `scripts(document, max_bytes=N)` and
+    `scripts(document, N)`, with `scripts(document, max_script_bytes=N)`.
+    Passing the allowance by position now raises `TypeError`. A call such as
+    `scripts(document, 0)` looked like a request for page zero, though the
+    allowance applies to the whole document (#254). The input file limit
+    remains `Limits.max_bytes`.
 - Two conventions relaxed only where the engines were measured to read alike,
   with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
   comment; #195, "Limits", "Paths and images"):
