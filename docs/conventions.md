@@ -1895,7 +1895,7 @@ when PDFium could parse something from that operand: for `Do`, where a form
 stands in `/XObject` of the stream's resources or of those it falls back on;
 for `gs`, where a state in `/ExtGState` of either resources holds a mask
 `/G` group under any key whose first four bytes are `SMas` (found through the
-names the file writes, with the 32-key bound above, looked up by key without
+names the file writes, with the 32-key bound below, looked up by key without
 listing a state's entries). PDFium takes both operands with `GetString` and
 the last operand: a string gives its bytes and looks up a name of those exact
 bytes (not cut short like a name token), a boolean gives `true` or `false`,
@@ -1906,13 +1906,28 @@ refuses some of these harmless cases too, which can only refuse more
 (measured with PDFium 161.0.8216.0 rendering and page objects, 2026-12-25,
 #271).
 
+With `max_forms_per_page` set, these non-name checks list the values of
+each resource group they examine, `/XObject` for `Do` and `/ExtGState` for
+`gs`, in the stream's resources and those it falls back on. This can
+resolve unselected objects. The Type 3 check already resolves the states
+themselves (#266). Within each state, `gs` checks only keys beginning
+with `SMas` and their masks' `/G` values. In synthetic files with inherited
+resources, a malformed unused XObject and a malformed `/G` under an
+unselected state's `/SMasExtra` each added one QPDF warning to
+`Document.warnings` with a string operand. Naming the intact resource or
+leaving the limit unset added none. The misread took precedence in the
+error, caused the next page to be refused too and made `annotations()`
+on an already counted page return `Unknown`. A refusal for the operand
+alone names the operator and resource in the error and adds no warning
+(measured 2026-12-25, #271).
+
 When `gs` names a state, the count checks every key beginning with the four
 bytes `SMas` that the file writes in that state, by key and not only
 `/SMask`, and counts each mask `/G` group found under the same rules as an
 `/SMask` group above. A `Tf` whose operand is a string selects a font for
 PDFium by the string's bytes, the way a name does; where it selects a Type 3
 font the glyph procedures are already counted by the Type 3 reachability
-rule above, inside forms and with inherited resources alike, so a string
+rule below, inside forms and with inherited resources alike, so a string
 operand of `Tf` is not refused by itself (name operands over 254 bytes after
 the slash stay refused under the overlong-name rule above) (measured
 2026-12-25, #271).

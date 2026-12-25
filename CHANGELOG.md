@@ -181,7 +181,9 @@ may break callers.
   when an operator's name operand is a string or a boolean (#271): a page
   with a non-name `Do` operand is refused with `LimitUncheckedError` where
   `/XObject` resources hold a form, and a non-name `gs` operand where a
-  state holds a mask `/G` group under a key beginning with `SMas`. A `gs`
+  state holds a mask `/G` group under a key beginning with `SMas`. The
+  refusal identifies the operator and resource. Checking these groups can
+  add QPDF warnings about unselected objects to `Document.warnings`. A `gs`
   naming a state now also checks every `SMas`-prefixed key from
   `mask_keys()` (looked up by key), not only `/SMask`, so mask groups under
   those keys count. A string operand of `Tf` selects its font for PDFium

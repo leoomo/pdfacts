@@ -1680,7 +1680,8 @@ class QpdfDocument:
         differently (measured, 2026-10-01: a stream-object body inside an
         object stream, which QPDF reads as a dictionary and PDFium parses as
         a stream); a name without bytes that an operator of a content stream
-        names (_content_name). A FORMAT failure as page_object() gives one.
+        names (_content_name). A FORMAT failure as page_object() gives one,
+        or with the reason for refusing a non-name operand of Do or gs.
         """
         objgen = self._annotated_page(index)
         with _translated():
@@ -1705,6 +1706,10 @@ class QpdfDocument:
             rules = self._dup_rules_for(None)
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
+            if isinstance(found, str):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"cannot count page {index} because {found}"
+                )
             return found
 
     def _written(self) -> set[bytes]:
@@ -3905,8 +3910,12 @@ _MANY_KEYS = (
 # GetString: a string gives its bytes and a boolean its word; other operands
 # give the empty name. Refusing all non-name operands where forms or mask
 # groups stand is an over-refusal that can only refuse more, never undercount.
-_UNNAMED_DO = "an operand of Do that is not a name, where XObject resources hold a form (#271)"
-_UNNAMED_GS = "an operand of gs that is not a name, where ExtGState states hold a mask group (#271)"
+_UNNAMED_DO = "Do has no name operand and /XObject contains a form"
+_UNNAMED_GS = "gs has no name operand and a state in /ExtGState has a mask group"
+
+
+class _UnnamedOperand(_CannotCount):
+    """A deliberate refusal whose reason the caller can use (#271)."""
 
 
 class _WrittenNames:
@@ -4401,8 +4410,8 @@ class _ParsedStreams:
         # The names holding 0x80 or 0xFF that the file writes, set by page().
         self._written = _WrittenNames(tuple)
 
-    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | None:
-        """The count; None when QPDF cannot read one of the streams.
+    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | str | None:
+        """The count, the reason for refusing a non-name operand, or None.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
         as it decodes: PDFium draws the same part (measured, issue G1).
@@ -4432,6 +4441,9 @@ class _ParsedStreams:
             total += sum(font.count() for font in self._fonts.values())
         except MemoryError:
             raise
+        except _UnnamedOperand as refusal:
+            # Let parsed_streams collect and check QPDF's warnings first.
+            return str(refusal)
         except Exception:
             # pikepdf raises PdfError for a filter it does not know, TypeError
             # for an operator inside an array or a dictionary (measured, issue
@@ -4619,7 +4631,7 @@ class _ParsedStreams:
                 for value in group.values() if group is not None else ():
                     drawn = _dict_of(value)
                     if drawn is not None and _subtype_is(drawn.get("/Subtype"), b"Form"):
-                        raise _CannotCount(_UNNAMED_DO)
+                        raise _UnnamedOperand(_UNNAMED_DO)
         if "gs" in unnamed:
             keys = self._written.mask_keys()
             for res in res_dicts:
@@ -4633,7 +4645,7 @@ class _ParsedStreams:
                             continue
                         mask = _dict_of(state[mkey])
                         if mask is not None and mask.get("/G") is not None:
-                            raise _CannotCount(_UNNAMED_GS)
+                            raise _UnnamedOperand(_UNNAMED_GS)
 
     def _as_pdfium_reads(self, owner, data: bytes) -> pikepdf.Stream:
         """`owner`, or, where its decoded bytes `data` hold 0x80 or 0xFF, a

@@ -16,7 +16,7 @@ import pypdfium2.raw as pdfium_c
 import pytest
 
 import pdfacts
-from pdfacts import LimitExceededError, Limits, LimitUncheckedError
+from pdfacts import LimitExceededError, Limits, LimitUncheckedError, Unknown, UnknownReason
 
 sys.path.insert(0, str(Path(__file__).parent))
 from synthetic.builder import build, stream  # noqa: E402
@@ -313,6 +313,99 @@ def test_named_gs_finds_mask_group_under_smas_prefix_key():
         assert doc._qpdf.parsed_streams(0) == 1
     with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as doc:
         assert doc._qpdf.parsed_streams(0) == 1
+
+
+def _inherited_resources_pdf(content: bytes, resources: bytes) -> bytes:
+    """Only the middle page inherits the resources. Object 9 is malformed."""
+    plain = b"<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 6 0 R >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: (
+                b"<< /Type /Pages /MediaBox [0 0 200 200] /Kids [3 0 R 4 0 R 5 0 R]"
+                b" /Count 3 /Resources << " + resources + b" >> >>"
+            ),
+            3: plain,
+            4: b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+            5: plain,
+            6: stream(b"q Q"),
+            7: stream(content),
+            9: b"]",
+            10: FORM_40,
+            20: EMPTY_GROUP,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("operand", [b"(F) ", b""], ids=["string", "missing"])
+@pytest.mark.parametrize(
+    "operator, resources, detail",
+    [
+        (b"Do", b"/XObject << /F 10 0 R >>", "Do has no name operand and /XObject contains a form"),
+        (
+            b"gs",
+            b"/ExtGState << /F << /SMasExtra << /G 20 0 R >> >> >>",
+            "gs has no name operand and a state in /ExtGState has a mask group",
+        ),
+    ],
+    ids=["Do", "gs"],
+)
+def test_refusal_explains_the_non_name_operand(operand, operator, resources, detail):
+    data = _inherited_resources_pdf(operand + operator, resources)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=3)) as doc:
+        with pytest.raises(LimitUncheckedError) as raised:
+            doc.pages[1]
+        assert raised.value.limit == "max_forms_per_page"
+        assert raised.value.allowed == 3
+        assert raised.value.reason == Unknown(
+            UnknownReason.UNREADABLE, f"cannot count page 1 because {detail}"
+        )
+        assert doc.warnings == ()
+        doc.pages[2]
+
+
+@pytest.mark.parametrize(
+    "operator, resources",
+    [
+        (b"Do", b"/XObject << /F 10 0 R /Unused 9 0 R >>"),
+        (b"gs", b"/ExtGState << /F << >> /Unused << /SMasExtra << /G 9 0 R >> >> >>"),
+    ],
+    ids=["Do", "gs"],
+)
+def test_non_name_count_can_warn_about_an_unselected_resource(operator, resources):
+    data = _inherited_resources_pdf(b"(F) " + operator, resources)
+    with pdfacts.open(data) as doc:
+        doc.pages[1]
+        assert doc.warnings == ()
+    limits = Limits(max_forms_per_page=3)
+    named = _inherited_resources_pdf(b"/F " + operator, resources)
+    with pdfacts.open(named, limits=limits) as doc:
+        doc.pages[1]
+        assert doc.warnings == ()
+    with pdfacts.open(data, limits=limits) as doc:
+        assert pdfacts.annotations(doc, 0) == ()
+        assert doc.warnings == ()
+        # A misread still takes precedence, even when Do also finds a form.
+        with pytest.raises(LimitUncheckedError) as raised:
+            doc.pages[1]
+        assert "misread an object" in raised.value.reason.detail
+        (warning,) = doc.warnings
+        assert "(object 9 0, offset " in warning
+        assert "unexpected array close" in warning
+        with pytest.raises(LimitUncheckedError):
+            doc.pages[2]
+        annotations = pdfacts.annotations(doc, 0)
+        assert isinstance(annotations, Unknown)
+        assert annotations.reason is UnknownReason.UNREADABLE
+        assert doc.warnings == (warning,)
+
+
+def test_non_name_gs_does_not_read_unrelated_state_entries():
+    data = _inherited_resources_pdf(b"(F) gs", b"/ExtGState << /F << /Other 9 0 R >> >>")
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=3)) as doc:
+        doc.pages[1]
+        assert doc.warnings == ()
 
 
 def _tf_bounds_expected(x0: float, y0: float) -> tuple[float, float, float, float]:
