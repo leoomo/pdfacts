@@ -2286,6 +2286,22 @@ an object and an offset in that form do not count under this rule: those naming
 only an offset, or `(content, offset O)`, or `(trailer, offset O)`, page-tree
 repairs of the walked view, and recoveries of a content stream.
 
+**Reading order within a document (#269).** QPDF warns of an object
+mis-read when it first reads the object in a given view. A later call
+using that view cannot tell whether a missing key was absent from the
+file or lost in that read. Readers that share a QPDF view therefore take
+earlier object mis-reads into account. For example,
+after `glyphs()` with V2 encounters a wrong stream length on page 1,
+`annotations()` and `widgets()` on page 0 can return `Unknown` with reason
+`unreadable` even if they succeeded before. A page that still needs a form
+count can fail with `LimitUncheckedError`. Answers already returned stay
+as they were. Readers with a view of their own, such as `fields()`, follow
+the rules of that view.
+
+For independent answers, open the same bytes in a fresh `Document` for
+each question. Each read still takes account of warnings raised while
+opening that document and during the read itself.
+
 **Duplicate keys and `0x0B` (#195).** By the consent of the maintainer of
 2026-12-23 (recorded in the #195 issue comment), two conventions are relaxed,
 only as far as the engines were measured to read alike:
@@ -2456,9 +2472,11 @@ array takes about 270 MB more), and the objects of an object stream may be
 compressed, so that `max_bytes` does not bound it; so QPDF reads what the
 pages read. The warnings that do not name an object and its offset in that
 form stay countable — the page-tree repairs of the walked view, the recoveries
-of a content stream — and the corpus gives none of the refusing ones at all; a
-name without bytes is refused for itself, not for its warning. The count reads
-every entry of the page's `/Annots`, also where `max_items_per_page` would
+of a content stream. General corpus file 48 gives 16 duplicate `/Length`
+warnings when its contents are read. They fall under #195 and do not by
+themselves prevent counting. A name without bytes is refused for itself,
+not for its warning. The count reads every entry of the page's `/Annots`,
+also where `max_items_per_page` would
 refuse the page's annotations. It may add QPDF's warnings about content
 streams to the document's warnings, and pikepdf warns of content that ends
 inside a string; where the caller makes warnings errors, such a page cannot be

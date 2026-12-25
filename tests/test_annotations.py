@@ -872,6 +872,24 @@ def two_pages(annots: bytes, second: bytes, fourteen: bytes) -> bytes:
     )
 
 
+@pytest.mark.parametrize(("read", "number"), [(pdfacts.annotations, 5), (pdfacts.widgets, 6)])
+def test_reopen_isolates_a_question_from_an_earlier_misread(read, number):
+    """Synthetic two-page file. Only page 1 uses the stream with a wrong length."""
+    data = two_pages(
+        b"[5 0 R 6 0 R]", b"/Contents 14 0 R", b"<< /Length 99 >>\nstream\n \nendstream"
+    )
+    with pdfacts.open(data) as document:
+        (first,) = read(document, 0)
+        assert first.ref.object_number == number
+        pdfacts.glyphs(document, 1, rules="v2")
+        assert read(document, 0) == LOST
+        assert any("object 14 0" in warning for warning in document.warnings)
+        assert first.ref.object_number == number
+    with pdfacts.open(data) as fresh:
+        (independent,) = read(fresh, 0)
+        assert independent.ref.object_number == number
+
+
 @pytest.mark.parametrize("read", [pdfacts.annotations, pdfacts.widgets])
 @pytest.mark.parametrize("asked", [False, True], ids=["warnings not asked for", "asked for"])
 def test_asking_for_the_warnings_changes_no_fact(read, asked):

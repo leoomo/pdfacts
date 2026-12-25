@@ -17,6 +17,7 @@ import pytest
 import pdfacts
 from synthetic.builder import build, stream, truncate
 from synthetic.encryption import encrypt
+from test_annotations import two_pages
 from test_readme_examples import DATA, OBJECTS, PAGE, TEXT, TURNED, continued
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +48,13 @@ RUNS = [
         NO_FONT,
         "the page is not known: invalid-in-file"
         " the content shows text before Tf or gs sets a font\n",
+    ),
+    # Only page 1 uses the stream with the wrong length. Page 0 has one
+    # square annotation (5) and one widget (6), excluded from annotations().
+    (
+        "annotations = pdfacts.annotations",
+        two_pages(b"[5 0 R 6 0 R]", b"/Contents 14 0 R", b"<< /Length 99 >>\nstream\n \nendstream"),
+        "1\n",
     ),
     # The page is shown turned by 180 degrees: its lower left corner is at the
     # upper right.
