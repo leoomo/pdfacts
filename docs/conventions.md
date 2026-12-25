@@ -636,6 +636,13 @@ changes the other facts of `paths()`.
     an appearance (with `cm` in that stream, before the appearance's `/Matrix`
     and its placement on `/Rect`).
 
+Every colour of a content is unknown also where QPDF takes into a dictionary
+or an array of the content what PDFium reads as content, as "Limits" sets out
+(#297): what PDFium reads there may set a pattern colour that QPDF does not
+see, as PDFium reads `[ [ 1 ] /Pattern cs /P scn ]`. The paths themselves,
+their points and their states, are PDFium's and stay known unless the operand
+check below or another rule makes them unknown.
+
 `written_as` of a subpath is `rectangle-operator` (`SubpathSource.RECTANGLE`)
 for one the content wrote with `re`, and `segments` (`SubpathSource.SEGMENTS`)
 for one written with `m` and the operators after it or begun after a close
@@ -878,19 +885,20 @@ an `unreadable` scope applies even when QPDF saw no faulty operand.
 
 Two boundaries of this scan are stated explicitly and not closed here:
 
-- **Content parse warnings, such as an unclosed `<<` dictionary (issue
-  #297, for the maintainer's decision):** where QPDF stops reading an
+- **Content parse warnings, such as an unclosed `<<` dictionary (issues
+  #297 and #317):** where QPDF stops reading an
   operator and warns `parse error while reading object` — for example
   `<< 1 n 5 w (3) w 10 10 30 30 re B`, where QPDF swallows the rest of the
   content into the unclosed dictionary while PDFium reads on — the scan
   sees no operand fault in the tokens QPDF did emit and discards the
   warning, so `paths()` gives the answer the rules above give. That answer
   can hold a value PDFium made from tokens QPDF swallowed (there a known
-  rectangle with `line_width` 0.0 and known black fill and stroke colours).
+  rectangle with `line_width` 0.0. Its fill and stroke colours are unknown
+  because the colour rules read the unclosed dictionary as PDFium does, #297).
   Unlike an object mis-read, **no rule above makes line width or geometry
   unknown on such a warning**. Making content warnings give whole-page
   `Unknown` `unreadable` changes eight existing tests in the suite that pin
-  known answers on malformed contents and is left to issue #297.
+  known answers on malformed contents and is left to issue #317.
 - **Inline image data ended early by QPDF:** QPDF ends an inline image's
   data at an `EI` token it reads while PDFium reads the data length its
   header declares. Where raw inline image data holds `EI` followed by
@@ -2408,6 +2416,26 @@ places a stream without `/Resources` is drawn; the deadline is checked after
 it. A known gap: a page is counted before the engines' views of it are
 compared, and where the two engines read different objects (see "Object
 identity") the count can miss what PDFium parses.
+
+Among the recoveries of a content stream, one refuses the page: a dictionary
+or an array written as an operand of content that PDFium ends before QPDF
+does. PDFium gives a dictionary up at the first word that is not a name where
+a key belongs, or that begins no value it reads (an operator, or a closing
+bracket), and ends an array at the `]` of an array inside it, whose `[` it reads
+as nothing; then it reads on as content, where QPDF takes the words up to the
+dictionary's `>>`, or the array's own `]`, into the object, or, where none
+follows, the rest of the stream into one null (read in PDFium's source and
+measured, #297). Where those words, read as PDFium reads content, hold an
+operator, `max_forms_per_page` refuses the page with `LimitUncheckedError`:
+`<< 1 /Fx Do /Fx Do` and `[ [ 1 ] /Fx Do ]` count no form where PDFium draws
+two and one. Operands alone refuse nothing, for the `>>` or `]` that ends the
+object for QPDF is PDFium's last operand before the next operator, a null, as
+in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
+the end. A known gap remains where QPDF reads more than PDFium: a hex string
+holding a byte that is not a hexadecimal digit is ended there by QPDF and read
+on by PDFium to its `>` or the end of the stream, so that `<41 / /Fx Do` counts
+a form PDFium does not draw (measured, #297). The separate case where QPDF
+reaches its parser error limit is tracked in #311.
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 

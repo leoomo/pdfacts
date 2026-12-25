@@ -4480,6 +4480,153 @@ _LONG_NAME = (
 )
 
 
+# Where a dictionary or an array written as an operand of content ends for
+# PDFium (core/fpdfapi/page/cpdf_streamparser.cpp, chromium/8216,
+# ReadNextObject and GetNextWord; #297). PDFium gives up a dictionary at the
+# first word that is not a name where a key belongs, or that does not begin a
+# value it reads (an operator, or a closing bracket), and ends an array at the
+# ] of an array inside it, whose [ it reads as nothing; then it reads on as
+# content. QPDF takes the words up to the dictionary's >>, or the array's own
+# ], into it, or, where none follows, the rest of the stream, which it reads as
+# one null.
+_HIDDEN_BY_OPERAND = "QPDF takes into an operand of the content what PDFium reads as content"
+_PDFIUM_SPACE = frozenset(b"\x00\t\n\x0c\r \x80\xff")
+_PDFIUM_DELIMITERS = frozenset(b"()<>[]{}/%")
+_PDFIUM_NUMERIC = frozenset(b"0123456789+-.")
+# CPDF_SyntaxParser::kParserMaxRecursionDepth.
+_PDFIUM_DEPTH = 64
+
+
+class _PdfiumWords:
+    """PDFium's words of content from `pos` to `end`, read as it reads an
+    operand: `word` is the last word read, empty at the end."""
+
+    __slots__ = ("data", "pos", "end", "word")
+
+    def __init__(self, data: bytes, pos: int, end: int) -> None:
+        self.data, self.pos, self.end, self.word = data, pos, end, b""
+
+    def next(self) -> bool:
+        """The next word into `word`; whether it is a number."""
+        data, pos, end = self.data, self.pos, self.end
+        while True:
+            while pos < end and data[pos] in _PDFIUM_SPACE:
+                pos += 1
+            if pos < end and data[pos] == 0x25:
+                while pos < end and data[pos] not in b"\r\n":
+                    pos += 1
+                continue
+            break
+        if pos >= end:
+            self.pos, self.word = pos, b""
+            return True
+        start = pos
+        pos += 1
+        ch = data[start]
+        if ch in _PDFIUM_DELIMITERS:
+            if ch == 0x2F:
+                while (
+                    pos < end
+                    and data[pos] not in _PDFIUM_SPACE
+                    and (data[pos] not in _PDFIUM_DELIMITERS)
+                ):
+                    pos += 1
+            elif ch in b"<>" and pos < end and data[pos] == ch:
+                pos += 1
+            self.pos, self.word = pos, data[start:pos]
+            return False
+        while pos < end and data[pos] not in _PDFIUM_SPACE and data[pos] not in _PDFIUM_DELIMITERS:
+            pos += 1
+        self.pos, self.word = pos, data[start:pos]
+        return all(byte in _PDFIUM_NUMERIC for byte in self.word)
+
+    def skip_string(self) -> None:
+        """Past a string whose ( was the last word, as PDFium's ReadString."""
+        data, pos, end, level = self.data, self.pos, self.end, 0
+        while pos < end:
+            ch = data[pos]
+            pos += 1
+            if ch == 0x5C:
+                pos += 1
+            elif ch == 0x28:
+                level += 1
+            elif ch == 0x29:
+                if not level:
+                    break
+                level -= 1
+        self.pos = min(pos, end)
+
+    def skip_hex(self) -> None:
+        """Past a hexadecimal string whose < was the last word."""
+        found = self.data.find(b">", self.pos, self.end)
+        self.pos = self.end if found < 0 else found + 1
+
+    def object(self, nested_array: bool, in_array: bool, level: int) -> bool:
+        """Whether PDFium reads an object here (ReadNextObject)."""
+        is_number = self.next()
+        word = self.word
+        if not word or level > _PDFIUM_DEPTH:
+            return False
+        if is_number:
+            return True
+        if word == b"<<":
+            while True:
+                self.next()
+                if self.word == b">>":
+                    return True
+                if not self.word.startswith(b"/"):
+                    return False
+                if not self.object(True, in_array, level + 1):
+                    return False
+        if word == b"[":
+            if not nested_array and in_array:
+                return False
+            while True:
+                if self.object(nested_array, True, level + 1):
+                    continue
+                if not self.word or self.word == b"]":
+                    return True
+        if word.startswith(b"/"):
+            return True
+        if word == b"(":
+            self.skip_string()
+            return True
+        if word == b"<":
+            self.skip_hex()
+            return True
+        return word in (b"true", b"false", b"null")
+
+
+def _operand_hides(data: bytes, offset: int, length: int) -> bool:
+    """Whether the dictionary or array QPDF reads at `offset` for `length`
+    bytes holds an operator that PDFium, having ended the object before it,
+    reads as content (CPDF_StreamContentParser::Parse, ParseNextElement).
+    Operands alone change nothing it looks up: the >> or ] that ends the
+    object for QPDF is a null operand for PDFium, the last before the next
+    operator."""
+    end = offset + length
+    words = _PdfiumWords(data, offset, end)
+    words.object(False, False, 0)
+    while True:
+        before = words.pos
+        is_number = words.next()
+        word = words.word
+        if not word:
+            return False
+        if word[0] in _PDFIUM_DELIMITERS and word[0] != 0x2F:
+            words.pos = before
+            words.object(False, False, 0)
+        elif not (is_number or word[0] == 0x2F or word in (b"true", b"false", b"null")):
+            return True
+
+
+def _may_hold_objects(unparsed: bytes) -> bool:
+    """Whether an array QPDF writes as `unparsed` may hold an array or a
+    dictionary: a [ after its own, or a <<. A string holding one is read
+    again for nothing."""
+    return b"[" in unparsed[1:] or b"<<" in unparsed
+
+
 class _ContentParser(pikepdf.StreamParser):
     """The one parser of content streams (#212): it gives the reader one
     operator after another and keeps none, so that memory does not grow with
@@ -4503,7 +4650,12 @@ class _ContentParser(pikepdf.StreamParser):
     looks up the name cut short, QPDF the whole one (#291).
 
     `fault` says what is wrong with the content: such an operand, an operator
-    that is not UTF-8, or an EI before the ID of its BI.
+    that is not UTF-8, or an EI before the ID of its BI. Without `strict`, it is
+    also _HIDDEN_BY_OPERAND where QPDF takes into an operand dictionary or
+    array, or into the null it reads for one that is not closed, what PDFium
+    reads as content (_operand_hides), and the reading stops there. A strict reader
+    is not given it: the text refuses a content QPDF warns of, and every
+    operand that holds an operator, on its own.
 
     `image(header, offset, length)`, where given, is called for each inline
     image QPDF reads when `ops_map` passes over BI: the operands between BI
@@ -4519,6 +4671,8 @@ class _ContentParser(pikepdf.StreamParser):
 
     __slots__ = (
         "_read",
+        "_source",
+        "_data",
         "_ops_map",
         "_strict",
         "_headers",
@@ -4552,6 +4706,7 @@ class _ContentParser(pikepdf.StreamParser):
         inline: list | None = None,
         syntax_bytes: bytes | None = None,
         lookups: frozenset[str] = frozenset(),
+        source=None,
     ) -> None:
         super().__init__()
         self._read = read
@@ -4561,6 +4716,11 @@ class _ContentParser(pikepdf.StreamParser):
         self._header: list | None = None
         self._after_id = False
         self._syntax_bytes = syntax_bytes
+        # What gives the bytes of the content, read once and only where an
+        # operand may be a dictionary PDFium ends earlier.
+        # A strict reader is not given _HIDDEN_BY_OPERAND (see above).
+        self._source = None if strict else source
+        self._data: bytes | None = None
         self._ops_map = ops_map
         self._lookups = lookups
         self._strict = strict
@@ -4689,6 +4849,30 @@ class _ContentParser(pikepdf.StreamParser):
                     self._inline_list.append((self._bi_offset, offset, length))
                 self._give(None, [offset, length], 2)
             return
+        if (
+            length > 4
+            and self._source is not None
+            and (
+                item is None
+                # Every dictionary: what QPDF holds cannot tell where PDFium
+                # gives it up, for a later key written twice replaces the
+                # value it gives it up at (the review of #297, task 236).
+                or isinstance(item, pikepdf.Dictionary)
+                # An array that may hold an array or a dictionary.
+                or (isinstance(item, pikepdf.Array) and _may_hold_objects(item.unparse()))
+            )
+        ):
+            if self._data is None:
+                self._data = self._source()
+            data = self._data
+            if data[offset : offset + 1] == b"[" or data[offset : offset + 2] == b"<<":
+                hides = _operand_hides(data, offset, length)
+            else:
+                hides = False
+            if hides:
+                self.fault = _HIDDEN_BY_OPERAND
+                self._stopped = True
+                return
         self._count += 1
         if length > _PDFIUM_NAME and isinstance(item, pikepdf.Name):
             self._long = True
@@ -4764,6 +4948,7 @@ def _parse_content(
         inline=inline,
         syntax_bytes=syntax_bytes,
         lookups=lookups,
+        source=owner.read_bytes,
     )
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
