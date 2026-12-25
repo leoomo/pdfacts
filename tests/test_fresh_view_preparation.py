@@ -61,7 +61,10 @@ def test_fresh_colour_views_do_not_repeat_file_level_python_preparation(monkeypa
         real_tree = qpdf_backend._page_objects_as_written
 
         def spy_xt(self):
-            counts["xt"] += 1
+            # written_as walks use their own separate walk view (#169); this
+            # test measures fresh colour views only.
+            if self is not getattr(d._qpdf, "_written_view", None):
+                counts["xt"] += 1
             return real_xt(self)
 
         def spy_oaw(view, table):

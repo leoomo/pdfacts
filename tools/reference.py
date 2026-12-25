@@ -53,6 +53,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "images",
         "Path",
         "Subpath",
+        "SubpathSource",
         "Segment",
         "SegmentKind",
         "ShapeKind",
