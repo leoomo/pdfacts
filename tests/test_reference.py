@@ -3,6 +3,7 @@ written from say what a caller needs (#209)."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import enum
 import importlib.util
@@ -31,6 +32,22 @@ def test_the_file_is_what_the_tool_writes():
 def test_every_exported_name_stands_in_one_section():
     listed = [name for names in reference.SECTIONS.values() for name in names]
     assert sorted(listed) == sorted(pdfacts.__all__)
+
+
+def test_the_typed_wheel_caller_calls_every_exported_function():
+    caller = ROOT / "tests" / "typing" / "caller.py"
+    tree = ast.parse(caller.read_text(encoding="utf-8"))
+    called = {
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "pdfacts"
+    }
+    functions = {name for name in pdfacts.__all__ if inspect.isfunction(getattr(pdfacts, name))}
+    missing = functions - called
+    assert not missing, f"Add calls to {sorted(missing)} in tests/typing/caller.py"
 
 
 def test_the_exported_names_are_sorted():
