@@ -20,16 +20,260 @@ may break callers.
   is None and when it is `Unknown`. [docs/questions.md](docs/questions.md) answers
   what callers meet, and `examples/read_untrusted.py` reads a file from a stranger in
   a process of its own. No behaviour changes (#209).
+- `appearances(document, page_index, max_bytes)`, `AppearanceStream` and
+  `AppearanceKind`: the streams `/AP` of each annotation names, with its
+  `/BBox` and `/Matrix` and its data, all together no longer than
+  `max_bytes` ("Annotations", #192).
+- `Unknown(reason=...)` is annotated as `UnknownReason | str`, as it already
+  accepted a member's value; `reason` is still read as an `UnknownReason`
+  (#272).
+- `bench/libraries/time_libraries.py` and `docs/comparison.md`: time and
+  memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
+  and PyMuPDF on the forms and general corpora beside part 1's constructed-
+  fact table, with pinned versions and adapters (#200).
 
 ### Changed
 
-- `scripts()` takes `max_bytes` by name only: `scripts(document, max_bytes=N)`.
-  Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
+- On first use of a QPDF value (or `document.warnings`), `engines-disagree`
+  makes every value from QPDF unknown for the document where: (1) a linear
+  scan of the raw file bytes finds a run of PDF number characters (`0`-`9`,
+  `+`, `-`, `.`) longer than 256 bytes — comments, literal strings and stream
+  data included (a stated over-refusal boundary, e.g. dark grey `#333333`
+  image areas, dot leaders and wrapped hex strings; detail reports the run's
+  length), except a run lying wholly inside a single-line hex string (`<`
+  not preceded by `<`, hex digits and space/tab/form feed/NUL only, no CR/LF,
+  then `>`); (2) an object-stream header token exceeds 256 bytes, an object
+  stream cannot be decoded cleanly, or an object or compressed slot writes a
+  number over 256 bytes or a reference `n g R` (signs and leading zeros
+  included) whose number the cross-reference gives with another generation
+  and not `g`, or an uncompressed object's span lacks a matching `n g obj`
+  header at its cross-reference offset (header matched once per distinct
+  offset). Type-1 entries at cross-reference offset 0 are skipped; bracket
+  nesting, unclosed strings and a span ending before `endobj` are not
+  findings of their own. Rule A also refuses where QPDF warned at open that
+  it mis-read the trailer, the catalog, a page-tree node, or a page object
+  that writes `/Kids` (`#xx` decoded), judged only on the warnings gathered
+  in `open()` (never later read warnings) and excluding #195's relaxed
+  duplicate-key warnings, names with a stray `#` QPDF keeps (in the trailer
+  too), duplicated-key warnings and `expected endobj` warnings. The PDF header origin must
+  start at byte ≤ 1023 with a `%PDF-x.y` version there and no QPDF header
+  warning. The facts read through PDFium (the visible box, `TextRules.V1`,
+  rendering) are given as usual; `inspect()` returns an `Inspection` whose
+  fields are that unknown, `scripts()` returns that unknown, and
+  `decrypt()` raises `DecryptionFailedError`. `recover()` and
+  `EditSession.apply()` still write QPDF's reading and verify it: when QPDF's
+  rewrite removes the cause they succeed with no separate rule A warning,
+  and when a refused number survives the rewrite verification raises
+  `RecoveryFailedError`. The text of `TextRules.V2` and `V3` is unknown,
+  `unreadable`, where a content stream or a form it draws writes a number of
+  more than 255 bytes — inside `TJ` arrays and other aggregate operands, and
+  in arrays or dictionaries of an inline image header, as well as at the top
+  level; `TextRules.V1` is unchanged ("Object identity", "Glyphs, words and
+  lines", "Damaged files", #220).
+
+- `paths()` and `images()` fresh QPDF colour and pairing views load the page-tree
+  objects and object streams prepared once at `open()` in their original load
+  order instead of repeating the Python page-tree walk, cross-reference dict
+  rebuild and object-stream header re-parsing on every view. The replay plan
+  is used only on files that pass `open()`'s page-tree and object-stream
+  checks and whose unprepared view warns nothing at open through view
+  preparation (those warnings are handed to the document); every other file
+  runs full preparation on each fresh view (relaxed duplicate-key warnings
+  turn it off too). Open-time warnings heard during preparation are handed
+  to the document in this order: the walked view's warnings first, then the
+  unwalked view's, and the page-tree order is recorded during open's single
+  preparation pass. Answers, warning hearing and once-per-view warning
+  behaviour are unchanged (#277).
+
+- `paths()` no longer reports as known a line width, points or colour that
+  PDFium substituted silently for a malformed path operand (#276). A listed
+  path operator whose operands are wrong in type or count (`(3) w`, `cm` with
+  fewer than six numbers, `Do` without one name, `0 1 rg`) gives one
+  whole-page `Unknown` with reason `invalid-in-file`. A colour-operator fault
+  in a scope that sets a pattern colour keeps the answer of the colour rules
+  instead, and does not hide a later fault of another operator. `J` and `j`
+  accept whole-valued reals such as `1.0`. The scan reads a copy of the
+  content in which 0x80 and 0xFF are white space and a raw 0x0B byte is not,
+  as PDFium reads them; QPDF reads the opposite. Where the scan itself cannot
+  read the content, the page gives `Unknown` with reason `unreadable`, except
+  that an annotation whose facts are already unknown keeps its unknown
+  placeholder; a warning alone changes nothing. Content parse warnings, such
+  as an unclosed `<<` or an inline image QPDF ends early, are named as
+  boundaries (#297). `images()` does not change. The conventions also describe
+  a non-integer `/Rotate` under the page check rule and three omissions of
+  `TextRules.V1`, without changing either.
+
+- `PageGeometry.user_unit` is `Unknown(unreadable)` where QPDF warns that it
+  mis-read the `/UserUnit` of the pages, such as one that names a damaged
+  object; it was 1.0, the value of an absent key. A name with a stray `#`,
+  which QPDF keeps, is no such warning. `open()` reads the units of all
+  pages right after QPDF's walk of the page tree, so the answer does not
+  depend on what was read first. A mis-read the walk heard, such as a damaged
+  object in the page dictionary or its object stream, leaves the units unknown
+  too, except a duplicated key that #195 relaxes. QPDF's warning is then
+  among the document's warnings from `open()`, and like any mis-read it makes
+  `annotations()` and `widgets()` unknown and `max_forms_per_page` refuse on
+  every page, not only once the damaged page was read (#288).
+- The promise of 1.0 ([architecture.md](docs/architecture.md), rule 7) no
+  longer covers the constructors of the error classes: a parameter without a
+  default may be added to one, and `PdfactsError` and `LimitError` may stop
+  accepting attributes that the table "Errors" does not list. The classes,
+  what they derive from, their documented attributes and which error is
+  raised for which condition stay covered. A caller that builds an error
+  itself, as a test might, or derives a class that passes other attributes,
+  may have to change; one that catches errors does not (#292).
+- `Inspection.size` is now `Inspection.trailer_size`, the name
+  `Document.trailer_size` gives the same `/Size`; `ActionTrigger.action` is now
+  `ActionTrigger.action_index`, the name `Script.action_index` gives the same
+  index. Every other field that holds an index into another list now ends in
+  `_index` as well: `Action.next` is `Action.next_index`,
+  `EmbeddedFile.streams` is `EmbeddedFile.streams_index`, and
+  `PageContents.contents` is `PageContents.contents_index` (#287).
+- A page index too long to write out (over 4300 digits) raises `IndexError`
+  like any other index outside the pages, no longer `ValueError`. `AnnotationRef`
+  accepts a subclass of `str` as `kind`, and `FieldRef` a subclass of `tuple` or
+  `int` in `path`; each keeps the plain value (#287).
+- `appearances()` (still unreleased above, #192): absent, failed and value are
+  distinct in every step of its reading. Clean `null` or missing or dangling
+  entries are absent; a failed reading gives `unreadable` and never a known
+  `ref` (`ref`, `bbox` and `matrix` are None on failed rows). Where QPDF gives
+  any warning while planning the page's appearances, the shared intermediate
+  plans are used only for counting (`max_items_per_page` is checked first)
+  and every planned item of the page is returned as that failed row with
+  `data` unknown `unreadable`; clean siblings and earlier keys do not keep
+  their streams or results. Only after a warning-free planning pass do
+  stream-data steps read streams, and a warning in a stream-data step then
+  affects only the rows naming that stream (a stream whose step stayed silent
+  keeps `ref`, `bbox` and `matrix` when only `data` decoding fails or
+  `max_bytes` refuses its data). When the call's quiet views run out, an entry
+  of `/Annots` cannot be listed, or a failed entry cannot give an
+  `AnnotationRef` with its subtype name, `appearances()` gives one whole-call
+  `Unknown` (`unreadable`) instead of `()`, partial or invented items. Raw
+  spans of uncompressed objects come from header-adjusted offsets with exact
+  object headers; spans of compressed objects come from decoded object-stream
+  bytes. The header origin is cached with its value stored before its ready
+  flag. Planning and stream steps and the `max_bytes` budget order do not
+  depend on `/Annots` order (`deadline_seconds` check and `max_bytes`
+  docstrings stated explicitly in docs) ("Annotations").
+- When pdfacts translates an engine failure, it no longer chains that failure
+  or its underlying engine exception to the public error. The detail of
+  `RecoveryFailedError` still includes QPDF's message (#272).
+- `glyphs()`, `words()` and `lines()` take `rules` by name only:
+  `glyphs(document, page_index, rules=TextRules.V2)`. Passing rules by
+  position raises `TypeError` (#272).
+- `open()`, `decrypt()`, `recover()` and `EditSession.apply()` no longer take
+  `_clock`, an argument for tests; given, it raises `TypeError`. The deadline
+  reads `time.monotonic` as before (#272).
+- `EngineInfo.as_dict()` is removed: `dataclasses.asdict(engine_info())` gives
+  the same dictionary, and a method would become permanent at 1.0 (#272).
+- The versioning rule says what 1.0 promises in more places: which error a
+  function raises for which condition, type annotations, the exclusion of
+  the cause, context and traceback of an error, deprecated strings and members of an enumeration, and the
+  "Deprecated" and "Removed" headings of this changelog. README lists what is
+  not covered, `pdfacts.backends` among it, and SECURITY.md which
+  versions receive fixes: the newest release only (#273).
+- `scripts()` takes its allowance by name only:
+  `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
   zero bytes (#254).
+- Two conventions relaxed only where the engines were measured to read alike,
+  with the maintainer's consent of 2026-12-23 (recorded in the #195 issue
+  comment; #195, "Limits", "Paths and images"):
+  - **Duplicate dictionary keys** (#195, scope a, narrowed in its reviews to
+    the uncompressed shape the corpus duplicates need): QPDF's whole-sentence
+    object-form `dictionary has duplicated key /K; last occurrence overrides
+    earlier ones` warning in the `(object N G, offset O)` form (with the exact
+    `stream <input> ` prefix, never missing or `object stream S `) no longer
+    counts as an object mis-read (`misread`,
+    `lost_a_value`, `annotations()`, `widgets()`, `fields()`, `max_forms_per_page`/
+    `parsed_streams`, `page_uses_pattern`, `inspect()` `structure`/
+    `active_content`, `decrypt()`'s mis-read check and `V2`/`V3` mis-read text)
+    **only where all of this holds**: the file's PDF header starts at byte 0
+    (after any prefix the warning still counts as a mis-read); the object is a type-1 xref entry of the
+    latest xref table (uncompressed, never an object-stream entry) and its exact
+    `N G obj` header stands at its xref offset (PDF white space or `%` comments
+    between `N`, `G` and `obj`, no search); the warned dictionary's span lies
+    inside the value span `_value_at` verifies from that header; the object's
+    value span has bracket/dictionary nesting depth at most 32; the duplicated
+    key has one identical non-empty raw spelling of 1 to 84 raw bytes after `/`
+    (bytes `0x21..0x7E` only, no `#`) and the dictionary is scannable into
+    well-formed name/value pairs; and **both duplicated values are plain
+    decimal integers of at most 7 digits with an optional `-`** (no `+`, no
+    real, no `N G R` reference at any depth). Object streams (type-2 entries,
+    and any Flate/predictor handling) and content streams (inline `BDC`
+    dictionaries and `(content, offset O)` warnings) are never relaxed.
+    Whole-sentence matching is end-to-end with DOTALL. On `/Encrypt`'s own
+    uncompressed object at header byte 0 the key set is exactly `/R`, `/P`,
+    `/Length` and `/Filter`: `/R`, `/P` and `/Length` (small integers) relax
+    while `/Filter` (name values) does not; `/O`, `/U`, `/V`, `/StmF`, `/StrF`,
+    `/CFM` and other keys never relax. `expected endstream`, `stream dictionary
+    lacks /Length key` and a warning with any extra text still count as
+    mis-reads; trailer warnings still do not; and `max_forms_per_page` raises
+    `LimitUncheckedError` wherever it did before. `recover()` still fails on any warning on its rebuilt file.
+  - **Byte `0x0B`** (#195, scope b): a raw `0x0B` inside a string token's byte
+    span (literal with nested parentheses/escapes or hex outside inline
+    images, scanned token by token on each decoded stream with constant
+    memory) no longer makes `_paint` refuse path colours, per stream in page
+    joined content and in forms as drawn. `0x0B` outside a string token keeps
+    the rule, also next to delimiters where engines agree and inside `%`
+    comments; inline image header strings never relax a `0x0B`; an unfinished
+    `BI` without `ID`/`EI` with a `0x0B` and inline image data keep colours
+    unknown, and inline images themselves still make colours unknown. Text
+    readers do not change.
+  - **Relaxed warnings and `Document.warnings`**: a relaxed object-form warning
+    given in the document's main QPDF views is kept in `Document.warnings` (each
+    distinct message once) while not counting as a mis-read. `Document.warnings`
+    is otherwise collected as before (no new collection of joined content
+    warnings), as are quiet-view warnings and `Inspection.warnings`.
 
 ### Fixed
 
+- `paths()` checks the operands inside a form drawn by `Do` when the
+  resource name contains a raw `0x0B`, just as it does for the spelling
+  `#0B`. The scan could previously skip the form and report a line width
+  PDFium had substituted. If the scan cannot distinguish `0x0B` from
+  `0x01` in the name, the page's paths are `Unknown` with reason
+  `unreadable` (#307).
+- A name that `Do`, `gs`, `cs`, `CS`, `scn`, `SCN` or `Tf` looks up in the
+  resources, written with more than the 254 bytes after its slash that PDFium
+  keeps, is no longer compared whole: PDFium looks up the name cut short.
+  After `Do`, `gs` or `Tf` the text `TextRules.V2` and `V3` read from the
+  content is unknown, `unreadable`; after `Do`, `cs`, `CS`, `scn` or `SCN` the
+  colours of the page are unknown; after `Do`, `gs`, `scn`, `SCN` or `Tf`
+  `max_forms_per_page` refuses the page with `LimitUncheckedError`. Before, a
+  form PDFium draws under the cut name was not counted, V2 and V3 read the
+  text of the form or font QPDF finds under the whole name, and the colour of
+  a path under a Pattern colour space PDFium selects by the cut name was given
+  as known (#291).
+- An object that writes many keys twice no longer takes time quadratic in
+  its size: the rules of #195 parsed the whole object again for each of its
+  duplicate-key warnings. 1600 keys written twice took about 20 s for
+  `fields()` and `annotations()`, now about 0.03 s; answers and warnings are
+  unchanged (#295).
+- `fields()` no longer reports a value QPDF failed to read as absent (#251).
+  The field tree is built once in a fresh QPDF view; if QPDF warns that it
+  mis-read an object while that view opens, or gives any warning while
+  building the tree (resolving `/AcroForm` or `/Fields`, walking nodes or
+  reading `/V`, `/DV`, `/Ff`, or converting any value of the tree), `fields()`
+  returns `Unknown` with reason `unreadable` for the whole call instead of
+  partial known values, `()` or `Field.value=None` for unread values. Clean
+  `null` or missing `/AcroForm` and `/V` keep their answers and clean trees are
+  unchanged. The answer does not depend on call order or on reuse of the
+  cached field tree, and all warnings of that view are drained and recorded
+  before it closes. Opening resolves the catalog, the root of the page tree
+  and the object stream each is in, so a mis-read there that has nothing to do
+  with the form also makes the call `Unknown`. QPDF's stray-`#` name warning
+  and a duplicated key relaxed by #195 are recorded without making the call
+  `Unknown`; such a name keeps its `invalid-in-file` answer, and such a key its
+  last value.
+- Both archives declare `License-Expression: MIT AND APAFML AND BSD-3-Clause`
+  instead of `MIT` alone: MIT for pdfacts's code, APAFML for the Core 14 AFM
+  data and BSD-3-Clause for the Adobe Glyph List bundled in
+  `src/pdfacts/backends/adobe_fonts.py`. `THIRD_PARTY.md` now says which
+  dependency versions pdfacts pins (`pypdfium2`, `pikepdf`) and which are only
+  `uv.lock` versions, and states what redistributors of those dependencies
+  must keep and do, including lxml's statically linked iconv (LGPL 2.1) and
+  pikepdf's MPL-2.0 binary duties (#259).
 - The sdist includes `examples/`, which `docs/questions.md` links to and its
   tests read; 17 of them failed in the unpacked sdist. The checks now run
   those tests from the unpacked sdist (#258).
@@ -38,6 +282,27 @@ may break callers.
   `0.3.0` before, though its facts cannot be exchanged with those of 0.3.0 by
   `pickle`. After each release the version becomes the next minor's `.dev0`
   (#253).
+- `paths()` and `images()`: QPDF colours of a page's content and of an
+  appearance were read from a view shared with earlier readers and earlier
+  calls, where QPDF gives some warnings (such as a truncated Flate object
+  stream holding a pattern) only once per view, and appearances were selected
+  one by one as earlier warnings were heard. The page's pattern check and
+  appearance selection now share one fresh prepared view per call in that
+  fixed order. Where QPDF warns in that shared selection view, while
+  preparing it, during the pattern check or while selecting appearances, that
+  it mis-read an object, every appearance of the page is undecided (its facts
+  unknown), in any `/Annots` order. Each content's
+  and each appearance's colours are read in fresh prepared views of their
+  own, so warnings given once per view are heard on every call whatever was
+  read first, and a warning heard in a content's or an appearance's own
+  colour walk leaves only that content's or appearance's colours unread
+  (closes #243; refers to #254 item 3).
+- `paths()` and `images()` decide a page's appearances after the page's
+  content and appearances have been read and their warnings heard: where
+  QPDF mis-read an entry such as a later broken entry of `/Annots`
+  (`/Annots [5 0 R 7 0 R]`), an appearance was known on the first call and
+  unknown on later ones; they now give the same unknown appearance on every
+  call (refers to #254 item 3).
 - `annotations()` is typed as a function for a type checker in strict mode;
   mypy took it for the `__future__` feature of the same name. The error
   constructors take `**fields: object` instead of `Any`, and

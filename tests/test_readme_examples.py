@@ -12,7 +12,17 @@ from pathlib import Path
 import pytest
 
 import pdfacts
-from pdfacts import DisplayColour, Matrix, Name, NameEncoding, Point, Quad, Rect
+from pdfacts import (
+    AppearanceKind,
+    DisplayColour,
+    Matrix,
+    Name,
+    NameEncoding,
+    ObjectRef,
+    Point,
+    Quad,
+    Rect,
+)
 from synthetic.builder import build, stream, truncate
 from synthetic.encryption import encrypt
 
@@ -120,8 +130,12 @@ def quick_start() -> str:
     )
 
 
+def state(name: str) -> Name:
+    return Name(name.encode(), name, NameEncoding.UTF8)
+
+
 def fields() -> str:
-    yes, off = (Name(name.encode(), name, NameEncoding.UTF8) for name in ("Yes", "Off"))
+    yes, off = state("Yes"), state("Off")
     return printed(
         ("name", "Ada", Rect(*FIELD)),
         ("text", None, None),
@@ -156,7 +170,16 @@ READING = [
     ("limits = pdfacts.Limits(", lambda: "0\n"),
     ("pdfacts.inspect(document)", lambda: printed((len(OBJECTS), None, ()))),
     (
-        "pdfacts.scripts(document, max_bytes=100_000)",
+        "pdfacts.appearances(document, 0, max_bytes=100_000)",
+        lambda: printed(
+            *(
+                (ObjectRef(object_number=11, generation=0), AppearanceKind.NORMAL, state(name), b"")
+                for name in ("Off", "Yes")
+            )
+        ),
+    ),
+    (
+        "pdfacts.scripts(document, max_script_bytes=100_000)",
         lambda: printed((0, None, "app.alert(1)")),
     ),
 ]

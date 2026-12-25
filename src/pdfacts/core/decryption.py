@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -28,8 +27,16 @@ from pdfacts.backends.protocols import (
     Written,
 )
 from pdfacts.core import runtime
-from pdfacts.core.bitmap import Colour
-from pdfacts.core.document import Document, FeatureAccess, _deadline, _open, classified
+from pdfacts.core.bitmap import PixelFormat
+from pdfacts.core.document import (
+    Document,
+    FeatureAccess,
+    _deadline,
+    _open,
+    _start,
+    _translated,
+    classified,
+)
 from pdfacts.core.errors import (
     DamagedFileError,
     DecryptionFailedError,
@@ -85,7 +92,6 @@ def decrypt(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Decryption:
     """The encrypted file `data`, written anew by QPDF without encryption and
     checked against the input.
@@ -127,9 +133,9 @@ def decrypt(
     /ID keeps the first part of the input's and gets a second made from its
     content. A signature of the input no longer matches the bytes.
     """
-    started = _clock()
+    started, clock = _start()
     limits = classified(data, password, limits)
-    deadline = _deadline(limits.deadline_seconds, started, _clock)
+    deadline = _deadline(limits.deadline_seconds, started, clock)
     with _open(data, password, limits, deadline) as source:
         return _decrypted(source, data, password, limits, deadline)
 
@@ -147,10 +153,7 @@ def _decrypted(
     _check_encrypted(source)
     # The runtime started in open().
     with runtime.engine():
-        try:
-            written = qpdf.rewrite_decrypted(data, password)
-        except EngineFailure as failure:
-            raise _decryption_error(failure) from failure
+        written = _translated(lambda: qpdf.rewrite_decrypted(data, password), _decryption_error)
     deadline()
     if written.warnings:
         raise DecryptionFailedError(
@@ -261,10 +264,10 @@ def _verify(source: Document, data: bytes, limits: Limits, deadline: Callable[[]
                 raise DecryptionFailedError(
                     detail=f"{which} gives warnings: {'; '.join(document.warnings)}"
                 )
-        object_count = result.object_count
-        if isinstance(object_count, Unknown):
+        trailer_size = result.trailer_size
+        if isinstance(trailer_size, Unknown):
             raise DecryptionFailedError(
-                detail=f"the decrypted file has no usable /Size: {object_count.detail}"
+                detail=f"the decrypted file has no usable /Size: {trailer_size.detail}"
             )
 
 
@@ -296,7 +299,9 @@ def _compare_page(source: Document, result: Document, index: int) -> None:
             )
     # At most CHECK_PIXELS pixels, each side far below what PDFium addresses.
     scale = _scale(before.geometry)
-    if after.render(scale, colour=Colour.RGB) != before.render(scale, colour=Colour.RGB):
+    if after.render(scale, pixel_format=PixelFormat.RGB) != before.render(
+        scale, pixel_format=PixelFormat.RGB
+    ):
         raise DecryptionFailedError(
             detail=f"PDFium renders page {index} otherwise in the decrypted file"
         )

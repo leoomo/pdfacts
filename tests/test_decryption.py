@@ -866,8 +866,14 @@ def test_an_unreadable_encryption_dictionary():
     number = int(re.findall(rb"/Encrypt (\d+) 0 R", trailer)[0])
     header = b"\n%d 0 obj" % number
     assert RC4.count(header) == 1
-    with pytest.raises(DecryptionFailedError, match="QPDF warns that it mis-read an object"):
+    # Rule A (#220): broken `N 0 obj` header at its xref offset refuses QPDF values.
+    expected_detail = (
+        f"every value from QPDF is unknown: object {number} 0 cannot be checked for "
+        "numbers and generations: no matching n g obj header at its cross-reference offset"
+    )
+    with pytest.raises(DecryptionFailedError) as raised:
         pdfacts.decrypt(RC4.replace(header, b"\n%d 0 ob|" % number))
+    assert raised.value.detail == expected_detail
 
 
 def test_a_damaged_page_is_refused_as_open_refuses_it():
@@ -1000,14 +1006,14 @@ def test_the_checks_catch_a_result_without_a_usable_size(monkeypatch):
     """The input's /Size as written, the result's taken away: the first QPDF
     document opened is the input's."""
     opened = []
-    count = qpdf_backend.QpdfDocument.object_count
+    count = qpdf_backend.QpdfDocument.trailer_size
 
-    def object_count(self):
+    def trailer_size(self):
         if self not in opened:
             opened.append(self)
         return count(self) if self is opened[0] else None
 
-    monkeypatch.setattr(qpdf_backend.QpdfDocument, "object_count", object_count)
+    monkeypatch.setattr(qpdf_backend.QpdfDocument, "trailer_size", trailer_size)
     with pytest.raises(DecryptionFailedError, match="the decrypted file has no usable /Size"):
         pdfacts.decrypt(ENCRYPTED)
 
@@ -1166,7 +1172,7 @@ def test_a_warning_from_the_field_tree_is_caught(monkeypatch):
         pdfacts.decrypt(GROUPED)
 
 
-def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
+def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch, clock):
     """Two pages: the deadline passed while the input's first page is read,
     nothing more is read."""
     now = [0.0]
@@ -1179,11 +1185,11 @@ def test_the_deadline_is_checked_after_the_fields_of_each_page(monkeypatch):
         return page(self, index)
 
     monkeypatch.setattr(decryption._Fields, "page", slow)
+    clock(lambda: now[0])
     with pytest.raises(LimitExceededError) as raised:
         pdfacts.decrypt(
             encrypt(plain(pages=2), user="", owner="o"),
             limits=Limits(deadline_seconds=5),
-            _clock=lambda: now[0],
         )
     assert raised.value.limit == "deadline_seconds"
     assert read == [0]  # those of the result are not begun
@@ -1490,7 +1496,11 @@ def test_what_the_checks_read_of_the_backend():
     }
     # The entries of /Annots that are no widget PDFium's reading compares;
     # every widget is a dictionary whose /Subtype is /Widget.
-    left_out = {PageAnnotations: {"entries"}, AnnotationEntry: {"dictionary", "subtype"}}
+    left_out = {
+        PageAnnotations: {"entries"},
+        AnnotationEntry: {"dictionary", "subtype"},
+        FieldTree: {"unreadable"},
+    }
     for kind, names in compared.items():
         assert {field.name for field in dataclasses.fields(kind)} == names | left_out.get(
             kind, set()
@@ -1618,7 +1628,7 @@ def test_a_large_page_is_rendered_at_a_lower_scale(box, side):
         assert raised.value.found > 2**22 - 2 * 2048
 
 
-def test_the_deadline_counts_the_writing(monkeypatch):
+def test_the_deadline_counts_the_writing(monkeypatch, clock):
     now = [0.0]
     compared = []
     write = qpdf_backend.rewrite_decrypted
@@ -1629,13 +1639,14 @@ def test_the_deadline_counts_the_writing(monkeypatch):
 
     monkeypatch.setattr(qpdf_backend, "rewrite_decrypted", slow)
     monkeypatch.setattr(decryption, "_compare_page", lambda *page: compared.append(page))
+    clock(lambda: now[0])
     with pytest.raises(LimitExceededError) as raised:
-        pdfacts.decrypt(ENCRYPTED, limits=Limits(deadline_seconds=5), _clock=lambda: now[0])
+        pdfacts.decrypt(ENCRYPTED, limits=Limits(deadline_seconds=5))
     assert raised.value.limit == "deadline_seconds"
     assert compared == []
 
 
-def test_the_deadline_is_checked_after_each_page(monkeypatch):
+def test_the_deadline_is_checked_after_each_page(monkeypatch, clock):
     now = [0.0]
     compared = []
     compare = decryption._compare_page
@@ -1647,6 +1658,7 @@ def test_the_deadline_is_checked_after_each_page(monkeypatch):
 
     monkeypatch.setattr(decryption, "_compare_page", slow)
     data = encrypt(plain(pages=3), user="", owner="o")
+    clock(lambda: now[0])
     with pytest.raises(LimitExceededError):
-        pdfacts.decrypt(data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0])
+        pdfacts.decrypt(data, limits=Limits(deadline_seconds=5))
     assert compared == [0]

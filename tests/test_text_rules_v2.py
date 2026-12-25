@@ -75,10 +75,10 @@ def v2(data: bytes, limits: Limits | None = None):
 
 
 def corners(glyph: Glyph) -> tuple[float, ...]:
-    assert isinstance(glyph.box, Quad)
+    assert isinstance(glyph.quad, Quad)
     return tuple(
         round(v, 6)
-        for p in (glyph.box.p1, glyph.box.p2, glyph.box.p3, glyph.box.p4)
+        for p in (glyph.quad.p1, glyph.quad.p2, glyph.quad.p3, glyph.quad.p4)
         for v in (p.x, p.y)
     )
 
@@ -189,7 +189,7 @@ BEYOND = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float h
 
 def test_a_glyph_beyond_what_a_float_holds():
     found = v2(page(BIG + b" 0 0 1 0 0 cm " + BIG + b" 0 0 1 0 0 cm BT /F1 10 Tf (A) Tj ET"))
-    assert (found[0].origin, found[0].size, found[0].box) == (BEYOND, BEYOND, BEYOND)
+    assert (found[0].origin, found[0].size, found[0].quad) == (BEYOND, BEYOND, BEYOND)
     found = v2(page(b"BT /F1 " + BIG + b" Tf [(A) -" + BIG + b" (A)] TJ ET"))
     assert found[1].origin == BEYOND
 
@@ -202,8 +202,15 @@ def test_a_box_beyond_what_a_float_holds_at_a_known_origin():
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+X /FirstChar 65 /LastChar 65"
         b" /Widths [1" + b"0" * 300 + b".0] /FontDescriptor 9 0 R >>"
     )
-    found = v2(page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font}))
-    assert (found[0].origin.x, found[0].box) == (0.0, BEYOND)
+    # /Widths entry has a 303-byte number run: rule A raw scan refuses V2 text.
+    from test_tokens_read_otherwise import raw_long_detail
+
+    with pdfacts.open(
+        page(b"BT /F2 " + huge + b" Tf (A) Tj ET", fonts=b"/F2 10 0 R", objects={10: font})
+    ) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(303)
+        )
 
 
 def test_a_font_without_ascent_or_descent_and_one_whose_ascent_is_below():
@@ -225,9 +232,9 @@ def test_a_font_without_ascent_or_descent_and_one_whose_ascent_is_below():
             objects={10: without, 11: descriptor, 12: below},
         )
     )
-    assert found[0].box == Unknown(UnknownReason.UNREADABLE, "the font gives no ascent or descent")
+    assert found[0].quad == Unknown(UnknownReason.UNREADABLE, "the font gives no ascent or descent")
     # An /Ascent below the baseline, and no /FontBBox to take the top from.
-    assert found[1].box == Unknown(
+    assert found[1].quad == Unknown(
         UnknownReason.INVALID,
         "the font descriptor's /Ascent is not above the baseline, nor is the top of its /FontBBox",
     )
@@ -682,14 +689,15 @@ def test_what_a_page_says_of_a_mis_read_object_is_the_same_whatever_was_read_fir
 def compressed_object_in_a_cut_stream() -> bytes:
     """A page drawing /X, object 9, kept in an object stream whose Flate data is cut:
     QPDF warns of the stream once, by its offset alone, as it first reads object 9.
-    The page's content has a duplicated /Length, which QPDF mis-reads."""
+    The page's content stream dictionary has a broken hex value <zz>, which QPDF
+    mis-reads once (a duplicate key no longer serves as mis-read since #195)."""
     data = build_with_object_stream(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
             4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R "
             b"/Resources << /XObject << /X 9 0 R >> >> >>",
-            5: stream(b"/X Do", b"/Length 5"),
+            5: b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream",
         },
         [(9, b"null")],
         {9: 0},
@@ -727,10 +735,12 @@ def test_a_warning_given_once_by_an_offset_alone_counts_as_once(rules):
 def test_a_warning_of_an_object_given_once_does_not_count_as_one_of_the_content():
     # Object 6, which the page draws, is listed at offset 0: QPDF warns of it once,
     # naming the object without an offset, which is no mis-read object. The page's
-    # own content has a duplicated /Length, which is one (#242, review).
+    # own content stream has a broken hex value <zz> in its dictionary, which QPDF
+    # mis-reads once (#242, review; #195 keeps hex-string mis-reads).
     shown = b"/X Do"
+    content4 = b"<< /Length 5 /Extra <zz> >>\nstream\n/X Do\nendstream"
     data = at_offset_0(
-        page(shown, xobjects=b"/X 6 0 R", objects={4: stream(shown, b"/Length 5"), 6: b"null"}),
+        page(shown, xobjects=b"/X 6 0 R", objects={4: content4, 6: b"null"}),
         6,
     )
     lost = Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file")
@@ -782,10 +792,11 @@ def test_pages_that_resolve_an_object_warned_of_once_are_unknown_in_any_order(or
 @pytest.mark.parametrize("order", [(0, 1, 0), (1, 0, 0)], ids=["own-first", "other-first"])
 def test_a_page_that_warns_once_of_an_object_says_so_after_another_page_mis_read_one(order):
     # Review of #242: page 0 draws object 6, at offset 0, which is no mis-read object;
-    # page 1 has a duplicated /Length, which is one. Each page's detail is its own.
+    # page 1 has a broken hex string <zz>, which is one (a duplicated /Length is
+    # relaxed by #195). Each page's detail is its own.
     data = at_offset_0(
         pages(
-            [b"/X Do", stream(b"q Q", b"/Length 3")],
+            [b"/X Do", b"<< /Length 3 /Extra <zz> >>\nstream\nq Q\nendstream"],
             resources=[b"<< /XObject << /X 6 0 R >> >>", b"<< >>"],
             objects={6: b"null"},
         ),
@@ -949,9 +960,11 @@ def test_another_reader_that_resolved_the_object_first_changes_no_answer():
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["own-first", "other-first"])
 def test_a_page_whose_content_warns_says_so_after_another_page_mis_read_an_object(order):
-    # Page 0 makes QPDF warn of its content each time it is read; page 1 has a
-    # duplicated /Length, which QPDF warns of once (#242, review).
-    data = pages([b"BT ET )", stream(b"q Q", b"/Length 3")])
+    # Page 0 makes QPDF warn of its content each time it is read; page 1's content
+    # stream dictionary has a broken hex value <zz>, which QPDF warns of once
+    # (#242, review; #195 relaxed duplicate keys, not broken hex strings).
+    p1_content = b"<< /Length 3 /Extra <zz> >>\nstream\nq Q\nendstream"
+    data = pages([b"BT ET )", p1_content])
     expected = {
         0: Unknown(UnknownReason.UNREADABLE, "QPDF warns while it reads the content"),
         1: Unknown(UnknownReason.UNREADABLE, "QPDF warns that it mis-read an object of the file"),

@@ -23,11 +23,14 @@ on. Three states are used throughout:
 | Rendering a page or a region (`RENDERING`) | proven | `tests/test_render.py`; the first pages of five corpus files gave the same bytes on macOS arm64, Linux arm64 and Linux x86_64 |
 | Form fields and widgets (`FORMS`) | proven | `tests/test_forms.py`; on the corpus, 7934 widgets in 75 files with the run-time check passing on all of them, and 6960 terminal fields in 75 files; the M2 gate |
 | Paths and images (`GRAPHICS`) | proven | `tests/test_graphics_reader.py`, `tests/test_graphics_shapes.py`, `tests/test_graphics_cases.py`; on the corpus, 63472 paths and 1884 images on 467 pages, their numbers equal to PDFium's own for every page's content and every annotation's appearance; the M3 gate |
-| Text: glyphs, words and lines (`TEXT`), by `rules` the glyph source and the grouping: `TextRules.V1` (default), `V2` the codes the content shows, `V3` with the rotated ones | proven | `tests/test_text_rules.py`, `tests/test_text_rules_v2.py`, `tests/test_text_lines_v2.py`, `tests/test_text_lines_v3.py`, `tests/test_text_reader.py`, `tests/test_text_cases.py`, `tests/test_text_angles.py`; on the corpus, V1: 1103908 glyphs, 154208 words and 32496 lines on 467 pages, the glyphs holding PDFium's characters in 104 of 104 files, every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M4a gate; V2: 1139030 glyphs, 155329 words, 31950 lines, the M4b gate; V3: 155720 words, 32099 lines, the rotated glyphs among them (#141's run); every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5b gate |
+| Text: glyphs, words and lines (`TEXT`), by `rules` the glyph source and the grouping: `TextRules.V1` (default), `V2` the codes the content shows, `V3` with the rotated ones | proven | `tests/test_text_rules.py`, `tests/test_text_rules_v2.py`, `tests/test_text_lines_v2.py`, `tests/test_text_lines_v3.py`, `tests/test_text_reader.py`, `tests/test_text_cases.py`, `tests/test_text_angles.py`; on the corpus, V1: 1103908 glyphs, 154208 words and 32496 lines on 467 pages, the glyphs holding PDFium's characters in 104 of 104 files, every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M4a gate; V2: 1139030 glyphs, 155329 words, 31950 lines, the M4b gate; V3: 155720 words, 32099 lines, the rotated glyphs among them (#141's run); every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5b gate. Each `TextRules.V2` and `V3` glyph's `font_name` and `fill_colour`: `tests/test_text_font_and_colour.py`, `tests/test_gate_m4b.py` |
 | Recovering a damaged file (`RECOVERY`) | proven | `tests/test_recovery.py`. Every corpus file with its end damaged six ways (`%%EOF` removed, its last byte cut, cut right after the offset of its last `startxref`, junk, Ctrl-Z or a vertical tab appended) recovered with the geometry of the original. The 32 files with an incremental update, cut 200 bytes into it: 30 refused as ending inside an update; two updates were shorter. Five corpus forms cut at 70 % and 95 %: one of the ten recovered, with the geometry and the form fields of the original; two refused as ending inside an update; seven refused, QPDF finding no `/Kids` in the root of the page tree. All five keep objects in object streams |
 | Inspecting a file's structure, encryption and active content (`INSPECTION`) | proven | `tests/test_inspection.py`, `tests/test_inspection_checks.py`, `tests/test_backend_qpdf_structure.py`, `tests/test_backend_qpdf_active_content.py`; on the corpus, the `/Contents` of each of 467 pages as pikepdf reads it apart from pdfacts, its streams and its array, 7 of them indirect arrays, and each of 1287 actions, 1258 entries that name them, 38 XFA streams and 2 embedded files in the object the report names; every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5a gate |
 | Decrypting a file (`DECRYPTION`) | proven | `tests/test_decryption.py`, `tests/test_passwords.py`; the 14 encrypted corpus files decrypted to the same bytes on three platforms, and read by pypdf and by PyMuPDF with the field names and rectangles of the original, 1038 widgets, on each page as many as pikepdf finds, and by pypdf with the 1020 names of the field trees, also after each wrote the file anew; in the 13 with a text field, a value set and read back by each; 82 faults introduced into the results, each refused, and the right result returned, also when written anew by pikepdf; the M5a gate |
 | Annotations other than widgets (`ANNOTATIONS`) | proven | `tests/test_annotations.py`; on the corpus, the 118 annotations other than widgets on 81 pages of 55 files — 112 `/Link`, 3 `/Highlight`, 3 `/Popup` — each with its `/Rect`, `/F`, `/Contents`, `/C` colour and the appearance its `/AP` selects, 4 colours, 65 contents and 3 appearances among them, the page's annotation count compared between the engines and held to `max_items_per_page` (#139's run); every value identical on macOS arm64, Linux arm64 and Linux x86_64; the M5b gate |
+| Appearance streams of annotations under a byte bound (`appearances()`) | proven | `tests/test_appearance_streams.py`, `tests/test_backend_qpdf_appearances.py`; constructed files, no corpus run recorded (#192) |
+| Scripts under a byte bound (`scripts()`) | proven | `tests/test_inspection_actions.py`; on the corpus, compared with what pikepdf reads for the same actions in the 160 forms and general files that open: 754 scripts, 13 `/Fields`, 13 `/Flags`, all equal (PR #232, one platform, not a three-platform gate); `bench/gates/damage.py` calls it on files made from 51 corpus files |
+| The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Milestone M0: install gate
@@ -1039,6 +1042,28 @@ glyphs). These are findings about the engines, not features of pdfacts.
 | Incremental save | not available; every save rewrites the file |
 | Minimum Python version | 3.11 for pikepdf 10.19.0 |
 
+### QPDF warnings and byte 0x0B: what makes text or colours unknown after #195
+
+By the maintainer's consent of 2026-12-23 (recorded in issue #195; rules in
+`docs/conventions.md` "Limits", "Glyphs, words and lines" and "Paths and
+images"), narrowed in the reviews of #195 to an allowlist of values both engines
+represent identically:
+
+| Fact | Relaxed (no longer makes it unknown by itself) | Still makes it unknown |
+| --- | --- | --- |
+| Text `glyphs()`, `words()`, `lines()` of `TextRules.V2` and `V3` | QPDF's whole-sentence object-form duplicate-key warnings `(object N G, offset O)` meeting the narrow general-48 shape on an **uncompressed (type-1) object of a file whose `%PDF-` header starts at byte 0**: exact `N G obj` at the xref offset (no search), warned dictionary inside the verified `_value_at` value span with nesting depth at most 32, one identical non-empty plain raw key spelling of 1 to 84 bytes after `/` (bytes `0x21..0x7E`, no `#`), and both duplicated values plain integers of at most 7 digits with an optional `-` (no `+`, no real, no `N G R` refs). On `/Encrypt`'s own uncompressed object at header byte 0 the key set is exactly `/R`, `/P`, `/Length` and `/Filter`, and the integer value rule means `/R`, `/P` and `/Length` relax while `/Filter` (name values) does not. | Other object mis-read warnings, including `expected endstream` and `stream dictionary lacks /Length key`; objects inside object streams (type-2 xref entries), any file with a prefix before its PDF header; any duplicate-key warning in a content stream (`BDC` property lists or inline dictionaries); values that are not plain small integers (names, booleans, null, strings of any kind, arrays, dictionaries, reals, 8+ digit numbers, `+` signs, references at any depth); empty (`/`) keys, any `#` escape or name over 84 bytes in the key, bracket nesting depth over 32, differently spelled keys, unparseable dictionaries, `/O`, `/U`, `/V`, `/StmF`, `/StrF`, `/CFM` or other keys outside the four-key set on `/Encrypt`, and `QPDFFakeN` warnings. The token's text and width rules themselves do not change (`0x0B` inside a string still has its existing per-glyph or width behaviour in text). |
+| Path colours (`paths()`, `images()`) | The relaxed duplicate-key warnings above no longer make colours unknown through the mis-read or object-warning checks; and a raw `0x0B` byte inside a string token's span (literal with nested parentheses/escapes or hex outside inline images, in page content, joined `/Contents` or a drawn form stream) no longer makes QPDF refuse its path-by-path colour reading. | `0x0B` outside a string token's span (also next to delimiters where engines read alike, inside `%` comments and inside inline image data or header strings); inline images themselves, including an unfinished `BI` without `ID`/`EI` where `0x0B` is present; pattern colours whose PDFium value QPDF cannot confirm; content-stream duplicate-key warnings (`BDC` property lists included), object-stream duplicate-key warnings, wrong/null `/Length` companion warnings and `QPDFFakeN` warnings. |
+
+A relaxed object-form warning given in the document's main QPDF views is kept in
+`Document.warnings` (each distinct message once) — warnings of quiet per-value
+views and `inspect()`'s warnings in `Inspection.warnings` are separate lists
+and stay there. Otherwise `Document.warnings` is collected as it was before
+#195 (joined scratch content warnings are not newly moved into it). `recover()` rejects any
+rebuilt file with warnings, relaxed ones included. The places PDFium was
+blind to (`/Pages` inheritance of a page written inline in `/Kids`, indirect
+annotation `/Subtype`, inline field dictionaries, trailer `/Size`) differ with
+one key already and keep their existing handling.
+
 ### Across platforms
 
 | Topic | Finding |
@@ -1128,3 +1153,60 @@ Files that gave their expected whole-file error:
 - `test-scan-bad.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
 - `test-xref-missing.pdf`: `DamagedFileError` (expected: `DamagedFileError`)
 <!-- general-corpus-table:end -->
+
+### Cost of `paths()` and `images()` after sharing view preparation (#277, measured 2026-12-25)
+
+Branch `graphics/fresh-view-preparation` at code commit `e472f48` (round 3;
+main `296e04f` merged into the branch; comparison baseline is `main` `296e04f`).
+Round 3 records the page-tree load order during `open()`'s single Python
+page-tree pass (`_page_objects_as_written`) instead of walking the page tree a
+second time for the plan, and hands open-time warnings to the document in
+this order: the walked view's warnings first, then the unwalked view's.
+Method for corpus CPU: file
+bytes read before opening, per-page `time.process_time()` around
+`pdfacts.open(data)` and separately around `pdfacts.paths(d, i)` and
+`pdfacts.images(d, i)` after touching `d.pages[i].geometry`, run in sequential
+child processes (one Python process at a time) from `git archive 296e04f src`
+vs branch `src` (`pdfacts.__file__` asserted). Host: shared and loaded (load1
+median 8.92, range 6.80–13.03 across the 120 paired child runs), so absolute
+CPU seconds varied run to run; only interleaved ratios are meaningful.
+
+- 5 alternating rounds × 12 slices (168 files that open):
+  - `open()` CPU branch/main ratio of medians **1.0108** overall (1.848 vs 1.829 s;
+    forms 1.0115, general 1.0501 — sub-0.05 s sums), i.e. back at `main` parity
+    (round 2's second page-tree walk had made `open()` ~1.5× `main`).
+  - `paths()` CPU ratio **0.7879** (28.149 vs 35.725 s), `images()` **0.7870**
+    (27.945 vs 35.508 s), combined `paths`+`images` **0.7875**; forms combined
+    0.9193, general combined 0.7211.
+- 20,000-page synthetic PDF (built by code, classic xref, 20,000 `/Page`
+  objects, one shared content stream), strictly interleaved A/B sequential
+  child processes (`time.process_time()`), 6 pairs × 4 opens inside each:
+  - `open()` CPU median `main` **1.4022 s** vs branch **1.3953 s**, ratio
+    **0.9950** (parity); single-page `paths()` on the first and last page
+    combined median `main` 2.0718 s vs branch 0.4246 s, ratio **0.2049**.
+
+Equality with `main` `296e04f` and order independence on all 171
+SHA-256-verified-manifest corpus files (104 forms opened 104, 67 general
+opened 64; `PYTHONHASHSEED=0`, separate sequential processes):
+
+- `paths()` and `images()` on every page: branch PI vs `main` PI: **0 differing
+  files**; branch IP vs `main` IP: **0**; branch PI vs branch IP: **0**; `main`
+  PI vs `main` IP: **0**. `Document.warnings` read immediately after `open()`
+  (order included, before any reader) is identical to `main`'s on all 168
+  files that open (0 differing files).
+- Every public reader (`paths`, `images`, `glyphs` V1/V2/V3, `words` V1/V2,
+  `lines` V1, `annotations`, `widgets`, `fields`, `inspect`, `trailer_size`)
+  on page 0 of every file plus document readers, in orders A, reversed B and
+  rotated C on one shared document per order: `main` vs branch is **0
+  differing files in every order** (`main_A=br_A`, `main_B=br_B`, `main_C=br_C`),
+  and `br_A` vs `br_B` and `main_A` vs `main_B` are also **0 differing files**
+  on this `main` (the order quirk seen on older `main` `0780a8b` general id 48
+  no longer reproduces on `296e04f`). Post-open `Document.warnings` order is
+  identical across A and B (0 differing files).
+- Round-3 tests (`tests/test_fresh_view_preparation.py`) pin exact `Document.warnings`
+  tuple order after `open()` on a constructed file where `walked` and
+  `unwalked` both warn with disjoint messages (red before fix), the unchanged
+  zero-warning plan gate for #195 relaxed duplicate-key warnings, and the
+  construction-derived recorded `tree_order` with a single page-tree pass at
+  open. Full suite on code commit `e472f48` gave 7,537 passes. `ruff check`, `ruff format --check`,
+  `check_architecture.py` and `reference.py --check` all clean.

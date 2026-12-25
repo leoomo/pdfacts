@@ -82,7 +82,7 @@ def box(x: float, y: float = 200.0, size: float = 10.0) -> Quad:
 def test_a_line_of_two_words():
     found, made, joined = read(page_file(b"BT /F1 10 Tf 100 200 Td (AB CD) Tj ET"))
     assert texts(found) == ["A", "B", " ", "C", "D"]
-    assert [g.box for g in found] == [box(100), box(110), box(120), box(130), box(140)]
+    assert [g.quad for g in found] == [box(100), box(110), box(120), box(130), box(140)]
     assert [g.ref.glyph_index for g in found] == [0, 1, 2, 3, 4]
     assert all(g.ref.page_index == 0 and g.upright and g.size == 10.0 for g in found)
     assert (texts(made), [w.glyphs for w in made]) == (["AB", "CD"], [(0, 1), (3, 4)])
@@ -96,7 +96,7 @@ def test_a_line_of_two_words():
 
 def test_the_size_and_the_box_through_the_content_matrix():
     (glyph,), _, _ = read(page_file(b"2 0 0 2 0 0 cm BT /F1 10 Tf 50 100 Td (A) Tj ET"))
-    assert (glyph.origin, glyph.size, glyph.box) == (Point(100, 200), 20.0, box(100, 200, 20))
+    assert (glyph.origin, glyph.size, glyph.quad) == (Point(100, 200), 20.0, box(100, 200, 20))
 
 
 def test_two_lines():
@@ -360,7 +360,7 @@ def test_a_glyph_without_extent_or_beyond_a_float(content, place, extent):
     found, made, joined = read(data)
     *odd, last = found
     assert odd
-    assert (last.text, last.origin, last.size, last.box) == ("D", Point(100, 200), 10.0, box(100))
+    assert (last.text, last.origin, last.size, last.quad) == ("D", Point(100, 200), 10.0, box(100))
     assert (texts(made), texts(joined)) == (["D"], ["D"])
     details = {
         "extent": "the glyph matrix has no extent",
@@ -373,11 +373,11 @@ def test_a_glyph_without_extent_or_beyond_a_float(content, place, extent):
         assert glyph.origin == Unknown(UnknownReason.UNREADABLE, details["beyond"])
     if extent is None:
         assert (glyph.direction, glyph.size, glyph.upright) == (0.0, 10.0, True)
-        assert glyph.box == glyph.origin
+        assert glyph.quad == glyph.origin
     else:
         why = Unknown(UnknownReason.UNREADABLE, details[extent])
         assert (glyph.direction, glyph.size, glyph.upright) == (why, why, why)
-        assert glyph.box == (why if place else glyph.origin)
+        assert glyph.quad == (why if place else glyph.origin)
 
 
 def test_a_character_spacing_beyond_a_float():
@@ -385,7 +385,7 @@ def test_a_character_spacing_beyond_a_float():
     data = page_file(b"BT /F1 10 Tf 100 200 Td %s Tc (AB) Tj ET" % BEYOND)
     (a, b), made, joined = read(data)
     beyond = Unknown(UnknownReason.UNREADABLE, "the glyph lies beyond what a float holds")
-    assert (a.text, a.box, b.text, b.origin, b.box) == ("A", box(100), "B", beyond, beyond)
+    assert (a.text, a.quad, b.text, b.origin, b.quad) == ("A", box(100), "B", beyond, beyond)
     assert (texts(made), texts(joined)) == (["A"], ["A"])
 
 
@@ -412,11 +412,22 @@ def digits(first: bytes, zeros: int) -> bytes:
 def test_a_size_that_is_no_float(rules, matrix, detail):
     """Text the content's numbers give no size is in no word and no line (#235)."""
     data = page_file(b"BT /F1 1 Tf " + matrix + b" 0 0 Tm (AB) Tj ET")
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(len(m.group(0)) for m in _re.finditer(rb"[0-9+\-.]+", matrix))
     with pdfacts.open(data) as document:
+        if longest > 256:
+            # Rule A (#220) raw number-run scan refuses before text.
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
         assert [glyph.text for glyph in found] == ["A", "B"]
         why = Unknown(UnknownReason.UNREADABLE, detail)
-        assert {(glyph.size, glyph.direction, glyph.box) for glyph in found} == {(why, why, why)}
+        assert {(glyph.size, glyph.direction, glyph.quad) for glyph in found} == {(why, why, why)}
         assert words(document, 0, rules=rules) == lines(document, 0, rules=rules) == ()
 
 
@@ -434,7 +445,21 @@ def test_a_step_beyond_a_float_begins_a_line(rules):
         b" /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>"
     )
     data = page_file(show, objects=objects)
+    import re as _re
+
+    from test_tokens_read_otherwise import raw_long_detail
+
+    longest = max(
+        len(m.group(0))
+        for blob in (font, descriptor, show)
+        for m in _re.finditer(rb"[0-9+\-.]+", blob)
+    )
     with pdfacts.open(data) as document:
+        if longest > 256:
+            assert glyphs(document, 0, rules=rules) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(longest)
+            )
+            return
         found = glyphs(document, 0, rules=rules)
-        assert isinstance(found[0].box, Quad)
+        assert isinstance(found[0].quad, Quad)
         assert texts(lines(document, 0, rules=rules)) == ["A", "BB"]

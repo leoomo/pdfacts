@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import csv
 import ctypes
+import dataclasses
 import hashlib
 import json
 import math
@@ -816,7 +817,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "environment": {
             "commit": arguments.commit,
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
-            "engine_info": engine_info().as_dict() | versions,
+            "engine_info": dataclasses.asdict(engine_info()) | versions,
             "machine": platform.machine(),
             "platform": platform.platform(),
             "python": platform.python_version(),

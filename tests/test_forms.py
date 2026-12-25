@@ -280,13 +280,13 @@ def test_b8_a_widget_on_one_side_only():
     offset = base.index(b"\n7 0 obj\n") + 1
     data = base.replace(b"\n7 0 obj\n", b"\n7 1 obj\n")
     data = data.replace(b"%010d 00000 n \n" % offset, b"%010d 00001 n \n" % offset)
+    # Rule A (#220): object 7's xref generation is now 1 while objects 1 and 4
+    # refer to `7 0 R` -> wrong-generation reference refuses QPDF widget values.
+    from test_tokens_read_otherwise import ref_detail
+
+    expected = Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(1, 0, 7, 0, 1))
     with pdfacts.open(data) as document:
-        six, seven = pdfacts.widgets(document, 0)
-    assert six.field.name == "a"
-    assert isinstance(seven.field, Unknown)
-    assert seven.field.reason is UnknownReason.ENGINES_DISAGREE
-    assert "only PDFium sees a widget here" in seven.field.detail
-    assert seven.ref.kind == "Widget"
+        assert pdfacts.widgets(document, 0) == expected
 
 
 def test_b9_the_widget_listed_twice_in_the_cross_reference():
@@ -526,11 +526,10 @@ def test_b12_nothing_identifies_the_widget(entries):
     assert "nothing identifies" in widget_.field.detail
 
 
-def test_b13_the_deadline():
+def test_b13_the_deadline(clock):
     now = [0.0]
-    with pdfacts.open(
-        a1_file(), limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    ) as document:
+    clock(lambda: now[0])
+    with pdfacts.open(a1_file(), limits=Limits(deadline_seconds=5)) as document:
         document.pages[0]
         now[0] = 6.0
         for call in (lambda: pdfacts.widgets(document, 0), lambda: pdfacts.fields(document)):

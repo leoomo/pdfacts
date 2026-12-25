@@ -30,16 +30,18 @@ def read(data: bytes) -> None:
         assert_type(page.geometry, pdfacts.PageGeometry)
         assert_type(page.render(1.0), pdfacts.Bitmap)
         rules = pdfacts.TextRules.V2
-        glyphs = pdfacts.glyphs(document, 0, rules)
+        glyphs = pdfacts.glyphs(document, 0, rules=rules)
         assert_type(glyphs, tuple[pdfacts.Glyph, ...] | Unknown)
-        assert_type(pdfacts.words(document, 0, rules), tuple[pdfacts.Word, ...] | Unknown)
-        assert_type(pdfacts.lines(document, 0, rules), tuple[pdfacts.Line, ...] | Unknown)
+        assert_type(pdfacts.words(document, 0, rules=rules), tuple[pdfacts.Word, ...] | Unknown)
+        assert_type(pdfacts.lines(document, 0, rules=rules), tuple[pdfacts.Line, ...] | Unknown)
         assert_type(pdfacts.paths(document, 0), tuple[pdfacts.Path, ...] | Unknown)
         assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
         assert_type(pdfacts.annotations(document, 0), tuple[pdfacts.Annotation, ...] | Unknown)
         assert_type(pdfacts.fields(document), tuple[pdfacts.Field, ...] | Unknown)
-        assert_type(pdfacts.scripts(document, max_bytes=1024), tuple[pdfacts.Script, ...] | Unknown)
+        assert_type(
+            pdfacts.scripts(document, max_script_bytes=1024), tuple[pdfacts.Script, ...] | Unknown
+        )
         assert_type(pdfacts.inspect(document), pdfacts.Inspection)
         assert_type(document.warnings, tuple[str, ...])
         if isinstance(glyphs, Unknown):
@@ -55,3 +57,71 @@ def read(data: bytes) -> None:
         pdfacts.open(b"")
     except pdfacts.PdfactsError as error:
         assert_type(error, pdfacts.PdfactsError)
+
+
+def document(data: bytes) -> None:
+    document = pdfacts.open(data)
+    pages = document.pages
+    assert_type(len(pages), int)
+    for page in pages:
+        assert_type(page, pdfacts.Page)
+    assert_type(document.closed, bool)
+    assert_type(document.close(), None)
+
+
+def edit(data: bytes) -> None:
+    session = pdfacts.EditSession(data, password=None)
+    assert_type(session.add(pdfacts.Rewrite()), pdfacts.EditSession)
+    assert_type(session.add(pdfacts.Decrypt()), pdfacts.EditSession)
+    edited = session.apply(limits=pdfacts.Limits())
+    assert_type(edited, pdfacts.Edited)
+    assert_type(edited.data, bytes)
+    assert_type(edited.page_count, int)
+    assert_type(edited.warnings, tuple[str, ...])
+
+
+def matrix() -> None:
+    matrix = pdfacts.Matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    assert_type(matrix.a, float)
+    assert_type(matrix.apply(pdfacts.Point(0.0, 0.0)), pdfacts.Point)
+    assert_type(matrix.apply_rect(pdfacts.Rect(0.0, 0.0, 1.0, 1.0)), pdfacts.Rect)
+
+
+def errors(data: bytes) -> None:
+    try:
+        pdfacts.open(data)
+    except pdfacts.DamagedFileError as error:
+        assert_type(error.detail, str)
+    except pdfacts.PasswordRequiredError as error:
+        assert_type(error.password_was_given, bool)
+    except pdfacts.LimitExceededError as error:
+        assert_type(error.limit, str)
+        assert_type(error.allowed, int | float)
+        assert_type(error.found, int | float)
+    except pdfacts.LimitUncheckedError as error:
+        assert_type(error.limit, str)
+        assert_type(error.allowed, int | float)
+        assert_type(error.reason, Unknown)
+    except pdfacts.EngineError as error:
+        assert_type(error.engine, str)
+        assert_type(error.detail, str)
+    try:
+        pdfacts.recover(data)
+    except pdfacts.RecoveryFailedError as error:
+        assert_type(error.detail, str)
+    try:
+        pdfacts.decrypt(data)
+    except pdfacts.DecryptionFailedError as error:
+        assert_type(error.detail, str)
+    try:
+        pdfacts.require(pdfacts.Capability.RENDERING)
+    except pdfacts.UnsupportedError as error:
+        assert_type(error.capability, pdfacts.Capability)
+
+
+def unknown() -> None:
+    # A reason is given as a member or as its value (#272).
+    by_value = Unknown(reason="unreadable", detail="why")
+    assert_type(by_value, Unknown)
+    assert_type(by_value.reason, pdfacts.UnknownReason)
+    assert_type(Unknown(pdfacts.UnknownReason.NOT_READ).detail, str)

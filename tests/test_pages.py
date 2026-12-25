@@ -156,6 +156,176 @@ def test_a_user_unit_that_is_not_a_number_above_zero_is_invalid(text):
     assert user_unit.reason is UnknownReason.INVALID
 
 
+def two_pages_sharing_unit(written: bytes, unit: bytes) -> bytes:
+    """Two pages whose /UserUnit is `written`, with object 6 holding `unit`."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page % written,
+            4: page % written,
+            6: unit,
+        },
+        1,
+    )
+
+
+# Object 6 is an array close alone: QPDF warns and reads it as null, which is
+# also what an absent key gives (#288).
+UNREADABLE_UNIT = two_pages_sharing_unit(b"/UserUnit 6 0 R", b"]")
+
+
+@pytest.mark.parametrize("first", ["page 0", "page 1", "inspect"])
+def test_a_user_unit_qpdf_warns_of_is_unreadable_on_every_page_whatever_is_read_first(first):
+    with pdfacts.open(UNREADABLE_UNIT) as document_:
+        if first == "inspect":
+            pdfacts.inspect(document_)  # reads every object of the file
+        elif first == "page 1":
+            document_.pages[1]
+        units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+        for unit in units:
+            assert isinstance(unit, Unknown)
+            assert unit.reason is UnknownReason.UNREADABLE
+        # The warning is given once, as QPDF gives it, for object 6.
+        warned = [text for text in document_.warnings if "(object 6 0, offset" in text]
+        assert len(warned) == 1 and "unexpected array close" in warned[0]
+
+
+def one_page(written: bytes, objects: dict[int, bytes] | None = None) -> bytes:
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: page % written,
+            **(objects or {}),
+        },
+        1,
+    )
+
+
+def _in_object_stream() -> bytes:
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    }
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /UserUnit 6 0 R >>"
+    )
+    return build_with_object_stream(objects, [(3, page), (6, b"]")], {3: 0, 6: 1}, 1)
+
+
+# Where the walk of open() already resolved the damaged object (#288 review
+# 203): the page's own dictionary, an object /Resources shares, an object
+# stream that holds the page. Each warns that it reads an array close as null.
+@pytest.mark.parametrize(
+    "data",
+    [
+        one_page(b"/Resources << >> /UserUnit ]"),
+        one_page(b"/Resources 6 0 R /UserUnit 6 0 R", {6: b"]"}),
+        _in_object_stream(),
+        one_page(b"/Resources << >> /UserUnit 2 /Foo ]"),
+    ],
+    ids=["in the page", "shared with /Resources", "in an object stream", "beside a damaged key"],
+)
+def test_a_user_unit_the_walk_heard_damaged_is_unreadable(data):
+    with pdfacts.open(data) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        assert any("unexpected array close" in text for text in document_.warnings)
+
+
+# A key written twice in the page's dictionary warns in the walk. Where both
+# engines keep the last of two integers, the warning is relaxed (#195) and the
+# unit stays known; any other duplicate is a mis-read and leaves it unknown.
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (b"/Resources << >> /Rotate 0 /Rotate 0 /UserUnit 2", 2.0),
+        (b"/Resources << >> /UserUnit 2 /UserUnit 3", 3.0),
+        (b"/Resources << >> /Foo (a) /Foo (b) /UserUnit 2", None),
+    ],
+    ids=["relaxed beside", "relaxed unit", "not relaxed"],
+)
+def test_a_duplicated_key_in_the_walk_follows_the_relaxed_rule(written, expected):
+    with pdfacts.open(one_page(written)) as document_:
+        unit = document_.pages[0].geometry.user_unit
+        assert any("duplicate" in text for text in document_.warnings)
+        if expected is None:
+            assert isinstance(unit, Unknown) and unit.reason is UnknownReason.UNREADABLE
+        else:
+            assert unit == expected
+
+
+# A name with a stray # is kept by QPDF, which loses nothing: it leaves the
+# units known, and a unit that is such a name is invalid, as for any name.
+def test_a_stray_hash_name_leaves_the_units_of_other_pages_known():
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    for written, first in (
+        (b"/UserUnit 2 /Foo /A#zz", 2.0),
+        (b"/UserUnit /A#zz", UnknownReason.INVALID),
+    ):
+        data = build(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                3: page % written,
+                4: page % b"",
+            },
+            1,
+        )
+        with pdfacts.open(data) as document_:
+            units = [document_.pages[index].geometry.user_unit for index in (0, 1)]
+            assert any("stray #" in text for text in document_.warnings)
+        if isinstance(first, float):
+            assert units[0] == first
+        else:
+            assert isinstance(units[0], Unknown) and units[0].reason is first
+        assert units[1] == 1.0
+
+
+def test_a_damaged_user_unit_refuses_every_page_alike_whatever_is_read_first():
+    # Three pages, only the middle one names the damaged object 6. The
+    # warning is heard in open(), so the form limit, which refuses a page
+    # where QPDF mis-read an object, refuses each page, in every order.
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            3: page % b"",
+            4: page % b"/UserUnit 6 0 R",
+            5: page % b"",
+            6: b"]",
+        },
+        1,
+    )
+    for order in ((0, 1, 2), (1, 0, 2), (2, 1, 0)):
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document_:
+            for index in order:
+                with pytest.raises(LimitUncheckedError):
+                    document_.pages[index]
+
+
+@pytest.mark.parametrize(
+    ("written", "unit", "expected"),
+    [
+        (b"/UserUnit 6 0 R", b"null", 1.0),
+        (b"/UserUnit null", b"null", 1.0),
+        (b"", b"null", 1.0),
+        (b"/UserUnit 6 0 R", b"2", 2.0),
+    ],
+)
+def test_a_clean_user_unit_is_read_as_written(written, unit, expected):
+    with pdfacts.open(two_pages_sharing_unit(written, unit)) as document_:
+        assert [document_.pages[index].geometry.user_unit for index in (1, 0)] == [
+            expected,
+            expected,
+        ]
+        assert document_.warnings == ()
+
+
 @pytest.mark.parametrize(("written", "expected"), [(-90, 270), (450, 90), (45, 0)])
 def test_rotations_as_written_pass_the_cross_check(written, expected):
     page = first_page(cases.rotated(written).data)
@@ -220,8 +390,8 @@ def test_engines_that_disagree_on_the_page_count_leave_every_value_from_qpdf_unk
     monkeypatch.setattr(qpdf.QpdfDocument, "page_count", lambda self: original(self) - 1)
     case = cases.three_pages()
     document_ = pdfacts.open(case.data)
-    assert isinstance(document_.object_count, Unknown)
-    assert document_.object_count.reason is UnknownReason.ENGINES_DISAGREE
+    assert isinstance(document_.trailer_size, Unknown)
+    assert document_.trailer_size.reason is UnknownReason.ENGINES_DISAGREE
     for index, page in enumerate(document_.pages):
         for value in (page.ref.object_number, page.ref.generation, page.geometry.user_unit):
             assert isinstance(value, Unknown)
@@ -251,7 +421,7 @@ def test_engines_that_disagree_on_one_page_leave_only_that_page_unknown(monkeypa
     assert pages[1].geometry.user_unit.reason is UnknownReason.ENGINES_DISAGREE
     box = pages[1].geometry.visible_box
     assert (box.x0, box.y0, box.x1, box.y1) == expected_visible_box(case, 1)
-    assert document_.object_count == case.size
+    assert document_.trailer_size == case.size
     assert any(warning.startswith("page 1:") for warning in document_.warnings)
 
 
@@ -259,7 +429,7 @@ def test_a_file_qpdf_cannot_open_opens_with_its_values_unknown():
     case = cases.three_pages()
     document_ = pdfacts.open(b"x" * JUNK_ACCEPTED + case.data)
     assert document_.page_count == 3
-    assert document_.object_count.reason is UnknownReason.UNREADABLE
+    assert document_.trailer_size.reason is UnknownReason.UNREADABLE
     for page in document_.pages:
         assert page.ref.object_number.reason is UnknownReason.UNREADABLE
         assert page.geometry.user_unit.reason is UnknownReason.UNREADABLE
@@ -302,7 +472,7 @@ def test_more_objects_than_allowed():
 
 def test_as_many_objects_as_allowed():
     case = cases.three_pages()
-    assert pdfacts.open(case.data, limits=Limits(max_objects=case.size)).object_count == case.size
+    assert pdfacts.open(case.data, limits=Limits(max_objects=case.size)).trailer_size == case.size
 
 
 def test_an_object_limit_that_cannot_be_checked():
@@ -314,11 +484,10 @@ def test_an_object_limit_that_cannot_be_checked():
     assert raised.value.reason.reason is UnknownReason.UNREADABLE
 
 
-def test_the_deadline_is_checked_before_each_page_is_read():
+def test_the_deadline_is_checked_before_each_page_is_read(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     first = document_.pages[0]
     now[0] = 6.0
     # A page already read is not read again.
@@ -332,41 +501,64 @@ def test_the_deadline_is_checked_before_each_page_is_read():
     )
 
 
-def test_the_deadline_counts_from_the_start_of_open():
+def test_the_deadline_counts_from_the_start_of_open(clock):
     now = [100.0]
 
-    def clock():
+    def ticking():
         now[0] += 1.0
         return now[0]
 
     # open() reads the clock once, the first page once more: 1 second.
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=1), _clock=clock
-    )
+    clock(ticking)
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=1))
     document_.pages[0]
     with pytest.raises(LimitExceededError):
         document_.pages[1]
 
 
-def test_time_spent_in_open_counts_toward_the_deadline():
+def test_time_spent_in_open_counts_toward_the_deadline(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     now[0] = 10.0
     with pytest.raises(LimitExceededError):
         document_.pages[0]
 
 
-def test_an_index_outside_the_pages_is_refused_before_anything_is_read():
+def test_an_index_outside_the_pages_is_refused_before_anything_is_read(clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     now[0] = 10.0
     for index in (-1, 3):
         with pytest.raises(IndexError, match="outside the 3 pages"):
             document_.pages[index]
+
+
+@pytest.mark.parametrize("index", [10**5000, -(10**5000)], ids=["above", "below"])
+def test_an_index_too_long_to_write_out_is_still_an_index_error(index):
+    # Python refuses to write out an int of more than 4300 digits by default
+    # (sys.set_int_max_str_digits); the refusal is still the IndexError the
+    # conventions promise, not the ValueError writing it out would raise.
+    document_ = pdfacts.open(cases.three_pages().data)
+    readers = [
+        lambda: document_.pages[index],
+        *(
+            (lambda read=read: read(document_, index))
+            for read in (
+                pdfacts.annotations,
+                pdfacts.glyphs,
+                pdfacts.images,
+                pdfacts.lines,
+                pdfacts.paths,
+                pdfacts.widgets,
+                pdfacts.words,
+            )
+        ),
+    ]
+    for read in readers:
+        with pytest.raises(IndexError, match="of 16610 bits is outside the 3 pages"):
+            read()
 
 
 # --- the page sequence and closing ----------------------------------------------
@@ -403,7 +595,7 @@ def test_facts_outlive_the_document_and_the_page_does_not():
     for member in ("geometry", "ref", "index"):
         with pytest.raises(ClosedError):
             getattr(page, member)
-    for member in ("pages", "object_count", "warnings", "page_count"):
+    for member in ("pages", "trailer_size", "warnings", "page_count"):
         with pytest.raises(ClosedError):
             getattr(document_, member)
 
@@ -511,7 +703,7 @@ def test_every_call_into_qpdf_holds_the_engine_lock(monkeypatch):
     cls = qpdf.QpdfDocument
     originals = {
         name: getattr(cls, name)
-        for name in ("page_count", "object_count", "page_object", "warnings", "close")
+        for name in ("page_count", "trailer_size", "page_object", "warnings", "close")
     }
     original_open = cls.open.__func__
 
@@ -615,7 +807,7 @@ def test_the_reasons_come_before_what_qpdf_reported():
 # --- from the review of #29 --------------------------------------------------------
 
 
-def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch):
+def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch, clock):
     now = [0.0]
     original = pdfium_backend.PdfiumDocument.open.__func__
 
@@ -624,18 +816,16 @@ def test_time_the_engines_spend_in_open_counts_toward_the_deadline(monkeypatch):
         return original(cls, data, password)
 
     monkeypatch.setattr(pdfium_backend.PdfiumDocument, "open", classmethod(slow))
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     with pytest.raises(LimitExceededError):
         document_.pages[0]
 
 
-def test_a_page_past_the_deadline_is_not_read(monkeypatch):
+def test_a_page_past_the_deadline_is_not_read(monkeypatch, clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.three_pages().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.three_pages().data, limits=Limits(deadline_seconds=5))
     read = []
     original = pdfium_backend.PdfiumDocument.visible_box
 
@@ -971,11 +1161,10 @@ def test_a_page_asked_for_while_the_document_closes_is_refused_as_closed(monkeyp
     assert isinstance(outcome, ClosedError)
 
 
-def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypatch):
+def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypatch, clock):
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.plain_page().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.plain_page().data, limits=Limits(deadline_seconds=5))
 
     def time_passes() -> None:
         now[0] = 10.0
@@ -985,13 +1174,12 @@ def test_a_thread_that_waited_past_the_deadline_does_not_read_the_page(monkeypat
 
 
 def test_a_thread_that_waited_while_the_page_was_read_gets_it_also_past_the_deadline(
-    monkeypatch,
+    monkeypatch, clock
 ):
     # The deadline is checked before a page is read, not before one is given.
     now = [0.0]
-    document_ = pdfacts.open(
-        cases.plain_page().data, limits=Limits(deadline_seconds=5), _clock=lambda: now[0]
-    )
+    clock(lambda: now[0])
+    document_ = pdfacts.open(cases.plain_page().data, limits=Limits(deadline_seconds=5))
     read: list[Page] = []
 
     def read_then_time_passes() -> None:
@@ -1029,7 +1217,7 @@ def assert_qpdf_unknown(document):
     assert page.ref.object_number.reason is UnknownReason.INVALID
     assert page.ref.generation.reason is UnknownReason.INVALID
     assert page.geometry.user_unit.reason is UnknownReason.INVALID
-    assert document.object_count.reason is UnknownReason.INVALID
+    assert document.trailer_size.reason is UnknownReason.INVALID
     assert document.warnings[0] == OBJECT_STREAMS
     box = page.geometry.visible_box
     assert (box.x0, box.y0, box.x1, box.y1) == (0.0, 0.0, 400.0, 300.0)
@@ -1040,7 +1228,7 @@ def test_a_sound_object_stream_keeps_the_values_of_qpdf():
         page = document.pages[0]
         assert page.ref.object_number == 4
         assert page.geometry.user_unit == 2.0
-        assert type(document.object_count) is int
+        assert type(document.trailer_size) is int
         assert OBJECT_STREAMS not in document.warnings
 
 
@@ -1101,13 +1289,16 @@ def test_a_header_is_checked_once_however_many_objects_it_holds(monkeypatch):
             looked_through.append(1)
             return super().__contains__(value)
 
-    read = qpdf._object_stream_header
+    read = qpdf._object_stream_parts
 
     def counted(pdf, number):
-        header = read(pdf, number)
-        return None if header is None else Header(header)
+        parts = read(pdf, number)
+        if parts is None:
+            return None
+        body, numbers, bounds = parts
+        return body, Header(numbers), bounds
 
-    monkeypatch.setattr(qpdf, "_object_stream_header", counted)
+    monkeypatch.setattr(qpdf, "_object_stream_parts", counted)
     compressed = [(9, b"2"), *((10 + i, b"1") for i in range(100))]
     indices = {number: index for index, (number, _) in enumerate(compressed)}
     with pdfacts.open(object_stream_file(compressed, indices)) as document:

@@ -71,7 +71,7 @@ src/pdfacts/
                 closing      closes what the documents of the engines hold
   text/         glyphs, layout, angles, reader
   graphics/     paths, images, reader
-  annotation/   model, reader
+  annotation/   model, reader, appearances
   forms/        model, reader
   inspection/   report, active_content, scripts
   edit/         session
@@ -128,7 +128,13 @@ version:
   defaults, and their order where they can be given by position;
 - the values of the enumerations, and the strings a function accepts in their
   place;
-- the classes of the errors, what they derive from, and their attributes;
+- the classes of the errors, what they derive from, and their attributes, and
+  which error a function raises for which condition, as the table "Errors" in
+  [conventions.md](conventions.md) says. Another class for the same condition
+  breaks callers unless it derives from the class raised before;
+- the type annotations as promises in both directions: a parameter may come to
+  accept more, and a result may come to give less, but a parameter that accepts
+  less or a result that can give more breaks callers;
 - facts and references are equal where their fields are, and hash by the same
   fields: one that can be a key of a dictionary stays one. The number a hash
   gives is no promise. An `Unknown`'s detail is one of the fields, and its text
@@ -139,12 +145,15 @@ version:
 A minor version may:
 
 - add a name, a parameter with a default, a field with a default, a member of an
-  enumeration, a reason of `Unknown`, a limit that is off by default. A caller
+  enumeration, a reason of `Unknown`, a limit that is off by default, and an
+  error class, either for a newly introduced condition, such as a new limit
+  that is off by default, or derived from the class raised before. A caller
   that tells members or reasons apart needs a case for those it does not know. A
   field added to a reference takes no part in its equality or its hash, so that
   a stored reference equals the one read again where the older fields do;
 - give a value where an `Unknown` stood;
-- correct a value that was wrong, or give `Unknown` in its place;
+- correct a value that was wrong, or replace it with `Unknown` where the
+  annotation of that value already allows an `Unknown`;
 - raise an engine's version, which can change facts. The changelog says which
   engine, and what changed on the corpora of the project;
 - raise the oldest Python or the oldest system, where the wheels of an engine
@@ -158,20 +167,30 @@ otherwise from the same glyphs. Other rules are a new member.
 
 Not covered:
 
-- modules, names that are not in `pdfacts.__all__`, and whatever begins with an
-  underscore;
+- modules, names that are not in `pdfacts.__all__`, and whatever else begins
+  with an underscore; `__version__` is in `__all__` and is covered;
 - the texts of messages, warnings and details, and `repr()`;
+- the cause and context of an error, and what the frames of its traceback
+  hold;
 - pickles carried from one version to another;
 - the constructors of what only pdfacts makes, to which a field without a
   default may be added: all facts and results, and the handles `Document`,
   `Pages` and `Page`, which `open()` gives. Callers make `Limits`, the operations
   and the `EditSession`, the geometry (`Point`, `Rect`, `Quad`, `Matrix`), and
   what they stored of references (`PageRef`, `AnnotationRef`, `FieldRef`,
-  `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one).
+  `ObjectRef`, `GraphicRef`, `GlyphRef`, and an `Unknown` in one);
+- the constructors of the error classes, which pdfacts raises and callers
+  catch: a parameter without a default may be added, and `PdfactsError` and
+  `LimitError` may stop accepting attributes that the table "Errors" in
+  [conventions.md](conventions.md) does not list. The classes, what
+  they derive from, their documented attributes, and which error a function
+  raises for which condition are covered, as above.
 
 A name that is to go is deprecated first: for at least one minor version it
-keeps working and warns with `DeprecationWarning`, and the changelog says so;
-it goes in the next major version.
+keeps working and warns with `DeprecationWarning`, and the changelog says so
+under "Deprecated"; it goes in the next major version, under "Removed". The
+same holds for a string a function accepts and for a member of an
+enumeration.
 
 This rule takes effect with version 1.0. Before that, the interface may change
 in ways that break callers, and every such change is recorded in
@@ -187,7 +206,7 @@ A milestone builds only the parts of the skeleton that its own features call.
 | widget references | M2 | form reader |
 | references for other annotations | M5b | annotation reader |
 | content-stream interpretation for text, on QPDF's tokens: the walk of the content in `backends/qpdf.py`, the text state in `backends/content_text.py`, the fonts in `backends/fonts.py` with Adobe's data in `backends/adobe_fonts.py` | M4b | `glyphs()` with `TextRules.V2` (F2); `words()` and `lines()` with it (F3) |
-| writer protocol, edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on |
+| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet, as nothing calls it (AGENTS.md, "Build what is called") |
 
 Form filling is the feature the skeleton is measured against. It needs
 appearance generation, font embedding and, for signed files, incremental
@@ -197,9 +216,11 @@ note that shows how it can be added by adding modules only is written in M5b:
 
 ## Saving
 
-A write backend declares whether it supports incremental saving. QPDF rewrites
-the whole file. PDFium can save incrementally. A signed file keeps its
-signature only with an incremental save, so callers must be able to ask.
+Not built yet; this is the rule a write feature that needs it will follow. A
+write backend will declare whether it supports incremental saving. QPDF
+rewrites the whole file. PDFium can save incrementally. A signed file keeps its
+signature only with an incremental save, so callers will have to be able to
+ask.
 
 ## Planned features and the rules they rely on
 

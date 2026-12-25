@@ -26,6 +26,7 @@ from pdfacts.backends.protocols import (
     AnnotationAppearance,
     AnnotationView,
     AppearanceDrawing,
+    AppearanceStreamRow,
     Box,
     ColoursUsed,
     ContentText,
@@ -41,6 +42,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageText,
     Painted,
+    PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
     TextPaint,
@@ -48,7 +50,7 @@ from pdfacts.backends.protocols import (
 )
 from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
 from pdfacts.core import runtime
-from pdfacts.core.bitmap import Bitmap, Colour, checked_scale
+from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
 from pdfacts.core.errors import (
     HEADER_SEARCH_BYTES,
     ClosedError,
@@ -129,7 +131,7 @@ class Page(_InThisProcess):
         scale: float = 1.0,
         *,
         region: Rect | None = None,
-        colour: Colour | str = Colour.GREY,
+        pixel_format: PixelFormat | str = PixelFormat.GREY,
     ) -> Bitmap:
         """The page, or a region of it, as raw bytes.
 
@@ -151,7 +153,7 @@ class Page(_InThisProcess):
         """
         self._document._check_open()
         scale = checked_scale(scale)
-        colour = Colour(colour)
+        pixel_format = PixelFormat(pixel_format)
         width, height = self._geometry.width, self._geometry.height
         shown = self._shown(region)
         # The engine scales the whole page before it cuts the region out.
@@ -163,14 +165,14 @@ class Page(_InThisProcess):
             raise LimitExceededError(limit="max_render_pixels", allowed=allowed, found=pixels)
         crop = (shown.x0, shown.y0, width - shown.x1, height - shown.y1)
         raw = self._document._render(
-            self._geometry.index, scale=scale, crop=crop, rgb=colour is Colour.RGB
+            self._geometry.index, scale=scale, crop=crop, rgb=pixel_format is PixelFormat.RGB
         )
         return Bitmap(
             width=raw.width,
             height=raw.height,
             row_length=raw.row_length,
             channels=raw.channels,
-            colour=colour,
+            pixel_format=pixel_format,
             data=raw.data,
             scale=scale,
             display_region=shown,
@@ -229,17 +231,22 @@ class FeatureAccess:
         self,
         qpdf: QpdfDocument,
         pdfium: PdfiumDocument,
-        qpdf_unknown: Unknown | None,
+        qpdf_unknown: Callable[[], Unknown | None],
         max_items_per_page: int | None,
         check_forms: Callable[[int], None],
     ) -> None:
         self._qpdf = qpdf
         self._pdfium = pdfium
-        self.qpdf_unknown = qpdf_unknown
+        self._qpdf_unknown_fn = qpdf_unknown
         self.max_items_per_page = max_items_per_page
         # Document._check_forms: what PDFium would parse, before it loads a page.
         self._check_forms = check_forms
         self._closed = False
+
+    @property
+    def qpdf_unknown(self) -> Unknown | None:
+        """Why every value from QPDF is unknown, computed lazily on first need."""
+        return self._qpdf_unknown_fn()
 
     def _qpdf_ready(self) -> QpdfDocument:
         if self._closed:
@@ -361,6 +368,34 @@ class FeatureAccess:
         """QPDF's /Annots entries with the normal appearance each would draw."""
         return _qpdf_call(lambda: self._qpdf_ready().appearances(index))
 
+    def appearance_streams(
+        self, index: int, max_bytes: int
+    ) -> tuple[AppearanceStreamRow, ...] | str:
+        """QPDF's /AP appearance streams under one bound as plain rows, or a str
+        saying why the whole call is unreadable."""
+        limit = self.max_items_per_page
+
+        def check_items(found: int) -> None:
+            if limit is not None and found > limit:
+                raise LimitExceededError(limit="max_items_per_page", allowed=limit, found=found)
+
+        return _qpdf_call(
+            lambda: self._qpdf_ready().appearance_streams(index, max_bytes, check_items)
+        )
+
+    def path_operand_fault(self, index: int) -> tuple[PathOperandFinding, ...]:
+        """Findings of the path-operand scan over the page and its selected
+        appearances (for paths()), read in its own prepared QPDF view; adds
+        no warnings to Document.warnings."""
+        return _qpdf_call(lambda: self._qpdf_ready().path_operand_fault(index))
+
+    @contextmanager
+    def colour_pairing(self) -> Iterator[None]:
+        """One fresh prepared view scope for paths()/images() pattern and
+        appearance checks; colour-by-colour reads open their own views."""
+        with self._qpdf_ready().colour_pairing():
+            yield
+
     def page_uses_pattern(self, index: int) -> bool | None:
         """Whether QPDF finds a pattern colour set in the page's content."""
         return _qpdf_call(lambda: self._qpdf_ready().page_uses_pattern(index))
@@ -429,9 +464,14 @@ class Document(_InThisProcess):
         # Use open(); this takes documents the engines have already opened.
         self._pdfium = opened.pdfium
         self._qpdf = opened.qpdf
-        self._qpdf_unknown = opened.qpdf_unknown
+        self._open_qpdf_unknown = opened.qpdf_unknown
+        # Rule A's span check is lazy (#220 round 4): run on first need, cached
+        # here so every read order gives the same verdict. When open() already
+        # made QPDF's values unknown (or QPDF failed to open), rule A never runs.
+        self._rule_a_checked = opened.qpdf_unknown is not None or opened.qpdf is None
+        self._rule_a_unknown: Unknown | None = None
         self._page_count = opened.page_count
-        self._object_count = opened.object_count
+        self._trailer_size = opened.trailer_size
         self._notes = list(opened.notes)
         # The same notes as a set: one note per page can come to thousands.
         self._noted = set(self._notes)
@@ -469,20 +509,51 @@ class Document(_InThisProcess):
         return self._pages
 
     @property
-    def object_count(self) -> int | Unknown:
+    def _qpdf_unknown(self) -> Unknown | None:
+        """Why every value from QPDF is unknown, including lazy rule A."""
+        return self._qpdf_unknown_lazy()
+
+    def _qpdf_unknown_lazy(self) -> Unknown | None:
+        if self._open_qpdf_unknown is not None:
+            return self._open_qpdf_unknown
+        if not self._rule_a_checked:
+            with runtime.engine():
+                self._check_open()
+                if not self._rule_a_checked:
+                    assert self._qpdf is not None
+                    detail = _qpdf_call(self._qpdf.tokens_read_otherwise)
+                    unknown = (
+                        None if detail is None else Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+                    )
+                    # Publish the cached verdict first and `checked` last; the
+                    # warning note is derived from the cached verdict in
+                    # warnings() every time, so an interrupt at any line cannot
+                    # lose or duplicate it on retry.
+                    self._rule_a_unknown = unknown
+                    self._rule_a_checked = True
+        return self._rule_a_unknown
+
+    @property
+    def trailer_size(self) -> int | Unknown:
         """The /Size of the trailer, as QPDF reads it."""
         self._check_open()
-        return self._object_count
+        unknown = self._qpdf_unknown
+        return self._trailer_size if unknown is None else unknown
 
     @property
     def warnings(self) -> tuple[str, ...]:
         """Why values from QPDF are unknown, where they are, and what QPDF reported."""
         self._check_open()
         reported: tuple[str, ...] = ()
-        if self._qpdf is not None:
-            with runtime.engine():
-                self._check_open()
+        with runtime.engine():
+            self._check_open()
+            unknown = self._qpdf_unknown_lazy()
+            if self._qpdf is not None:
                 reported = _qpdf_call(self._qpdf.warnings)
+        if unknown is not None and self._open_qpdf_unknown is None:
+            return (
+                (unknown.detail,) + tuple(n for n in self._notes if n != unknown.detail) + reported
+            )
         return tuple(self._notes) + reported
 
     @property
@@ -540,7 +611,7 @@ class Document(_InThisProcess):
             access = FeatureAccess(
                 self._qpdf,
                 self._pdfium,
-                self._qpdf_unknown,
+                self._qpdf_unknown_lazy,
                 self._max_items_per_page,
                 self._check_forms,
             )
@@ -558,7 +629,9 @@ class Document(_InThisProcess):
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(f"a page index is an int, not {type(index).__name__}")
         if not 0 <= index < self._page_count:
-            raise IndexError(f"page index {index} is outside the {self._page_count} pages")
+            # A very long int cannot be written out (sys.set_int_max_str_digits).
+            shown = str(index) if index.bit_length() <= 64 else f"of {index.bit_length()} bits"
+            raise IndexError(f"page index {shown} is outside the {self._page_count} pages")
         page = self._read.get(index)
         if page is not None:
             return page
@@ -635,12 +708,16 @@ class Document(_InThisProcess):
         if self._qpdf is None or self._qpdf_unknown is not None:
             # Raised, not asserted: python -O removes an assert.
             raise AssertionError("open() lets no document without QPDF's values take this limit")
+        refused = None
         try:
             found = self._qpdf.parsed_streams(index)
         except EngineFailure as failure:
             if failure.kind is not FailureKind.FORMAT:
-                raise EngineError(engine="qpdf", detail=failure.detail) from failure
+                refused = EngineError(engine="qpdf", detail=failure.detail)
             found = Unknown(UnknownReason.UNREADABLE, failure.detail)
+        if refused is not None:
+            # Raised once the handler has ended (#272).
+            raise refused
         if found is None:
             found = Unknown(
                 UnknownReason.UNREADABLE,
@@ -667,7 +744,7 @@ class _Opened:
         page_count: int,
         qpdf: QpdfDocument | None,
         qpdf_unknown: Unknown | None,
-        object_count: int | Unknown,
+        trailer_size: int | Unknown,
         notes: list[str],
         deadline: Callable[[], None],
         max_render_pixels: int | None,
@@ -680,7 +757,7 @@ class _Opened:
         self.qpdf = qpdf
         # Why every value from QPDF is unknown, when it is.
         self.qpdf_unknown = qpdf_unknown
-        self.object_count = object_count
+        self.trailer_size = trailer_size
         self.notes = notes
         self.deadline = deadline
         self.max_render_pixels = max_render_pixels
@@ -715,7 +792,6 @@ def open(
     *,
     password: str | None = None,
     limits: Limits | None = None,
-    _clock: Callable[[], float] = time.monotonic,  # for tests
 ) -> Document:
     """Open a PDF file from its bytes.
 
@@ -729,9 +805,9 @@ def open(
     max_forms_per_page is set and QPDF cannot count, and EngineError
     when an engine fails otherwise. MemoryError passes unchanged.
     """
-    started = _clock()
+    started, clock = _start()
     limits = classified(data, password, limits)
-    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, _clock))
+    return _open(data, password, limits, _deadline(limits.deadline_seconds, started, clock))
 
 
 def _open(
@@ -757,10 +833,10 @@ def _open(
 
     runtime.start()
     with runtime.engine():
-        try:
-            pdfium = PdfiumDocument.open(data, password)
-        except EngineFailure as failure:
-            raise _open_error(failure, password) from failure
+        pdfium = _translated(
+            lambda: PdfiumDocument.open(data, password),
+            lambda failure: _open_error(failure, password),
+        )
         qpdf: QpdfDocument | None = None
         try:
             page_count = _pdfium_call(pdfium.page_count)
@@ -771,23 +847,29 @@ def _open(
                 raise LimitExceededError(
                     limit="max_pages", allowed=limits.max_pages, found=page_count
                 )
-            try:
-                pdfium.check_pages()
-            except EngineFailure as failure:
-                raise _open_error(failure, password) from failure
+            _translated(pdfium.check_pages, lambda failure: _open_error(failure, password))
             revision = _pdfium_call(pdfium.security_handler_revision)
             qpdf, qpdf_unknown = _open_qpdf(data, password, page_count, revision)
-            object_count = _object_count(qpdf, qpdf_unknown)
+            if (
+                (limits.max_objects is not None or limits.max_forms_per_page is not None)
+                and qpdf is not None
+                and qpdf_unknown is None
+            ):
+                # Limits that need QPDF's values are checked at open(), so the
+                # lazy rule A verdict is needed now (cached on QpdfDocument).
+                if (detail := _qpdf_call(qpdf.tokens_read_otherwise)) is not None:
+                    qpdf_unknown = Unknown(UnknownReason.ENGINES_DISAGREE, detail)
+            trailer_size = _trailer_size(qpdf, qpdf_unknown)
             if limits.max_objects is not None:
-                if isinstance(object_count, Unknown):
+                if isinstance(trailer_size, Unknown):
                     raise LimitUncheckedError(
-                        limit="max_objects", allowed=limits.max_objects, reason=object_count
+                        limit="max_objects", allowed=limits.max_objects, reason=trailer_size
                     )
                 # QPDF reads any object its cross-reference holds, whatever
                 # /Size says; the larger of the two is checked. The count is a
-                # number only where QPDF opened the file (_object_count).
+                # number only where QPDF opened the file (_trailer_size).
                 assert qpdf is not None
-                found = max(object_count, _qpdf_call(qpdf.cross_reference_count))
+                found = max(trailer_size, _qpdf_call(qpdf.cross_reference_count))
                 if found > limits.max_objects:
                     raise LimitExceededError(
                         limit="max_objects", allowed=limits.max_objects, found=found
@@ -806,7 +888,7 @@ def _open(
                     page_count=page_count,
                     qpdf=qpdf,
                     qpdf_unknown=qpdf_unknown,
-                    object_count=object_count,
+                    trailer_size=trailer_size,
                     notes=[qpdf_unknown.detail] if qpdf_unknown is not None else [],
                     deadline=deadline,
                     max_render_pixels=limits.max_render_pixels,
@@ -892,16 +974,29 @@ def _encrypted(revision: int | None) -> str:
     return "not encrypted" if revision is None else f"encrypted, revision {revision}"
 
 
-def _object_count(qpdf: QpdfDocument | None, unknown: Unknown | None) -> int | Unknown:
+def _trailer_size(qpdf: QpdfDocument | None, unknown: Unknown | None) -> int | Unknown:
     if unknown is not None:
         return unknown
     assert qpdf is not None
-    count = _qpdf_call(qpdf.object_count)
+    count = _qpdf_call(qpdf.trailer_size)
     if count is None:
         return Unknown(
             UnknownReason.INVALID, "the trailer has no /Size that is a whole number above 0"
         )
     return count
+
+
+def _now() -> float:
+    """The time the deadlines count in, time.monotonic(). A test sets the time
+    by replacing this function (#272)."""
+    return time.monotonic()
+
+
+def _start() -> tuple[float, Callable[[], float]]:
+    """The time a call starts at, and the clock its deadline reads: `_now` as
+    it is when the call starts, also for the reading after it returns."""
+    clock = _now
+    return clock(), clock
 
 
 def _deadline(
@@ -1014,6 +1109,10 @@ def _intersection(first: Box, second: Box) -> Box | None:
 
 def _user_unit(page: PageObject) -> float | Unknown:
     """1.0 when absent, the default ISO 32000 defines; unknown when not usable."""
+    if page.user_unit_unreadable:
+        return Unknown(
+            UnknownReason.UNREADABLE, "QPDF warns while it reads the /UserUnit of the pages"
+        )
     if page.user_unit_invalid:
         return Unknown(UnknownReason.INVALID, "UserUnit is not a number greater than 0")
     if page.user_unit is None:
@@ -1043,17 +1142,27 @@ def _open_error(failure: EngineFailure, password: str | None) -> Exception:
     return EngineError(engine="pdfium", detail=failure.detail)
 
 
-def _pdfium_call[T](call: Callable[[], T]) -> T:
-    """call(), with a failure of PDFium as EngineError."""
+def _translated[T](call: Callable[[], T], translate: Callable[[EngineFailure], Exception]) -> T:
+    """call(), with a failure of an engine raised as the public error that
+    `translate` makes of it.
+
+    The error is raised once the handler has ended, so that neither the
+    EngineFailure nor the engine's own exception is its __cause__ or
+    __context__: no object of an engine reaches the caller (#272). The
+    engine's message is in the error's detail.
+    """
     try:
         return call()
     except EngineFailure as failure:
-        raise EngineError(engine="pdfium", detail=failure.detail) from failure
+        error = translate(failure)
+    raise error
+
+
+def _pdfium_call[T](call: Callable[[], T]) -> T:
+    """call(), with a failure of PDFium as EngineError."""
+    return _translated(call, lambda failure: EngineError(engine="pdfium", detail=failure.detail))
 
 
 def _qpdf_call[T](call: Callable[[], T]) -> T:
     """call(), with a failure of QPDF as EngineError."""
-    try:
-        return call()
-    except EngineFailure as failure:
-        raise EngineError(engine="qpdf", detail=failure.detail) from failure
+    return _translated(call, lambda failure: EngineError(engine="qpdf", detail=failure.detail))

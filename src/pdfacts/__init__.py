@@ -2,9 +2,10 @@
 
 from importlib import metadata as _metadata
 
+from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import Annotation, AnnotationAppearance
 from pdfacts.annotation.reader import annotations
-from pdfacts.core.bitmap import Bitmap, Colour
+from pdfacts.core.bitmap import Bitmap, PixelFormat
 from pdfacts.core.capabilities import Capability, capabilities, require
 from pdfacts.core.decryption import Decryption, decrypt
 from pdfacts.core.document import Document, Page, Pages, open
@@ -96,12 +97,13 @@ __all__ = [
     "Annotation",
     "AnnotationAppearance",
     "AnnotationRef",
+    "AppearanceKind",
+    "AppearanceStream",
     "Bitmap",
     "BorderStyle",
     "Capability",
     "ChoiceOption",
     "ClosedError",
-    "Colour",
     "ColourSpace",
     "ConfigurationError",
     "Contents",
@@ -158,12 +160,13 @@ __all__ = [
     "Path",
     "PdfactsError",
     "Permissions",
+    "PixelFormat",
     "Point",
     "Quad",
     "Recovery",
-    "Rewrite",
     "RecoveryFailedError",
     "Rect",
+    "Rewrite",
     "Script",
     "Segment",
     "SegmentKind",
@@ -177,8 +180,9 @@ __all__ = [
     "Widget",
     "Word",
     "__version__",
-    "capabilities",
     "annotations",
+    "appearances",
+    "capabilities",
     "configure",
     "decrypt",
     "engine_info",

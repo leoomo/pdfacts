@@ -272,7 +272,7 @@ def trigger(index: int, **change):
         (action(1, kind=None), ["action 1", "trigger 1"]),
         (trigger(1, owner=PAGE), ["action 1", "trigger 1"]),
         (trigger(1, event="F"), ["action 1", "trigger 1"]),
-        (trigger(0, action=1), ["trigger 0"]),
+        (trigger(0, action_index=1), ["trigger 0"]),
         (lambda c: dataclasses.replace(c, xfa=(PAGE,)), ["XFA stream 0"]),
         (
             lambda c: dataclasses.replace(
@@ -455,14 +455,14 @@ def test_11_the_backend_is_restored_after_each_fault():
     assert m5a.qpdf_backend.rewrite_recovered.__module__ == "pdfacts.backends.qpdf"
 
 
-class Colour(enum.Enum):
+class PixelFormat(enum.Enum):
     RED = "red"
 
 
 @pytest.mark.parametrize(
     ("one", "other"),
     [
-        ("red", Colour.RED),
+        ("red", PixelFormat.RED),
         ("ab", b"ab"),
         (1, 1.0),
         (True, 1),
@@ -783,7 +783,7 @@ NAME_TREE = build(
         (action(0, ref=ObjectRef(object_number=4, generation=0)), ["action 1", "trigger 1"]),
         # The second entry finds no second action in object 5; the action
         # written in the node, named by none, is looked for by its kind.
-        (trigger(1, action=0), ["trigger 1"]),
+        (trigger(1, action_index=0), ["trigger 1"]),
     ],
     ids=["as written", "the action of object 5 placed in the node", "both entries naming one"],
 )

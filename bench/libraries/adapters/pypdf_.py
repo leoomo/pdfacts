@@ -5,9 +5,10 @@ matrix it is drawn under."""
 
 import logging
 import math
+import sys
 
 import pypdf
-from asking import LowLevel, NeedsPassword, answer
+from asking import LowLevel, NeedsPassword, answer, measure
 from pypdf.errors import FileNotDecryptedError, PyPdfError
 
 logging.disable(logging.CRITICAL)
@@ -105,6 +106,27 @@ def image_boxes(path: str) -> list:
 def annotation(key: str):
     return lambda path: page_of(path).annotations[0].get_object()[key]
 
+
+def time_open_pages(path: str, password: str | None) -> int:
+    reader = pypdf.PdfReader(path, password=password)
+    return len(reader.pages)
+
+
+def time_fields(path: str, password: str | None) -> int:
+    fields = pypdf.PdfReader(path, password=password).get_fields()
+    return len(fields) if fields else 0
+
+
+TIMED_TASKS = {
+    "open-pages": time_open_pages,
+    # extract_text gives text, not words with their boxes.
+    "words-boxes": None,
+    "fields": time_fields,
+}
+
+if sys.argv[1] in TIMED_TASKS:
+    measure(TIMED_TASKS, (PyPdfError,))
+    sys.exit(0)
 
 answer(
     {

@@ -1,4 +1,4 @@
-"""Bitmap and Colour: the plain data Page.render returns."""
+"""Bitmap and PixelFormat: the plain data Page.render returns."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ import dataclasses
 
 import pytest
 
-from pdfacts import Bitmap, Colour, Matrix, Rect
+from pdfacts import Bitmap, Matrix, PixelFormat, Rect
 
 FIELDS = {
     "width": 2,
     "height": 3,
     "row_length": 2,
     "channels": 1,
-    "colour": Colour.GREY,
+    "pixel_format": PixelFormat.GREY,
     "data": bytes(6),
     "scale": 1.0,
     "display_region": Rect(0, 0, 2, 3),
@@ -37,8 +37,10 @@ def test_it_is_given_by_name_and_cannot_be_changed():
 
 
 def test_rgb_has_three_channels_and_rows_may_be_longer_than_the_pixels():
-    bitmap = Bitmap(**FIELDS | {"colour": "rgb", "channels": 3, "row_length": 8, "data": bytes(24)})
-    assert bitmap.colour is Colour.RGB
+    bitmap = Bitmap(
+        **FIELDS | {"pixel_format": "rgb", "channels": 3, "row_length": 8, "data": bytes(24)}
+    )
+    assert bitmap.pixel_format is PixelFormat.RGB
 
 
 def test_the_bytes_are_not_part_of_the_repr():
@@ -56,7 +58,7 @@ def test_the_scale_is_a_float():
         ({"height": True}, TypeError),
         ({"row_length": 1, "data": bytes(3)}, ValueError),
         ({"channels": 3, "row_length": 6, "data": bytes(18)}, ValueError),
-        ({"colour": "cmyk"}, ValueError),
+        ({"pixel_format": "cmyk"}, ValueError),
         ({"data": bytes(5)}, ValueError),
         ({"data": bytearray(6)}, TypeError),
         ({"scale": 0}, ValueError),

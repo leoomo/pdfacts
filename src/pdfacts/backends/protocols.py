@@ -58,6 +58,24 @@ class PageObject:
     user_unit: float | None
     # True when the key is there and holds anything but such a number.
     user_unit_invalid: bool
+    # True when QPDF warned while it read the /UserUnit of the pages: a
+    # damaged value reads as null, as an absent key does (#288).
+    user_unit_unreadable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PathOperandFinding:
+    """One finding of the path-operand scan for a page (#276)."""
+
+    # None for the page's content scope, or the position in /Annots of the
+    # annotation whose selected normal appearance stream was scanned.
+    appearance_index: int | None
+    # "invalid-in-file" for an operator operand fault, "unreadable" where an
+    # exception in the scan prevented checking the scope.
+    reason: str
+    detail: str
+    # Operator name of an operand fault; None for reason "unreadable".
+    operator: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +264,25 @@ class OtherAnnotation:
 
 
 @dataclass(frozen=True, slots=True)
+class AppearanceStreamRow:
+    """One appearance stream of an /AP for one annotation and kind/state."""
+
+    annotation: AnnotationEntry
+    # "N", "R" or "D"; None where /AP itself is no dictionary or unreadable.
+    kind: str | None
+    # Bytes of the state name, None where the stream is directly at N/R/D or invalid.
+    state: bytes | None
+    # Objgen of the stream; None where no stream is named or the reading failed.
+    ref: tuple[int, int] | None
+    # /BBox and /Matrix as Written, or the detail str where QPDF warned reading them.
+    bbox: Written | str | None
+    matrix: Written | str | None
+    data: bytes | None
+    reason: str | None
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
 class PageAnnotations:
     """The /Annots of one page and its widgets, as the file writes them."""
 
@@ -285,6 +322,9 @@ class FieldTree:
     # of /Fields that is no dictionary.
     invalid: bool
     cut: bool  # a node 32 levels below a root has /Kids, which were not followed
+    # QPDF warned while building the field tree in its view of the call (any
+    # entry or value); fields() then gives Unknown for the whole call.
+    unreadable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -979,10 +1019,14 @@ class ObjectReader(Protocol):
 
     def page_count(self) -> int: ...
 
-    def object_count(self) -> int | None: ...
+    def trailer_size(self) -> int | None: ...
 
     def objects_as_written(self) -> bool:
         """Whether each compressed object is named once in its stream, at its index."""
+        ...
+
+    def tokens_read_otherwise(self) -> str | None:
+        """First number over 256 bytes or wrong-generation reference in syntax (#220)."""
         ...
 
     def security_handler_revision(self) -> int | None:

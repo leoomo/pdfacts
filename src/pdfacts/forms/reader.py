@@ -160,6 +160,8 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
     nodes = _nodes(tree)
     if tree is None:
         return ()
+    if tree.unreadable:
+        return _unreadable("QPDF warns while reading the field tree of /AcroForm")
     if tree.invalid:
         return _invalid("the field tree of /AcroForm is not valid")
     if tree.cut:
@@ -636,7 +638,11 @@ _ABSENT = (_OBJECT_UNKNOWN, _OBJECT_NULLOBJ)
 
 
 def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown:
-    """The widgets of one page, their facts checked against what PDFium reads."""
+    """The widgets of one page, their facts checked against what PDFium reads.
+
+    Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+    deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     page = document.pages[page_index]  # the index checks of Document._page
@@ -694,7 +700,22 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 
 def fields(document: Document) -> tuple[Field, ...] | Unknown:
-    """The terminal fields of the document, depth first from /AcroForm /Fields."""
+    """The terminal fields of the document, depth first from /AcroForm /Fields.
+
+    `Unknown` with reason `unreadable` for the whole call where QPDF warns
+    that it mis-read an object while the field tree's own view opens, or warns
+    while building the tree in that view — resolving `/AcroForm` or
+    `/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
+    value of the tree. Clean `null` or missing `/V` still gives `None` and a
+    clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
+    a name has a stray `#` does not by itself give this whole-call unknown:
+    such a name keeps its own `invalid-in-file` rule ("Text strings and
+    names"); nor does a duplicated key that "Limits" relaxes (#195), whose
+    last value is read.
+
+    Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+    and EngineError (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     with document._access() as access:

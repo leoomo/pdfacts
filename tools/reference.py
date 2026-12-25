@@ -25,7 +25,7 @@ FILE = Path(__file__).resolve().parents[1] / "docs" / "reference.md"
 
 SECTIONS: dict[str, tuple[str, ...]] = {
     "Open a file": ("open", "Document", "Pages"),
-    "A page": ("Page", "PageGeometry", "PageRef", "Bitmap", "Colour"),
+    "A page": ("Page", "PageGeometry", "PageRef", "Bitmap", "PixelFormat"),
     "Values and what is unknown": ("Unknown", "UnknownReason", "Name", "NameEncoding"),
     "Text": ("glyphs", "words", "lines", "TextRules", "Glyph", "GlyphRef", "Word", "Line"),
     "Forms": (
@@ -39,7 +39,15 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "BorderStyle",
         "DeviceColour",
     ),
-    "Annotations": ("annotations", "Annotation", "AnnotationAppearance", "AnnotationRef"),
+    "Annotations": (
+        "annotations",
+        "Annotation",
+        "AnnotationAppearance",
+        "appearances",
+        "AppearanceStream",
+        "AppearanceKind",
+        "AnnotationRef",
+    ),
     "Paths and images": (
         "paths",
         "images",

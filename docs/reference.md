@@ -71,10 +71,10 @@ Document.pages -> Pages
 
 The pages, each read when it is first asked for.
 
-#### Document.object_count
+#### Document.trailer_size
 
 ```python
-Document.object_count -> int | Unknown
+Document.trailer_size -> int | Unknown
 ```
 
 The /Size of the trailer, as QPDF reads it.
@@ -161,7 +161,7 @@ Page.render(
     scale: float = 1.0,
     *,
     region: Rect | None = None,
-    colour: Colour | str = Colour.GREY,
+    pixel_format: PixelFormat | str = PixelFormat.GREY,
 ) -> Bitmap
 ```
 
@@ -198,7 +198,9 @@ Where a page is visible, how it is turned, and the transforms to show it.
 
 - `index`: The page's index, from 0.
 - `visible_box`: The media box intersected with the crop box, in user
-  space.
+  space. With no `/MediaBox` on the page or inherited, PDFium takes
+  612 by 792, US Letter, before cropping; where QPDF reads that page, it
+  warns of the substitution in `Document.warnings`.
 - `rotation`: Clockwise: 0, 90, 180 or 270.
 - `user_unit`: The file's `/UserUnit`, the size of a user space unit in
   1/72 inch; 1.0 where the file does not state it. It does not scale
@@ -264,7 +266,7 @@ class Bitmap:
     height: int
     row_length: int
     channels: int
-    colour: Colour
+    pixel_format: PixelFormat
     data: bytes
     scale: float
     display_region: Rect
@@ -280,7 +282,7 @@ a copy; the bitmap holds no memory of the engine.
 - `width`, `height`: Columns and rows of pixels.
 - `row_length`: Bytes per row; may be more than `width * channels`.
 - `channels`: Bytes per pixel, 1 for GREY and 3 for RGB.
-- `colour`: What the bytes of a pixel are, a `Colour`.
+- `pixel_format`: What the bytes of a pixel are, a `PixelFormat`.
 - `data`: `row_length * height` bytes; row 0 is the top.
 - `scale`: Pixels per user space unit, as asked for.
 - `display_region`: The rendered region in display space, cut to the page;
@@ -288,10 +290,10 @@ a copy; the bitmap holds no memory of the engine.
 - `display_to_pixel`: The `Matrix` from display space to pixel
   coordinates.
 
-### Colour
+### PixelFormat
 
 ```python
-class Colour(StrEnum):
+class PixelFormat(StrEnum):
     GREY = "grey"
     RGB = "rgb"
 ```
@@ -317,7 +319,8 @@ It has no truth value: `if value:` raises TypeError. Test it with
 `isinstance(value, pdfacts.Unknown)`. Two are equal where the reason and the
 detail are.
 
-- `reason`: An `UnknownReason`, for programs.
+- `reason`: An `UnknownReason`, for programs. It may be given as the
+  member's value, `Unknown("unreadable")`, and is read as the member.
 - `detail`: What happened, for people; not to be parsed, and empty where
   there is no more to say.
 
@@ -375,6 +378,7 @@ How a name's bytes became its text.
 glyphs(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Glyph, ...] | Unknown
 ```
@@ -382,12 +386,17 @@ glyphs(
 The page's glyphs in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### words
 
 ```python
 words(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Word, ...] | Unknown
 ```
@@ -395,18 +404,27 @@ words(
 The page's words in content order, by the rule set `rules`; or why
 they are unknown.
 
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
+
 ### lines
 
 ```python
 lines(
     document: Document,
     page_index: int,
+    *,
     rules: TextRules | str = TextRules.V1,
 ) -> tuple[Line, ...] | Unknown
 ```
 
 The page's lines in content order, by the rule set `rules`; or why
 they are unknown.
+
+Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
+LimitExceededError for deadline_seconds and max_items_per_page
+(docs/conventions.md, "Errors").
 
 ### TextRules
 
@@ -437,7 +455,7 @@ class Glyph:
     origin: Point | Unknown
     direction: float | Unknown
     size: float | Unknown
-    box: Quad | Unknown
+    quad: Quad | Unknown
     upright: bool | Unknown
     render_mode: int | Unknown
     hyphen: bool | Unknown
@@ -467,7 +485,7 @@ content, or several it gives at one origin, a ligature it expanded.
 - `direction`: The angle of the baseline, in degrees counterclockwise from
   the x axis, from 0 up to 360.
 - `size`: The font size across the baseline, in user space.
-- `box`: The advance box, its corners in the order: the start of the
+- `quad`: The advance box, a quadrilateral, its corners in the order: the start of the
   baseline at the descent, its end at the descent, its end at the ascent,
   its start at the ascent; known only where the origin, the direction and
   the size are.
@@ -561,6 +579,9 @@ widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
 
 The widgets of one page, their facts checked against what PDFium reads.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### fields
 
 ```python
@@ -568,6 +589,20 @@ fields(document: Document) -> tuple[Field, ...] | Unknown
 ```
 
 The terminal fields of the document, depth first from /AcroForm /Fields.
+
+`Unknown` with reason `unreadable` for the whole call where QPDF warns
+that it mis-read an object while the field tree's own view opens, or warns
+while building the tree in that view — resolving `/AcroForm` or
+`/Fields`, walking nodes, reading `/V`, `/DV`, `/Ff` or converting any
+value of the tree. Clean `null` or missing `/V` still gives `None` and a
+clean `null` or missing `/AcroForm` still gives `()`. QPDF's warning that
+a name has a stray `#` does not by itself give this whole-call unknown:
+such a name keeps its own `invalid-in-file` rule ("Text strings and
+names"); nor does a duplicated key that "Limits" relaxes (#195), whose
+last value is read.
+
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
 
 ### Widget
 
@@ -753,6 +788,9 @@ Each with its place and object, its rectangle and flags, and its
 /Contents, its /C colour and the appearance its /AP selects, as the file
 writes them. Or why they are unknown.
 
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### Annotation
 
 ```python
@@ -806,6 +844,110 @@ The appearance an annotation's /AP selects, as the file writes it.
 - `matrix`: Its `/Matrix`. None where the stream has none; unknown where it
   is not six finite numbers.
 
+### appearances
+
+```python
+appearances(
+    document: Document,
+    page_index: int,
+    max_bytes: int,
+) -> tuple[AppearanceStream, ...] | Unknown
+```
+
+The appearance streams the /AP of each annotation of the page names.
+
+Order: /Annots, then N, R, D, then the state names in byte order; widgets
+included. `max_bytes` (an int of at least 0, never a bool) bounds the
+decoded stream data read in one call, each distinct stream object counted
+once: items naming the same stream share its data (with `/N` and `/R`
+naming one 3-byte stream and `max_bytes=3`, both items have those three
+bytes in `data`). Which steps read streams and how the budget is spent do
+not depend on the order of `/Annots`. Where the page's list of annotations
+is unknown it gives the same `Unknown` as `annotations()`: an `Unknown` of
+QPDF's file values or of the page's object number is forwarded unchanged
+(its reason and detail are kept, so its reason can be `invalid-in-file` or
+`engines-disagree`); `invalid-in-file` is given where `/Annots` is not an
+array (and QPDF has lost no value), `engines-disagree` where QPDF and PDFium
+count different entries, and `unreadable` where QPDF has warned that it
+misread an object of the file. It also gives `Unknown` with reason
+`unreadable` where an entry of `/Annots` fails so that an `AnnotationRef`
+with its subtype name cannot be made, where the written bytes of `/Annots`
+cannot be bound unambiguously to its entries (their byte spans are never
+taken by array position), or where the eight quiet views of the call run
+out (detail saying the views are spent); `/AP` itself is read only in quiet
+views.
+The deadline (`deadline_seconds`) is also checked on a page already loaded.
+
+### AppearanceStream
+
+```python
+class AppearanceStream:
+    _: KW_ONLY
+    annotation: AnnotationRef
+    kind: AppearanceKind | None
+    state: Name | None
+    ref: ObjectRef | None
+    bbox: Rect | None | Unknown
+    matrix: Matrix | None | Unknown
+    data: bytes | Unknown
+```
+
+One appearance stream (or one failed appearance entry) of an annotation's /AP.
+
+- `annotation`: the `AnnotationRef` of the annotation the item belongs to.
+- `kind`: the `/AP` entry (`AppearanceKind.NORMAL`, `ROLLOVER` or `DOWN`), or None
+  where `/AP` or the entry itself was no kind or failed before its kind was read.
+- `state`: the `Name` of the state in a states dictionary, also where that state
+  entry is not a stream or failed, or None for a stream directly under `/N`, `/R`
+  or `/D` and where no state is named. An empty state key `/` is a `Name` with
+  `raw=b''` (not None); a state key with no bytes (holding a null byte, as
+  `/A#00B`) gives None.
+- `ref`: the `ObjectRef` of the stream, or None where no stream is named, the
+  object is not a stream, or QPDF's reading step of the stream failed (warned
+  or raised). Never a reference from a failed step. Kept where only `data`
+  decoding failed or `max_bytes` was exceeded.
+- `bbox`: the stream's `/BBox` (`Rect` or `Unknown`), or None where no stream
+  is named or QPDF's reading step failed. None whenever `ref` is None, and
+  kept where only `data` is `Unknown`. An absent `/BBox` on a stream whose
+  reading step stayed silent gives None with `ref` known.
+- `matrix`: the stream's `/Matrix` (`Matrix` or `Unknown`), or None where no
+  stream is named or QPDF's reading step failed. None whenever `ref` is None,
+  and kept where only `data` is `Unknown`. An absent `/Matrix` on a stream
+  whose reading step stayed silent gives None with `ref` known.
+- `data`: the decoded stream bytes, or `Unknown` (`unreadable` where reading
+  or decoding failed, `invalid-in-file` where the entry is not an appearance
+  stream, or `not-read` where it exceeds the bound or has a filter or `/F`
+  pdfacts does not read under the bound).
+
+Absent, failed and value are kept apart while reading: an entry that is null or a
+dangling reference read as null without warning is absent and gives no item; a
+reading that failed gives `Unknown` with reason `unreadable` and never a known `ref`.
+Two states naming one failed object both give `unreadable`. Where QPDF gives
+any warning while planning the page's appearances (page, ancestors, `/Annots`,
+entries, `/AP` or object streams), every planned item of that page is given
+one failed row (`kind`, `state`, `ref`, `bbox`, `matrix` None, `data` unknown
+`unreadable`). Where an entry of `/Annots` fails so that an `AnnotationRef`
+with its subtype name cannot be made, `appearances()` gives one whole-call
+`Unknown` (`unreadable`) instead of items.
+`max_bytes` bounds the decoded stream data read in one call: each distinct
+stream object is read and charged against the budget once, and every item
+naming it shares its bytes. With `/N` and `/R` naming one 3-byte stream and
+`max_bytes=3`, both items give all three bytes in `data` and the budget is
+then spent (for Flate, decoded to at most one byte more than the remaining
+bound). It is not a bound on the sum of `data` lengths over all items, on
+compressed input size, or on all decompression work.
+
+### AppearanceKind
+
+```python
+class AppearanceKind(StrEnum):
+    NORMAL = "N"
+    ROLLOVER = "R"
+    DOWN = "D"
+```
+
+Which /AP entry a stream is written under: /N, /R or /D.
+
 ### AnnotationRef
 
 ```python
@@ -837,6 +979,20 @@ paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown
 
 The paths the page draws, in drawing order; or why they are unknown.
 
+On every page: `Unknown` with reason `invalid-in-file` for the whole page
+where QPDF's reading finds a listed operator with operands wrong in type
+or count — except that on a page (or selected appearance) that sets a
+pattern colour, a fault in a colour operator keeps the documented pattern
+colour answer and does not hide a later non-colour fault — and `Unknown`
+with reason `unreadable` where an exception in the operand scan stops a
+scope, unless that scope is an annotation whose facts are already unknown
+(docs/conventions.md, "Paths and images"). `images()` is not affected by
+this check. Subpaths carry `written_as`, how QPDF's walk read their origin,
+independent of `shape`, `rect` and `quad`.
+
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
+
 ### images
 
 ```python
@@ -844,6 +1000,9 @@ images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown
 ```
 
 The images the page places, in drawing order; or why they are unknown.
+
+Raises TypeError, the errors of `pages[i]`, and LimitExceededError for
+deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
 
 ### Path
 
@@ -1141,26 +1300,32 @@ The file's objects, each page's /Contents, its encryption and its active
 content, read through QPDF, every object read (docs/conventions.md,
 "Inspection").
 
+Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+and EngineError (docs/conventions.md, "Errors").
+
 ### scripts
 
 ```python
-scripts(document: Document, *, max_bytes: int) -> tuple[Script, ...] | Unknown
+scripts(document: Document, *, max_script_bytes: int) -> tuple[Script, ...] | Unknown
 ```
 
 The script of each action of kind `JavaScript`, in the order of
 `inspect(document).active_content.actions`; unknown where that is.
 
-All scripts together take no more than `max_bytes` bytes, as they stand
+All scripts together take no more than `max_script_bytes` bytes, as they stand
 in the file after decoding. A script several actions share counts once.
 One that does not fit what the scripts before it left is unknown,
 `not-read`; the ones after it are still read where they fit.
+
+Raises TypeError, ValueError for a negative max_script_bytes, and the errors of
+inspect() (docs/conventions.md, "Errors").
 
 ### Inspection
 
 ```python
 class Inspection:
     _: KW_ONLY
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -1171,7 +1336,7 @@ class Inspection:
 
 What pdfacts reads of a file's structure and its active content, through QPDF.
 
-- `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+- `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
 - `objects`: The objects by kind.
 - `pages`: A `PageContents` for each page, in page order.
 - `contents`: What each page's /Contents names, in the order the pages
@@ -1211,7 +1376,7 @@ class PageContents:
     ref: ObjectRef
     form: ContentsForm
     array: ObjectRef | None
-    contents: int
+    contents_index: int
 ```
 
 What a page writes in /Contents.
@@ -1221,7 +1386,7 @@ What a page writes in /Contents.
   against PDFium as a PageRef's is ("Object identity").
 - `form`: The `ContentsForm` of its `/Contents`.
 - `array`: The object of an indirect array; None otherwise.
-- `contents`: What `/Contents` names, as an index into
+- `contents_index`: What `/Contents` names, as an index into
   `Inspection.contents`. Pages whose `/Contents` is the same stream or the
   same indirect array give the same index.
 
@@ -1412,9 +1577,9 @@ class ActiveContent:
 
 A file's actions, the entries that name them, its XFA and its embedded files.
 
-Every index points into its list: Action.next and ActionTrigger.action
+Every index points into its list: Action.next_index and ActionTrigger.action_index
 into `sequences` and `actions`, the entries of `sequences` into
-`actions`, EmbeddedFile.streams into `embedded_streams`.
+`actions`, EmbeddedFile.streams_index into `embedded_streams`.
 
 - `actions`: Every action, each once, in the order docs/conventions.md
   states.
@@ -1439,7 +1604,7 @@ class ActionTrigger:
     page_index: int | None
     annotation_index: int | None
     event: str | None
-    action: int
+    action_index: int
 ```
 
 An entry that names an action to run.
@@ -1455,7 +1620,7 @@ An entry that names an action to run.
   page alone for PAGE; None otherwise.
 - `event`: The entry's key as text: "OpenAction", "A", or an event of /AA;
   None for an entry of the name tree, whose key is a string.
-- `action`: The action the entry names, as an index into
+- `action_index`: The action the entry names, as an index into
   ActiveContent.actions.
 
 ### ActionPlace
@@ -1490,7 +1655,7 @@ class Action:
     _: KW_ONLY
     kind: Name | None | Unknown
     ref: ObjectRef
-    next: int | None
+    next_index: int | None
     fields: tuple[str | ObjectRef, ...] | None | Unknown = None
     flags: int | None | Unknown = None
 ```
@@ -1500,7 +1665,7 @@ An action dictionary, or a stream read as its dictionary.
 - `kind`: /S; None where absent; unknown, invalid, where it is no name.
 - `ref`: The object the dictionary is written in: its own, or the one that
   holds it.
-- `next`: The actions its /Next names, as an index into
+- `next_index`: The actions its /Next names, as an index into
   ActiveContent.sequences; None where /Next names none.
 - `fields`: The /Fields of an action of kind ResetForm or SubmitForm, as
   written: a string for each string, the ObjectRef for each reference.
@@ -1533,13 +1698,13 @@ The script of one action of kind `JavaScript`.
 class EmbeddedFile:
     _: KW_ONLY
     specification: ObjectRef
-    streams: int
+    streams_index: int
 ```
 
 A file specification whose /EF names its embedded file streams.
 
 - `specification`: The object the file specification is written in.
-- `streams`: The streams its /EF names, as an index into
+- `streams_index`: The streams its /EF names, as an index into
   ActiveContent.embedded_streams.
 
 ### ObjectRef
@@ -2159,14 +2324,6 @@ The versions a fact depends on, and the font policy.
   it.
 - `font_policy`: The active `FontPolicy`, which changes the facts; None until
   the runtime has started.
-
-#### EngineInfo.as_dict
-
-```python
-EngineInfo.as_dict() -> dict[str, object]
-```
-
-The fields by name, for a receipt written as JSON.
 
 ### capabilities
 

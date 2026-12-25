@@ -107,7 +107,7 @@ class PageContents:
       against PDFium as a PageRef's is ("Object identity").
     - `form`: The `ContentsForm` of its `/Contents`.
     - `array`: The object of an indirect array; None otherwise.
-    - `contents`: What `/Contents` names, as an index into
+    - `contents_index`: What `/Contents` names, as an index into
       `Inspection.contents`. Pages whose `/Contents` is the same stream or the
       same indirect array give the same index.
     """
@@ -116,7 +116,7 @@ class PageContents:
     ref: ObjectRef
     form: ContentsForm
     array: ObjectRef | None
-    contents: int
+    contents_index: int
 
     def __post_init__(self) -> None:
         _check_count("page_index", self.page_index)
@@ -126,7 +126,7 @@ class PageContents:
             raise ValueError("array is an ObjectRef exactly where the form is an indirect array")
         if self.array is not None:
             _check_type("array", self.array, ObjectRef)
-        _check_count("contents", self.contents)
+        _check_count("contents_index", self.contents_index)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -361,7 +361,7 @@ class Encryption:
 class Inspection:
     """What pdfacts reads of a file's structure and its active content, through QPDF.
 
-    - `size`: The trailer's `/Size`, as `Document.object_count` gives it.
+    - `trailer_size`: The trailer's `/Size`, as `Document.trailer_size` gives it.
     - `objects`: The objects by kind.
     - `pages`: A `PageContents` for each page, in page order.
     - `contents`: What each page's /Contents names, in the order the pages
@@ -373,7 +373,7 @@ class Inspection:
       inspection.
     """
 
-    size: int | Unknown
+    trailer_size: int | Unknown
     objects: ObjectCounts | Unknown
     pages: tuple[PageContents, ...] | Unknown
     contents: tuple[Contents, ...] | Unknown
@@ -382,9 +382,9 @@ class Inspection:
     warnings: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.size, Unknown):
-            _check_count("size", self.size)
-            if self.size == 0:
+        if not isinstance(self.trailer_size, Unknown):
+            _check_count("trailer_size", self.trailer_size)
+            if self.trailer_size == 0:
                 raise ValueError("/Size is a whole number above 0")
         if not isinstance(self.objects, Unknown):
             _check_type("objects", self.objects, ObjectCounts)
@@ -398,9 +398,11 @@ class Inspection:
             for index, page in enumerate(self.pages):
                 if page.page_index != index:
                     raise ValueError(f"the page at {index} gives the index {page.page_index}")
-                if page.contents >= len(self.contents):
-                    raise ValueError(f"the page at {index} names contents {page.contents} of none")
-                named = self.contents[page.contents]
+                if page.contents_index >= len(self.contents):
+                    raise ValueError(
+                        f"the page at {index} names contents {page.contents_index} of none"
+                    )
+                named = self.contents[page.contents_index]
                 shape = _SHAPES.get(page.form)
                 if shape is not None and (len(named.streams), named.others) != shape:
                     raise ValueError(
@@ -415,14 +417,14 @@ class Inspection:
                 elif page.form is ContentsForm.STREAM:
                     key = named.streams[0].ref
                 if key in listed:
-                    if listed[key] != page.contents:
+                    if listed[key] != page.contents_index:
                         raise ValueError("pages that name one stream or array give one index")
-                elif page.contents != len(listed):
+                elif page.contents_index != len(listed):
                     raise ValueError(
                         "contents are in the order the pages first name them, each once"
                     )
                 else:
-                    listed[key] = page.contents
+                    listed[key] = page.contents_index
             if len(listed) != len(self.contents):
                 raise ValueError("every contents is named by a page")
         if self.encryption is not None:
@@ -434,15 +436,19 @@ class Inspection:
 def inspect(document: Document) -> Inspection:
     """The file's objects, each page's /Contents, its encryption and its active
     content, read through QPDF, every object read (docs/conventions.md,
-    "Inspection")."""
+    "Inspection").
+
+    Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
+    and EngineError (docs/conventions.md, "Errors").
+    """
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
-    size = document.object_count
+    size = document.trailer_size
     with document._access() as access:
         if access.qpdf_unknown is not None:
             unknown = access.qpdf_unknown
             return Inspection(
-                size=size,
+                trailer_size=size,
                 objects=unknown,
                 pages=unknown,
                 contents=unknown,
@@ -485,7 +491,7 @@ def inspect(document: Document) -> Inspection:
         else:
             pages, contents = _pages(structure.page_objects, structure.pages)
     return Inspection(
-        size=size,
+        trailer_size=size,
         objects=objects,
         pages=pages,
         contents=contents,
@@ -558,7 +564,7 @@ def _pages(
                 ref=_ref(objgen),
                 form=_FORMS[one.form],
                 array=None if one.array_object is None else _ref(one.array_object),
-                contents=listed[key],
+                contents_index=listed[key],
             )
         )
     return tuple(pages), tuple(contents)
