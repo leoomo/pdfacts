@@ -1588,6 +1588,14 @@ What each entry raises (measured, 2026-10-06):
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
 
+With `max_content_bytes_per_page` set (#213), `open()` also raises
+`LimitUncheckedError` if QPDF's values are unknown for the whole document.
+This includes the file-wide check for engine disagreement (#220). If both
+page limits need those values, the error names `max_forms_per_page` first.
+When a page is first read, `pages[i]` and readers that use it can raise
+`LimitExceededError` or `LimitUncheckedError` for the byte limit (see
+"Limits").
+
 A `Document`, a `Page` and a `Pages` are not copied and not pickled:
 `copy.copy()`, `copy.deepcopy()` and `pickle` raise `TypeError`, for a copy
 would share the engines' handles with the original.

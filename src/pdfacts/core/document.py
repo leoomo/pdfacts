@@ -877,7 +877,11 @@ def _open(
             revision = _pdfium_call(pdfium.security_handler_revision)
             qpdf, qpdf_unknown = _open_qpdf(data, password, page_count, revision)
             if (
-                (limits.max_objects is not None or limits.max_forms_per_page is not None)
+                (
+                    limits.max_objects is not None
+                    or limits.max_forms_per_page is not None
+                    or limits.max_content_bytes_per_page is not None
+                )
                 and qpdf is not None
                 and qpdf_unknown is None
             ):

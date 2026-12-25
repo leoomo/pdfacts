@@ -36,9 +36,9 @@ from synthetic.builder import build, stream
 
 
 def padded(base: bytes, total: int) -> bytes:
-    """`base` padded with a comment of zeros to exact byte length `total`."""
+    """Pad to `total` bytes without introducing a long numeric run (#220)."""
     assert base.endswith(b" ") and total >= len(base) + 2
-    return base + b"%" + b"0" * (total - len(base) - 2) + b"\n"
+    return base + b"%" + b"x" * (total - len(base) - 2) + b"\n"
 
 
 def form_body(body: bytes, extra: bytes = b"") -> bytes:
@@ -677,6 +677,25 @@ def test_without_byte_limit_nothing_extra_runs(monkeypatch):
         assert isinstance(pdfacts.paths(doc, 0), tuple)
     with pdfacts.open(data, limits=Limits(max_forms_per_page=50)) as doc:
         assert isinstance(pdfacts.paths(doc, 0), tuple)
+
+
+@pytest.mark.parametrize(
+    "forms, name, allowed",
+    [(None, "max_content_bytes_per_page", 10_000), (10, "max_forms_per_page", 10)],
+    ids=["bytes-only", "both"],
+)
+def test_open_checks_file_wide_numeric_disagreement_before_the_byte_walk(forms, name, allowed):
+    from test_tokens_read_otherwise import raw_long_detail
+
+    # The file-wide rule includes numeric runs in comments (#220). Both
+    # streams fit the budget, but only the first fits the 256-byte rule.
+    limits = Limits(max_forms_per_page=forms, max_content_bytes_per_page=10_000)
+    with pdfacts.open(page_pdf([b"%" + b"0" * 256 + b"\nq Q"]), limits=limits) as doc:
+        doc.pages[0]
+    with pytest.raises(LimitUncheckedError) as raised:
+        pdfacts.open(page_pdf([b"%" + b"0" * 257 + b"\nq Q"]), limits=limits)
+    assert (raised.value.limit, raised.value.allowed) == (name, allowed)
+    assert raised.value.reason == Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(257))
 
 
 def test_open_refuses_qpdf_unknown_for_either_limit(monkeypatch):
