@@ -204,7 +204,8 @@ def test_an_inner_array_that_hides_no_operator_from_pdfium_is_counted(content):
 def test_a_pattern_set_after_an_inner_array_leaves_the_colour_unknown():
     """PDFium fills with the green pattern it reads after the inner ]; QPDF
     sees no pattern, and the white PDFium reports was given as known."""
-    data = page(b"[ [ 1 ] /Pattern cs /P scn ] 10 10 30 30 re f")
+    # BT takes the array so re has just its four operands in the path scan.
+    data = page(b"[ [ 1 ] /Pattern cs /P scn ] BT ET 10 10 30 30 re f")
     assert rendered_at(data, 25, 25) == (0, 255, 0)
     with pdfacts.open(data) as document:
         found = pdfacts.paths(document, 0)
@@ -248,7 +249,8 @@ def test_a_pattern_hidden_in_the_review_shapes_leaves_the_colour_unknown(written
     """PDFium fills with the green pattern; QPDF sees none, and the grey
     PDFium reports for a coloured tiling pattern was given as known."""
     content = shape(written, b"/Pattern cs /P scn", b"/Pattern 1 /P 1")
-    data = page(content + b" 10 10 30 30 re f")
+    # Separate the operand from re, as in the inner array case above.
+    data = page(content + b" BT ET 10 10 30 30 re f")
     assert rendered_at(data, 25, 25) == (0, 255, 0)
     with pdfacts.open(data) as document:
         found = pdfacts.paths(document, 0)

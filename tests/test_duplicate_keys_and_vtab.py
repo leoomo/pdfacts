@@ -1890,7 +1890,6 @@ def test_vtab_in_joined_content_streams_string_colours_known(order: int):
         pytest.param(b"BT /F1 12 Tf [(L)\x0b(R)] TJ ET", id="between-TJ-elems-next-to-paren"),
         pytest.param(b"BT\x0b/F1 12 Tf (AB) Tj ET", id="between-BT-and-slash"),
         pytest.param(b"BT /F1 12 Tf (A) Tj\x0b(B) Tj ET", id="between-two-shows"),
-        pytest.param(b"0\x0b0 m 40 0 l S", id="between-digits"),
     ],
 )
 def test_vtab_outside_string_keeps_rule_even_next_to_delimiters(snippet: bytes):
@@ -1904,6 +1903,27 @@ def test_vtab_outside_string_keeps_rule_even_next_to_delimiters(snippet: bytes):
         p = pdfacts.paths(doc, 0)
         assert isinstance(p, tuple) and p
         assert all(x.fill_colour == UNPAIRED_FILL_UNKNOWN for x in p), p
+
+
+def test_vtab_between_digits_gives_unknown_paths_on_m():
+    # 0\x0b0 before m: QPDF takes 0x0B for white space and reads `0 0 m`, PDFium
+    # does not. Rendered with PDFium 161.0.8216.0 this draws only the page's two
+    # _PC rectangles, pixel-identical to _PC alone (clean `0 0 m 40 0 l S` draws
+    # a third path instead). In the operand scan's copy 0x0B is replaced by
+    # non-white-space 0x01, so m reaches the scan without its two numbers.
+    data = _pattern_page_with_content(_PC + b"0\x0b0 m 40 0 l S")
+    q = qpdf_backend.QpdfDocument.open(data, None)
+    try:
+        assert q.page_painted(0, 10) is None
+    finally:
+        q.close()
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        images = pdfacts.images(doc, 0)
+    assert found == Unknown(UnknownReason.INVALID, "m with operands ISO 32000-1 does not allow"), (
+        found
+    )
+    assert isinstance(images, tuple), images
 
 
 @pytest.mark.parametrize(
@@ -2326,7 +2346,10 @@ def test_vtab_string_scan_memory_stays_small_for_many_strings():
     import tracemalloc
 
     # 100k strings each holding a raw 0x0B inside the string token (~0.6 MB of stream).
-    chunk = b"(a\x0b) 0 0 m 1 0 l S "
+    # The string sits in a text-showing operator so it is consumed by Tj: written
+    # bare before `0 0 m`, it would be a third operand of `m` and #276 gives the
+    # page Unknown before the stream is read.
+    chunk = b"BT (a\x0b) Tj ET "
     content = _PC + chunk * 100_000
     data = _pattern_page_with_content(content)
     with pdfacts.open(data) as doc:
