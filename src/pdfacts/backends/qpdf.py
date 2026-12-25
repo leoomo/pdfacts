@@ -3457,7 +3457,8 @@ class _ContentParser(pikepdf.StreamParser):
         self._read = read
         # What gives the bytes of the content, read once and only where an
         # operand may be a dictionary PDFium ends earlier.
-        self._source = source
+        # A strict reader is not given _HIDDEN_BY_DICTIONARY (see above).
+        self._source = None if strict else source
         self._data: bytes | None = None
         self._ops_map = ops_map
         self._lookups = lookups
@@ -3532,7 +3533,6 @@ class _ContentParser(pikepdf.StreamParser):
             return
         if (
             length > 4
-            and not self._strict
             and self._source is not None
             and (
                 item is None or (isinstance(item, pikepdf.Dictionary) and _pdfium_may_give_up(item))
