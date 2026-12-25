@@ -1304,3 +1304,59 @@ def test_a_header_is_checked_once_however_many_objects_it_holds(monkeypatch):
     with pdfacts.open(object_stream_file(compressed, indices)) as document:
         assert document.pages[0].ref.object_number == 4
     assert len(looked_through) <= 2
+
+
+def three_pages(units: tuple[bytes, bytes, bytes], pages_node: bytes = b"", **objects) -> bytes:
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> %s >>"
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 %s >>" % pages_node,
+            3: page % units[0],
+            4: page % units[1],
+            5: page % units[2],
+            **{int(key[1:]): value for key, value in objects.items()},
+        },
+        1,
+    )
+
+
+ORDERS = [(0, 1, 2), (2, 1, 0), (1, 2, 0)]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        three_pages((b"/UserUnit 2", b"", b"/UserUnit 6 0 R"), o6=b"3"),
+        # /UserUnit is not inherited: one on the node of the tree is stray.
+        three_pages((b"", b"/UserUnit 2", b""), pages_node=b"/UserUnit 5"),
+        three_pages((b"/UserUnit /A#zz", b"/UserUnit 2", b"/Foo /B#zz")),
+        three_pages((b"", b"/UserUnit 6 0 R", b"/UserUnit 2"), o6=b"]"),
+        three_pages((b"/UserUnit 2 /Foo ]", b"", b"/UserUnit 3")),
+        # QPDF warns once for a shared object. With two damaged objects,
+        # their warnings must arrive in page order even on a reverse read.
+        three_pages((b"/UserUnit 6 0 R", b"", b"/UserUnit 6 0 R"), o6=b"]"),
+        three_pages((b"/UserUnit 6 0 R", b"", b"/UserUnit 7 0 R"), o6=b"]", o7=b">>"),
+    ],
+    ids=[
+        "clean",
+        "stray on the tree",
+        "stray # names",
+        "unreadable",
+        "damaged beside",
+        "shared damaged unit",
+        "two damaged units",
+    ],
+)
+def test_units_and_warnings_do_not_depend_on_the_order_pages_are_read(data):
+    """Geometry read in three orders, and after inspect(), which reads every
+    object: the same unit for each page and the same warnings (#308)."""
+    seen = []
+    for order in (*ORDERS, "inspect"):
+        with pdfacts.open(data) as document_:
+            if order == "inspect":
+                pdfacts.inspect(document_)
+                order = ORDERS[0]
+            units = {index: document_.pages[index].geometry.user_unit for index in order}
+            seen.append(([units[index] for index in range(3)], document_.warnings))
+    assert all(found == seen[0] for found in seen), seen
