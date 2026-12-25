@@ -203,6 +203,17 @@ may break callers.
   "Deprecated" and "Removed" headings of this changelog. README lists what is
   not covered, `pdfacts.backends` among it, and SECURITY.md which
   versions receive fixes: the newest release only (#273).
+- Update callers for these renames (#281). The old names have no aliases.
+  - Use `Document.trailer_size` in place of `Document.object_count`. The
+    trailer's `/Size` includes unused object numbers.
+  - Use `Glyph.quad` in place of `Glyph.box`. It holds a quadrilateral when
+    known. `Word.box` and `Line.box` still hold rectangles.
+  - Replace `Colour` with `PixelFormat`, `Bitmap.colour` with
+    `Bitmap.pixel_format` and `Page.render(colour=...)` with
+    `Page.render(pixel_format=...)`.
+  - In development builds, `scripts(document, max_bytes=N)` became
+    `scripts(document, max_script_bytes=N)`. The input file limit remains
+    `Limits.max_bytes`.
 - `scripts()` takes its allowance by name only:
   `scripts(document, max_script_bytes=N)`. Given by position, it raises `TypeError`. `scripts(document, 0)` read like a
   page reader's call, but it reads the whole file, here with an allowance of
