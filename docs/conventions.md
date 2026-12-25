@@ -725,7 +725,7 @@ With the round-12 rule A (raw run scan with single-line hex excuse, span and
 object-stream checks without bracket/string-end refusals, offset-0 entries
 skipped, plus open-time trailer/catalog/page-tree mis-read warnings),
 measured on both corpora (104 form files and 64 of 67 general files that open
-on `main` `8e3a152`; all 171 inputs hash-verified): all 168 files that open
+on `main` `913a93b`; all 171 inputs hash-verified): all 168 files that open
 have no rule A finding and give `trailer_size`, `glyphs(V2)`, `paths()`,
 `images()` and warnings identical to `main` (0 over-refused; all 12 signed
 files and the form-corpus file with offset-0 xref entries give `main`'s
