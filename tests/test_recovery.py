@@ -1103,18 +1103,28 @@ def test_a_crafted_file_is_read_once(name):
 
 
 @pytest.mark.parametrize(
-    "tail",
-    [b"1 %1 " * 200_000 + b"\n", b"%1\n" * 100_000],
+    ("unit", "end", "count"),
+    [(b"1 %1 ", b"\n", 24_000), (b"%1\n", b"", 16_000)],
     ids=["numbers and comments on one line", "comment lines each holding a number"],
 )
-def test_crafted_text_after_the_last_revision_is_read_once(tail):
+def test_crafted_text_after_the_last_revision_is_read_once(unit, end, count):
     # An object header looked for from every number, its gaps read through
-    # every comment that follows each time, would take many seconds. None is
-    # there.
-    data = cases.plain_page().data + tail
-    started = time.perf_counter()
-    assert pdfacts.recover(data).page_count == 1
-    assert time.perf_counter() - started < 5
+    # every comment that follows each time, would take a time that grows with
+    # the square of the text. None is there. Eight times the text has to take
+    # well under 64 times as long; a bound in seconds would measure the
+    # machine (#304).
+    def fastest(units: int) -> float:
+        data = cases.plain_page().data + unit * units + end
+        times = []
+        for _ in range(3):
+            started = time.process_time()
+            assert pdfacts.recover(data).page_count == 1
+            times.append(time.process_time() - started)
+        return min(times)
+
+    small = fastest(count // 8)
+    large = fastest(count)
+    assert large < 24 * max(small, 1e-3), (small, large)
 
 
 XMP = (

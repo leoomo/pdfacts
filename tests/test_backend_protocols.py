@@ -66,6 +66,7 @@ def test_the_page_object_has_the_fields_of_issue_10_and_is_frozen():
         "rotate",
         "user_unit",
         "user_unit_invalid",
+        "user_unit_unreadable",
     ]
     page = PageObject(4, 0, (0.0, 0.0, 400.0, 300.0), None, None, None, False)
     with pytest.raises(dataclasses.FrozenInstanceError):

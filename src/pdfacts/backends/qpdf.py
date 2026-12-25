@@ -351,6 +351,9 @@ class QpdfDocument:
         data: bytes,
         password: str | None,
         encrypt_objgen: tuple[int, int] | None = None,
+        walk_said: tuple[str, ...] = (),
+        units: tuple[tuple[float | None, bool], ...] | None = (),
+        units_said: tuple[str, ...] = (),
     ) -> None:
         # Use open(); this takes documents that are already open.
         self._encrypt_objgen = encrypt_objgen
@@ -400,6 +403,14 @@ class QpdfDocument:
         self._annotation_view = _QuietView(data, password, self._loses_a_value)
         self._hdr_origin_ready = False
         self._hdr_origin: int | None = None
+        # What the walk of open() said, then the /UserUnit of every page as
+        # open() read it from the walked view (_read_units), None where open()
+        # judged that QPDF mis-read an object in the walk or in the units.
+        for message in (*walk_said, *units_said):
+            if message not in self._known_warnings:
+                self._warnings.append(message)
+                self._known_warnings.add(message)
+        self._units = units
         self._closed = False
 
     @classmethod
@@ -423,6 +434,7 @@ class QpdfDocument:
                 # Walked now, so that what QPDF changed is among the warnings
                 # from the start.
                 pages = tuple(page.obj.objgen for page in walked.pages)
+                walk_said, units, units_said = _read_units(walked, pages)
                 as_written, table, objects_as_written = _prepared(unwalked)
                 encrypt_dict = unwalked.trailer.get("/Encrypt")
                 encrypt_objgen = (
@@ -430,6 +442,14 @@ class QpdfDocument:
                     if isinstance(encrypt_dict, pikepdf.Dictionary) and encrypt_dict.is_indirect
                     else None
                 )
+                # A warning that loses a value, by the rules of the walked view
+                # (#195), leaves the units unknown; a name with a stray # that
+                # QPDF keeps loses nothing.
+                walk_rules = _DupKeyRules(walked, data, encrypt_objgen)
+                if any(map(walk_rules.loses_a_value, walk_said)) or any(
+                    _KEPT_NAME.search(message) is None for message in units_said
+                ):
+                    units = None
         except BaseException:
             for view in views:
                 # The first exception is the one to report. MemoryError is
@@ -450,6 +470,9 @@ class QpdfDocument:
             data,
             password,
             encrypt_objgen=encrypt_objgen,
+            walk_said=walk_said,
+            units=units,
+            units_said=units_said,
         )
 
     def page_count(self) -> int:
@@ -805,7 +828,8 @@ class QpdfDocument:
         objgen = self._pages[index]
         with _translated():
             page = self._unwalked.get_object(objgen)
-            user_unit, user_unit_invalid = _user_unit(page.get("/UserUnit"))
+            units = self._units
+            user_unit, user_unit_invalid = (None, False) if units is None else units[index]
             return PageObject(
                 object_number=int(objgen[0]),
                 generation=int(objgen[1]),
@@ -814,6 +838,7 @@ class QpdfDocument:
                 rotate=_integer(_inherited(page, "/Rotate")),
                 user_unit=user_unit,
                 user_unit_invalid=user_unit_invalid,
+                user_unit_unreadable=units is None,
             )
 
     def structure(self) -> FileStructure:
@@ -3375,6 +3400,20 @@ _KEPT_NAMES = 4096
 # that may set a pattern colour.
 _PARSE_OPS_MAP = {b"Do": "Do", b"gs": "gs", b"scn": "scn", b"SCN": "SCN", b"Tf": "Tf"}
 _PATTERN_OPS_MAP = {b"Do": "Do", b"scn": "scn", b"SCN": "SCN", b"cs": "cs", b"CS": "CS"}
+# The most bytes of a name's syntax, its slash among them, that PDFium keeps
+# of an operand: it cuts a longer one and looks up what is left (measured,
+# PDFium 161.0.8216.0, #291). The count and the pattern check look up the name
+# of each operator they take; the text, those of Do, gs and Tf, while the
+# colours of glyphs refuse any name of a colour space or an XObject of more
+# than 84 bytes (_whole_name's bound, which every longer written name passes).
+_PDFIUM_NAME = 255
+_PARSE_LOOKUPS = frozenset(_PARSE_OPS_MAP.values())
+_PATTERN_LOOKUPS = frozenset(_PATTERN_OPS_MAP.values())
+_TEXT_LOOKUPS = frozenset({"Do", "gs", "Tf"})
+_LONG_NAME = (
+    "a name an operator looks up in the resources is written with more than"
+    f" the {_PDFIUM_NAME - 1} bytes after its slash that PDFium keeps"
+)
 
 
 class _ContentParser(pikepdf.StreamParser):
@@ -3394,6 +3433,10 @@ class _ContentParser(pikepdf.StreamParser):
     otherwise, what follows it is still seen. With `strict` the others are
     looked at too, for an operand that holds an operator, and a header is
     passed over.
+
+    Where an operator of `lookups` takes a name written longer than PDFium
+    keeps (_PDFIUM_NAME), the reading stops with the fault _LONG_NAME: PDFium
+    looks up the name cut short, QPDF the whole one (#291).
 
     `fault` says what is wrong with the content: such an operand, an operator
     that is not UTF-8, or an EI before the ID of its BI.
@@ -3415,14 +3458,19 @@ class _ContentParser(pikepdf.StreamParser):
         "_has_operands",
         "_inline",
         "_stopped",
+        "_long",
+        "_lookups",
         "fault",
         "raised",
     )
 
-    def __init__(self, read, ops_map=None, *, strict: bool = False) -> None:
+    def __init__(
+        self, read, ops_map=None, *, strict: bool = False, lookups: frozenset[str] = frozenset()
+    ) -> None:
         super().__init__()
         self._read = read
         self._ops_map = ops_map
+        self._lookups = lookups
         self._strict = strict
         self._headers = ops_map is None or strict
         self._operands: list = []
@@ -3435,6 +3483,9 @@ class _ContentParser(pikepdf.StreamParser):
         # waiting for the image itself; 3 after the image, waiting for EI.
         self._inline = 0
         self._stopped = False
+        # Whether a name written longer than PDFium keeps has come since the
+        # last operator.
+        self._long = False
         self.fault: str | None = None
         self.raised: Exception | None = None
 
@@ -3458,6 +3509,7 @@ class _ContentParser(pikepdf.StreamParser):
             operands, count = self._operands, self._count
             if count:
                 self._operands, self._count, self._broken = [], 0, False
+            long, self._long = self._long, False
             if op == b"BI" and self._headers:
                 self._inline = 1
                 return
@@ -3473,6 +3525,10 @@ class _ContentParser(pikepdf.StreamParser):
                         self.fault = "an operand that holds an operator"
                     return
             if name is not None:
+                if long and name in self._lookups:
+                    self.fault = _LONG_NAME
+                    self._stopped = True
+                    return
                 self._give(name, operands, count)
             return
         if self._inline:
@@ -3485,6 +3541,8 @@ class _ContentParser(pikepdf.StreamParser):
                 self._give(None, [offset, length], 2)
             return
         self._count += 1
+        if length > _PDFIUM_NAME and isinstance(item, pikepdf.Name):
+            self._long = True
         operands = self._operands
         operands.append(item)
         if len(operands) > _MAX_OPERANDS:
@@ -3507,11 +3565,13 @@ class _ContentParser(pikepdf.StreamParser):
             warnings.warn("Unexpected end of stream", stacklevel=2)
 
 
-def _parse_content(owner, read, ops_map=None, *, strict: bool = False) -> str | None:
+def _parse_content(
+    owner, read, ops_map=None, *, strict: bool = False, lookups: frozenset[str] = frozenset()
+) -> str | None:
     """Read `owner` to its end with _ContentParser, then raise what `read`
     raised, if it did; a failure of the reading itself comes before it. Gives
     the parser's `fault`."""
-    parser = _ContentParser(read, ops_map, strict=strict)
+    parser = _ContentParser(read, ops_map, strict=strict, lookups=lookups)
     # Private, for pikepdf's public way, Page.parse_contents, gives nothing
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
@@ -3872,7 +3932,8 @@ class _ParsedStreams:
             first, times = found.get(place, (name, 0))
             found[place] = (first, times + 1)
 
-        _parse_content(owner, read, _PARSE_OPS_MAP)
+        if fault := _parse_content(owner, read, _PARSE_OPS_MAP, lookups=_PARSE_LOOKUPS):
+            raise _CannotCount(fault)
         if key is not None:
             self._instructions[key] = found
         return found
@@ -4478,8 +4539,10 @@ def _read_text(
         elif op == "Do":
             _draw_form(values[0], context, depth, machine, fonts, states, colours, entered)
 
-    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True):
-        raise TextUnread("invalid-in-file", fault)
+    if fault := _parse_content(owner, read, _TEXT_OPS_MAP, strict=True, lookups=_TEXT_LOOKUPS):
+        # A name written longer than PDFium keeps is allowed by ISO 32000-1;
+        # the text is unknown because PDFium looks up another name.
+        raise TextUnread("unreadable" if fault == _LONG_NAME else "invalid-in-file", fault)
     colours.read_in(entered[-1] if entered else None, images)
 
 
@@ -5087,7 +5150,8 @@ def _pattern_in(
                 return True
         return False
 
-    _parse_content(owner, read, _PATTERN_OPS_MAP)
+    if fault := _parse_content(owner, read, _PATTERN_OPS_MAP, lookups=_PATTERN_LOOKUPS):
+        raise _CannotCount(fault)
     return found
 
 
@@ -7632,6 +7696,33 @@ def _integer(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return int(value)
+
+
+def _read_units(
+    walked: pikepdf.Pdf, pages: tuple[tuple[int, int], ...]
+) -> tuple[tuple[str, ...], tuple[tuple[float | None, bool], ...] | None, tuple[str, ...]]:
+    """What the walk said, the /UserUnit of each page as _user_unit gives it,
+    and what QPDF said while it read them; the units None where QPDF could
+    not read them (#288).
+
+    Read in open(), right after the walk and before anything else reads the
+    walked view, which nothing reads afterwards: so no other read can have
+    taken the warning of a damaged unit first, and the answer does not depend
+    on which page or fact is read first. QPDF warns of an object once, when it
+    first resolves it, and reads a damaged one as null, which is also what an
+    absent key gives. The walk resolves the page dictionaries, and an object
+    stream as a whole: a unit damaged in one is heard in the walk, so a
+    mis-read the walk heard leaves the units unknown too (QpdfDocument).
+    """
+    walk_said = tuple(str(message) for message in walked.get_warnings())
+    try:
+        units: tuple[tuple[float | None, bool], ...] | None = tuple(
+            _user_unit(walked.get_object(objgen).get("/UserUnit")) for objgen in pages
+        )
+    except pikepdf.PdfError:
+        units = None
+    units_said = tuple(str(message) for message in walked.get_warnings())
+    return walk_said, units, units_said
 
 
 def _user_unit(value: object) -> tuple[float | None, bool]:

@@ -1028,6 +1028,10 @@ def _intersection(first: Box, second: Box) -> Box | None:
 
 def _user_unit(page: PageObject) -> float | Unknown:
     """1.0 when absent, the default ISO 32000 defines; unknown when not usable."""
+    if page.user_unit_unreadable:
+        return Unknown(
+            UnknownReason.UNREADABLE, "QPDF warns while it reads the /UserUnit of the pages"
+        )
     if page.user_unit_invalid:
         return Unknown(UnknownReason.INVALID, "UserUnit is not a number greater than 0")
     if page.user_unit is None:

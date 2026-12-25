@@ -234,12 +234,14 @@ def resources(entries: bytes) -> bytes:
 
 
 def test_a_form_whose_name_pdfium_cuts():
-    """PDFium draws the blue b, at the place of the red a."""
+    """PDFium draws the blue b, at the place of the red a, which QPDF finds:
+    the text read from the content is unknown (#291; the red a before)."""
     names = resources(b"/XObject << " + WHOLE + b" 7 0 R " + SHORT + b" 8 0 R >>")
     data = file(LONG + b" Do", objects={3: names, 7: A_RED, 8: B_BLUE})
     assert [glyph.text for glyph in read(data, rules=TextRules.V1)] == ["b"]
-    assert [glyph.text for glyph in read(data)] == ["a"]
-    assert reasons(data) == {UNREADABLE}
+    with pdfacts.open(data) as document:
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+    assert isinstance(found, Unknown) and found.reason is UNREADABLE
 
 
 @pytest.mark.parametrize("op", [b"cs", b"CS"])
