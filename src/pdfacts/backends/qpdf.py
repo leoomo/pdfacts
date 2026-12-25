@@ -2094,7 +2094,9 @@ def _page_objects_as_written(pdf: pikepdf.Pdf) -> tuple[tuple[int, int] | None, 
             if node.objgen in seen:
                 return None
             seen.add(node.objgen)
-        kids = node.get("/Kids")
+        # Not get(): it costs about 36 µs where the key is absent, as on
+        # every page (measured, #308).
+        kids = node["/Kids"] if "/Kids" in node else None
         if isinstance(kids, pikepdf.Array):
             stack.extend(reversed(list(kids)))
         else:
@@ -7342,6 +7344,9 @@ def _integer(value: object) -> int | None:
     return int(value)
 
 
+_USER_UNIT = pikepdf.Name("/UserUnit")
+
+
 def _read_units(
     walked: pikepdf.Pdf, pages: tuple[tuple[int, int], ...]
 ) -> tuple[tuple[str, ...], tuple[tuple[float | None, bool], ...] | None, tuple[str, ...]]:
@@ -7359,9 +7364,13 @@ def _read_units(
     mis-read the walk heard leaves the units unknown too (QpdfDocument).
     """
     walk_said = tuple(str(message) for message in walked.get_warnings())
+    key = _USER_UNIT
     try:
+        # `in` first: pikepdf's get() costs about 36 µs for an absent key,
+        # `in` and [] well under 1 (measured, #308); QPDF takes a key whose
+        # value is null for absent in both.
         units: tuple[tuple[float | None, bool], ...] | None = tuple(
-            _user_unit(walked.get_object(objgen).get("/UserUnit")) for objgen in pages
+            _user_unit(page[key] if key in page else None) for page in map(walked.get_object, pages)
         )
     except pikepdf.PdfError:
         units = None
