@@ -1934,7 +1934,8 @@ class QpdfDocument:
             # PDFium makes of the same bytes may be more (measured,
             # 2026-10-01: a name with a #00). So a page counted at first can be
             # refused once another page was read (docs/conventions.md,
-            # "Limits"). The corpus gives no warning.
+            # "Limits"). A relaxed duplicate key can still give a warning
+            # without preventing the count (general corpus file 48, #195).
             rules = self._dup_rules_for(None)
             if any(not rules.countable(message) for message in (*fresh, *self._warnings)):
                 return None
@@ -3764,12 +3765,12 @@ _FORM_DEPTH = 40
 
 
 # A warning of QPDF's parser about one object: "(object 12 0, offset 345)".
-# Any such warning leaves the page uncountable: what PDFium makes of the same
-# bytes may be more (measured, 2026-10-01: a name with a #00, an integer
+# Unless relaxed by #195 below, such a warning leaves the page uncountable.
+# PDFium may read more (measured, 2026-10-01: a name with a #00, an integer
 # beyond 64 bits, a wrong or missing /Length, a broken hex string). The
 # page-tree repairs of the walked view name no offset, the recoveries of a
 # content stream name no object, and a stream cut short gives no such warning,
-# so those stay countable; the corpus gives none of them.
+# so those warnings alone do not prevent counting.
 _MISREAD = re.compile(r"\(object \d+ \d+, offset \d+\)")
 _KEPT_NAME = re.compile(r"\): name with stray # will not work with PDF >= 1\.2$")
 # Relaxed duplicate-key warnings (#195; maintainer consent of 2026-12-23, recorded

@@ -2085,11 +2085,11 @@ an object and an offset in that form do not count under this rule: those naming
 only an offset, or `(content, offset O)`, or `(trailer, offset O)`, page-tree
 repairs of the walked view, and recoveries of a content stream.
 
-**Reading order within a document (#269).** QPDF can warn of an object
-mis-read only once, when a call first makes it read that object. A later
-call can no longer tell whether a missing key was absent from the file or
-lost in that read. Readers that use the document's shared
-QPDF view therefore take earlier object mis-reads into account. For example,
+**Reading order within a document (#269).** QPDF warns of an object
+mis-read when it first reads the object in a given view. A later call
+using that view cannot tell whether a missing key was absent from the
+file or lost in that read. Readers that share a QPDF view therefore take
+earlier object mis-reads into account. For example,
 after `glyphs()` with V2 encounters a wrong stream length on page 1,
 `annotations()` and `widgets()` on page 0 can return `Unknown` with reason
 `unreadable` even if they succeeded before. A page that still needs a form
