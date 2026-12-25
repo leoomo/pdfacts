@@ -563,7 +563,7 @@ PDFium does not take it for white space. In the same copy for this scan, every
 `0x0B` byte is replaced by `0x01` as well, a byte that is white space for
 neither engine, so QPDF's parser on the copy does not split tokens at `0x0B`
 either. Byte lengths, string lengths and inline image offsets do not change.
-Where QPDF read two operands across `0x0B` — such as `3` and `w` in a stream
+Where QPDF read two tokens across `0x0B` — such as `3` and `w` in a stream
 writing `5 w 3`, then `0x0B`, then ` w 10 10 30 30 re B`, which QPDF reads as
 `3 w` while PDFium draws with line width 0 — the scan now finds `w` with
 operands it does not allow (there `w` with no number operand) and gives

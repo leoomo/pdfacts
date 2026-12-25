@@ -1344,12 +1344,11 @@ class QpdfDocument:
                                 view.get_warnings()
                             except Exception:
                                 failed = True
-                        # #276 point 4 as narrowed by Lead: only an exception in
-                        # the scan makes the scope unreadable; a warning (mis-read
-                        # or content parse warning included) leaves the page to
-                        # main's answer (boundary of #297 documented in
-                        # conventions). Warnings were drained locally and
-                        # discarded.
+                        # Only an exception in the scan makes the scope
+                        # unreadable; a warning, a mis-read or a content parse
+                        # warning included, changes nothing here (a boundary
+                        # of #297, named in the conventions). The scan's
+                        # warnings were drained locally and are discarded.
                         if failed:
                             findings.append(
                                 PathOperandFinding(
@@ -3582,10 +3581,9 @@ _PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", 
 # reads them as part of a word, and QPDF reads 0x0B as white space where PDFium
 # does not. Each is replaced without changing lengths: 0x80 and 0xFF by space
 # (as PDFium reads them), 0x0B by 0x01, which is white space for neither, so
-# QPDF does not split tokens at 0x0B either. Local equivalent of #266's
-# `_PDFIUM_WHITE`, `_AS_SPACES` and `_as_pdfium_reads` (commit 25e56ee, not yet
-# merged on main here): join with #266's helper when #266 merges and keep the
-# 0x0B -> 0x01 replacement on top.
+# QPDF does not split tokens at 0x0B either. #266 replaces 0x80 and 0xFF in
+# the same way (`_as_pdfium_reads`); whichever of the two merges second joins
+# them and keeps the 0x0B -> 0x01 replacement.
 _SCAN_REWRITE_BYTES = re.compile(rb"[\x80\xff\x0b]")
 _SCAN_REWRITE_MAP = bytes.maketrans(b"\x80\xff\x0b", b"  \x01")
 
