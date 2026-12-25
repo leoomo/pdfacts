@@ -11,9 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pdfacts.core.geometry import DisplayColour, Point, Quad, Rect, _finite_float
+from pdfacts.core.geometry import DisplayColour, Matrix, Point, Quad, Rect, _finite_float
 from pdfacts.core.refs import GraphicRef, _is_int
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, UnknownReason
 
 __all__ = [
     "Dash",
@@ -234,6 +234,9 @@ class Dash:
         object.__setattr__(self, "phase", _finite_float(self.phase, "phase"))
 
 
+_HOW_NOT_READ = Unknown(UnknownReason.NOT_READ, "a path built by a caller, not read from a file")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Path:
     """A path the page draws, in user space.
@@ -251,6 +254,17 @@ class Path:
       stroked.
     - `annotation_flags`: The `/F` of the annotation whose appearance draws
       the path; None for the page's content.
+    - `written_line_width`: The width of the stroke before any matrix, as
+      PDFium reads it in the path's own space; 1.0 where the content sets no
+      width, the initial value of the graphics state; None where the path is
+      not stroked.
+    - `matrix`: The `Matrix` from the space the path was written in to user
+      space, the forms around it included; for a path in an appearance, its
+      placement on the page included.
+    - `form_depth`: How many forms lie between the page's content, or the
+      appearance, and the path; 0 for neither.
+    - `clip_count`: How many clipping paths apply to the path, as PDFium
+      counts them; clips are counted, not applied.
     """
 
     ref: GraphicRef
@@ -264,6 +278,10 @@ class Path:
     line_cap: LineCap | None | Unknown
     line_join: LineJoin | None | Unknown
     annotation_flags: int | None | Unknown
+    written_line_width: float | None | Unknown = _HOW_NOT_READ
+    matrix: Matrix | None | Unknown = _HOW_NOT_READ
+    form_depth: int | Unknown = _HOW_NOT_READ
+    clip_count: int | Unknown = _HOW_NOT_READ
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, GraphicRef):
@@ -281,6 +299,23 @@ class Path:
             object.__setattr__(self, "line_width", _finite_float(self.line_width, "line_width"))
             if self.line_width < 0:
                 raise ValueError(f"line_width is from 0, not {self.line_width}")
+        if self.written_line_width is not None and not isinstance(self.written_line_width, Unknown):
+            object.__setattr__(
+                self,
+                "written_line_width",
+                _finite_float(self.written_line_width, "written_line_width"),
+            )
+            if self.written_line_width < 0:
+                raise ValueError(f"written_line_width is from 0, not {self.written_line_width}")
+        _check(self.matrix, (Matrix,), "matrix", none=True)
+        for name in ("form_depth", "clip_count"):
+            value = getattr(self, name)
+            if isinstance(value, Unknown):
+                continue
+            if not _is_int(value):
+                raise TypeError(f"{name} must be an int or Unknown, not {type(value).__name__}")
+            if value < 0:
+                raise ValueError(f"{name} is from 0, not {value}")
         _check(self.dash, (Dash,), "dash", none=True)
         _check(self.line_cap, (LineCap,), "line_cap", none=True)
         _check(self.line_join, (LineJoin,), "line_join", none=True)
@@ -290,6 +325,12 @@ class Path:
         stroked = [self.stroke_colour, self.line_width, self.line_cap, self.line_join]
         if self.stroke is False and any(v is not None for v in (*stroked, self.dash)):
             raise ValueError("a path that is not stroked has no values of a stroke")
+        if (
+            self.stroke is False
+            and self.written_line_width is not None
+            and not isinstance(self.written_line_width, Unknown)
+        ):
+            raise ValueError("a path that is not stroked has no written line width")
         if self.stroke is not False and any(v is None for v in stroked):
             raise ValueError("a stroked path has its stroke colour, width, cap and join")
 

@@ -281,6 +281,10 @@ class _Out:
                 line_cap=why,
                 line_join=why,
                 annotation_flags=why,
+                written_line_width=why,
+                matrix=why,
+                form_depth=why,
+                clip_count=why,
             )
         )
         self.images.append(
@@ -638,6 +642,13 @@ def _path(
         cap = _CAP.get(obj.cap, Unknown(_UNREADABLE, "PDFium gives no line cap"))
         join = _JOIN.get(obj.join, Unknown(_UNREADABLE, "PDFium gives no line join"))
         stroke_colour = _display(obj.stroke_colour, colour[1])
+    written_width: float | None | Unknown
+    if stroke is False:
+        written_width = None
+    elif isinstance(stroke, Unknown):
+        written_width = stroke
+    else:
+        written_width = _written_width(obj.width)
     if fill is None:
         fill_colour: DisplayColour | None | Unknown = None
     elif isinstance(fill, Unknown):
@@ -656,6 +667,14 @@ def _path(
         line_cap=cap,
         line_join=join,
         annotation_flags=flags,
+        written_line_width=written_width,
+        matrix=_matrix_value(matrix),
+        form_depth=obj.form_depth,
+        clip_count=(
+            obj.clip_count
+            if obj.clip_count is not None
+            else Unknown(_UNREADABLE, "PDFium gives no clip count for the path")
+        ),
     )
 
 
@@ -672,6 +691,26 @@ def _width(value: float | None, scale: float | None | Unknown) -> float | Unknow
     if value < 0:
         return Unknown(_INVALID, "the file writes a negative line width")
     return _length(value, scale)
+
+
+def _written_width(value: float | None) -> float | Unknown:
+    """The stroke width in the path's own space, before any matrix."""
+    if value is None:
+        return Unknown(_UNREADABLE, "PDFium gives no line width")
+    if value < 0:
+        return Unknown(_INVALID, "the file writes a negative line width")
+    if not math.isfinite(value):
+        return Unknown(_UNREADABLE, "PDFium gives a line width that is not finite")
+    return float(value)
+
+
+def _matrix_value(matrix: Transform | None) -> Matrix | Unknown:
+    if matrix is None:
+        return _NO_MATRIX
+    try:
+        return Matrix(*matrix)
+    except ValueError:
+        return Unknown(_UNREADABLE, "the matrix of the path is not finite")
 
 
 def _dash(obj: DrawnPath, scale: float | None | Unknown) -> Dash | None | Unknown:

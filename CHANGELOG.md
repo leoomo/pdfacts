@@ -8,6 +8,14 @@ may break callers.
 
 ### Added
 
+- `Path.written_line_width`, `Path.matrix`, `Path.form_depth` and
+  `Path.clip_count` on paths from `paths()`: the stroke width before any
+  matrix (1.0 where the content sets no width; None where not stroked), the
+  `Matrix` from the path's own space to user space (forms and appearance
+  placement included), how many forms hold the path, and how many clipping
+  paths PDFium counts (counted, not applied). Each is `Unknown` where PDFium
+  gives none, never a value such as -1, and defaults to `Unknown` with reason
+  `not-read` on a `Path` a caller builds (#207).
 - `font_name` and `fill_colour` of `Glyph`, with `TextRules.V2` and `V3`: the
   font's `/BaseFont` as written, a `Name`, and the colour the glyph is filled
   with, a `DisplayColour` as a path has it. None where the font has no

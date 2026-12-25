@@ -32,7 +32,7 @@ INITIAL_LINE_WIDTH = 1.0
 CLIP_TR_MODES = (4, 5, 6, 7)
 FONT_DICT = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
 # Name of the rule for a single content stream with no clip.
-R_NO_CLIP = "no clip gives 0"
+R_NO_CLIP = "No clip"
 
 
 def page_file(
@@ -70,7 +70,7 @@ def without_how(found: list[Path]) -> tuple[Path, ...]:
     return tuple(
         dataclasses.replace(
             p,
-            written_line_width=0.0,
+            written_line_width=None if p.stroke is False else 0.0,
             matrix=IDENTITY,
             form_depth=0,
             clip_count=0,
@@ -161,6 +161,7 @@ def test_an_unstroked_path_refuses_a_numeric_written_width():
         line_join=None,
     )
     assert Path(**own_kwargs(**kwargs, written_line_width=None)).written_line_width is None
+    assert Path(**kwargs).written_line_width.reason is NOT_READ
     with pytest.raises(ValueError):
         Path(**own_kwargs(**kwargs, written_line_width=2.0))
 
@@ -278,17 +279,17 @@ def test_appearance_matrix_and_depth_from_construction():
 
 
 # Named rules, as written in the convention's clip-count rules.
-R_TEXT_CLIP = "a text clip is not counted"
-R_TEXT_HOLDS_RECT = "text clip prevents dropping one rectangle clip"
-R_CONTAINING_RECT = "a rectangle clip containing the path's box is not counted"
-R_MERGE = "a new clip replaces the last rectangle clip that contains its box"
-R_NON_RECT = "a non-rectangle clip is its own entry"
-R_EMPTY_W = "W on an empty path sets no clip"
-R_MOVE_W = "W after a move only adds one degenerate clip entry"
-R_QQ = "q saves and Q restores the clip state"
-R_BBOX = "/BBox starts the form's or appearance's clip list with one rectangle"
-R_DO_FORM = "a clip around Do is held on the form object, not inner paths"
-R_SPACES = "containment is compared in the coordinates PDFium holds them in"
+R_TEXT_CLIP = "Text clips"
+R_TEXT_HOLDS_RECT = "Text clip prevents dropping"
+R_CONTAINING_RECT = "Containing rectangle dropped"
+R_MERGE = "Rectangle clip merge"
+R_NON_RECT = "Non-rectangle clip kept"
+R_EMPTY_W = "Empty path at W"
+R_MOVE_W = "Move-only path at W"
+R_QQ = "q and Q"
+R_BBOX = "Form and appearance /BBox"
+R_DO_FORM = "Clip around Do"
+R_SPACES = "Coordinates compared"
 
 
 MOVE = 0
@@ -937,7 +938,7 @@ def test_matrix_failure_is_unknown_and_keeps_depth_and_width(monkeypatch):
     (p,) = read(page_file(b"0.5 w 10 10 20 20 re S"))
     assert isinstance(p.matrix, Unknown) and p.matrix.reason is UNREADABLE
     assert p.form_depth == 0 and p.written_line_width == 0.5
-    assert p.clip_count == expected_clip_counts([("re", 10, 10, 20, 20)])[0]
+    assert p.clip_count == expected_clip_counts([("re", 10, 10, 20, 20), ("f",)])[0]
 
 
 def test_non_finite_matrix_from_pdfium_is_unknown_and_never_raises(monkeypatch):

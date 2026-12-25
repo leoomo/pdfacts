@@ -668,6 +668,10 @@ def _expected_lost_ap_path() -> Path:
         line_cap=why,
         line_join=why,
         annotation_flags=why,
+        written_line_width=why,
+        matrix=why,
+        form_depth=why,
+        clip_count=why,
     )
 
 
