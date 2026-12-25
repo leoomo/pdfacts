@@ -1340,7 +1340,29 @@ def test_aliases_give_one_answer():
     assert c.fill_alpha == 0.4 and c.stroke_alpha == 0.75
 
 
-def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
+@pytest.mark.parametrize("zero_at", [0, 1, 2], ids=["outer", "middle", "inner"])
+def test_exact_zero_wins_over_the_product_of_two_small_alphas(zero_at):
+    """Two 202-byte factors multiply to 1e-400. The third makes it exactly zero."""
+    factors = [b"/Tiny"] * 3
+    factors[zero_at] = b"/Zero"
+    tiny = b"0." + b"0" * 199 + b"1"
+    data = page(
+        factors[0] + b" gs /Outer Do",
+        extgstate=b"/Tiny 6 0 R /Zero 7 0 R",
+        xobjects=b"/Outer 8 0 R /Inner 9 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca " + tiny + b" >>",
+            7: b"<< /Type /ExtGState /ca 0 >>",
+            8: stream(factors[1] + b" gs /Inner Do", GROUP_FORM),
+            9: stream(factors[2] + b" gs BT /F1 11 Tf 10 10 Td (N) Tj ET", GROUP_FORM),
+        },
+    )
+    (glyph,) = v2(data)
+    assert glyph.text == "N"
+    assert glyph.fill_alpha == 0.0
+
+
+def test_a_zero_factor_does_not_exempt_a_402_byte_number_in_either_order():
     tiny = b"0." + b"0" * 399 + b"1"  # 10^-400, written as a PDF real
     # Outer /ca 0 with inner 10^-400, and the reverse:
     for outer, inner in ((b"0", tiny), (tiny, b"0")):

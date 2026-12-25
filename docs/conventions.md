@@ -332,6 +332,11 @@ QPDF reads as null and PDFium follows (#220). Where the resources of a form are
 given so, a name in it can stand for another form for each of them, and the
 colour can be that of the other.
 
+This limitation concerns the colour check itself. Rule A under "Object
+identity" first makes the text unknown where it detects the generation
+mismatch (#220). The colour check still cannot resolve a disagreement about
+which object the cross-reference selects.
+
 The colour spaces are read in another view of their own, with its own limit of 8.
 The alpha of the fill colour is PDFium's and leaves out the transparency groups,
 which the fill alpha has. An unknown colour leaves the text known. The colours are read only
@@ -874,9 +879,10 @@ generation; the longest number is 16 bytes long, of 377437 references read.
 Measured on both corpora with rule A as stated above (104 form files and
 64 of 67 general files that open; all 171 inputs hash-verified): all 168
 files that open have no rule A finding and give `trailer_size`, `glyphs(V2)`,
-`paths()`, `images()` and warnings identical to `main` (0 over-refused; all
-12 signed files with zero-padded hex `/Contents` and the form-corpus file
-with entries at cross-reference offset 0 give `main`'s answers).
+`paths()`, `images()` and warnings identical to those before the change
+(comparison of `895875e` with `17a1561`). These include all 12 signed files
+with zero-padded hex `/Contents` and the form-corpus file with entries at
+cross-reference offset 0.
 
 A known gap (measured): the cross-reference itself can make the engines
 resolve one object number to different objects. An object listed twice in one
