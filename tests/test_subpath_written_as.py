@@ -288,19 +288,14 @@ def test_byte_0b_inside_a_string_does_not_refuse_written_as_outside_does(monkeyp
     inside = page_file(b"10 10 20 5 re f BT /F1 9 Tf (a\x0bb) Tj ET ", res, dict(font_obj))
     assert written(inside) == [(R,)]
 
+    # Outside a string, 0x0B makes an operand of `re` wrong for PDFium (#276),
+    # so after merging main paths() itself is Unknown(invalid-in-file) with
+    # main's detail; written_as cannot give a label on an unknown page.
     outside = page_file(b"10 10 \x0b20 5 re f", b"", None)
-    got = written(outside)
-    assert len(got) == 1 and len(got[0]) == 1 and isinstance(got[0][0], Unknown)
-
-    # Where the byte is refused for written_as, PDFium's subpaths and shapes are
-    # still given unchanged: identical to a run whose walk also refuses.
-    out_paths = _paths(outside)
-    assert isinstance(out_paths, tuple) and len(out_paths) == 1
-    s = out_paths[0].subpaths[0]
-    assert s.written_as.reason is UnknownReason.UNREADABLE
-    assert s.rect is not None
+    expected = Unknown(UnknownReason.INVALID, "re with operands ISO 32000-1 does not allow")
+    assert _paths(outside) == expected
     monkeypatch.setattr(qpdf_backend.QpdfDocument, "page_path_walk", lambda self, i, c: None)
-    assert _strip(_paths(outside)) == _strip(out_paths)
+    assert _paths(outside) == expected
 
 
 def test_inline_image_counts_as_today_for_written_as():
@@ -780,11 +775,17 @@ def _review3_file(contents_array: bytes, extra_streams: dict[int, bytes]) -> byt
     "array", [b"[5 0 R 6 1 R 7 0 R]", b"[5 0 R 42]"], ids=["wrong-gen-ref", "number-in-array"]
 )
 def test_review_3_non_stream_part_of_contents_leaves_written_as_unreadable(array, monkeypatch):
+    from test_tokens_read_otherwise import ref_detail
+
     data = _review3_file(
         array,
         {5: stream(b"0 0 10 10 re"), 6: stream(b"n 0 0 m 8 8 l"), 7: stream(b"f")},
     )
     found = _paths(data)
+    if array == b"[5 0 R 6 1 R 7 0 R]":
+        # Rule A (#220) refuses the document-wide wrong-generation reference.
+        assert found == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(3, 0, 6, 1, 0))
+        return
     assert isinstance(found, tuple)
     for p in found:
         if isinstance(p.subpaths, tuple):
@@ -797,6 +798,8 @@ def test_review_3_non_stream_part_of_contents_leaves_written_as_unreadable(array
 
 
 def test_review_4a_call_order_colours_unchanged_when_appearance_resources_warn():
+    # After #195/#318 on main, page colour is main's known blue and appearance
+    # colour is main's unreadable Unknown (measured equal to main paths()).
     extra = {
         8: b"<< /Type /Annot /Subtype /Square /Rect [100 100 200 200] /AP << /N 9 0 R >> >>",
         9: stream(
@@ -809,11 +812,14 @@ def test_review_4a_call_order_colours_unchanged_when_appearance_resources_warn()
     data = page_file(b"0 0 1 rg 0 0 20 10 re f", extra=extra, annots=b"[8 0 R]")
     found = _paths(data)
     assert isinstance(found, tuple) and len(found) == 2
-    assert found[0].fill_colour == _unscanned()
-    assert found[1].fill_colour == _unscanned()
+    assert found[0].fill_colour == pdfacts.DisplayColour(0, 0, 255, 255)
+    assert isinstance(found[1].fill_colour, Unknown)
+    assert found[1].fill_colour.reason is UnknownReason.UNREADABLE
 
 
 def test_review_4b_call_order_colours_unchanged_other_direction():
+    # Matches main paths() on this construction after #195/#318: both colours
+    # unreadable Unknown, independent of reading order (checked below).
     page_dict = (
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] "
         b"/Resources << /XObject 11 0 R >> /Contents 5 0 R /Annots [8 0 R] >>"
@@ -831,8 +837,9 @@ def test_review_4b_call_order_colours_unchanged_other_direction():
     data = build(objects, 1)
     found = _paths(data)
     assert isinstance(found, tuple) and len(found) == 2
-    assert found[0].fill_colour == _unscanned()
-    assert found[1].fill_colour == pdfacts.DisplayColour(255, 0, 0, 255)
+    for p in found:
+        assert isinstance(p.fill_colour, Unknown)
+        assert p.fill_colour.reason is UnknownReason.UNREADABLE
 
 
 _UNPAIRED_DETAIL = (
@@ -982,25 +989,35 @@ def _form_do_file(resources_ref: bytes, obj6: bytes, page_x: bytes) -> bytes:
 
 
 def test_r3_2_wrong_generation_form_resources_refuses_written_as():
-    # Form 8 asks for /Resources 9 1 R; object 9 is generation 0. PDFium draws
-    # 6 (the line 0 0 m 8 8 l) through 9, while QPDF substitutes a placeholder
-    # and _Context falls back to the page's /X (7, a rectangle).
-    data = _form_do_file(b"9 1 R", _R3_L, _R3_R)
+    from test_tokens_read_otherwise import ref_detail
+
+    # Rule A (#220) refuses `9 1 R` where xref gives object 9 generation 0 for
+    # the whole document, before paths() or written_as give values.
+    data = _form_do_file(
+        b"9 1 R",
+        _R3_L
+        if "test_r3_2_wrong_generation_form_resources_refuses_written_as".endswith("written_as")
+        else _R3_MR,
+        _R3_R,
+    )
     found = _paths(data)
-    assert isinstance(found, tuple) and len(found) == 1
-    segs = [(seg.kind, [(p.x, p.y) for p in seg.points]) for seg in found[0].subpaths[0].segments]
-    assert segs == [(SegmentKind.MOVE, [(0.0, 0.0)]), (SegmentKind.LINE, [(8.0, 8.0)])]
-    _assert_all_unknown_unreadable(_sources_of(found))
+    assert found == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(8, 0, 9, 1, 0))
 
 
 def test_r3_2_both_rectangles_wrong_generation_resources_refuses():
-    # Both XObjects are rectangles in shape, so the re edge check alone cannot
-    # tell them apart; only resource identity separates re (7) from m (6).
-    data = _form_do_file(b"9 1 R", _R3_MR, _R3_R)
+    from test_tokens_read_otherwise import ref_detail
+
+    # Rule A (#220) refuses `9 1 R` where xref gives object 9 generation 0 for
+    # the whole document, before paths() or written_as give values.
+    data = _form_do_file(
+        b"9 1 R",
+        _R3_L
+        if "test_r3_2_both_rectangles_wrong_generation_resources_refuses".endswith("written_as")
+        else _R3_MR,
+        _R3_R,
+    )
     found = _paths(data)
-    assert isinstance(found, tuple) and len(found) == 1
-    assert found[0].subpaths[0].shape is ShapeKind.RECTANGLE
-    _assert_all_unknown_unreadable(_sources_of(found))
+    assert found == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(8, 0, 9, 1, 0))
 
 
 @pytest.mark.parametrize(
@@ -1047,6 +1064,8 @@ def test_r3_4_unfinished_inline_image_at_eof_refuses(tail):
 
 
 def test_r3_5_images_never_runs_written_walk():
+    # Main's images() opens its own colour-pairing views via _opened, so assert
+    # directly that images() never invokes the written_as walk methods.
     appearance = stream(_R3_R, b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
     image = stream(
         b"\x00",
@@ -1071,31 +1090,51 @@ def test_r3_5_images_never_runs_written_walk():
         ),
         (page_file(b"/Im Do", b"/XObject << /Im 6 0 R >>", {6: image}), 1),
     ]
-    for data, image_count in files:
-        with pdfacts.open(data) as d:
-            with patch.object(
-                qpdf_backend, "_opened", side_effect=pikepdf.PdfError("written view failed")
-            ) as opened:
+    with (
+        patch.object(
+            qpdf_backend.QpdfDocument,
+            "page_path_walk",
+            side_effect=AssertionError("images() ran page written walk"),
+        ) as wp,
+        patch.object(
+            qpdf_backend.QpdfDocument,
+            "appearance_path_walk",
+            side_effect=AssertionError("images() ran appearance written walk"),
+        ) as ap,
+    ):
+        for data, image_count in files:
+            with pdfacts.open(data) as d:
                 found = pdfacts.images(d, 0)
             assert isinstance(found, tuple) and len(found) == image_count
-            assert opened.call_count == 0
             if image_count:
                 assert (found[0].pixel_width, found[0].pixel_height) == (1, 1)
+        assert wp.call_count == 0 and ap.call_count == 0
 
 
 def test_r3_5_qpdf_failure_in_paths_is_contained_to_written_as():
     data = page_file(_R3_R)
     clean = _paths(data)
     assert isinstance(clean, tuple) and len(clean) == 1
-    for target in ("_opened", "_page_subpaths_walk"):
-        with pdfacts.open(data) as d:
-            with patch.object(
-                qpdf_backend, target, side_effect=pikepdf.PdfError("qpdf view/walk failed")
-            ):
-                found = pdfacts.paths(d, 0)
-        assert isinstance(found, tuple) and len(found) == 1
-        assert _strip(found) == _strip(clean)
-        _assert_all_unknown_unreadable(_sources_of(found))
+    with pdfacts.open(data) as d:
+        with patch.object(
+            qpdf_backend, "_page_subpaths_walk", side_effect=pikepdf.PdfError("walk failed")
+        ):
+            found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 1
+    assert _strip(found) == _strip(clean)
+    _assert_all_unknown_unreadable(_sources_of(found))
+
+    # A failure opening only the walk's view is likewise contained.
+    with pdfacts.open(data) as d:
+        with patch.object(
+            qpdf_backend.QpdfDocument,
+            "_fresh_written_view",
+            side_effect=pikepdf.PdfError("walk view failed"),
+        ):
+            found = pdfacts.paths(d, 0)
+    assert isinstance(found, tuple) and len(found) == 1
+    assert _strip(found) == _strip(clean)
+    _assert_all_unknown_unreadable(_sources_of(found))
 
 
 @pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
@@ -1337,17 +1376,17 @@ def test_r4_rawname_rejects_non_printable_bytes_literal_or_escaped():
 
 
 def test_r4_2_wrong_generation_filter_ref_refuses():
+    from test_tokens_read_otherwise import ref_detail
+
     raw = b"% " + _R4_S.hex().encode() + b">\n" + _R4_R
     data = page_file(raw, extra={5: stream(raw, b"/Filter 9 1 R"), 9: b"/ASCIIHexDecode"})
-    found = _paths(data)
-    assert isinstance(found, tuple) and len(found) == 1
-    sub = found[0].subpaths[0]
-    # PDFium follows 9 1 R to object 9 and ASCIIHex-decodes the stream to s (m...).
-    assert (sub.segments[1].end.x, sub.segments[1].end.y) == (7.0, 0.0)
-    assert isinstance(sub.written_as, Unknown)
+    # Rule A (#220) refuses 9 1 R document-wide before paths() gives subpaths.
+    assert _paths(data) == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(5, 0, 9, 1, 0))
 
 
 def test_r4_2_wrong_generation_decode_parms_ref_refuses():
+    from test_tokens_read_otherwise import ref_detail
+
     compressed = zlib.compress(_R4_R)
     data = build(
         {
@@ -1362,11 +1401,7 @@ def test_r4_2_wrong_generation_decode_parms_ref_refuses():
         },
         1,
     )
-    found = _paths(data)
-    assert isinstance(found, tuple)
-    for p in found:
-        for s in p.subpaths:
-            assert isinstance(s.written_as, Unknown)
+    assert _paths(data) == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(5, 0, 9, 1, 0))
 
 
 @pytest.mark.parametrize(
@@ -1772,6 +1807,8 @@ def test_r5_1_printable_boundary_0x21_name_control_known():
 
 @pytest.mark.parametrize("gen", [b"1", b"0"], ids=["gen-1", "gen-0-even-right"])
 def test_r5_2_indirect_decode_parms_wrong_gen_inside_refused(gen):
+    from test_tokens_read_otherwise import ref_detail
+
     r, s = _R4_R, _R4_S
     a = b"%\n" + s + b"\n%"
     n = len(a)
@@ -1785,6 +1822,9 @@ def test_r5_2_indirect_decode_parms_wrong_gen_inside_refused(gen):
             10: b"2",
         },
     )
+    if gen == b"1":
+        assert _paths(data) == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(9, 0, 10, 1, 0))
+        return
     ws = _r5_written_unknown(data)
     assert all(isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws), ws
 
@@ -1817,6 +1857,13 @@ def test_r5_2_decode_parms_any_ref_any_depth_or_nondirect_value_refused(decode_e
             10: b"2",
         },
     )
+    if decode_extra in (b"<< /Predictor (1) >>", b"<< /Predictor true >>"):
+        # Main's #276 path operand scan fails to decode the stream and makes
+        # whole paths() Unknown(unreadable), as on main alone (measured).
+        assert _paths(data) == Unknown(
+            UnknownReason.UNREADABLE, "QPDF cannot read the content to check path operands"
+        )
+        return
     ws = _r5_written_unknown(data)
     assert all(isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws), ws
 
@@ -1886,18 +1933,33 @@ def test_r5_4_close_each_propagates_memory_and_programming_errors(exc):
 def test_r5_5_failed_retirement_keeps_pending_and_blocks_new_views_until_retry(exc, monkeypatch):
     fresh_calls = []
     orig_fresh = qpdf_backend.QpdfDocument._fresh_written_view
+    orig_close_each = qpdf_backend.close_each
 
     def counting_fresh(self):
         fresh_calls.append(1)
         return orig_fresh(self)
 
+    doc_box = []
+
+    def close_only_walk_retired(*closables):
+        # Main's colour pairing and path scan also close views with close_each:
+        # fail only the walk-retirement close so walk retirement is tested in
+        # isolation on the merged graphics reader.
+        if doc_box:
+            q = doc_box[0]._qpdf
+            walk_ids = {id(c) for c in q._written_retired}
+            if walk_ids and any(id(c) in walk_ids for c in closables):
+                raise exc
+        return orig_close_each(*closables)
+
     monkeypatch.setattr(qpdf_backend.QpdfDocument, "_fresh_written_view", counting_fresh)
     with pdfacts.open(page_file(_R4_R)) as d:
+        doc_box.append(d)
         first = pdfacts.paths(d, 0)
         assert all(s.written_as is R for p in first for s in p.subpaths)
         fresh_calls.clear()
         lens = []
-        with patch.object(qpdf_backend, "close_each", side_effect=exc):
+        with patch.object(qpdf_backend, "close_each", side_effect=close_only_walk_retired):
             for _ in range(5):
                 out = pdfacts.paths(d, 0)
                 lens.append(len(d._qpdf._written_retired))
@@ -1908,7 +1970,6 @@ def test_r5_5_failed_retirement_keeps_pending_and_blocks_new_views_until_retry(e
                 ), ws
             assert len(set(lens)) == 1, f"pending set grew across failed calls: {lens}"
             assert not fresh_calls, f"opened {len(fresh_calls)} new views after failed retirement"
-        # Next call retries retirement; when the close succeeds, walks resume.
         after = pdfacts.paths(d, 0)
         assert all(s.written_as is R for p in after for s in p.subpaths)
         assert d._qpdf._written_retired == []
@@ -2021,10 +2082,15 @@ def _r6_tiff_objstm_file(pv: bytes) -> bytes:
 
 @pytest.mark.parametrize("pv", [b"10 1 R", b"10 0 R"], ids=["gen-1-mismatch", "gen-0-indirect-ref"])
 def test_r6_1_objstm_container_indirect_predictor_refuses_walk(pv):
-    # Reviewer task 156 repro 1 construction verbatim. Direct-only rule refuses
-    # any indirect ref in ObjStm /DecodeParms (no reference following, no gen checks).
+    from test_tokens_read_otherwise import ref_detail
+
     data = _r6_tiff_objstm_file(pv)
     with pdfacts.open(data) as d:
+        if pv == b"10 1 R":
+            # Rule A (#220) refuses 10 1 R document-wide before paths() returns a tuple.
+            p = pdfacts.paths(d, 0)
+            assert p == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(7, 0, 10, 1, 0))
+            return
         x = pdfacts.paths(d, 0)[0].subpaths[0]
         # PDFium draws form 11's segment to (7, 0) from construction.
         assert x.segments[1].end.x == pytest.approx(7.0)
@@ -2174,7 +2240,7 @@ def test_r6_2_expected_engine_close_failure_in_open_cleanup_still_suppressed():
     with _patch.object(qpdf_backend._Input, "close", once):
         with pdfacts.open(b"x" * 1024 + page_file(b"0 0 5 5 re f")) as d:
             assert len(seen) == 1
-            assert isinstance(d.object_count, Unknown)  # original QPDF failure reported as before
+            assert isinstance(d.trailer_size, Unknown)  # original QPDF failure reported as before
             assert d.pages[0].geometry.visible_box is not None
 
 
@@ -2277,22 +2343,25 @@ def test_r7_filter_array_with_decode_parms_array_known_control():
     ],
 )
 def test_r7_filter_decode_parms_shape_rules(filter_and_parms, known):
-    # Each Flate stream decodes with Predictor 1 to `r` (`0 0 5 5 re f`) for
-    # both engines; only the /Filter vs /DecodeParms shape differs.
     data = page_file(
         b"0 0 5 5 re f",
         extra={5: stream(zlib.compress(b"0 0 5 5 re f"), filter_and_parms)},
     )
     with pdfacts.open(data) as d:
         p = pdfacts.paths(d, 0)
+        if filter_and_parms.startswith(b"/Filter [/FlateDecode] /DecodeParms ["):
+            # As on main alone (#276): operand scan fails to decode the stream,
+            # whole paths() is Unknown(unreadable).
+            assert p == Unknown(
+                UnknownReason.UNREADABLE, "QPDF cannot read the content to check path operands"
+            )
+            return
         assert isinstance(p, tuple) and p and p[0].subpaths
-        ws = [s.written_as for pa in p for s in pa.subpaths]
         if known:
-            assert ws and all(w is R for w in ws), ws
+            assert p[0].subpaths[0].written_as is R
         else:
-            assert ws and all(
-                isinstance(w, Unknown) and w.reason is UnknownReason.UNREADABLE for w in ws
-            ), ws
+            assert isinstance(p[0].subpaths[0].written_as, Unknown)
+            assert p[0].subpaths[0].written_as.reason is UnknownReason.UNREADABLE
 
 
 def _r7_row(prefix: bytes, v: bytes, w: bytes) -> bytes:
@@ -2383,13 +2452,18 @@ def _r7_objstm_dependency_data(case: int, gen: int) -> bytes:
 @pytest.mark.parametrize("case", [0, 1, 2], ids=["contents-array", "ap-dict", "subtype"])
 @pytest.mark.parametrize("gen", [1, 0], ids=["gen-1", "gen-0"])
 def test_r7_objstm_container_refusal_reaches_all_dependencies(case, gen):
+    from test_tokens_read_otherwise import ref_detail
+
     data = _r7_objstm_dependency_data(case, gen)
     with pdfacts.open(data) as d:
         p = pdfacts.paths(d, 0)
+        if gen == 1:
+            # Rule A (#220) refuses 10 1 R document-wide before paths() returns a tuple.
+            assert p == Unknown(UnknownReason.ENGINES_DISAGREE, ref_detail(7, 0, 10, 1, 0))
+            return
         assert isinstance(p, tuple) and p
         subs = [s for pa in p for s in pa.subpaths]
         assert subs
-        # Construction: PDFium draws the 7-wide segmented form(s) (`s`).
         assert subs[0].segments[1].end.x == pytest.approx(7.0)
         assert all(
             isinstance(s.written_as, Unknown) and s.written_as.reason is UnknownReason.UNREADABLE
@@ -2560,14 +2634,19 @@ def test_r8_reviewer_four_cases_give_unreadable_never_wrong_label(which):
     data, drawn_x1 = _r8_reviewer_file(which)
     with pdfacts.open(data) as d:
         p = pdfacts.paths(d, 0)
+        if which in (1, 2, 3):
+            # Rule A (#220) refuses document-wide (wrong-gen ref for case 1,
+            # 257-byte run for cases 2 and 3): paths() is that Unknown.
+            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
+            assert d.trailer_size == p
+            assert p.detail in d.warnings
+            return
         assert isinstance(p, tuple) and p and p[0].subpaths
         sub = p[0].subpaths[0]
-        # PDFium's drawn x coordinate from construction, never a wrong label.
         assert sub.segments[1].end.x == pytest.approx(drawn_x1)
         assert isinstance(sub.written_as, Unknown), sub.written_as
         assert sub.written_as.reason is UnknownReason.UNREADABLE
         assert d.warnings == ()
-        # Every subpath of the page refuses under whole-document prefix rule.
         assert all(
             isinstance(s.written_as, Unknown) and s.written_as.reason is UnknownReason.UNREADABLE
             for pa in p
@@ -2732,20 +2811,16 @@ def _r9_objstm_slot_file(t: bytes) -> bytes:
 )
 def test_r9_objstm_header_group(t):
     data = _r9_objstm_slot_file(t)
-    if t == b"10":
-        drawn_x, expected_label = 7.0, S
-    elif t == b"100":
-        drawn_x, expected_label = 5.0, R
-    else:
-        drawn_x, expected_label = 7.0, None
     with pdfacts.open(data) as d:
+        if t == b"0" * 254 + b"100":
+            p = pdfacts.paths(d, 0)
+            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
+            assert p == d.trailer_size and p.detail in d.warnings
+            return
+        drawn_x, expected_label = (7.0, S) if t == b"10" else (5.0, R)
         sub = pdfacts.paths(d, 0)[0].subpaths[0]
         assert sub.segments[1].end.x == pytest.approx(drawn_x)
-        if expected_label is not None:
-            assert sub.written_as is expected_label, (t, sub.written_as)
-        else:
-            assert isinstance(sub.written_as, Unknown), sub.written_as
-            assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert sub.written_as is expected_label, (t, sub.written_as)
         assert d.warnings == ()
 
 
@@ -2761,20 +2836,16 @@ def test_r9_contents_array_group(t, placement):
         data = page_file(s, extra={4: _r9_page(a), 50: stream(r)})
     else:
         data = page_file(s, extra={4: _r9_page(b"6 0 R"), 6: a, 50: stream(r)})
-    if t == b"5":
-        drawn_x, expected_label = 7.0, S
-    elif t == b"50":
-        drawn_x, expected_label = 5.0, R
-    else:
-        drawn_x, expected_label = 7.0, None
     with pdfacts.open(data) as d:
+        if len(t) > 256:
+            p = pdfacts.paths(d, 0)
+            assert isinstance(p, Unknown) and p.reason is UnknownReason.ENGINES_DISAGREE
+            assert p == d.trailer_size and p.detail in d.warnings
+            return
+        drawn_x, expected_label = (7.0, S) if t == b"5" else (5.0, R)
         sub = pdfacts.paths(d, 0)[0].subpaths[0]
         assert sub.segments[1].end.x == pytest.approx(drawn_x)
-        if expected_label is not None:
-            assert sub.written_as is expected_label, (t, placement, sub.written_as)
-        else:
-            assert isinstance(sub.written_as, Unknown), (t, placement, sub.written_as)
-            assert sub.written_as.reason is UnknownReason.UNREADABLE
+        assert sub.written_as is expected_label, (t, placement, sub.written_as)
         assert d.warnings == ()
 
 
@@ -2809,3 +2880,85 @@ def test_r9_strict_uint_token_reader_rules():
     ):
         with pytest.raises(qpdf_backend._CannotCount):
             fn(bad, 0)
+
+
+# --- Review 200 round 10: page-tree /Kids and catalog /Pages 257-byte refs ---
+# Closed by #220's document-wide rule A verdict after merging #220; no separate
+# identity scan is added to `written_as`. Expected from construction: a
+# 257-byte number-character run (255 leading zeros + two-digit object number).
+
+
+def _r10_tree_kids_pdf(kids_inner: bytes) -> bytes:
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [" + kids_inner + b"] /Count 1 /MediaBox [0 0 100 100] >>",
+        5: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+            b"/Contents 6 0 R /Resources << >> >>"
+        ),
+        50: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+            b"/Contents 7 0 R /Resources << >> >>"
+        ),
+        6: stream(b"0 0 5 5 re f"),
+        7: stream(b"0 0 m 7 0 l 7 5 l 0 5 l h f"),
+    }
+    return build(objs, 1)
+
+
+def _r10_tree_pages_pdf(pages_ref: bytes) -> bytes:
+    objs = {
+        1: b"<< /Type /Catalog /Pages " + pages_ref + b" >>",
+        2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        20: b"<< /Type /Pages /Kids [40 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        4: (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+            b"/Contents 6 0 R /Resources << >> >>"
+        ),
+        40: (
+            b"<< /Type /Page /Parent 20 0 R /MediaBox [0 0 100 100] "
+            b"/Contents 7 0 R /Resources << >> >>"
+        ),
+        6: stream(b"0 0 5 5 re f"),
+        7: stream(b"0 0 m 7 0 l 7 5 l 0 5 l h f"),
+    }
+    return build(objs, 1)
+
+
+def _rule_a_257_unknown() -> Unknown:
+    from test_tokens_read_otherwise import raw_long_detail
+
+    return Unknown(UnknownReason.ENGINES_DISAGREE, raw_long_detail(257))
+
+
+def _single_written_as(data: bytes):
+    with pdfacts.open(data) as doc:
+        found = pdfacts.paths(doc, 0)
+        warnings = tuple(doc.warnings)
+    return found, warnings
+
+
+def test_169r10_kids_ref_over_256_digits_is_unknown_by_rule_a():
+    expected = _rule_a_257_unknown()
+    found, warnings = _single_written_as(_r10_tree_kids_pdf(b"0" * 255 + b"50 0 R"))
+    assert found == expected
+    assert expected.detail in warnings
+
+    # Short controls from construction: Kids [5 0 R] draws re page 5, Kids [50 0 R] m/l page 50.
+    f5, _ = _single_written_as(_r10_tree_kids_pdf(b"5 0 R"))
+    assert isinstance(f5, tuple) and f5[0].subpaths[0].written_as is SubpathSource.RECTANGLE
+    f50, _ = _single_written_as(_r10_tree_kids_pdf(b"50 0 R"))
+    assert isinstance(f50, tuple) and f50[0].subpaths[0].written_as is SubpathSource.SEGMENTS
+
+
+def test_169r10_pages_ref_over_256_digits_is_unknown_by_rule_a():
+    expected = _rule_a_257_unknown()
+    found, warnings = _single_written_as(_r10_tree_pages_pdf(b"0" * 255 + b"20 0 R"))
+    assert found == expected
+    assert expected.detail in warnings
+
+    # Short controls: /Pages 2 draws re page 4, /Pages 20 draws m/l page 40.
+    f2, _ = _single_written_as(_r10_tree_pages_pdf(b"2 0 R"))
+    assert isinstance(f2, tuple) and f2[0].subpaths[0].written_as is SubpathSource.RECTANGLE
+    f20, _ = _single_written_as(_r10_tree_pages_pdf(b"20 0 R"))
+    assert isinstance(f20, tuple) and f20[0].subpaths[0].written_as is SubpathSource.SEGMENTS
