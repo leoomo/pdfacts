@@ -54,7 +54,8 @@ may break callers.
   it mis-read the trailer, the catalog, a page-tree node, or a page object
   that writes `/Kids` (`#xx` decoded), judged only on the warnings gathered
   in `open()` (never later read warnings) and excluding #195's relaxed
-  duplicate-key warnings and stray-`#` names. The PDF header origin must
+  duplicate-key warnings, names with a stray `#` QPDF keeps (in the trailer
+  too), duplicated-key warnings and `expected endobj` warnings. The PDF header origin must
   start at byte ≤ 1023 with a `%PDF-x.y` version there and no QPDF header
   warning. The facts read through PDFium (the visible box, `TextRules.V1`,
   rendering) are given as usual; `inspect()` returns an `Inspection` whose

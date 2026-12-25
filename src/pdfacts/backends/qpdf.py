@@ -561,6 +561,10 @@ class QpdfDocument:
         bad: set[tuple[int, int]] = set()
         trailer_hit = False
         for message in self._open_warnings:
+            # `expected endobj` and stray-`#` names QPDF keeps lose nothing
+            # (#220 round 13; trailer too for stray-`#`).
+            if message.endswith("): expected endobj") or _KEPT_NAME.search(message):
+                continue
             if (
                 _TRAILER_MISREAD_RE.match(message)
                 and "dictionary has duplicated key" not in message
