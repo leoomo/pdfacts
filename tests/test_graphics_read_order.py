@@ -52,6 +52,10 @@ EXPECTED_UNKNOWN_PATH = Path(
     line_cap=_WHY,
     line_join=_WHY,
     annotation_flags=_WHY,
+    written_line_width=_WHY,
+    matrix=_WHY,
+    form_depth=_WHY,
+    clip_count=_WHY,
 )
 EXPECTED_UNKNOWN_IMAGE = Image(
     ref=GraphicRef(page_index=0, annotation=_ANNOT_REF, drawing_index=1),
