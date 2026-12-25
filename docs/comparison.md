@@ -26,7 +26,7 @@ computes" below). Read every number beside what its column computes.
 | Package / engine | Version |
 | --- | --- |
 | Python (all five environments) | pdfacts: 3.13.5, pdfplumber: 3.13.5, pymupdf: 3.13.5, pypdf: 3.13.5, pypdfium2: 3.13.5 |
-| pdfacts (built from this branch's worktree) | 0.3.0 |
+| pdfacts (built from the checkout of #200's branch) | 0.3.0 |
 | PDFium in pdfacts / pypdfium2 | 161.0.8216.0 / 161.0.8216.0@sourcebuild-toolchained |
 | pikepdf / QPDF in pdfacts | 10.19.0 / 12.4.4 |
 | pypdfium2 package | 5.16.0 |
@@ -80,7 +80,7 @@ round 1, ...).
 
 ## Commands to reproduce everything
 
-Run from the root of this branch, with Python 3.13, `uv`, and the corpus files
+Run from the root of a checkout, with Python 3.13, `uv`, and the corpus files
 placed and verified by `bench/corpus/fetch.py`. Neither corpus's PDFs are
 committed; `fetch.py --from DIR` copies local files named as in the manifest
 into `bench/corpus/files/` (default `manifest.csv`) or `bench/corpus/general/`

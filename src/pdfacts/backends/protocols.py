@@ -58,6 +58,9 @@ class PageObject:
     user_unit: float | None
     # True when the key is there and holds anything but such a number.
     user_unit_invalid: bool
+    # True when QPDF warned while it read the /UserUnit of the pages: a
+    # damaged value reads as null, as an absent key does (#288).
+    user_unit_unreadable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +307,9 @@ class FieldTree:
     # of /Fields that is no dictionary.
     invalid: bool
     cut: bool  # a node 32 levels below a root has /Kids, which were not followed
+    # QPDF warned while building the field tree in its view of the call (any
+    # entry or value); fields() then gives Unknown for the whole call.
+    unreadable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
