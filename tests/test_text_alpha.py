@@ -1103,20 +1103,47 @@ def test_thirty_three_small_factors_make_the_side_unreadable_on_the_range():
 
 
 def test_a_real_below_the_float_range_is_unreadable_on_the_range():
-    """/ca 1e-400: a positive number the float holds as 0."""
+    """402-byte /ca decimal is past rule A's 256-byte raw run limit (#220)."""
+    from test_tokens_read_otherwise import raw_long_detail
+
+    num = b"0." + b"0" * 399 + b"1"
     data = page(
         b"/G gs BT /F1 11 Tf 72 770 Td (A) Tj ET",
         extgstate=b"/G 6 0 R",
-        objects={6: b"<< /Type /ExtGState /ca 0." + b"0" * 399 + b"1 >>"},
+        objects={6: b"<< /Type /ExtGState /ca " + num + b" >>"},
     )
-    (glyph,) = v2(data)
-    assert alphas(glyph) == (
-        Unknown(
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(num))
+        )
+
+
+def test_two_202_byte_alpha_factors_below_1e_300_keep_main_answer():
+    # Two 202-byte `/ca` values of 1e-200 multiply to 1e-400 (< 1e-300) while each
+    # stays <=256 bytes (rule A clean): main's alpha range answer is kept.
+    tiny202 = b"0." + b"0" * 199 + b"1"
+    assert len(tiny202) == 202
+    data = page(
+        b"/GS gs /G Do",
+        extgstate=b"/GS 6 0 R",
+        xobjects=b"/G 8 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca " + tiny202 + b" >>",
+            8: stream(
+                b"/G2 gs BT /F1 11 Tf 2 Tr 10 10 Td (N) Tj ET",
+                GROUP_FORM + b" /Resources << /Font << /F1 5 0 R >> /ExtGState << /G2 9 0 R >> >>",
+            ),
+            9: b"<< /Type /ExtGState /ca " + tiny202 + b" >>",
+        },
+    )
+    with pdfacts.open(data) as document:
+        assert isinstance(document.trailer_size, int)
+        found = pdfacts.glyphs(document, 0, rules=TextRules.V2)
+        assert isinstance(found, tuple) and len(found) == 1
+        assert found[0].fill_alpha == Unknown(
             UnknownReason.UNREADABLE,
             "the alphas multiply to a number above 0 and below 1e-300",
-        ),
-        None,
-    )
+        )
 
 
 def test_a_real_zero_in_the_nesting_stays_zero():
@@ -1313,7 +1340,29 @@ def test_aliases_give_one_answer():
     assert c.fill_alpha == 0.4 and c.stroke_alpha == 0.75
 
 
-def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
+@pytest.mark.parametrize("zero_at", [0, 1, 2], ids=["outer", "middle", "inner"])
+def test_exact_zero_wins_over_the_product_of_two_small_alphas(zero_at):
+    """Two 202-byte factors multiply to 1e-400. The third makes it exactly zero."""
+    factors = [b"/Tiny"] * 3
+    factors[zero_at] = b"/Zero"
+    tiny = b"0." + b"0" * 199 + b"1"
+    data = page(
+        factors[0] + b" gs /Outer Do",
+        extgstate=b"/Tiny 6 0 R /Zero 7 0 R",
+        xobjects=b"/Outer 8 0 R /Inner 9 0 R",
+        objects={
+            6: b"<< /Type /ExtGState /ca " + tiny + b" >>",
+            7: b"<< /Type /ExtGState /ca 0 >>",
+            8: stream(factors[1] + b" gs /Inner Do", GROUP_FORM),
+            9: stream(factors[2] + b" gs BT /F1 11 Tf 10 10 Td (N) Tj ET", GROUP_FORM),
+        },
+    )
+    (glyph,) = v2(data)
+    assert glyph.text == "N"
+    assert glyph.fill_alpha == 0.0
+
+
+def test_a_zero_factor_does_not_exempt_a_402_byte_number_in_either_order():
     tiny = b"0." + b"0" * 399 + b"1"  # 10^-400, written as a PDF real
     # Outer /ca 0 with inner 10^-400, and the reverse:
     for outer, inner in ((b"0", tiny), (tiny, b"0")):
@@ -1334,8 +1383,12 @@ def test_exact_zero_survives_an_underflowing_factor_in_both_orders():
             ),
             8: b"<< /Type /ExtGState /ca " + inner + b" >>",
         }
-        (glyph,) = v2(build(objects, 1))
-        assert glyph.fill_alpha == 0.0
+        from test_tokens_read_otherwise import raw_long_detail
+
+        with pdfacts.open(build(objects, 1)) as document:
+            assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+                UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(tiny))
+            )
 
 
 def test_nested_33_with_zero_stroke():
@@ -1364,11 +1417,12 @@ def test_positive_product_that_rounds_to_zero_is_unreadable_on_the_range():
             9: b"<< /Type /ExtGState /ca .51 >>",
         },
     )
-    (glyph,) = v2(data)
-    assert glyph.fill_alpha == Unknown(
-        UnknownReason.UNREADABLE,
-        "the alphas multiply to a number above 0 and below 1e-300",
-    )
+    from test_tokens_read_otherwise import raw_long_detail
+
+    with pdfacts.open(data) as document:
+        assert pdfacts.glyphs(document, 0, rules=TextRules.V2) == Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(len(tiny))
+        )
 
 
 def test_zero_does_not_override_an_unknown_for_another_reason():
