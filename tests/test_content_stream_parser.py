@@ -486,7 +486,6 @@ def drawing(content: bytes) -> bytes:
         # QPDF takes the byte 0x0B for white space and begins an image, PDFium
         # reads another operator and draws both forms.
         b"BI\x0b /X Do 1 0 0 1 30 0 cm /X Do",
-        b"BI /X Do /X Do ID x EI",
     ],
 )
 def test_forms_after_a_bi_are_counted(content):
@@ -494,6 +493,17 @@ def test_forms_after_a_bi_are_counted(content):
         with pytest.raises(pdfacts.LimitExceededError) as raised:
             document.pages[0]
     assert raised.value.found == 2
+
+
+def test_forms_between_a_bi_and_an_id_leave_the_page_unchecked():
+    """QPDF reads both Do and begins an image at the ID, which no header of
+    BI precedes for it; PDFium may take the operators for the header's
+    entries. Where the image ends is not known, so the page is refused
+    (the review of #266, round 8b); it was counted 2 before."""
+    data = drawing(b"BI /X Do /X Do ID x EI")
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        with pytest.raises(pdfacts.LimitUncheckedError):
+            document.pages[0]
 
 
 @pytest.mark.parametrize(

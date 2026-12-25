@@ -7,6 +7,7 @@ docs/conventions.md, "Limits".
 
 from __future__ import annotations
 
+import itertools
 import warnings
 import zlib
 
@@ -15,6 +16,7 @@ import pytest
 import pdfacts
 from pdfacts import LimitExceededError, Limits, LimitUncheckedError, UnknownReason
 from pdfacts.backends import pdfium
+from pdfacts.backends import qpdf as qpdf_backend
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream, stream
 
@@ -83,6 +85,10 @@ IMAGE = (
 SQUARE = b"<< /Type /Annot /Subtype /Square %s/Rect [0 0 100 100] /AP << /N 10 0 R >> >>"
 SOFT_MASK = b"<< /ExtGState << /G1 << /SMask << /S /Luminosity /G 64 0 R >> >> >> >>"
 TYPE3_RESOURCES = b"/Resources << /XObject << /Fx 10 0 R >> >> "
+# A Type 3 font the page can reach counts each code, 256, and the parse more
+# PDFium was measured to make where it loads them all, each as its largest
+# glyph (#266).
+ALL_CODES = 256 + 1
 
 
 # --- 1: each way PDFium parses more, refused before PDFium loads the page -------------
@@ -128,19 +134,6 @@ def bombs() -> dict[str, tuple[bytes, int]]:
                 {**chain18, 64: stream(b"/Fx Do", GROUP)},
             ),
             1 + 2**18 - 1,
-        ),
-        "the chain in a Type 3 glyph of a font the page selects": (
-            page_file(
-                b"BT /T3 12 Tf 10 10 Td (a) Tj ET",
-                b"<< /Font << /T3 63 0 R >> >>",
-                {
-                    **chain18,
-                    62: stream(b"100 0 0 0 100 100 d1 /Fx Do"),
-                    66: stream(b"100 0 0 0 100 100 d1"),
-                    63: TYPE3 % TYPE3_RESOURCES,
-                },
-            ),
-            (1 + 2**18 - 1) + 1,
         ),
     }
 
@@ -230,18 +223,17 @@ def exact() -> dict[str, tuple[bytes, int]]:
             ),
             1 + 1,
         ),
-        "a Type 3 font selected twice: its two glyphs once": (
+        "a Type 3 font selected twice: once, each code as its largest glyph": (
             page_file(
                 b"BT /T3 12 Tf (a) Tj /T3 10 Tf (ab) Tj ET",
                 b"<< /Font << /T3 63 0 R >> >>",
                 {
-                    10: LINE,
-                    62: stream(b"100 0 0 0 100 100 d1 /Fx Do"),
-                    66: stream(b"100 0 0 0 100 100 d1 /Fx Do"),
+                    62: stream(b"100 0 0 0 100 100 d1 0 0 100 100 re f"),
+                    66: stream(b"100 0 0 0 100 100 d1"),
                     63: TYPE3 % TYPE3_RESOURCES,
                 },
             ),
-            2 * (1 + 1),
+            ALL_CODES * 1,
         ),
         "two annotations sharing one appearance, one hidden: each counts": (
             page_file(
@@ -338,23 +330,6 @@ def exact() -> dict[str, tuple[bytes, int]]:
             ),
             39 + CHAIN_45,
         ),
-        "a Type 3 glyph starts at depth 0, its font selected at depth 39": (
-            page_file(
-                b"/Fx Do",
-                FX,
-                at_depth_39(
-                    b"BT /T3 12 Tf (a) Tj ET",
-                    {
-                        b"/Font << /T3 63 0 R >>": {
-                            62: stream(b"100 0 0 0 100 100 d1 /Z1 Do"),
-                            66: stream(b"100 0 0 0 100 100 d1"),
-                            63: TYPE3 % b"/Resources << /XObject << /Z1 80 0 R >> >> ",
-                        }
-                    },
-                ),
-            ),
-            39 + CHAIN_45 + 1,
-        ),
     }
 
 
@@ -376,6 +351,7 @@ TWO_CONTEXTS = {
 TWO_CONTEXTS_COUNT = (1 + (1 + 3)) + (1 + (1 + 1))
 # Z1 (80) heads a chain of 45 forms, each drawing the next once. A stream at
 # depth 0 that draws Z1: itself, forms at depths 1 to 40, one at 41 not parsed.
+# Glyph 62 and the chain it draws, which starts at depth 1: 41 levels.
 CHAIN_45 = 1 + 40 + 1
 PATTERN_Z = (
     b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100]"
@@ -662,40 +638,6 @@ def lookups() -> dict[str, tuple[bytes, int]]:
             ),
             1,
         ),
-        "a Type 3 font without /Resources, selected in two forms: counted for each": (
-            # A's /X is a line, B's draws two lines; each glyph draws /X.
-            page_file(
-                b"/A Do /B Do",
-                b"<< /XObject << /A 20 0 R /B 21 0 R >> /Font << /T3 63 0 R >> >>",
-                {
-                    **x3,
-                    20: form(
-                        b"BT /T3 12 Tf (a) Tj ET",
-                        b"<< /XObject << /X 33 0 R >> /Font << /T3 63 0 R >> >>",
-                    ),
-                    21: form(
-                        b"BT /T3 12 Tf (a) Tj ET",
-                        b"<< /XObject << /X 31 0 R >> /Font << /T3 63 0 R >> >>",
-                    ),
-                    62: stream(b"100 0 0 0 100 100 d1 /X Do"),
-                    66: stream(b"100 0 0 0 100 100 d1"),
-                    63: TYPE3 % b"",
-                },
-            ),
-            (1 + (1 + 1) + 1) + (1 + (1 + 3) + 1),
-        ),
-        "two Type 3 fonts written directly, sharing a glyph, each with its own /Resources": (
-            page_file(
-                b"BT /T1 12 Tf (a) Tj /T2 12 Tf (a) Tj ET",
-                b"<< /Font << /T1 "
-                + DIRECT_TYPE3 % b"33"
-                + b" /T2 "
-                + DIRECT_TYPE3 % b"31"
-                + b" >> >>",
-                {**x3, 62: stream(b"100 0 0 0 100 100 d1 /X Do")},
-            ),
-            (1 + 1) + (1 + 3),
-        ),
     }
 
 
@@ -976,3 +918,1009 @@ def test_an_ap_written_as_a_stream_is_read_by_its_dictionary():
         annots=b"[60 0 R]",
     )
     counted(data, 2)
+
+
+# --- 12: what PDFium parses once is counted once, in any drawing order (#266) ----------
+#
+# Measured with PDFium 161.0.8216.0 (#266): a Type 3 glyph PDFium shows is
+# parsed once for the page, with the names of the first place it is shown,
+# however often and wherever it is shown. Forms A (20) and B (21) both use the
+# item, with the page's resources; each case is drawn in every order. A Type 3
+# font counts once, each code as its largest glyph.
+
+EMPTY_GLYPH = stream(b"100 0 0 0 100 100 d1")
+SHOWS_A = form(b"BT /T3 12 Tf (a) Tj ET")
+
+
+def once_cases() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
+    """Name: the forms' content, the page's resources, the objects, and the
+    streams the item makes PDFium parse, counted once."""
+    xobjects = b"/XObject << /A 20 0 R /B 21 0 R >>"
+    fonts = b"<< " + xobjects + b" /Font << /T3 63 0 R >> >>"
+    return {
+        "a Type 3 font without /Resources": (
+            SHOWS_A,
+            fonts,
+            {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b""},
+            ALL_CODES * 1,
+        ),
+        "a Type 3 font with empty /Resources": (
+            SHOWS_A,
+            fonts,
+            {62: EMPTY_GLYPH, 66: EMPTY_GLYPH, 63: TYPE3 % b"/Resources << >> "},
+            ALL_CODES * 1,
+        ),
+        "a tiling pattern whose cell draws a form": (
+            form(b"/Pattern cs /P1 scn 0 0 10 10 re f"),
+            b"<< " + xobjects + b" /Pattern << /P1 61 0 R >> >>",
+            {10: LINE, 61: stream(b"/Fx Do", PATTERN)},
+            1 + 1,
+        ),
+        "a soft mask group that draws a form": (
+            form(b"/G1 gs 0 0 10 10 re f"),
+            b"<< "
+            + xobjects
+            + b" /ExtGState << /G1 << /SMask << /S /Luminosity /G 64 0 R >> >> >> >>",
+            {10: LINE, 64: stream(b"/Fx Do", GROUP)},
+            1 + 1,
+        ),
+    }
+
+
+DRAWINGS = sorted(
+    {*itertools.permutations((b"/A", b"/A", b"/B")), *itertools.permutations((b"/A", b"/B"))}
+    | {(b"/A", b"/A", b"/A")}
+)
+
+
+@pytest.mark.parametrize("drawing", DRAWINGS, ids=lambda d: b" ".join(d).decode())
+@pytest.mark.parametrize("name", list(once_cases()))
+def test_what_is_parsed_once_counts_the_same_in_every_drawing_order(name, drawing):
+    content, resources, objects, once = once_cases()[name]
+    data = page_file(
+        b" ".join(d + b" Do" for d in drawing), resources, {20: content, 21: content, **objects}
+    )
+    # One for each form drawn, and the item's streams once.
+    counted(data, len(drawing) + once)
+
+
+# A Type 3 font counts for being reachable, not for being selected (#266):
+# PDFium takes a font's name from operands and keys QPDF can read otherwise, so
+# every Type 3 font in a /Font the page's streams use, and every one the array
+# of an /ExtGState there refers to under a key PDFium takes as /Font, its first
+# four bytes "Font", counts once for the page: each code, 256, and
+# one parse more, as its largest glyph. A glyph whose bytes hold Tf, gs, Do,
+# sh, scn or SCN may make PDFium parse another stream, and the page is refused
+# (read in PDFium's source, chromium/8216, and measured with PDFium 161.0.8216.0).
+
+
+def type3_font(
+    encoding: bytes = b"<< /Differences [97 /a /b] >>",
+    *,
+    box: bytes = b"/FontBBox [0 0 100 100]",
+    resources: bytes = TYPE3_RESOURCES,
+) -> bytes:
+    return (
+        b"<< /Type /Font /Subtype /Type3 " + box + b" /FontMatrix [0.01 0 0 0.01 0 0]"
+        b" /CharProcs << /a 62 0 R /b 66 0 R >> /Encoding " + encoding + b" /FirstChar 0"
+        b" /LastChar 255 /Widths [" + b"100 " * 256 + b"] " + resources + b">>"
+    )
+
+
+TRUETYPE = b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"
+GLYPH = stream(b"100 0 0 0 100 100 d1 0 0 100 100 re f")
+
+
+def spellings() -> dict[str, tuple[bytes, bytes, bytes]]:
+    """Name: what the page writes before it shows ab, its /Font key, and its
+    /ExtGState: each selects the Type 3 font by a spelling or an operand QPDF
+    reads otherwise than PDFium, which parses both glyphs (the review of #266,
+    measured with PDFium 161.0.8216.0)."""
+    return {
+        # PDFium keeps 255 bytes of a name after its slash: 85 S of the 86.
+        "a gs name PDFium cuts short": (
+            b"/" + b"S" * 85 + b" gs",
+            b"T3",
+            b"/" + b"#53" * 85 + b"X << /Font [/T3 12] >>",
+        ),
+        # PDFium takes a boolean as the name true or false.
+        "a boolean Tf": (b"true 12 Tf", b"true", b""),
+        "a boolean gs": (b"false gs", b"T3", b"/false << /Font [/T3 12] >>"),
+    }
+
+
+def spelled(content: bytes, key: bytes, states: bytes, font: bytes) -> bytes:
+    return page_file(
+        b"BT " + content + b" 10 10 Td (ab) Tj ET",
+        b"<< /Font << /" + key + b" 63 0 R >> /ExtGState << " + states + b" >> >>",
+        {62: GLYPH, 66: GLYPH, 63: font},
+    )
+
+
+@pytest.mark.parametrize("name", list(spellings()))
+def test_a_type3_font_counts_however_the_page_selects_it(name):
+    """Each code as the largest glyph, 1, whatever selects the font; PDFium
+    parses the two glyphs. With a TrueType font in its place the page counts
+    nothing, as before."""
+    content, key, states = spellings()[name]
+    counted(spelled(content, key, states, type3_font()), ALL_CODES * 1)
+    with pdfacts.open(
+        spelled(content, key, states, TRUETYPE), limits=Limits(max_forms_per_page=1)
+    ) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def reachable() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
+    """Name: the page's content and resources, the objects, and the count."""
+    glyphs = {62: GLYPH, 66: GLYPH, 63: type3_font(resources=b"")}
+    return {
+        "in the page's /Font, never selected": (
+            b"",
+            b"<< /Font << /T3 63 0 R >> >>",
+            glyphs,
+            ALL_CODES,
+        ),
+        "only in an array of an /ExtGState no gs names, under a key taken as /Font": (
+            b"",
+            b"<< /ExtGState << /Z << /FontWhatever [63 0 R 12] >> >> >>",
+            glyphs,
+            ALL_CODES,
+        ),
+        "in a form's own /Font, the form drawn twice": (
+            b"/F Do /F Do",
+            b"<< /XObject << /F 20 0 R >> >>",
+            {**glyphs, 20: form(b"", b"<< /Font << /T3 63 0 R >> >>")},
+            2 + ALL_CODES,
+        ),
+        "in the page's /Font, a form's and an /ExtGState: once": (
+            b"/F Do",
+            b"<< /XObject << /F 20 0 R >> /Font << /A 63 0 R >>"
+            b" /ExtGState << /S << /Font [63 0 R 12] >> >> >>",
+            {**glyphs, 20: form(b"", b"<< /Font << /B 63 0 R >> >>")},
+            1 + ALL_CODES,
+        ),
+        "a TrueType font: only the forms drawn": (
+            b"BT /TT 12 Tf (ab) Tj ET /Fx Do /Fx Do",
+            b"<< /Font << /TT 64 0 R >> /XObject << /Fx 10 0 R >> >>",
+            {64: TRUETYPE, 10: LINE},
+            2,
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(reachable()))
+def test_a_type3_font_counts_where_the_page_can_reach_it(name):
+    content, resources, objects, count = reachable()[name]
+    counted(page_file(content, resources, objects), count)
+
+
+def test_a_damaged_font_the_page_does_not_use_leaves_it_unchecked():
+    """QPDF mis-reads /Other, which the page never selects: every font is
+    resolved, to tell a Type 3 one, which can only refuse more (the review of
+    #266)."""
+    data = page_file(
+        b"BT /TT 12 Tf (ab) Tj ET",
+        b"<< /Font << /TT 63 0 R /Other 64 0 R >> >>",
+        {63: TRUETYPE, 64: b"]"},
+    )
+    unchecked(data)
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["selected before", "selected after"])
+def test_a_type3_font_counts_the_same_wherever_the_page_selects_it(before):
+    """Form F shows b without a Tf; the page selects the font before drawing F,
+    or after: the font counts the same."""
+    select = b"BT /T3 12 Tf ET"
+    content = select + b" /F Do" if before else b"/F Do " + select
+    data = page_file(
+        content,
+        b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
+        {20: form(b"BT (b) Tj ET"), 63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    counted(data, 1 + ALL_CODES)
+
+
+# --- What leaves the page unchecked: a glyph that may parse more, 0x80 and 0xFF ----
+#
+# The review of #266, round 6. Measured with PDFium 161.0.8216.0.
+
+SHOWS_AB = b"BT /T3 12 Tf 10 10 Td (ab) Tj ET"
+# What a glyph procedure may hold that makes PDFium parse another stream, as an
+# operator and in a comment.
+PARSES_MORE = {
+    "Do": b"/Fx Do",
+    "gs": b"/G1 gs",
+    "Tf": b"BT /T3 12 Tf (b) Tj ET",
+    "sh": b"/S1 sh",
+    "scn": b"/Pattern cs /P1 scn 0 0 10 10 re f",
+    "SCN": b"/Pattern CS /P1 SCN 0 0 10 10 re S",
+}
+
+
+def parses_more() -> dict[str, bytes]:
+    """Pages that can reach a Type 3 font one of whose glyph procedures holds
+    Tf, gs, Do, sh, scn or SCN in its bytes."""
+    cases = {}
+    for operator, written in PARSES_MORE.items():
+        for where, glyph in (
+            ("as an operator", written),
+            ("in a comment", b"% " + operator.encode()),
+        ):
+            cases[f"{operator} {where}"] = page_file(
+                SHOWS_AB,
+                b"<< /Font << /T3 63 0 R >> >>",
+                {
+                    10: LINE,
+                    62: stream(b"100 0 0 0 100 100 d1 " + glyph),
+                    66: GLYPH,
+                    63: type3_font(),
+                },
+            )
+    # The review's case: the font has no /Resources, so the glyph draws /Fx
+    # with the resources of form F, where /Fx heads 33 × 33 forms; the page's
+    # own resources hold no /Fx. Counted 1029 before, PDFium drew 1089 leaves.
+    cases["a font without /Resources, its glyph drawing in a form's resources"] = page_file(
+        b"/F Do",
+        b"<< /Font << /T3 63 0 R >> /XObject << /F 20 0 R >> >>",
+        {
+            20: form(SHOWS_AB.replace(b"12 Tf", b"100 Tf"), b"<< /XObject << /Fx 10 0 R >> >>"),
+            62: stream(b"100 0 0 0 100 100 d1 " + b"/Fx Do 1 0 0 1 0 2 cm " * 33),
+            66: EMPTY_GLYPH,
+            63: type3_font(resources=b""),
+            10: form(b"/X Do 1 0 0 1 2 0 cm " * 33, b"<< /XObject << /X 11 0 R >> >>"),
+            11: form(b"0 0 1 1 re f"),
+        },
+    )
+    cases["a font reached only in an /ExtGState, its glyph drawing a chain"] = page_file(
+        b"",
+        b"<< /ExtGState << /Z << /Font [63 0 R 12] >> >> >>",
+        {
+            62: stream(b"100 0 0 0 100 100 d1 /Fx Do"),
+            66: GLYPH,
+            63: type3_font(),
+            **chain(10, 18, True),
+        },
+    )
+    return cases
+
+
+@pytest.mark.parametrize("name", list(parses_more()))
+def test_a_type3_glyph_that_may_parse_another_stream_leaves_the_page_unchecked(monkeypatch, name):
+    """PDFium may parse another stream for each code, at each of four levels
+    of glyphs (kMaxType3FormLevel), with the names of whichever stream selects
+    the font: refused before PDFium loads the page."""
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("PDFium loaded the page")
+
+    monkeypatch.setattr(pdfium.PdfiumDocument, "_read_page", must_not_run)
+    unchecked(parses_more()[name])
+
+
+def white() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int]]:
+    """Name: the page's content and resources, the objects, and the count: a
+    stream holds 0x80 or 0xFF, which PDFium reads as white space and QPDF as
+    part of a token, and the count as a space, as PDFium does."""
+    glyphs = {62: GLYPH, 66: GLYPH, 63: type3_font(resources=b"")}
+    pattern = stream(
+        SHOWS_AB, PATTERN.split(b" /Resources")[0] + b" /Resources << /Font << /T3 63 0 R >> >>"
+    )
+    image = b"BI /W 2 /H 1 /CS /G /BPC 8 ID \x80\xff EI "
+    return {
+        "0x80 after Tf": (
+            b"BT /T3 12 Tf\x80 10 10 Td (ab) Tj ET",
+            b"<< /Font << /T3 63 0 R >> >>",
+            glyphs,
+            ALL_CODES,
+        ),
+        "0x80 between the name and the size": (
+            b"BT /T3\x8012 Tf 10 10 Td (ab) Tj ET",
+            b"<< /Font << /T3 63 0 R >> >>",
+            glyphs,
+            ALL_CODES,
+        ),
+        "0xFF after gs": (
+            b"/S gs\xff BT 10 10 Td (ab) Tj ET",
+            b"<< /ExtGState << /S << /Font [63 0 R 12] >> >> >>",
+            glyphs,
+            ALL_CODES,
+        ),
+        # The review's case: QPDF reads the operator scn\x80 and counted 0;
+        # PDFium paints the pattern, whose cell shows both glyphs (864 dark
+        # bytes, as without the 0x80).
+        "0x80 after scn": (
+            b"/Pattern cs /P1 scn\x80 0 0 100 100 re f",
+            b"<< /Pattern << /P1 61 0 R >> >>",
+            {**glyphs, 61: pattern},
+            1 + ALL_CODES,
+        ),
+        # PDFium draws the form, 7500 dark bytes of a filled form as for /Fx Do.
+        "0xFF after the name of Do, 0x80 before Do": (
+            b"/Fx\xff Do /Fx\x80Do",
+            FX,
+            {10: LINE},
+            2,
+        ),
+        "0x80 in a string": (b"BT (a\x80) Tj ET", FX, {10: LINE}, 0),
+        "0x80 and 0xFF in an inline image, a form drawn after it": (
+            image + b"/Fx Do /Fx Do",
+            FX,
+            {10: LINE},
+            2,
+        ),
+        "0xFF in a form's content, after Do": (
+            b"/F Do /F Do",
+            b"<< /XObject << /F 20 0 R /Fx 10 0 R >> >>",
+            {20: form(b"/Fx Do\xff"), 10: LINE},
+            2 * (1 + 1),
+        ),
+        "0xFF in an appearance, after Do": (
+            b"",
+            FX,
+            {60: SQUARE_20, 20: form(b"/Fx Do\xff", FX), 10: LINE},
+            1 + 1,
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(white()))
+def test_0x80_and_0xff_are_read_as_white_space_as_pdfium_reads_them(name):
+    content, resources, objects, count = white()[name]
+    annots = b"[60 0 R]" if 60 in objects else b""
+    data = page_file(content, resources, objects, annots=annots)
+    if count > 1:
+        counted(data, count)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == count
+
+
+def test_0x80_after_scn_counts_without_it():
+    """The review's pattern, without the 0x80: the cell once, and the font
+    whose glyphs it shows."""
+    pattern = stream(
+        SHOWS_AB, PATTERN.split(b" /Resources")[0] + b" /Resources << /Font << /T3 63 0 R >> >>"
+    )
+    data = page_file(
+        b"/Pattern cs /P1 scn 0 0 100 100 re f",
+        b"<< /Pattern << /P1 61 0 R >> >>",
+        {62: GLYPH, 66: GLYPH, 63: type3_font(resources=b""), 61: pattern},
+    )
+    counted(data, 1 + ALL_CODES)
+
+
+@pytest.mark.parametrize(
+    "resources, objects",
+    [
+        (b"<< /Font << /TT 64 0 R >> >>", {64: TRUETYPE}),
+        (b"<< /XObject << /Im 11 0 R >> >>", {11: stream(b"\x00", IMAGE)}),
+        (b"<< >>", {}),
+    ],
+    ids=["a TrueType font", "an image", "nothing"],
+)
+def test_0x80_and_0xff_where_nothing_counted_is_reachable_count_as_before(resources, objects):
+    data = page_file(b"BT /TT 12 Tf\x80 (a\xff) Tj ET /Im\xff Do", resources, objects)
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_0x80_in_a_glyph_counts_as_before():
+    """A glyph is read with no resources (_ALONE): it holds none of the
+    operators that make PDFium parse more, so a 0x80 there hides none, even
+    where its font's own resources hold a form."""
+    data = page_file(
+        SHOWS_AB,
+        b"<< /Font << /T3 63 0 R >> >>",
+        {
+            62: stream(b"100 0 0 0 100 100 d1 0 0 1 1 re f % \x80"),
+            66: GLYPH,
+            63: type3_font(),
+            10: LINE,
+        },
+    )
+    counted(data, ALL_CODES)
+
+
+def records(monkeypatch) -> list:
+    """Each Type 3 font a count takes, from here on; a count that takes more
+    than 50 stops, which leaves the page uncountable."""
+    made: list = []
+    real = qpdf_backend._Type3Font.__init__
+
+    def record(self, font):
+        made.append(font)
+        if len(made) > 50:
+            raise RuntimeError("more than 50 records of Type 3 fonts")
+        real(self, font)
+
+    monkeypatch.setattr(qpdf_backend._Type3Font, "__init__", record)
+    return made
+
+
+def test_a_font_written_in_place_counts_once_in_a_cycle_of_resources(monkeypatch):
+    """The review's case: object 91 holds font A written in place, whose
+    /Resources are 91 again. A is one font, known by 91 and its path there."""
+    font = type3_font(resources=b"/Resources 91 0 R")
+    data = page_file(
+        b"q Q", b"91 0 R", {91: b"<< /Font << /A " + font + b" >> >>", 62: GLYPH, 66: GLYPH}
+    )
+    made = records(monkeypatch)
+    with pdfacts.open(data) as document:
+        assert document._qpdf.parsed_streams(0) == ALL_CODES
+    assert len(made) == 1
+
+
+def in_place() -> dict[str, tuple[bytes, bytes, dict[int, bytes], int, int]]:
+    """Name: the page's content and resources, the objects, the count, and the
+    Type 3 fonts it takes."""
+    font = type3_font(resources=b"")
+    return {
+        "two fonts written in place, sharing glyphs: each counts": (
+            b"",
+            b"<< /Font << /A " + font + b" /B " + font + b" >> >>",
+            {62: GLYPH, 66: GLYPH},
+            2 * ALL_CODES,
+            2,
+        ),
+        "a font in place in resources the page and a form share: once": (
+            b"/F Do",
+            b"91 0 R",
+            {
+                91: b"<< /Font << /A " + font + b" >> /XObject << /F 20 0 R >> >>",
+                20: form(b"", b"91 0 R"),
+                62: GLYPH,
+                66: GLYPH,
+            },
+            1 + ALL_CODES,
+            1,
+        ),
+        "a font in place in a form's own resources, the form drawn twice: once": (
+            b"/F Do /F Do",
+            b"<< /XObject << /F 20 0 R >> >>",
+            {20: form(b"", b"<< /Font << /A " + font + b" >> >>"), 62: GLYPH, 66: GLYPH},
+            2 + ALL_CODES,
+            1,
+        ),
+        "a font in place in an array of an /ExtGState: once": (
+            b"",
+            b"<< /ExtGState << /S << /Font [" + font + b" 12] >> >> >>",
+            {62: GLYPH, 66: GLYPH},
+            ALL_CODES,
+            1,
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(in_place()))
+def test_a_font_written_in_place_is_known_by_the_object_that_holds_it(monkeypatch, name):
+    content, resources, objects, count, fonts = in_place()[name]
+    data = page_file(content, resources, objects)
+    made = records(monkeypatch)
+    with pdfacts.open(data) as document:
+        assert document._qpdf.parsed_streams(0) == count
+    assert len(made) == fonts
+    counted(data, count)
+
+
+@pytest.mark.parametrize(
+    "font, count",
+    [(TRUETYPE, 0), (type3_font(resources=b""), ALL_CODES)],
+    ids=["TrueType", "Type 3"],
+)
+def test_a_font_key_that_is_no_utf8(font, count):
+    """A review's case: a key that is no UTF-8, which pikepdf gives with
+    surrogate escapes; /#FE, since 0xFF is refused (the review of #266). A
+    TrueType font under it counts 0, at a limit of 1."""
+    data = page_file(b"q Q", b"<< /Font << /#FE 63 0 R >> >>", {63: font, 62: GLYPH, 66: GLYPH})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=max(count, 1))) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == count
+
+
+def recording(monkeypatch) -> list:
+    """Each _ParsedStreams that counts a page, from here on."""
+    made: list = []
+    real = qpdf_backend._ParsedStreams.page
+
+    def page(self, page, written):
+        made.append(self)
+        return real(self, page, written)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "page", page)
+    return made
+
+
+def test_nothing_waits_to_be_counted_after_a_page_that_cannot_be_counted(monkeypatch):
+    """The page sets a soft mask, waiting to be counted, then draws a form in a
+    filter QPDF does not know."""
+    made = recording(monkeypatch)
+    data = page_file(
+        b"/G1 gs /Fx Do",
+        SOFT_MASK[:-2] + b" /XObject << /Fx 10 0 R >> >>",
+        {64: stream(b"", GROUP), 10: form(b"", extra=b" /Filter /Bogus")},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        with pytest.raises(LimitUncheckedError):
+            document.pages[0]
+    assert [counter._pending for counter in made] == [[]]
+
+
+def test_nothing_waits_to_be_counted_after_an_interrupt(monkeypatch):
+    """A pattern and a soft mask wait to be counted; an interrupt comes while
+    the mask group, the last one queued, is counted."""
+    made = recording(monkeypatch)
+    real = qpdf_backend._ParsedStreams._stream
+
+    def interrupted(self, stream_, context, depth):
+        if stream_.objgen == (64, 0):
+            raise KeyboardInterrupt
+        return real(self, stream_, context, depth)
+
+    monkeypatch.setattr(qpdf_backend._ParsedStreams, "_stream", interrupted)
+    data = page_file(
+        b"/Pattern cs /P1 scn 0 0 10 10 re f /G1 gs",
+        SOFT_MASK[:-2] + b" /Pattern << /P1 61 0 R >> >>",
+        {10: LINE, 61: stream(b"/Fx Do", PATTERN), 64: stream(b"/Fx Do", GROUP)},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=10)) as document:
+        with pytest.raises(KeyboardInterrupt):
+            document.pages[0]
+    assert [counter._pending for counter in made] == [[]]
+
+
+# Bytes outside the tokens of content (the review of #266, round 8): where an
+# inline image ends, and the names of the dictionaries the count reads.
+DRAW_TWICE = b"/Fx Do 1 0 0 1 60 0 cm /Fx Do"
+BOX = {10: form(b"0 0 50 50 re f")}
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [b"x EI\xff% ", b"x EI % "],
+    ids=["0xFF after the EI inside", "a space after the EI inside"],
+)
+def test_an_inline_image_qpdf_ends_early_leaves_the_page_unchecked(samples):
+    """The review's case: six gray samples of 8 bits, x EI and two more bytes,
+    then the image's EI. PDFium takes six bytes (ReadInlineStream) and then
+    draws both forms, 5000 dark bytes; QPDF ends the image at the EI inside,
+    where the % that follows hides both Do."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID " + samples + b"EI " + DRAW_TWICE
+    unchecked(page_file(content, FX, BOX))
+
+
+@pytest.mark.parametrize(
+    "header, samples",
+    [
+        (b"/W 6 /H 1 /CS /G /BPC 8", b"abcdef"),
+        (b"/Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"abcdef"),
+        (b"/W 9 /H 2", b"abcd"),
+    ],
+    ids=["gray", "RGB, keys in full", "1 bit with no colour space"],
+)
+def test_an_unfiltered_inline_image_qpdf_ends_where_pdfium_does_is_counted(header, samples):
+    """The data QPDF takes is the size PDFium takes, then white space."""
+    content = b"BI " + header + b" ID " + samples + b"\nEI " + DRAW_TWICE
+    counted(page_file(content, FX, BOX), 2)
+
+
+@pytest.mark.parametrize(
+    "header, samples, refused",
+    [
+        (b"/W 1 /H 1 /F /AHx", b"6EI1>", True),
+        (b"/W 1 /H 1 /F /AHx", b"61>", False),
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"a EI", True),
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"a", False),
+        # PDFium sizes this one 3 bytes (no /Cs1 among the resources: 3
+        # components), aEI: QPDF ends it at the first EI, after a.
+        (b"/W 1 /H 1 /CS /Cs1 /BPC 8", b"aEI", True),
+    ],
+    ids=[
+        "filtered, EI inside",
+        "filtered",
+        "colour space by name, EI inside",
+        "by name",
+        "EI after QPDF's end",
+    ],
+)
+def test_an_inline_image_pdfium_may_size_otherwise_holds_no_ei(header, samples, refused):
+    """A filtered image, or one whose colour space is not sized here: PDFium
+    decodes it or sizes it to find its end, so QPDF's data must not hold EI,
+    nor the rest of the stream an EI that ends no image for QPDF."""
+    content = b"BI " + header + b" ID " + samples + b" EI " + DRAW_TWICE
+    data = page_file(content, FX, BOX)
+    if refused:
+        unchecked(data)
+    else:
+        counted(data, 2)
+
+
+def test_an_inline_image_qpdf_finds_no_end_of_leaves_the_page_unchecked():
+    """QPDF reads to the end of the stream for the image's data and warns of
+    it in the scratch document; PDFium may end it earlier."""
+    unchecked(page_file(DRAW_TWICE + b" BI /W 0 /H 1 ID EI " + DRAW_TWICE, FX, BOX))
+
+
+def test_an_inline_image_of_uncertain_end_where_nothing_is_counted_counts():
+    """The refusal holds only where something counted is reachable."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID x EI % EI " + DRAW_TWICE
+    data = page_file(content, b"<< >>")
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_a_resource_key_and_operand_both_ending_in_0xff_leave_the_page_unchecked():
+    """The review's case: /Fx\xff in the content and as the key. PDFium reads
+    /Fx in both and draws the form twice, 5000 dark bytes; QPDF's key keeps
+    the byte, so the count found no form."""
+    unchecked(page_file(DRAW_TWICE.replace(b"Fx", b"Fx\xff"), FX.replace(b"Fx", b"Fx\xff"), BOX))
+
+
+@pytest.mark.parametrize("key", [b"/Type3", b"/CharProcs"])
+def test_a_type_3_font_whose_name_ends_in_0xff_leaves_the_page_unchecked(key):
+    """The review's case: /Subtype /Type3\xff, or the key /CharProcs\xff.
+    PDFium reads the font and its glyph a, which draws two forms (288 dark
+    bytes); QPDF sees no Type 3 font, or no procedures."""
+    glyph = stream(b"100 0 0 0 100 100 d1 /Fx Do /Fx Do")
+    data = page_file(
+        b"BT /T3 12 Tf 10 10 Td (ab) Tj ET",
+        b"<< /Font << /T3 63 0 R >> >>",
+        {
+            63: type3_font().replace(key, key + b"\xff"),
+            62: glyph,
+            66: GLYPH,
+            10: form(b"0 0 100 100 re f"),
+        },
+    )
+    unchecked(data)
+
+
+@pytest.mark.parametrize(
+    "content, resources, objects, annots",
+    [
+        (
+            b"/Fx Do",
+            b"<< /XObject << /Fx 10 0 R >> >>",
+            {10: LINE.replace(b"/Form", b"/Form#FF")},
+            b"",
+        ),
+        (b"/Fx Do", b"<< /XObject\x80 << /Fx 10 0 R >> >>", {10: LINE}, b""),
+        (
+            b"/G1 gs",
+            b"<< /ExtGState << /G1 << /SMask\xff << /S /Luminosity /G 64 0 R >> >> >> >>",
+            {64: stream(b"/Fx Do", GROUP), 10: LINE},
+            b"",
+        ),
+        (b"", FX, {60: SQUARE.replace(b"/AP", b"/AP\xff") % b"", 10: LINE}, b"[60 0 R]"),
+        (
+            b"q Q",
+            b"<< /Font << /F 63 0 R >> >>",
+            {63: TRUETYPE.replace(b"/TrueType", b"/TrueType\xff")},
+            b"",
+        ),
+    ],
+    ids=[
+        "a form's subtype written #FF",
+        "a key of the resources",
+        "a key of a state",
+        "a key of an annotation",
+        "a font's subtype",
+    ],
+)
+def test_a_name_holding_0x80_or_0xff_in_a_dictionary_read_leaves_the_page_unchecked(
+    content, resources, objects, annots
+):
+    """Wherever the count reads a dictionary, a key or a name it holds with
+    0x80 or 0xFF is refused, written raw or escaped, which QPDF gives alike."""
+    unchecked(page_file(content, resources, objects, annots=annots))
+
+
+def test_an_ei_after_a_filtered_inline_image_that_ends_no_image_leaves_the_page_unchecked():
+    """PDFium may end a filtered image past QPDF's EI, at the next EI it
+    reads as a word; here one in a later string. An EI that ends a later
+    image for QPDF is no such doubt."""
+    image = b"BI /W 1 /H 1 /F /AHx ID 61> EI "
+    unchecked(page_file(image + b"BT (WEIGHT) Tj ET " + DRAW_TWICE, FX, BOX))
+    counted(page_file(image + DRAW_TWICE + b" " + image, FX, BOX), 2)
+
+
+@pytest.mark.parametrize("key", [b"/Fx\xff", b"/Fx#FF"], ids=["raw", "escaped"])
+def test_a_key_holding_0xff_in_a_compressed_object_stream_is_found(key):
+    """The resources are in an object stream compressed with /FlateDecode, so
+    the key is not in the file's bytes; the names are looked for in the
+    object streams too."""
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300]"
+            b" /Resources 9 0 R /Contents 5 0 R >>",
+            5: stream(DRAW_TWICE),
+            10: form(b"0 0 50 50 re f"),
+        },
+        [(9, b"<< /XObject << " + key + b" 10 0 R >> >>")],
+        {9: 0},
+        1,
+        deflate=True,
+    )
+    assert b"Fx\xff" not in data and b"Fx#FF" not in data
+    unchecked(data)
+
+
+def test_a_key_after_a_string_that_holds_the_end_of_a_dictionary_is_found():
+    """The names of an object are read past its strings, here one that holds
+    >> and the word stream, as QPDF reads it."""
+    resources = b"<< /A (>> stream endobj) /XObject << /Fx\xff 10 0 R >> >>"
+    unchecked(page_file(DRAW_TWICE.replace(b"Fx", b"Fx\xff"), resources, BOX))
+
+
+def test_a_name_in_the_data_of_a_stream_is_no_key():
+    """Bytes of a stream's data that look like a name holding 0xFF give no
+    key to look up: the count reads to the end of the dictionary."""
+    image = stream(b"/Im\xff junk", b"/Type /XObject /Subtype /Image /Width 1 /Height 1")
+    data = page_file(DRAW_TWICE, FX, {**BOX, 11: image})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=2)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 2
+        assert document._qpdf._written_names._white == frozenset()
+
+
+def two_pages(state: bytes, objects: dict[int, bytes]) -> bytes:
+    """The file of the review of #271, round 3: a first page that sets the
+    state /G1 by its name, a second whose content is q Q."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources "
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            3: page + b"<< /ExtGState << /G1 " + state + b" >> >> /Contents 5 0 R >>",
+            4: page + b"<< >> /Contents 6 0 R >>",
+            5: stream(b"/G1 gs"),
+            6: stream(b"q Q"),
+            **objects,
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_key_of_a_state_the_count_does_not_read_is_not_resolved(order):
+    """/Foo names an object QPDF warns about. A state's entries are not
+    listed; only the keys PDFium takes as /Font are looked up, so the warning
+    is not given and both pages pass, as on main."""
+    data = two_pages(b"<< /Foo 22 0 R >>", {22: b"]"})
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        for index in order:
+            assert document.pages[index].index == index
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize("key", [b"/Font", b"/FontX", b"/F#6Fnt"])
+def test_a_type_3_font_under_a_key_pdfium_takes_as_font_counts(key):
+    """PDFium takes an /ExtGState key by its first four bytes: a Type 3 font
+    in the array of any key beginning with Font, however written, counts,
+    beside an entry that names an object QPDF warns about."""
+    state = b"<< /Foo 22 0 R " + key + b" [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {22: b"]", 63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=ALL_CODES)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == ALL_CODES
+        assert document.warnings == ()
+
+
+def test_an_array_under_a_key_pdfium_does_not_take_as_font_does_not_count():
+    """/Fon is no /Font for PDFium; a Type 3 font in its array is not reached."""
+    state = b"<< /Fon [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+        document.pages[0]
+        assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_more_than_32_names_pdfium_takes_as_font_leave_a_page_with_a_state_unchecked():
+    """Each state is looked up for each name beginning with Font that the
+    file writes; more than 32 other than /Font refuse a page that reaches a
+    state, and leave one that reaches none."""
+    names = {30: b"<< " + b" ".join(b"/Font%d 1" % i for i in range(33)) + b" >>"}
+    unchecked(page_file(b"q Q", b"<< /ExtGState << /G1 << /LW 1 >> >> >>", names))
+    with pdfacts.open(page_file(b"q Q", b"<< >>", names), limits=Limits(max_forms_per_page=1)) as d:
+        assert d.pages[0].index == 0
+    counted_data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 << /LW 1 >> >> >>",
+        {30: names[30].replace(b" /Font32 1", b"")},
+    )
+    with pdfacts.open(counted_data, limits=Limits(max_forms_per_page=1)) as d:
+        assert d.pages[0].index == 0
+
+
+@pytest.mark.parametrize(
+    "key, refused",
+    [(b"/SMask", True), (b"/SMaskX", True), (b"/SM#61sk", True), (b"/SMa", False)],
+    ids=["/SMask", "a key PDFium takes as /SMask", "written with #61", "no /SMask"],
+)
+def test_an_inline_image_of_uncertain_end_and_a_soft_mask_group(key, refused):
+    """A soft mask group is something counted where its key's first four
+    bytes are SMas, which PDFium takes as /SMask; the state's other entries
+    are not resolved, so the one that names an object QPDF warns of gives no
+    warning."""
+    content = b"BI /W 6 /H 1 /CS /G /BPC 8 ID x EI % EI q Q"
+    state = b"<< /Foo 22 0 R " + key + b" << /S /Luminosity /G 64 0 R >> >>"
+    data = page_file(content, b"<< /ExtGState << /G1 " + state + b" >> >>", {22: b"]", 64: BOX[10]})
+    if refused:
+        unchecked(data)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == 0
+            assert document.warnings == ()
+
+
+# The review of #266, round 8b: names behind junk or an object placed in
+# another, an ID with no BI before it, an entry PDFium cuts short.
+FX_WHITE = FX.replace(b"Fx", b"Fx\xff")
+DRAW_WHITE = DRAW_TWICE.replace(b"Fx", b"Fx\xff")
+
+
+def repointed(data: bytes, number: int, marker: bytes) -> bytes:
+    """`data` with the cross-reference entry of object `number` pointing at
+    `marker`, counted from the header as an offset is."""
+    header = data.index(b"%PDF-")
+    table = data.rindex(b"xref\n0 ")
+    line = data.index(b"\n", table + 5) + 1 + 20 * number
+    return data[:line] + b"%010d" % (data.index(marker) - header) + data[line + 10 :]
+
+
+@pytest.mark.parametrize("junk", [20, 200, 900])
+def test_a_key_with_0xff_behind_junk_before_the_header_leaves_the_page_unchecked(junk):
+    """The cross-reference counts from %PDF-, not from the file's first byte."""
+    unchecked(b"x" * junk + page_file(DRAW_WHITE, FX_WHITE, BOX))
+
+
+@pytest.mark.parametrize("junk", [0, 20, 900])
+def test_a_key_pdfium_takes_as_font_behind_junk_counts(junk):
+    """/FontX behind junk is found like the names holding 0xFF."""
+    state = b"<< /FontX [63 0 R 12] >>"
+    data = page_file(
+        b"q Q",
+        b"<< /ExtGState << /G1 " + state + b" >> >>",
+        {63: type3_font(resources=b""), 62: GLYPH, 66: GLYPH},
+    )
+    with pdfacts.open(b"x" * junk + data, limits=Limits(max_forms_per_page=ALL_CODES)) as d:
+        d.pages[0]
+        assert d._qpdf.parsed_streams(0) == ALL_CODES
+
+
+def test_a_key_with_0xff_after_an_object_placed_inside_a_string_leaves_the_page_unchecked():
+    """The cross-reference places object 12 inside a string of the page's
+    resources, before the key: the page's object is read to where it
+    closes, not to object 12."""
+    resources = b"<< /A (12 0 obj null endobj) " + FX_WHITE[3:]
+    data = page_file(DRAW_WHITE, resources, {**BOX, 12: b"null"})
+    data = repointed(data, 12, b"12 0 obj null endobj)")
+    with pdfacts.open(data) as document:
+        assert document._qpdf._unwalked.get_xref_table()[(12, 0)].offset == data.index(
+            b"12 0 obj null endobj)"
+        )
+    unchecked(data)
+
+
+@pytest.mark.parametrize("opened, refused", [(3, False), (40, True)])
+def test_objects_that_do_not_close_beyond_the_bound_leave_the_page_unchecked(opened, refused):
+    """Each object is read to where it closes. Objects the page does not use
+    that open an array and never close it each read on to the end of the
+    file: 3 read it fewer than 4 times, 40 more, and the page is refused,
+    though it counts 2 otherwise."""
+    unclosed = {20 + i: b"[ /N%d" % i for i in range(opened)}
+    data = page_file(DRAW_TWICE, FX, {**BOX, **unclosed, 60: b"(" + b"p" * 4000 + b")"})
+    if refused:
+        unchecked(data)
+    else:
+        counted(data, 2)
+    with pdfacts.open(data) as document:
+        assert document.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"ID " + DRAW_TWICE + b" EI", b"BI /W 6 /H 1 q ID " + DRAW_TWICE + b" EI"],
+    ids=["no BI", "BI ended by q"],
+)
+def test_an_id_with_no_image_header_leaves_the_page_unchecked(content):
+    """QPDF begins an inline image at any ID, PDFium only after a BI's
+    header, and draws both forms the image's data hides from QPDF."""
+    unchecked(page_file(content, FX, BOX))
+
+
+def test_an_id_with_no_image_header_in_a_form_leaves_the_page_unchecked():
+    resources = b"<< /XObject << /Fy 11 0 R >> >>"
+    inner = form(b"ID " + DRAW_TWICE + b" EI", FX)
+    unchecked(page_file(b"/Fy Do", resources, {**BOX, 11: inner}))
+
+
+@pytest.mark.parametrize(
+    "written, refused", [(300 + 2, True), (256, True), (255, False), (2, False)]
+)
+def test_an_image_entry_longer_than_pdfium_keeps_leaves_the_page_unchecked(written, refused):
+    """/W written with `written` bytes, zeros before the size of the data.
+    PDFium keeps the first 255 bytes of a word: of 302, 0, so that it ends
+    the image at the first EI and draws the form; QPDF reads the whole
+    number and an image that ends at the last EI, as the bytes after the
+    forms are no content. Of 255 bytes or fewer, both read the same size."""
+    samples = b"EI /Fx Do /Fx Do \x01\x02\x03 "
+    width = b"%0*d" % (written, len(samples))
+    content = b"BI /W " + width + b" /H 1 /CS /G /BPC 8 ID " + samples + b"EI"
+    data = page_file(content, FX, BOX)
+    if written > 256:
+        # The file-wide numeric check (#220) runs before the page count.
+        from test_tokens_read_otherwise import raw_long_detail
+
+        with pytest.raises(LimitUncheckedError) as raised:
+            pdfacts.open(data, limits=Limits(max_forms_per_page=10))
+        assert raised.value.limit == "max_forms_per_page"
+        assert raised.value.reason == pdfacts.Unknown(
+            UnknownReason.ENGINES_DISAGREE, raw_long_detail(written)
+        )
+        # The same width in a compressed stream reaches the page-level check.
+        packed = stream(zlib.compress(content), b"/Filter /FlateDecode")
+        data = page_file(b"", FX, {**BOX, 5: packed})
+    if refused:
+        unchecked(data)
+    else:
+        with pdfacts.open(data, limits=Limits(max_forms_per_page=1)) as document:
+            document.pages[0]
+            assert document._qpdf.parsed_streams(0) == 0
+
+
+def test_bytes_after_the_size_of_an_image_that_are_no_white_space_leave_the_page_unchecked():
+    """One gray sample of 8 bits, then EI and the form drawn twice: PDFium
+    ends the image at that EI and draws it; QPDF reads on to the last EI, as
+    the bytes after the forms are no content, and hides them."""
+    content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a EI /Fx Do /Fx Do \x01\x02\x03 EI"
+    unchecked(page_file(content, FX, BOX))
+
+
+@pytest.mark.parametrize("after", [b"\n", b" \n\x00", b"\x80\xff "])
+def test_white_space_after_the_size_of_an_image_is_counted(after):
+    """Only white space, as PDFium reads it, between the size and QPDF's EI."""
+    content = b"BI /W 1 /H 1 /CS /G /BPC 8 ID a" + after + b"EI " + DRAW_TWICE
+    counted(page_file(content, FX, BOX), 2)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"BI /Fx ID /Fx Do /Fx Do EI",
+        b"BI /W 6 /H 1 /BPC 8 /CS ID /Fx Do /Fx Do EI",
+        b"BI /W 6 /H ID abc EI /Fx Do",
+        b"BI 1 ID /Fx Do EI",
+    ],
+    ids=["one key", "the last key", "a key before the data", "an integer"],
+)
+def test_an_id_where_the_image_header_owes_a_value_leaves_the_page_unchecked(content):
+    """An odd number of items between BI and ID: PDFium takes the ID for the
+    value of the last key and begins no image, so it draws what follows;
+    QPDF begins an image at the ID (the review of #266, task 219). PDFium
+    161.0.8216.0 makes 2, 2, 1 and 0 forms of these pages."""
+    unchecked(page_file(content, FX, BOX))
+
+
+def test_fifty_forms_after_an_id_that_ends_no_header_leave_the_page_unchecked():
+    """The review's case: PDFium draws the form 50 times; the limit of 1 is
+    not passed."""
+    content = b"BI /Fx ID " + b"/Fx Do " * 50 + b"EI"
+    with pdfacts.open(page_file(content, FX, BOX), limits=Limits(max_forms_per_page=1)) as d:
+        with pytest.raises(LimitUncheckedError):
+            d.pages[0]
+        assert d.warnings == ()
