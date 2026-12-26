@@ -201,12 +201,12 @@ class TextChange:
 
 @dataclass(frozen=True, slots=True)
 class FlatWidget:
-    """The chosen normal stream and its outer placement in default user space."""
+    """Selected stream and placement, or None and empty bytes pending blank checks."""
 
     index: int
     widget: tuple[int, int]
     owner: tuple[int, int]
-    stream: tuple[int, int]
+    stream: tuple[int, int] | None
     placement: bytes
 
 

@@ -26,8 +26,10 @@ class FlattenForms:
     """Paint a supported AcroForm's existing normal appearances into a new PDF.
 
     Use alone in an EditSession, after saving any fills. Every field must
-    have visible, printable widgets with verifiable artwork. The result has
-    no AcroForm or widgets. The input remains interactive.
+    have visible, printable widgets with verifiable artwork. A plain empty
+    text field on an untagged form can instead have no appearance on any
+    of its widgets. See "Flattening blank text fields" in docs/conventions.md.
+    The result has no AcroForm or widgets. The input remains interactive.
 
     On supported tagged forms, existing Form elements keep their logical
     order and refer to marked page content in the copy. Every widget must
@@ -57,6 +59,14 @@ def _clean(doc: Document) -> None:
         raise FlattenFailedError(detail="document warnings or unknown trailer size")
 
 
+def _check_bounds(box: Rect) -> None:
+    if (
+        min(box.width, box.height) < 0.001
+        or max(abs(v) for v in (box.x0, box.y0, box.x1, box.y1)) > 1e6
+    ):
+        raise FlattenFailedError(detail="unusable widget or appearance bounds")
+
+
 def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
     """Map the bounds *after* the Form's own matrix into the annotation rectangle."""
     if not isinstance(art.bbox, Rect) or isinstance(art.matrix, Unknown):
@@ -67,12 +77,8 @@ def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
         transformed = matrix.apply_rect(art.bbox)
     except ValueError as exc:
         raise FlattenFailedError(detail="singular or unusable appearance matrix") from exc
-    for box in (rect, art.bbox, transformed):
-        if (
-            min(box.width, box.height) < 0.001
-            or max(abs(v) for v in (box.x0, box.y0, box.x1, box.y1)) > 1e6
-        ):
-            raise FlattenFailedError(detail="unusable widget or appearance bounds")
+    _check_bounds(art.bbox)
+    _check_bounds(transformed)
     sx, sy = rect.width / transformed.width, rect.height / transformed.height
     tx, ty = rect.x0 - sx * transformed.x0, rect.y0 - sy * transformed.y0
     if not (1e-6 <= min(sx, sy) and max(sx, sy, abs(tx), abs(ty)) <= 1e6):
@@ -82,8 +88,20 @@ def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
 
 def _selected(
     widget: Widget, normal: list[AppearanceStream], owner: Field, names: set[Name]
-) -> AnnotationAppearance:
+) -> AnnotationAppearance | None:
     art = widget.appearance
+    # Absence here is only a candidate. The writer must also prove absence
+    # in the original syntax, including every declaration above this field.
+    if (
+        owner.type is FieldType.TEXT
+        and art is None
+        and not normal
+        and widget.states is None
+        and widget.state is None
+        and owner.value in (None, "")
+        and owner.default_value in (None, "")
+    ):
+        return None
     if not isinstance(art, AnnotationAppearance):
         raise FlattenFailedError(detail="no verified normal appearance")
     if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
@@ -168,14 +186,15 @@ def _page(
         ):
             raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
         boxes.append(rect)
+        _check_bounds(rect)
         art = _selected(widget, normal[widget.ref], owner, names[owner.ref])
         result.append(
             FlatWidget(
                 widget.ref.annotation_index,
                 _ref(widget.ref),
                 _ref(owner.ref),
-                _ref(art.ref),
-                _place(rect, art),
+                _ref(art.ref) if art is not None else None,
+                _place(rect, art) if art is not None else b"",
             )
         )
     return FlatPage(_ref(page.ref), count, tuple(result))
@@ -210,6 +229,24 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
     names = defaultdict(set)
     seen = set()
     pages = tuple(_page(doc, i, owners, names, seen) for i in range(doc.page_count))
+    blank = {w.owner for page in pages for w in page.widgets if w.stream is None}
+    if blank:
+        if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
+            raise FlattenFailedError(detail="mixed present and absent text appearances")
+        # PDFium can source text from another field with the same name.
+        # In particular it drops invalid UTF-8 bytes that we report as U+FFFD.
+        distinct = set()
+        for field in found:
+            name = field.name
+            if (
+                not isinstance(name, str)
+                or not name
+                or not name.isprintable()
+                or "\ufffd" in name
+                or name in distinct
+            ):
+                raise FlattenFailedError(detail="ambiguous names on a form with blank text")
+            distinct.add(name)
     for ref, owner in owners.items():
         if ref not in names:
             raise FlattenFailedError(detail="field without a page widget")

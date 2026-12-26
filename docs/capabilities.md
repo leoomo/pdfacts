@@ -40,6 +40,7 @@ on. Three states are used throughout:
 | Combo boxes and single- or multi-select lists (`FILL_CHOICES`, development branch after 1.0) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
 | Whole-form flattening (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
 | Retaining tagged widget associations (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
+| Flattening blank text fields (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -424,6 +425,59 @@ One pixel out of 14,051,296 differed, inside a widget rectangle.
 Ordinary `Page.render()` RGB output matched PDFium with annotations
 and widgets disabled on every converted page. These checks cover
 associations and rendering. They do not establish PDF/UA conformance.
+
+## Blank field checks
+
+The #365 tests build empty text fields beside coloured page content,
+a link and a button. They also cover inherited values and defaults,
+widgets on different pages, malformed appearances, decoration,
+ambiguous names, tagged associations and a changed page after saving.
+With a shared name PDFium can draw text in a field that has neither
+a value nor an appearance. With only an on stream it can draw a
+visible outline on an unchecked box, even with zero border width.
+
+In a separate synthetic workshop form, the page supplied the tinted
+notes area. The empty text field supplied no artwork. Both the selected
+and unchecked copies contained exactly the corresponding button
+appearance and no notes drawing. PDFium 161.0.8216.0 with forms and
+annotations enabled before flattening and both disabled afterwards,
+and ordinary RGB `Page.render()` afterwards, matched pixel for pixel
+at scales 1, 1.5, 2 and 3. Removing the unchecked appearance instead
+produced a refused input with 320 changed pixels near the box at
+scale 2 when switching interactive display on.
+
+All 104 original forms matched their manifest hashes. Compared by
+input with #364, all 10 successful copies were byte-identical.
+No additional document passed. The other 71 refusals outside the
+23 below retained their reasons. The following table counts only the
+first refusal among files previously stopped by a missing verified
+normal appearance.
+
+| First refusal after #365 | Files |
+| --- | ---: |
+| No verified normal appearance | 6 |
+| Overlapping annotations | 6 |
+| Document actions | 5 |
+| Field or field action | 2 |
+| Ambiguous field names | 1 |
+| Widget visibility or flags | 1 |
+| Unlinked tagged widget | 1 |
+| Unsupported graphics state | 1 |
+
+Across those 23 files, switching annotations and forms on at scale 1
+changed pixels inside all 428 checkbox rectangles with a missing
+`Off` stream. Of 1,428 text rectangles without `/AP`, one had 11
+changed pixels with three nearby checkboxes. Rectangles can overlap,
+so this measures regions without attributing the ink to a control.
+In the graphics state refusal, separate checks passed for all 63
+empty text widgets and 11 selected button streams. The untagged
+pages used `/SMask /None`, still outside the untagged rules.
+
+The 10 successes covered 32 pages, 605 fields and 713 widgets.
+At scale 1 the before and after comparison differed at 344 of
+16,055,256 pixels across three pages, all inside widget rectangles.
+Ordinary `Page.render()` matched PDFium with annotations and widgets
+disabled on every output page.
 
 ## Milestone M0: install gate
 
