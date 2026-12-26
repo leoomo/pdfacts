@@ -2584,6 +2584,50 @@ At most 2,048 number tree keys may remain. The existing graph limits
 include the structure tree. The syntax budgets apply independently
 on each read, including the added calls on the second read.
 
+### Flattening blank text fields
+
+The development branch after 1.0 adds one exception to the normal
+appearance requirement in [Flattening forms](#flattening-forms) (#365).
+An untagged form can contain a plain empty text field with no artwork
+on **any** of its widgets. Removing these widgets adds no drawing or
+resource call for them. The original page remains visible there.
+Other fields still use their selected normal streams. All visibility,
+geometry, overlap, ownership, action, document, warning and saved
+page checks apply to the whole file.
+
+- Every terminal field in such a document must have a distinct,
+  nonempty, printable fully qualified name without U+FFFD. PDFium can
+  draw another field's value under a shared name, including when it
+  drops invalid UTF-8 bytes from a name.
+- At the field and every ancestor, each written `/FT` must be `/Tx`.
+  Each `/V` and `/DV` must be absent or a string of zero bytes, even
+  when overridden. Whitespace, a byte order mark alone and rich text
+  fail. Allowed flags are ReadOnly, Required, NoExport, Multiline,
+  DoNotSpellCheck and DoNotScroll. A written `/MaxLen` must be positive
+  and `/Q` must be 0, 1 or 2. A written `/DA`, including a form default,
+  must use the single font selection and optional device colour syntax
+  of text filling. No font lookup or text generation is needed.
+- The reader must find no normal appearance, state or state list.
+  The writer also checks the dictionaries as written against QPDF's
+  resolved keys. The widget must omit `/AP` entirely. An explicit null,
+  dangling reference, empty dictionary, unreadable stream or missing
+  state cannot establish absence. `/MK` may be an empty dictionary.
+  A border, background, caption, action or accessibility label such
+  as `/TU` blocks the exception. A tagged widget still needs real
+  artwork for its marked content reference.
+- The accepted widget keys are `/Type` (Annot), `/Subtype`, `/F`,
+  `/Rect`, `/P`, `/MK` and `/Parent`. A merged field and widget can also
+  carry the field entries above and `/T`. Separate field dictionaries
+  in the chain can carry those field entries, `/T`, `/Parent` and `/Kids`.
+  The form dictionary can contain `/Fields`, a `/DR` dictionary, `/DA`,
+  `/Q`, `/SigFlags` and `/NeedAppearances` under the existing restrictions.
+  Each distinct widget or field dictionary examined for this exception
+  costs one visit from the 250,000 syntax budget.
+
+An `/AS /Off` checkbox with only an on stream stays unsupported.
+PDFium can show an outline even when the appearance reader finds
+no selected stream. A real selected `Off` stream is painted as before.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

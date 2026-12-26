@@ -2030,8 +2030,10 @@ class FlattenForms:
 Paint a supported AcroForm's existing normal appearances into a new PDF.
 
 Use alone in an EditSession, after saving any fills. Every field must
-have visible, printable widgets with verifiable artwork. The result has
-no AcroForm or widgets. The input remains interactive.
+have visible, printable widgets with verifiable artwork. A plain empty
+text field on an untagged form can instead have no appearance on any
+of its widgets. See "Flattening blank text fields" in docs/conventions.md.
+The result has no AcroForm or widgets. The input remains interactive.
 
 On supported tagged forms, existing Form elements keep their logical
 order and refer to marked page content in the copy. Every widget must

@@ -53,6 +53,10 @@ may break callers.
   links (#364). The existing Form elements retain their positions and
   accessibility text. They now point to marked page content in the copy.
   The writer verifies the saved structure and parent mappings on reopen.
+- `FlattenForms()` can now preserve the page beneath a plain empty
+  text field on an untagged form when all its widgets have no appearance
+  or decoration (#365). The writer checks the original declarations
+  and inherited values. Missing button states still block the copy.
 
 ## Unreleased
 

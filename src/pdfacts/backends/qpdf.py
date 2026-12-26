@@ -3318,6 +3318,7 @@ class _FlatTags:
             row = pikepdf.Array(list(self.entries[key]))
             self._spend(len(plan.widgets))
             for w in plan.widgets:
+                _tag_check(w.stream is not None, "no painting for a tagged text widget")
                 link = self.widgets.pop(w.widget, None)
                 _tag_check(link is not None, "missing tagged widget association")
                 elem, old = link
@@ -3343,6 +3344,30 @@ class _FlatTags:
         )
 
 
+_BLANK_FORM = {"/Fields", "/DR", "/DA", "/Q", "/SigFlags", "/NeedAppearances"}
+_BLANK_FIELD = {"/FT", "/T", "/Ff", "/V", "/DV", "/DA", "/Q", "/MaxLen", "/Parent"}
+_BLANK_WIDGET = {"/Type", "/Subtype", "/F", "/Rect", "/P", "/MK", "/Parent"}
+# Common flags, Multiline, DoNotSpellCheck and DoNotScroll.
+_BLANK_FLAGS = 7 | 1 << 12 | 1 << 22 | 1 << 23
+
+
+def _blank_keys(node, written, allowed):
+    # QPDF's resolved view alone hides nulls and dangling references. The
+    # exact key set also excludes /AP, /AS, decoration, actions, rich text,
+    # labels and extensions we cannot transfer to empty page content.
+    keys = set(node.keys())
+    if (
+        not keys <= allowed
+        or not isinstance(written, dict)
+        or written.keys() != {key.encode("ascii") for key in keys}
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "unverified blank text declarations")
+    if "/DA" in node:
+        _text_declaration(node.DA)
+    if _integer(node.get("/Q", 0)) not in (0, 1, 2):
+        raise EngineFailure(FailureKind.FORMAT, "invalid blank text alignment")
+
+
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
@@ -3356,6 +3381,57 @@ class _FlatContent:
         self.heights = {}
         self.active = set()
         self.work = 250000
+        self.blank_nodes = set()
+
+    def blank_text(self, widget, owner):
+        """Check the original dictionaries, even values shadowed by a nearer field.
+
+        _flat_tree already checked the complete, bounded, indirect parent
+        chain. Shared ancestors need checking only once.
+        """
+        if not self.blank_nodes:
+            root = self.pdf.Root
+            form = root.AcroForm
+            catalog = self.raw.dict_at(root.objgen)
+            _blank_keys(form, _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw), _BLANK_FORM)
+            if "/DR" in form and not isinstance(form.DR, pikepdf.Dictionary):
+                raise EngineFailure(FailureKind.FORMAT, "invalid default resources")
+        node = widget
+        while node.objgen not in self.blank_nodes:
+            self.work -= 1
+            if self.work < 0:
+                raise EngineFailure(FailureKind.FORMAT, "excessive blank text declarations")
+            written = self.raw.dict_at(node.objgen)
+            if node is widget:
+                if b"/AP" in written or written.get(b"/Type", b"/Annot") != b"/Annot":
+                    raise EngineFailure(FailureKind.FORMAT, "expected a widget without /AP")
+                keys = _BLANK_WIDGET | _BLANK_FIELD if node.objgen == owner else _BLANK_WIDGET
+            else:
+                keys = _BLANK_FIELD | {"/Kids"}
+            _blank_keys(node, written, keys)
+            if "/MK" in node and (
+                not isinstance(node.MK, pikepdf.Dictionary)
+                or len(node.MK)
+                or _unwrap_dict(written[b"/MK"], node.MK, self.raw) != {}
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "decorated blank text widget")
+            flags = _integer(node.get("/Ff", 0))
+            if (
+                written.get(b"/FT", b"/Tx") != b"/Tx"
+                or flags is None
+                or flags & ~_BLANK_FLAGS
+                or (_integer(node.get("/MaxLen", 1)) or 0) <= 0
+                or ("/T" in node and not isinstance(node.T, pikepdf.String))
+                or any(
+                    key in node and (not isinstance(node[key], pikepdf.String) or bytes(node[key]))
+                    for key in ("/V", "/DV")
+                )
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "unverified empty text or default")
+            self.blank_nodes.add(node.objgen)
+            if "/Parent" not in node:
+                break
+            node = node.Parent
 
     def page(self, page, resources):
         # A null nearer the page stops PDFium's lookup. QPDF skips
@@ -3667,6 +3743,9 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
             raise EngineFailure(
                 FailureKind.FORMAT, "unsupported widget action, rotation or visibility"
             )
+        if placement.stream is None:
+            syntax.blank_text(annot, placement.owner)
+            continue
         stream = _selected_appearance(annot)
         if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
             raise EngineFailure(FailureKind.FORMAT, "unverified selected normal stream")
@@ -3751,6 +3830,32 @@ def _field_objects(pdf: pikepdf.Pdf, change: ButtonChange | TextChange):
     return field, widgets
 
 
+def _text_declaration(da):
+    if not isinstance(da, pikepdf.String) or len(bytes(da)) > 1024:
+        raise EngineFailure(FailureKind.FORMAT, "missing or excessive default appearance")
+    # Only a single selection of font and device colour. In particular no
+    # spacing, invisible text, scaling, transformations or graphics state.
+    declaration = bytes(da)
+    parts = re.split(rb"[\0\t\n\f\r ]+", declaration.strip(b"\0\t\n\f\r "))
+    if len(parts) >= 3 and parts[-1] == b"Tf":
+        parts = parts[-3:] + parts[:-3]
+    bad = "unsupported text default appearance"
+    if (
+        len(parts) < 3
+        or parts[2] != b"Tf"
+        or not re.fullmatch(rb"/[a-zA-Z0-9_.,+-]+", parts[0])
+        or (len(parts) != 3 and {b"g": 1, b"rg": 3, b"k": 4}.get(parts[-1]) != len(parts) - 4)
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    numbers = [parts[1], *parts[3:-1]]
+    if any(not re.fullmatch(rb"\+?(?:\d+(?:\.\d*)?|\.\d+)", n) for n in numbers):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    size, *components = map(float, numbers)
+    if size > 10000 or any(c > 1 for c in components):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    return declaration, parts[0].decode("ascii"), size, tuple(components or [0.0])
+
+
 def _text_style(
     pdf: pikepdf.Pdf,
     field: pikepdf.Dictionary,
@@ -3780,28 +3885,7 @@ def _text_style(
     if alignment not in (0, 1, 2):
         raise EngineFailure(FailureKind.FORMAT, "invalid text alignment")
     da = entries.get("/DA", form.get("/DA"))
-    if not isinstance(da, pikepdf.String) or len(bytes(da)) > 1024:
-        raise EngineFailure(FailureKind.FORMAT, "missing or excessive default appearance")
-    # Only a single selection of font and device colour. In particular no
-    # spacing, invisible text, scaling, transformations or graphics state.
-    declaration = bytes(da)
-    parts = re.split(rb"[\0\t\n\f\r ]+", declaration.strip(b"\0\t\n\f\r "))
-    if len(parts) >= 3 and parts[-1] == b"Tf":
-        parts = parts[-3:] + parts[:-3]
-    bad = "unsupported text default appearance"
-    if (
-        len(parts) < 3
-        or parts[2] != b"Tf"
-        or not re.fullmatch(rb"/[a-zA-Z0-9_.,+-]+", parts[0])
-        or (len(parts) != 3 and {b"g": 1, b"rg": 3, b"k": 4}.get(parts[-1]) != len(parts) - 4)
-    ):
-        raise EngineFailure(FailureKind.FORMAT, bad)
-    numbers = [parts[1], *parts[3:-1]]
-    if any(not re.fullmatch(rb"\+?(?:\d+(?:\.\d*)?|\.\d+)", n) for n in numbers):
-        raise EngineFailure(FailureKind.FORMAT, bad)
-    size, *components = map(float, numbers)
-    if size > 10000 or any(c > 1 for c in components):
-        raise EngineFailure(FailureKind.FORMAT, bad)
+    declaration, face, size, colour = _text_declaration(da)
     if override is not None:
         # Only the face changes. The value in /DA and the shared /DR stay
         # untouched, even when the declared font has no usable program.
@@ -3814,14 +3898,14 @@ def _text_style(
             declaration,
             override,
             size,
-            tuple(components or [0.0]),
+            colour,
             alignment,
             length,
             strokes=MappingProxyType(strokes),
         )
     resources = form.get("/DR")
     fonts = resources.get("/Font") if isinstance(resources, pikepdf.Dictionary) else None
-    font = fonts.get(parts[0].decode("ascii")) if isinstance(fonts, pikepdf.Dictionary) else None
+    font = fonts.get(face) if isinstance(fonts, pikepdf.Dictionary) else None
     if not isinstance(font, pikepdf.Dictionary):
         raise EngineFailure(FailureKind.FORMAT, "missing default font resource")
     descriptor = font.get("/FontDescriptor")
@@ -3840,9 +3924,7 @@ def _text_style(
         )
     ):
         raise EngineFailure(FailureKind.FORMAT, "unsupported text font or custom metrics")
-    return TextStyle(
-        declaration, str(font.BaseFont)[1:], size, tuple(components or [0.0]), alignment, length
-    )
+    return TextStyle(declaration, str(font.BaseFont)[1:], size, colour, alignment, length)
 
 
 def _stroke_resources(widget, profiles: dict[tuple[int, int], bytes]) -> StrokeResources | None:

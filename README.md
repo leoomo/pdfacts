@@ -484,10 +484,10 @@ with pdfacts.open(flat) as document:
 ```
 
 `FlattenForms()` paints the saved normal appearances as vector objects
-and removes the fields and widgets from the copy. Every widget needs
-an unambiguous appearance and must be visible and printable. A hidden
-widget, an unsigned signature field or a missing appearance can therefore
-block the whole operation. `FlattenFailedError` explains a refusal.
+and removes the fields and widgets from the copy. Every widget must
+be visible and printable. A hidden widget, an unsigned signature
+field or a missing appearance can block the whole operation.
+`FlattenFailedError` explains a refusal.
 See [Flattening forms](https://github.com/leoomo/pdfacts/blob/forms/flatten/docs/conventions.md#flattening-forms)
 for the supported subset. The copy may still contain links, other
 annotations and private data. Flattening provides no redaction, protection
@@ -499,6 +499,14 @@ place in the reading order. Its existing Form tag points to the painted
 page content in the copy. A widget without a matching structure entry
 in a tagged file blocks the operation. No accessible text is generated
 and PDF/UA conformance is not assessed.
+
+An untagged form may also have an unused notes field. If its value
+and default are empty and all its widgets lack artwork and decoration,
+the same example can leave the underlying page visible there. See
+[Flattening blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-blank/docs/conventions.md#flattening-blank-text-fields)
+for the exact checks. A damaged appearance or a checkbox missing its
+`Off` stream still blocks flattening. Even an unchecked box can show
+an outline.
 
 ## Two engines, one answer
 

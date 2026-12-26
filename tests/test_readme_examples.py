@@ -360,12 +360,16 @@ def test_the_choice_example():
         assert palette.value == ("r", "b")
 
 
-@pytest.mark.parametrize("tagged", [False, True])
-def test_the_flattening_example(tagged):
+@pytest.mark.parametrize("tagged,blank", [(False, False), (True, False), (False, True)])
+def test_the_flattening_example(tagged, blank):
     from test_fill_text import _objects
 
     objects = _objects(existing=False)
     objects[30] = objects[30].replace(b"/Subtype /Widget", b"/Subtype /Widget /F 4")
+    if blank:
+        objects[1] = objects[1].replace(b"30 0 R]", b"30 0 R 31 0 R]")
+        objects[4] = objects[4].replace(b"/Annots []", b"/Annots [31 0 R]")
+        objects[31] = b"<< /FT /Tx /T (notes) /Subtype /Widget /Rect [10 8 160 32] /F 4 >>"
     if tagged:
         objects[1] = objects[1].replace(
             b"/Pages", b"/MarkInfo << /Marked true >> /StructTreeRoot 70 0 R /Pages"
@@ -387,6 +391,9 @@ def test_the_flattening_example(tagged):
         assert pdfacts.fields(original)[0].value is None
         assert pdfacts.fields(saved)[0].value == "München"
         assert len(pdfacts.widgets(saved, 0)) == 2
+        if blank:
+            (notes,) = pdfacts.widgets(saved, 1)
+            assert notes.field.value is None and notes.appearance is None
     with pdfacts.open(names["flat"]) as document:
         assert all(pdfacts.widgets(document, i) == () for i in range(2))
     preview = names["preview"]
