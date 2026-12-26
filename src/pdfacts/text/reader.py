@@ -47,7 +47,8 @@ def glyphs(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Glyph, ...] | Unknown:
     """The page's glyphs in content order, by the rule set `rules`; or why
-    they are unknown.
+    they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+    an embedded TrueType program under a contradictory font subtype.
 
     Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
     LimitExceededError for deadline_seconds and max_items_per_page
@@ -61,7 +62,8 @@ def words(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Word, ...] | Unknown:
     """The page's words in content order, by the rule set `rules`; or why
-    they are unknown.
+    they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+    an embedded TrueType program under a contradictory font subtype.
 
     Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
     LimitExceededError for deadline_seconds and max_items_per_page
@@ -75,7 +77,8 @@ def lines(
     document: Document, page_index: int, *, rules: TextRules | str = TextRules.V1
 ) -> tuple[Line, ...] | Unknown:
     """The page's lines in content order, by the rule set `rules`; or why
-    they are unknown.
+    they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+    an embedded TrueType program under a contradictory font subtype.
 
     Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
     LimitExceededError for deadline_seconds and max_items_per_page
@@ -116,12 +119,19 @@ def _read(
         else:
             content = None
             characters = access.page_text(page_index, cap)
+            conflict = (
+                None
+                if characters.stopped or characters.too_deep
+                else access.font_conflict(page_index)
+            )
     if rules is not TextRules.V1:
         read = (
             unknown
             if content is None
             else _from_content(page_index, rotation, content, cap, rules, paints)
         )
+    elif conflict:
+        read = Unknown(UnknownReason.UNREADABLE, conflict)
     else:
         read = _from_pdfium(page_index, rotation, characters, cap)
     if not coloured and content is not None and content.glyphs:

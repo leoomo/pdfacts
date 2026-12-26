@@ -34,6 +34,7 @@ from pdfacts.backends.fonts import (
     font_of,
 )
 from pdfacts.backends.protocols import (
+    FONT_BYTES,
     Action,
     ActionPlace,
     ActionScript,
@@ -467,6 +468,9 @@ class QpdfDocument:
         # One for the document, opened at the first read, closed with it.
         self._quiet_view = _QuietView(data, password)
         self._colour_view = _QuietView(data, password)
+        # A hint to inspect a PDFium page, never a source of facts (#344).
+        # Its warnings cannot decide the result or spend later pages' views.
+        self._font_hints = _QuietView(data, password, lambda _: False)
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value,
         # nor is a relaxed uncompressed duplicate-key warning (#195).
@@ -1242,6 +1246,22 @@ class QpdfDocument:
         finally:
             for source in sources:
                 source.close()
+
+    def suspect_font(self, index: int) -> bool:
+        """A cheap reason to ask PDFium for *its* page. No stream data here.
+
+        Even a wrong page mapping can at most trigger an unnecessary check
+        or miss an opportunity to check. The decision never uses this view.
+        """
+        if index >= len(self._pages) or len(self._data) > 16 * 1024 * 1024:
+            return False
+
+        def suspect(view):
+            declarations = _font_declarations(view.get_object(self._pages[index]), hint=True)
+            return bool(declarations)
+
+        with _translated():
+            return self._font_hints.read(index, suspect) is True
 
     def text_uses_pattern(self, index: int, used: ColoursUsed) -> bool | None:
         """Whether the content page_content_text read with `used` sets a pattern
@@ -2243,6 +2263,7 @@ class QpdfDocument:
                     self._unwalked,
                     self._quiet_view,
                     self._colour_view,
+                    self._font_hints,
                     self._annotation_view,
                     *self._text_unclosed,
                     *self._sources,
@@ -2262,6 +2283,7 @@ class QpdfDocument:
             self._fonts.clear()
             self._quiet_view.forget()
             self._colour_view.forget()
+            self._font_hints.forget()
             self._annotation_view.forget()
             self._dup_rules_cache = None
             self._pairing_view = None
@@ -4471,6 +4493,113 @@ def _dict_of(value: object):
     if isinstance(value, (pikepdf.Dictionary, pikepdf.Stream)):
         return value
     return None
+
+
+def _font_declarations(page, *, hint: bool) -> list[tuple[pikepdf.Stream, bool]] | None:
+    """Program streams and whether the font contradicts /FontFile2 (#344).
+
+    Include unused fonts as possible alternative declarations, also in forms,
+    graphics states and composite fonts. An incomplete list cannot establish
+    unambiguous use. Bound even a cyclic walk by the number of entries read.
+    For a hint alone, skip ordinary descriptors and stop at the first suspect.
+    """
+    pending = [_inherited(page, "/Resources")]
+    seen: set[tuple[int, int]] = set()
+    fonts = []
+    left = 512
+    while pending:
+        resources = _dict_of(pending.pop())
+        if resources is None:
+            continue
+        if resources.is_indirect:
+            if resources.objgen in seen:
+                continue
+            seen.add(resources.objgen)
+        for key in ("/Font", "/ExtGState", "/XObject"):
+            group = _dict_of(resources.get(key))
+            if group is None:
+                continue
+            left -= len(group)
+            if left < 0:
+                return None
+            for value in group.values():
+                item = _dict_of(value)
+                if item is None:
+                    continue
+                if key == "/XObject":
+                    if _subtype_is(item.get("/Subtype"), b"Form"):
+                        pending.append(item.get("/Resources"))
+                    continue
+                if key == "/ExtGState":
+                    entry = item.get("/Font")
+                    if not isinstance(entry, pikepdf.Array) or not len(entry):
+                        continue
+                    item = _dict_of(entry[0])
+                    if item is None:
+                        continue
+                fonts.append(item)
+                children = item.get("/DescendantFonts")
+                if isinstance(children, pikepdf.Array):
+                    left -= len(children)
+                    if left < 0:
+                        return None
+                    fonts.extend(children)
+
+    declarations = []
+    for font in fonts:
+        if _dict_of(font) is None:
+            continue
+        subtype = font.get("/Subtype")
+        contrary = (
+            subtype is not None
+            and not _subtype_is(subtype, b"TrueType")
+            and not _subtype_is(subtype, b"CIDFontType2")
+        )
+        if hint and not contrary:
+            continue
+        desc = _dict_of(font.get("/FontDescriptor"))
+        if desc is None:
+            continue
+        if hint:
+            program = desc.get("/FontFile2")
+            if isinstance(program, pikepdf.Stream):
+                return [(program, True)]
+            continue
+        for key in ("/FontFile", "/FontFile2", "/FontFile3"):
+            program = desc.get(key)
+            if isinstance(program, pikepdf.Stream):
+                declarations.append((program, contrary and key == "/FontFile2"))
+    return declarations
+
+
+def contradictory_font(page_copy: bytes, used: set[bytes]) -> bool:
+    """Confirm a contradiction on PDFium's single-page export alone (#344).
+
+    Require exact program bytes, not a resource name, a font name or even a
+    stream number. A second declaration can use a separate compressed copy.
+    A warning or an unreadable alternative leaves the question open.
+    """
+    with _translated(), pikepdf.open(io.BytesIO(page_copy), attempt_recovery=False) as pdf:
+        if len(pdf.pages) != 1:
+            return False
+        declarations = _font_declarations(pdf.pages[0].obj, hint=False)
+        if not declarations or not any(bad for _, bad in declarations):
+            return False
+        suspect, other = set(), set()
+        filters = _Filters()
+        raw_left = left = FONT_BYTES
+        for stream, bad in declarations:
+            size = _integer(stream.get("/Length"))
+            if size is None or not 0 <= size <= raw_left:
+                return False
+            raw_left -= size
+            program, _, _ = _stream_under_bound(stream, left, filters)
+            if program is None:
+                return False
+            left -= len(program)
+            if program in used:
+                (suspect if bad else other).add(program)
+        return bool(suspect - other) and not pdf.get_warnings()
 
 
 def _subtype_is(value: object, name: bytes) -> bool:
