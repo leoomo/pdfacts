@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 # x0, y0, x1, y1 in user space.
 Box = tuple[float, float, float, float]
@@ -603,8 +603,7 @@ class TextReader(Protocol):
     def page_text_paints(self, index: int) -> tuple[TextPaint, ...] | None: ...
 
 
-@dataclass(frozen=True, slots=True)
-class ContentGlyph:
+class ContentGlyph(NamedTuple):
     """A code a text-showing operator of a page's content shows, as pdfacts
     reads the content on QPDF's tokens (TextRules.V2)."""
 

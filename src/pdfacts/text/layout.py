@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pdfacts.core.geometry import Point, Rect
-from pdfacts.core.made import made, point, rect
+from pdfacts.core.made import made, rect
 from pdfacts.core.refs import _is_int
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
@@ -217,8 +217,12 @@ def _line(page_index: int, indices: list[int], words: list[Word], extra: list[Po
     """A line; its box holds its words' boxes and the points `extra`."""
     unknown = next((w.text for w in words if isinstance(w.text, Unknown)), None)
     text = unknown if unknown is not None else " ".join(w.text for w in words)  # type: ignore[misc]
-    corners = [
-        point(x, y) for w in words for x in (w.box.x0, w.box.x1) for y in (w.box.y0, w.box.y1)
-    ]
-    corners.extend(extra)
-    return made(Line, page_index=page_index, words=tuple(indices), text=text, box=_bounds(corners))
+    # A word already has a rectangle. Take its extrema directly instead
+    # of building four temporary points to recover the same bounds.
+    xs = [x for w in words for x in (w.box.x0, w.box.x1)]
+    ys = [y for w in words for y in (w.box.y0, w.box.y1)]
+    for p in extra:
+        xs.append(p.x)
+        ys.append(p.y)
+    box = rect(min(xs), min(ys), max(xs), max(ys))
+    return made(Line, page_index=page_index, words=tuple(indices), text=text, box=box)

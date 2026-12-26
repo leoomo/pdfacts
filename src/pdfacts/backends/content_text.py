@@ -284,9 +284,6 @@ class TextMachine:
             self._matrix_fonts[-1]()
             self._matrix_fonts.pop()
         size, scale = state.size, state.scale
-        if not begun:
-            start = then(then((1.0, 0.0, 0.0, 1.0, 0.0, state.rise), self._matrix), state.ctm)
-            self.shows.append((len(self.glyphs), start[4], start[5]))
         fill = state.soft_mask or _times(state.group_alpha, state.fill_alpha)
         stroke = state.soft_mask or _times(state.group_alpha, state.stroke_alpha)
         spacing = after_space = state.char_spacing
@@ -296,13 +293,15 @@ class TextMachine:
         # of `rendering` is worked out once.
         a, b, c, d, e, f = self._matrix
         rise = state.rise
-        rendering = then(then((size * scale, 0.0, 0.0, size, 0.0, rise), self._matrix), state.ctm)[
-            :4
-        ]
+        matrix = then(then((size * scale, 0.0, 0.0, size, 0.0, rise), self._matrix), state.ctm)
+        if not begun:
+            # Size and horizontal scaling do not enter the translation.
+            self.shows.append((len(self.glyphs), matrix[4], matrix[5]))
+        rendering = matrix[:4]
         a2, b2, c2, d2, e2, f2 = state.ctm
         rise_x, rise_y = rise * c, rise * d
         glyphs, cap = self.glyphs, self._cap
-        for code in font.codes(data):
+        for code in font.codes(data) if font.two_bytes else data:
             width = font.width(code)
             if width is None:
                 raise TextUnread(

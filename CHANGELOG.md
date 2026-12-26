@@ -62,6 +62,9 @@ may break callers.
 
 ### Changed
 
+- Reduced first-read work for text by skipping unnecessary number and
+  reference scans and constructing fewer temporary objects for glyphs and
+  lines. The reading rules and limits are unchanged (#338).
 - Clarified when an earlier read of a damaged object can affect later
   answers on the same document. Open a fresh document for each independent
   question. The reading rules are unchanged (#269).

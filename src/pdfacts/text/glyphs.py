@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from decimal import Decimal
 
 from pdfacts.backends.protocols import ContentGlyph, TextCharacter, TextPaint
@@ -442,7 +442,17 @@ def _same_place(glyphs: Sequence[Glyph], show: tuple[int, float, float], paint: 
 
 # The fields of each, in their order.
 _make_glyph = maker(Glyph)
-_make_ref = maker(GlyphRef)
+_put_page, _put_index, _put_rules = (GlyphRef.__dict__[f.name].__set__ for f in fields(GlyphRef))
+
+
+def _make_ref(page_index: int, index: int, rules: TextRules) -> GlyphRef:
+    """A reference for each code, written as in maker without the loop."""
+    ref = object.__new__(GlyphRef)
+    _put_page(ref, page_index)
+    _put_index(ref, index)
+    _put_rules(ref, rules)
+    return ref
+
 
 _NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
 _NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
@@ -519,8 +529,19 @@ def _content_box(
     low, high = code.descent * scale * size, code.ascent * scale * size
     start, end = (0.0, advance) if advance >= 0 else (advance, 0.0)
     ux, uy = along
-    vx, vy = -uy, ux
     x, y = origin.x, origin.y
+    if ux == 1.0 and uy == 0.0:
+        # Horizontal text has just two distinct coordinates on each axis.
+        left, right, bottom, top = x + start, x + end, y + low, y + high
+        if not all(map(math.isfinite, (left, right, bottom, top))):
+            return _BEYOND
+        return quad(
+            finite_point(left, bottom),
+            finite_point(right, bottom),
+            finite_point(right, top),
+            finite_point(left, top),
+        )
+    vx, vy = -uy, ux
     # The corners, from the origin along the baseline and then across it.
     x0, y0, x1, y1 = x + start * ux, y + start * uy, x + end * ux, y + end * uy
     xs = (x0 + low * vx, x1 + low * vx, x1 + high * vx, x0 + high * vx)
