@@ -15,23 +15,12 @@ hold a text of a document. The receipt holds, for each source, what the
 readers gave as counts and a digest, and a digest of the pixels rendered; it holds
 no value and no text of a document.
 
-The platforms may decode the JPEG of a damaged file differently: PDFium's
-libjpeg-turbo reads its pixels with SIMD instructions where it can, and the SIMD
-and scalar decoders differ by a pixel in places. The opt-in scalar run
-(--jpeg-scalar) starts every child, on the host and in the containers alike,
-with JSIMD_FORCENONE=1 in its environment, so libjpeg-turbo decodes scalar and
-the platforms agree on the decoded pixels. The variable is set only in the
-environment a child starts with, never on library import and never in the
-caller's environment, and its effect is process-wide: everything in such a
-child that decodes JPEG decodes scalar, which can cost time. Each child answers
-with the value the variable has for it, and the run refuses a child that
-reports another mode than the run asks for; a default run refuses an
-environment that already sets the variable, for its children would inherit it.
-The receipt records the mode as jpeg_simd, default or scalar; the receipts of
-the scalar run are kept apart (bench/gates/run.py --jpeg-scalar), and
-compare.py refuses receipts whose modes differ or are not recorded. Nothing
-else changes: the same seed, the same limits, the same digests, and a
-comparison can still fail, as it does on a damaged font.
+Decoding damaged JPEGs can give different pixels across platforms.
+With --jpeg-scalar, each reader child starts with JSIMD_FORCENONE=1
+to disable SIMD in libjpeg-turbo. The default run requires the variable
+to be absent. Each child reports its setting, which the parent checks
+before recording the mode as jpeg_simd in the receipt. The comparison
+still checks all the pixels and requires matching modes.
 
 Exit status 1 when a call raises what is not a PdfactsError, when a reader gives
 an answer after its deadline, when a child ends before its answer, takes longer

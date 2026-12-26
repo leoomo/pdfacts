@@ -59,20 +59,12 @@ may break callers.
   memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
   and PyMuPDF on the forms and general corpora beside part 1's constructed-
   fact table, with pinned versions and adapters (#200).
-- `bench/gates/run.py damage --jpeg-scalar` and `bench/gates/damage.py
-  --jpeg-scalar` (#345): an opt-in scalar JPEG run of the damage gate, where
-  every child that reads a damaged file, on the host and in the containers
-  alike, starts with `JSIMD_FORCENONE=1` in its environment, so libjpeg-turbo
-  decodes scalar and the platforms agree on the decoded pixels of a damaged
-  JPEG. The variable is set only in the environment these children start
-  with, never on library import or in the caller; its effect is process-wide
-  and scalar decoding can cost time. Each child answers with the value the
-  variable has for it; the run refuses a child that reports another mode than
-  the run asks for, and a default run refuses an environment that already
-  sets the variable. The scalar receipts go to `bench/out/jpeg-scalar/` and
-  every damage receipt records its mode as `jpeg_simd`; `compare.py` refuses
-  damage receipts whose modes differ or are not recorded. The default command
-  and its receipts are unchanged; seeds, limits and digests are not.
+- `python3 bench/gates/run.py damage --jpeg-scalar` runs the damage gate
+  with SIMD disabled for libjpeg-turbo in each reader process (#345).
+  The default command, seed, limits and exact comparisons are unchanged.
+  Scalar receipts go to `bench/out/jpeg-scalar/`. Both modes now record
+  `jpeg_simd`. The comparison refuses mixed modes and older damage
+  receipts without that field.
 
 ### Changed
 

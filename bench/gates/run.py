@@ -12,11 +12,9 @@ only.
 
     python3 bench/gates/run.py GATE [--jpeg-scalar]
 
---jpeg-scalar is the damage gate's option: every process the gate starts to
-read a damaged file, on the host and in the containers alike, then starts with
-JSIMD_FORCENONE=1 in its environment, and libjpeg-turbo decodes scalar. The
-receipts go to bench/out/jpeg-scalar/, named like the default ones, and record
-the mode; the default command and its receipts are unchanged.
+For damage only, --jpeg-scalar sets JSIMD_FORCENONE=1 in each reader
+child on all three platforms. Receipts go to bench/out/jpeg-scalar/.
+Both modes record jpeg_simd. Default receipt paths stay the same.
 
 Exit status 0 when the host and both containers returned 0, 1 otherwise, 2
 when the run was refused (uncommitted changes, an incomplete corpus, an

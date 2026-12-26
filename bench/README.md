@@ -312,12 +312,12 @@ For the damage gate, `python3 bench/gates/run.py damage` writes
 file N again. The gate exits 1 when a call
 raises what is not a `PdfactsError`, when a reader answers after its deadline,
 and when a child ends before its answer, takes more than 120 seconds over a
-file or more than 2 GiB, and 2 when the run is refused. A pass says that these files found no fault, not that
-none exists. Each receipt records how it ran as `jpeg_simd` in its
-environment, `default` or `scalar`; `compare.py` compares receipts of one mode
-only, and refuses one that records none. The comparison has a column for the files made, one for what was
-read, and one for the pixels rendered, which are no facts and are compared
-apart:
+file or more than 2 GiB. Exit status 2 means the run was refused. A pass
+says that these files found no fault, not that none exists. The comparison
+checks three things separately — the files made, the answers and the pixels.
+Each damage receipt records `environment.jpeg_simd` as `default` or `scalar`.
+Compare only receipts from the same mode. The comparison refuses a mix or a
+missing mode. Use the original comparison tool for older unlabelled receipts.
 
 ```bash
 uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/out/damage-linux-arm64.json bench/out/damage-linux-amd64.json
@@ -325,41 +325,31 @@ uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/ou
 
 #### The scalar JPEG run
 
-The platforms may decode the JPEG of a damaged file differently: PDFium's
-libjpeg-turbo reads its pixels with SIMD instructions where it can, and the
-SIMD and scalar decoders differ by a pixel in places, so the pixels-rendered
-column can differ for a damaged JPEG while the facts agree. For such a case
-the damage gate has an opt-in scalar run:
+Two damaged JPEGs in the seed 1 run produced different pixels on arm64 and
+x86_64. With SIMD disabled in libjpeg-turbo both images agreed across all
+three platforms. To repeat that comparison, run the following commands.
 
 ```bash
 python3 bench/gates/run.py damage --jpeg-scalar
+uv run python bench/gates/compare.py bench/out/jpeg-scalar/damage-{darwin-arm64,linux-arm64,linux-amd64}.json
 ```
 
-Every process the gate starts to read a damaged file, on the host and in both
-containers alike, then starts with `JSIMD_FORCENONE=1` in its environment:
-libjpeg-turbo decodes scalar, where the platforms agree on the decoded pixels.
-The variable is set only in the environment these children start with — never
-on library import, never in the caller's shell, and nothing else about the run
-changes: the same seed, the same limits, the same digests, the same strict
-checks. Its effect is process-wide: everything in such a child that decodes
-JPEG decodes scalar, which can cost time. Each child answers with the value
-the variable has for it, the run refuses one that reports another mode than
-the run asks for, and a default run refuses an environment that already sets
-the variable, for its children would inherit it and the receipt could not say
-which mode it holds — unset the variable, or ask for the scalar run. The
-receipts go to `bench/out/jpeg-scalar/`, named like the default ones; the
-default command `python3 bench/gates/run.py damage` is unchanged.
+The runner sets `JSIMD_FORCENONE=1` only in the reader children on the host
+and in both containers. Each child reports its setting. The default run
+requires the variable to be unset. Neither mode changes the caller's
+environment. The seed, limits and exact checks stay the same. Differences
+can still occur and still fail the comparison.
 
-The gate alone takes the mode too, with the same refusals:
+For a single platform, give the receipt its own path.
 
 ```bash
 uv run --locked --group bench python bench/gates/damage.py --commit "$(git rev-parse HEAD)" --out bench/out/jpeg-scalar/damage-manual.json --jpeg-scalar
 ```
 
-To reproduce one variant of a scalar receipt in a process of your own —
-`damage.py --variant N --write PATH` — set `JSIMD_FORCENONE=1` in that
-process's environment before it starts. A comparison can still fail: the
-scalar decoders agree, and whatever else the damage found still shows.
+To reproduce a variant, generate it with `--variant N --write PATH` as
+usual. Set `JSIMD_FORCENONE=1` before starting the process that **reads**
+the resulting file. This can slow down JPEG decoding and affects other
+users of libjpeg-turbo in that process.
 
 ### The general gate
 
