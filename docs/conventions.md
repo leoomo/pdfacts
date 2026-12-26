@@ -2366,6 +2366,66 @@ checkbox values. Font options apply only to text.
   streams or exceeding these bounds fail the session. The existing
   per-page decoded appearance limit still applies.
 
+### Filling combo boxes and lists
+
+On the development branch after 1.0 (#359), `Fill(ref, option)` accepts
+a `ChoiceOption` from the target field's `options`. Both its export and
+its display text must match. A tuple selects the given options, with
+more than one allowed only on a MultiSelect list. The empty tuple
+clears either kind of choice field. Strings still fill text fields,
+booleans checkboxes and names radio groups. The font and subset options
+for text also apply to choice labels.
+
+- Use a writable `/Ch` field. Combo selects a non-editable dropdown,
+  otherwise the field is a list. Required, NoExport and CommitOnSelChange
+  are supported. Required concerns submission. No action runs. ReadOnly,
+  Edit, Sort, MultiSelect on a combo box and all other flags fail.
+  The checkbox rules for identity, ownership, permissions and placement
+  apply. The text widget rules for visibility, style, decoration and
+  appearance streams apply as well. A choice field with `/MaxLen` fails.
+- The terminal `/Opt` must hold 1 to 4,096 strings or pairs of strings.
+  Count both exports and labels towards 65,536 decoded characters.
+  Duplicate exports, duplicate labels, empty strings, U+0000 and U+FFFD
+  fail. Each displayed label must have visible text. The field's present
+  value and default must name known exports in option order, without
+  repetition. Only multi-select lists can have arrays of values. A
+  present `/I` must match the value's zero-based indices in increasing
+  order. A present `/TI` must index a list row. Neither ancestor fields
+  nor separate widgets may provide `/Opt`, `/I` or `/TI`. Separate widgets
+  cannot supply a default either.
+- A repeated pick within one tuple fails. Requests for the same set of
+  options with the same font settings collapse to one in either order.
+  QPDF writes the original export bytes to the
+  terminal `/V`, a string for one pick and an array for several, in
+  option order. It writes the matching `/I` array. Clearing removes both
+  entries, so `field.value` becomes None. Clearing fails if an ancestor
+  would supply a stale `/V`. Defaults stay in place.
+- The normal appearance of a combo box shows its selected label on
+  one line with room on the right for the dropdown control. Clearing
+  removes the text. A list shows whole rows starting at `/TI`, with white
+  text on blue for selected rows and the declared colour otherwise.
+  The top index is the smallest that keeps all picks visible together
+  in every widget. Clearing resets it to zero and leaves the labels
+  visible. Only the writer's marked list highlights may be replaced
+  inside a variable-text span. Other artwork follows the text rules.
+- Use the single-line font and fit rules for the selected combo label
+  or all list labels together, including off-screen options. Each field
+  permits 4,096 label characters in that set, without line breaks.
+  An automatic list size must fit the widest label and the span from
+  first to last pick. If any widget cannot fit the selection, the session
+  fails. The same font bytes may serve text, combo and list fields in one
+  batch, with one shared character map. Only label characters contribute
+  to the map for a choice field.
+- All fills share the existing conflict, document, deadline, warning,
+  appearance budget and full-rewrite checks. Reopening verifies the
+  terminal entries, positions in `/Kids`, original option and default
+  bytes, flags and inherited values. Checking these declarations on each
+  read has the same 8 MiB, 65,536 visit and depth 32 bounds as the radio
+  resource check, counted separately for all choice fields in the batch.
+  The text appearance checks compare the saved normal stream, including
+  the actual label and highlight commands, and its font resources against
+  the plan. Any failure discards the entire result.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

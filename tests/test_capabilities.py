@@ -25,6 +25,7 @@ def test_the_members_are_exactly_these():
         "FILL_CHECKBOXES",
         "FILL_TEXT",
         "FILL_RADIO",
+        "FILL_CHOICES",
     ]
 
 
@@ -57,6 +58,7 @@ def test_nothing_is_claimed_that_is_not_implemented():
         Capability.FILL_CHECKBOXES,
         Capability.FILL_TEXT,
         Capability.FILL_RADIO,
+        Capability.FILL_CHOICES,
     }
 
 

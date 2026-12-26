@@ -320,6 +320,14 @@ class FeatureAccess:
             lambda failure: FillFailedError(detail=failure.detail),
         )
 
+    def choice_signature(self, changes: tuple[TextChange, ...], *, written: bool) -> bytes:
+        """Check choice entries and fingerprint the original option and default bytes."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.choice_signature(changes, written=written),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
     def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes:
         """A new file made from the input, without modifying this document."""
         writer: FormWriter = self._qpdf_ready()

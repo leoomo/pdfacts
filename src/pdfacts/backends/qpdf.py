@@ -1283,12 +1283,23 @@ class QpdfDocument:
     def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes:
         with self._own_view() as pdf:
             _check_form_write(pdf)
-            resources = _RadioResources()
+            resources = _FormResources("radio")
             for change in changes:
                 field, widgets = _field_objects(pdf, change)
                 resources.group(field, widgets, change)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading radio resources")
+            return resources.digest.digest()
+
+    def choice_signature(self, changes: tuple[TextChange, ...], *, written: bool) -> bytes:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            resources = _FormResources("choice")
+            for change in changes:
+                field, widgets = _field_objects(pdf, change)
+                _choice_declarations(field, widgets, change, resources, written=written)
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading choice fields")
             return resources.digest.digest()
 
     def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes:
@@ -2744,14 +2755,15 @@ def _button_entries(field, widgets, change: ButtonChange):
         yield widget, "/AS", change.state if by_ref is None else by_ref[widget.objgen]
 
 
-class _RadioResources:
+class _FormResources:
     """Compare the original and saved appearance graphs across object renumbering.
 
     The decoded pairs are checked by the form reader. Also cover nested
     resources, stored streams, the /Kids permutation and exact export bytes.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
         self.digest = hashlib.sha256()
         self.seen: dict[tuple[int, int], int] = {}
         self.remaining = 8 * 1024 * 1024
@@ -2797,14 +2809,14 @@ class _RadioResources:
     def _bytes(self, tag: bytes, data: bytes) -> None:
         self.remaining -= len(data)
         if self.remaining < 0:
-            raise EngineFailure(FailureKind.FORMAT, "radio resources exceed 8 MiB")
+            raise EngineFailure(FailureKind.FORMAT, f"{self.kind} resources exceed 8 MiB")
         self.digest.update(tag + len(data).to_bytes(4))
         self.digest.update(data)
 
     def add(self, obj, depth: int = 0) -> None:
         self.nodes -= 1
         if self.nodes < 0 or depth > 32:
-            raise EngineFailure(FailureKind.FORMAT, "excessive radio appearance resources")
+            raise EngineFailure(FailureKind.FORMAT, f"excessive {self.kind} resources")
         if isinstance(obj, pikepdf.Object) and obj.is_indirect:
             # Number shared objects by first occurrence, in sorted key order.
             if obj.objgen in self.seen:
@@ -2815,12 +2827,16 @@ class _RadioResources:
         if isinstance(obj, pikepdf.Stream):
             length = _integer(obj.get("/Length"))
             if length is None or not 0 <= length <= self.remaining or "/F" in obj:
-                raise EngineFailure(FailureKind.FORMAT, "unsupported or excessive radio stream")
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"unsupported or excessive {self.kind} stream"
+                )
             self._bytes(b"S", obj.read_raw_bytes())
             obj = obj.stream_dict
         if isinstance(obj, pikepdf.Dictionary):
             if len(obj) > self.nodes:
-                raise EngineFailure(FailureKind.FORMAT, "excessive radio resource dictionary")
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"excessive {self.kind} resource dictionary"
+                )
             self.digest.update(b"D" + len(obj).to_bytes(4))
             for key, value in sorted(obj.items()):
                 self._bytes(b"K", key.encode("utf-8", "surrogateescape"))
@@ -2836,7 +2852,7 @@ class _RadioResources:
         elif obj is None or isinstance(obj, (bool, int, Decimal)):
             self._bytes(b"V", str(obj).encode())
         else:
-            raise EngineFailure(FailureKind.FORMAT, "unsupported radio appearance resource")
+            raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
 
 
 def _field_objects(pdf: pikepdf.Pdf, change: ButtonChange | TextChange):
@@ -2866,6 +2882,12 @@ def _field_objects(pdf: pikepdf.Pdf, change: ButtonChange | TextChange):
             if any(key in widget for key in ("/V", "/FT", "/Ff", "/T", "/Kids")):
                 raise EngineFailure(FailureKind.FORMAT, "a separate widget has field entries")
         if isinstance(change, TextChange):
+            if (
+                change.choice is not None
+                and kids is not None
+                and any(k in widget for k in ("/Opt", "/DV", "/I", "/TI"))
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "a separate widget has choice entries")
             _check_text_widget(
                 widget, separate=kids is not None, stroke=widget.objgen in change.style.strokes
             )
@@ -3294,8 +3316,85 @@ def _text_font(style: TextStyle) -> pikepdf.Dictionary:
     )
 
 
+def _choice_exports(field, indices: tuple[int, ...]) -> list[bytes]:
+    # Copy the original export bytes, even for an option whose label has
+    # a different encoding. The field reader checked the /Opt grammar.
+    result = []
+    for i in indices:
+        item = field.Opt[i]
+        result.append(bytes(item[0] if isinstance(item, pikepdf.Array) else item))
+    return result
+
+
+def _choice_declarations(
+    field, widgets, change: TextChange, resources: _FormResources, *, written: bool
+) -> None:
+    choice = change.choice
+    assert choice is not None
+    options = field.get("/Opt")
+    if not isinstance(options, pikepdf.Array):
+        raise EngineFailure(FailureKind.FORMAT, "missing terminal choice options")
+    resources.add(options)
+    positions = {ref: i for i, ref in enumerate(change.widgets)}
+    resources.add(len(widgets))
+    for widget in widgets:
+        resources.add(positions[widget.objgen])
+    node = field
+    for depth in range(33):
+        if not isinstance(node, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, "invalid choice field ancestor")
+        if depth:
+            if any(k in node for k in ("/Opt", "/I", "/TI")):
+                raise EngineFailure(FailureKind.FORMAT, "conflicting ancestor choice entries")
+            if not choice.indices and "/V" in node:
+                raise EngineFailure(FailureKind.FORMAT, "clearing would inherit another /V")
+            resources.add(node.get("/V"))
+        for key in ("/V", "/DV"):
+            if isinstance(node.get(key), pikepdf.Array) and not choice.multiple:
+                raise EngineFailure(FailureKind.FORMAT, "array value in a single choice field")
+        resources.add(node.get("/DV"))
+        resources.add(node.get("/Ff"))
+        if "/Parent" not in node:
+            break
+        node = node.Parent
+    else:
+        raise EngineFailure(FailureKind.FORMAT, "invalid choice ancestry")
+    resources.digest.update(b"E")
+    indices = choice.indices if written else choice.original
+    supplied = field.get("/I")
+    if (written and bool(indices) != (supplied is not None)) or (
+        supplied is not None
+        and (
+            not isinstance(supplied, pikepdf.Array)
+            or len(supplied) != len(indices)
+            or any(_integer(v) != i for v, i in zip(supplied, indices, strict=True))
+        )
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "inconsistent choice indices /I")
+    if "/TI" in field or written:
+        top = _integer(field.get("/TI"))
+        if choice.top is None:
+            if "/TI" in field:
+                raise EngineFailure(FailureKind.FORMAT, "combo box with /TI")
+        elif top is None or not 0 <= top < len(options) or (written and top != choice.top):
+            raise EngineFailure(FailureKind.FORMAT, "invalid choice top row /TI")
+
+
 def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
-    field["/V"] = pikepdf.String(_text_value(change.value))
+    choice = change.choice
+    if choice is None:
+        field["/V"] = pikepdf.String(_text_value(change.value))
+    else:
+        values = [pikepdf.String(v) for v in _choice_exports(field, choice.indices)]
+        if values:
+            field["/V"] = values[0] if len(values) == 1 else pikepdf.Array(values)
+            field["/I"] = pikepdf.Array(choice.indices)
+        else:
+            for key in ("/V", "/I"):
+                if key in field:
+                    del field[key]
+        if choice.top is not None:
+            field["/TI"] = choice.top
     font = change.style.embedded
     if font is None:
         body = _text_font(change.style)
@@ -3325,8 +3424,26 @@ def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
 
 def _verify_text(field, widgets, change: TextChange, verified) -> None:
     value = field.get("/V")
-    if not isinstance(value, pikepdf.String) or bytes(value) != _text_value(change.value):
-        raise EngineFailure(FailureKind.FORMAT, "wrong terminal text value")
+    if change.choice is None:
+        if not isinstance(value, pikepdf.String) or bytes(value) != _text_value(change.value):
+            raise EngineFailure(FailureKind.FORMAT, "wrong terminal text value")
+    else:
+        wanted = _choice_exports(field, change.choice.indices)
+        if not wanted:
+            valid = "/V" not in field
+        elif len(wanted) == 1:
+            valid = isinstance(value, pikepdf.String) and bytes(value) == wanted[0]
+        else:
+            valid = (
+                isinstance(value, pikepdf.Array)
+                and len(value) == len(wanted)
+                and all(
+                    isinstance(v, pikepdf.String) and bytes(v) == raw
+                    for v, raw in zip(value, wanted, strict=True)
+                )
+            )
+        if not valid:
+            raise EngineFailure(FailureKind.FORMAT, "wrong terminal choice export")
     for widget in widgets:
         normal = widget.AP.N
         font = change.style.embedded

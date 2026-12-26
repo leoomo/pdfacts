@@ -170,14 +170,28 @@ class TextStream:
 
 
 @dataclass(frozen=True, slots=True)
+class ChoiceChange:
+    """Indices into the terminal /Opt. A combo has no top row."""
+
+    original: tuple[int, ...]
+    indices: tuple[int, ...]
+    top: int | None
+    multiple: bool
+
+
+@dataclass(frozen=True, slots=True)
 class TextChange:
-    """One value, with a normal appearance per widget in page order."""
+    """Displayed text and one normal appearance per widget in page order.
+
+    For a choice the selection determines the stored value independently.
+    """
 
     field: tuple[int, int]
     widgets: tuple[tuple[int, int], ...]
     value: str
     style: TextStyle
     streams: tuple[TextStream, ...]
+    choice: ChoiceChange | None = None
 
     @property
     def has_glyphs(self) -> bool:
@@ -193,6 +207,8 @@ class FormWriter(Protocol):
     def subset_tags(self) -> frozenset[str]: ...
 
     def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
+
+    def choice_signature(self, changes: tuple[TextChange, ...], *, written: bool) -> bytes: ...
 
     def text_styles(
         self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]

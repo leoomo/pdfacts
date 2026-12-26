@@ -1926,9 +1926,9 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of the operations changes nothing.
 
-One or more `Fill` operations set checkboxes, radio groups and plain
-text in a full rewrite of an unencrypted, unsigned AcroForm. All three
-can share one session. Keep other operations separate.
+One or more `Fill` operations set checkboxes, radio groups, plain
+text, combo boxes and list boxes in one verified rewrite of an
+unencrypted, unsigned AcroForm. Keep other operations separate.
 
 #### EditSession.add
 
@@ -1955,7 +1955,8 @@ For `Fill`, raises the errors of opening and reading the form and
 FillFailedError on a conflicting, unsupported or unverifiable change,
 including combining Fill with Rewrite or Decrypt. See
 docs/conventions.md, "Filling checkboxes", "Filling text",
-"Filling multiline text" and "Filling radio buttons".
+"Filling multiline text", "Filling radio buttons" and
+"Filling combo boxes and lists".
 
 ### Rewrite
 
@@ -1980,25 +1981,29 @@ QPDF writes the file anew without its encryption (decrypt()'s operation).
 ```python
 class Fill:
     field_ref: FieldRef
-    value: bool | str | Name
+    value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...]
     _: KW_ONLY
     font: str | bytes | None = None
     subset: bool = False
 ```
 
-Set one AcroForm checkbox, radio group or plain text field in an EditSession.
+Set one AcroForm button, plain text field, combo box or list in an EditSession.
 
 - `field_ref`: The indirect terminal field's reference from fields() on
   the session's input. References are local to those exact bytes.
 - `value`: True checks a checkbox and False clears it. For a radio
   group pass the exact Name from the chosen widget's states. The Off
   name clears a group that allows it. Export strings are separate.
+  For a combo box or list, pass a ChoiceOption from field.options.
+  A list allowing multiple selections accepts a tuple of options.
+  An empty tuple clears a choice field. Labels are drawn and export
+  values are saved in option order.
   A string replaces plain text. The empty string clears it. Only a field with
   the effective Multiline flag accepts CR, LF and CRLF and wraps
   automatically. Wrapping affects the appearance only. Unsupported
   fonts, characters or layouts and overflow in any widget raise
   FillFailedError on apply().
-- `font`: For text only, an explicit standard Latin face name such as
+- `font`: For text or choice labels, an explicit Latin face name such as
   "Helvetica" or the bytes of a static TrueType font that you may embed.
   The latter requires pdfacts[fonts]. None keeps the original font
   rules. The choice applies to this edit's appearances only.
@@ -2483,6 +2488,7 @@ class Capability(StrEnum):
     FILL_CHECKBOXES = "fill-checkboxes"
     FILL_TEXT = "fill-text"
     FILL_RADIO = "fill-radio"
+    FILL_CHOICES = "fill-choices"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2506,6 +2512,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
   programs, including opt-in subsets, require the optional fonts extra.
 - `FILL_RADIO`: `Fill` with a radio widget's appearance state `Name`
   in an `EditSession`.
+- `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
+  combo boxes and lists, including multiple selections and clearing.
 
 ### configure
 

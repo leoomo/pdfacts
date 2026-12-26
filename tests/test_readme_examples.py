@@ -190,6 +190,7 @@ FILLING = 'pdfacts.Fill(name.ref, "Müller")'
 CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
 MULTILINE = "pdfacts.Fill(notes.ref,"
 RADIO = "pdfacts.Fill(route.ref, choice)"
+CHOICES = "pdfacts.Fill(palette.ref, picks)"
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -220,6 +221,7 @@ def test_every_block_has_its_test():
         CHINESE,
         MULTILINE,
         RADIO,
+        CHOICES,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -340,3 +342,17 @@ def test_the_radio_example():
         assert pdfacts.fields(document)[2].value.raw == b"East"
         assert pdfacts.widgets(document, 0)[-1].state.raw == b"Off"
         assert pdfacts.widgets(document, 1)[0].state.raw == b"East"
+
+
+def test_the_choice_example():
+    from test_fill_choices import MULTI, _form
+
+    objects = _form()
+    objects[1] = objects[1].replace(b"100 0 R]", b"100 0 R 110 0 R]")
+    objects[4] = objects[4].replace(b"72 0 R]", b"72 0 R 110 0 R]")
+    objects[110] = _form(MULTI)[100].replace(b"(colour)", b"(palette)")
+    names = continued(block_with(CHOICES), build(objects, 1))
+    with pdfacts.open(names["filled"]) as document:
+        colour, palette = pdfacts.fields(document)[-2:]
+        assert colour.value == ("b",)
+        assert palette.value == ("r", "b")

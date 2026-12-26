@@ -37,6 +37,7 @@ on. Three states are used throughout:
 | Opt-in TrueType subsets (`FILL_TEXT`, development branch after 1.0) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
 | Plain multiline AcroForm text and wrapping (`FILL_TEXT`, development branch after 1.0) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
 | Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`, development branch after 1.0) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
+| Combo boxes and single- or multi-select lists (`FILL_CHOICES`, development branch after 1.0) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -284,6 +285,48 @@ the field values and defaults, widget links and states, export strings,
 flags and selected normal streams. The corpus contained no cross-page
 group and no group permitting an explicit clear. The constructed cases
 cover both.
+
+## Choice round trips
+
+Constructed files for #359 cover single strings and export/label pairs,
+inherited values, sorted selections, scrolling in widgets of different
+heights, changing and clearing, mixed batches and form-enabled rendering.
+Tests introduce faults in the saved options, defaults, export bytes,
+indices, top row, label commands, highlight colour and font resources.
+
+On 2026-12-26 on macOS arm64, a separate synthetic workshop form used
+the Ma Shan Zheng Regular program identified above. It combined a
+Chinese name, a combo box and a four-row multi-select list with Chinese
+labels and distinct ASCII exports, a radio group and a checkbox. PDFium
+161.0.8216.0 with widgets enabled at scale 2 produced identical 1080 by
+1232 RGB pixels with the full font and with subsets at every step.
+
+| Edit | Full PDF bytes | Subset PDF bytes | Highlighted indices | Dark pixels in combo |
+| --- | ---: | ---: | --- | ---: |
+| Select | 5,866,176 | 23,655 | 0 and 2 | 843 |
+| Switch | 5,867,667 | 39,580 | 1 and 3 | 791 |
+| Clear | 5,867,417 | 38,186 | none | 0 |
+
+Dark pixels have all three channels below 150. The saved label codes
+decoded through the embedded maps to the constructed text. The first
+save shared a single 15,400-byte subset. Later edits retained that
+subset for the unchanged name. Neither switch nor clear changed a pixel
+outside the choice widgets. Clearing left all four list labels visible.
+
+All 104 forms corpus files matched their manifest hashes. Five files
+had one combo box each. None had a list box. On each original the first
+two nonblank options differing from the original value were selected
+in turn, followed by clearing. Each successful step reopened in memory
+and used fresh references for the next. Checks covered field values,
+defaults, options, original export bytes, indices and the selected
+normal stream's displayed codes. All refusals occurred on the first
+write. Both columns cover the same five fields.
+
+| Result | Form font | Explicit Helvetica |
+| --- | ---: | ---: |
+| Select, switch and clear verified | 1 | 2 |
+| Encrypted input | 3 | 3 |
+| Unsupported font or custom metrics | 1 | 0 |
 
 ## Milestone M0: install gate
 
