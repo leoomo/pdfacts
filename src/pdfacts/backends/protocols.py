@@ -104,12 +104,14 @@ class RecoveredBytes:
 
 
 @dataclass(frozen=True, slots=True)
-class CheckboxChange:
+class ButtonChange:
     """Indirect objects in one specific file, and a decoded PDF name without its slash."""
 
     field: tuple[int, int]
     widgets: tuple[tuple[int, int], ...]
     state: bytes
+    # In page order, paired with widgets. Checkboxes use state for all.
+    radio_states: tuple[bytes, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,13 +192,15 @@ class FormWriter(Protocol):
 
     def subset_tags(self) -> frozenset[str]: ...
 
+    def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
+
     def text_styles(
         self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
     ) -> tuple[TextStyle, ...]: ...
 
-    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes: ...
+    def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes: ...
 
-    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None: ...
+    def verify_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)

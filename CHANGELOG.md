@@ -33,6 +33,11 @@ may break callers.
   (#356). Each widget wraps independently, preserving the field's exact
   value, spaces and explicit line endings. Overflow in any widget fails
   the session. Single-line behaviour is unchanged.
+- `Fill(ref, state)` selects a radio button by the exact `Name` in its
+  widget's normal appearance states (#358). Use the `Off` name to clear
+  a group that allows it. A session can also fill checkboxes and text.
+  The save verifies every selection and reuses the existing appearance
+  streams. See `Capability.FILL_RADIO`.
 
 ## Unreleased
 

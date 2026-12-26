@@ -1926,9 +1926,9 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of the operations changes nothing.
 
-One or more `Fill` operations set checkboxes and plain text in a full
-rewrite of an unencrypted, unsigned AcroForm. Single-line and multiline
-fields can share a session with checkboxes. Keep other operations separate.
+One or more `Fill` operations set checkboxes, radio groups and plain
+text in a full rewrite of an unencrypted, unsigned AcroForm. All three
+can share one session. Keep other operations separate.
 
 #### EditSession.add
 
@@ -1954,8 +1954,8 @@ of apply(). The session stays as it is and can be applied again.
 For `Fill`, raises the errors of opening and reading the form and
 FillFailedError on a conflicting, unsupported or unverifiable change,
 including combining Fill with Rewrite or Decrypt. See
-docs/conventions.md, "Filling checkboxes", "Filling text" and
-"Filling multiline text".
+docs/conventions.md, "Filling checkboxes", "Filling text",
+"Filling multiline text" and "Filling radio buttons".
 
 ### Rewrite
 
@@ -1980,18 +1980,20 @@ QPDF writes the file anew without its encryption (decrypt()'s operation).
 ```python
 class Fill:
     field_ref: FieldRef
-    value: bool | str
+    value: bool | str | Name
     _: KW_ONLY
     font: str | bytes | None = None
     subset: bool = False
 ```
 
-Set one AcroForm checkbox or plain text field in an EditSession.
+Set one AcroForm checkbox, radio group or plain text field in an EditSession.
 
 - `field_ref`: The indirect terminal field's reference from fields() on
   the session's input. References are local to those exact bytes.
-- `value`: True for the existing on state, False for Off. A string
-  replaces plain text. The empty string clears it. Only a field with
+- `value`: True checks a checkbox and False clears it. For a radio
+  group pass the exact Name from the chosen widget's states. The Off
+  name clears a group that allows it. Export strings are separate.
+  A string replaces plain text. The empty string clears it. Only a field with
   the effective Multiline flag accepts CR, LF and CRLF and wraps
   automatically. Wrapping affects the appearance only. Unsupported
   fonts, characters or layouts and overflow in any widget raise
@@ -2480,6 +2482,7 @@ class Capability(StrEnum):
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
     FILL_CHECKBOXES = "fill-checkboxes"
     FILL_TEXT = "fill-text"
+    FILL_RADIO = "fill-radio"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2501,6 +2504,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
   `EditSession`. The field's Multiline flag enables wrapping.
   Explicit standard faces are included. Caller-supplied TrueType
   programs, including opt-in subsets, require the optional fonts extra.
+- `FILL_RADIO`: `Fill` with a radio widget's appearance state `Name`
+  in an `EditSession`.
 
 ### configure
 

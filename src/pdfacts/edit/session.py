@@ -48,9 +48,9 @@ class EditSession:
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
     rebuilds it first. The order of the operations changes nothing.
 
-    One or more `Fill` operations set checkboxes and plain text in a full
-    rewrite of an unencrypted, unsigned AcroForm. Single-line and multiline
-    fields can share a session with checkboxes. Keep other operations separate.
+    One or more `Fill` operations set checkboxes, radio groups and plain
+    text in a full rewrite of an unencrypted, unsigned AcroForm. All three
+    can share one session. Keep other operations separate.
     """
 
     def __init__(self, data: bytes, *, password: str | None = None) -> None:
@@ -84,8 +84,8 @@ class EditSession:
         For `Fill`, raises the errors of opening and reading the form and
         FillFailedError on a conflicting, unsupported or unverifiable change,
         including combining Fill with Rewrite or Decrypt. See
-        docs/conventions.md, "Filling checkboxes", "Filling text" and
-        "Filling multiline text".
+        docs/conventions.md, "Filling checkboxes", "Filling text",
+        "Filling multiline text" and "Filling radio buttons".
         """
         operations = tuple(self._operations) or (Rewrite(),)
         started, clock = _start()

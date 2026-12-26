@@ -24,6 +24,7 @@ def test_the_members_are_exactly_these():
         "FONT_POLICY_EMBEDDED_ONLY",
         "FILL_CHECKBOXES",
         "FILL_TEXT",
+        "FILL_RADIO",
     ]
 
 
@@ -55,6 +56,7 @@ def test_nothing_is_claimed_that_is_not_implemented():
         Capability.FONT_POLICY_EMBEDDED_ONLY,
         Capability.FILL_CHECKBOXES,
         Capability.FILL_TEXT,
+        Capability.FILL_RADIO,
     }
 
 

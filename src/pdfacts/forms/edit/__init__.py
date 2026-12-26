@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
-from pdfacts.backends.protocols import CheckboxChange, EmbeddedFont, TextChange, TextStream
+from pdfacts.backends.protocols import ButtonChange, EmbeddedFont, TextChange, TextStream
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FillFailedError, InputError, PasswordRequiredError
 from pdfacts.core.geometry import Rect
@@ -24,16 +24,21 @@ from pdfacts.forms.reader import fields, widgets
 __all__ = ["Fill"]
 
 _MULTILINE = 1 << 12
+_NO_TOGGLE_TO_OFF = 1 << 14
+_RADIO = 1 << 15
+_RADIOS_IN_UNISON = 1 << 25
 
 
 @dataclass(frozen=True, slots=True)
 class Fill:
-    """Set one AcroForm checkbox or plain text field in an EditSession.
+    """Set one AcroForm checkbox, radio group or plain text field in an EditSession.
 
     - `field_ref`: The indirect terminal field's reference from fields() on
       the session's input. References are local to those exact bytes.
-    - `value`: True for the existing on state, False for Off. A string
-      replaces plain text. The empty string clears it. Only a field with
+    - `value`: True checks a checkbox and False clears it. For a radio
+      group pass the exact Name from the chosen widget's states. The Off
+      name clears a group that allows it. Export strings are separate.
+      A string replaces plain text. The empty string clears it. Only a field with
       the effective Multiline flag accepts CR, LF and CRLF and wraps
       automatically. Wrapping affects the appearance only. Unsupported
       fonts, characters or layouts and overflow in any widget raise
@@ -51,15 +56,15 @@ class Fill:
     """
 
     field_ref: FieldRef
-    value: bool | str
+    value: bool | str | Name
     font: str | bytes | None = field(default=None, kw_only=True, repr=False)
     subset: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
             raise TypeError("field_ref must be a FieldRef")
-        if type(self.value) not in (bool, str):
-            raise TypeError("a fill value must be a bool or str")
+        if type(self.value) not in (bool, str, Name):
+            raise TypeError("a fill value must be a bool, str or Name")
         if self.font is not None and (
             type(self.font) not in (str, bytes) or type(self.value) is not str
         ):
@@ -114,14 +119,21 @@ def _multiline(field: Field) -> bool:
     return isinstance(field.field_flags, int) and bool(field.field_flags & _MULTILINE)
 
 
-def _check_field(field: Field, names: Counter, value: bool | str) -> None:
-    kind = FieldType.CHECKBOX if isinstance(value, bool) else FieldType.TEXT
+def _check_field(field: Field, names: Counter, value: bool | str | Name) -> None:
+    kind = {bool: FieldType.CHECKBOX, str: FieldType.TEXT, Name: FieldType.RADIO}[type(value)]
     if field.type is not kind or field.in_form is not True:
         raise FillFailedError(detail=f"the field is not a known AcroForm {kind.value}")
     if not isinstance(field.name, str) or not field.name or names[field.name] != 1:
         raise FillFailedError(detail="ambiguous field name")
     if not isinstance(field.field_flags, int) or field.field_flags & 1:
         raise FillFailedError(detail="read-only field or unknown flags")
+    if isinstance(value, Name):
+        if field.field_flags & _RADIOS_IN_UNISON:
+            raise FillFailedError(detail="RadiosInUnison is unsupported")
+        if field.field_flags & ~(2 | 4 | _NO_TOGGLE_TO_OFF | _RADIO):
+            raise FillFailedError(detail="unsupported radio field flags")
+        if value.raw == b"Off" and field.field_flags & _NO_TOGGLE_TO_OFF:
+            raise FillFailedError(detail="NoToggleToOff forbids clearing the radio group")
     if kind is FieldType.TEXT:
         # Required, NoExport, DoNotSpellCheck and DoNotScroll are compatible
         # with plain text that fits the widget in full.
@@ -138,11 +150,11 @@ def _states(widget: Widget) -> tuple[Name, Name]:
         or len(states) != 2
         or not any(s.raw == b"Off" for s in states)
     ):
-        raise FillFailedError(detail="a checkbox needs Off and exactly one on state")
+        raise FillFailedError(detail="a button needs Off and exactly one on state")
     on = next(s for s in states if s.raw != b"Off")
     # widgets() compares /AS with PDFium only through 85 decoded bytes.
     if not 1 <= len(on.raw) <= 85:
-        raise FillFailedError(detail="empty or unverifiable checkbox state name")
+        raise FillFailedError(detail="empty or unverifiable button state name")
     return on, next(s for s in states if s.raw == b"Off")
 
 
@@ -160,9 +172,9 @@ def _pair(widget: Widget, rows: list[AppearanceStream]) -> tuple:
     both streams across files without using their object numbers.
     """
     if len(rows) != 2 or tuple(row.state for row in rows) != widget.states:
-        raise FillFailedError(detail="cannot verify the normal checkbox appearances")
+        raise FillFailedError(detail="cannot verify the normal button appearances")
     if rows[0].ref == rows[1].ref:
-        raise FillFailedError(detail="both checkbox states name the same appearance")
+        raise FillFailedError(detail="both button states name the same appearance")
     pair = []
     for row in rows:
         if (
@@ -173,12 +185,12 @@ def _pair(widget: Widget, rows: list[AppearanceStream]) -> tuple:
             or isinstance(row.matrix, Unknown)
             or not isinstance(row.data, bytes)
         ):
-            raise FillFailedError(detail="missing or unreadable checkbox appearance stream")
+            raise FillFailedError(detail="missing or unreadable button appearance stream")
         if row.matrix is not None:
             try:
                 row.matrix.inverse()
             except ValueError as error:
-                raise FillFailedError(detail="singular checkbox appearance matrix") from error
+                raise FillFailedError(detail="singular button appearance matrix") from error
         if widget.state == row.state and widget.appearance != AnnotationAppearance(
             ref=row.ref, bbox=row.bbox, matrix=row.matrix
         ):
@@ -217,11 +229,51 @@ class _Target:
 
 
 @dataclass
+class _Radio:
+    """Bind the on names to widgets in page order, independently of /Kids."""
+
+    choice: Name
+    options: set[Name] = field(default_factory=set)
+    states: dict[tuple[int, int], bytes] = field(default_factory=dict)
+
+    def select(self, widget: Widget, owner: Field, *, written: bool) -> Name:
+        on, off = _states(widget)
+        if on in self.options:
+            raise FillFailedError(detail="duplicate radio on state")
+        self.options.add(on)
+        if isinstance(widget.export_value, Unknown):
+            raise FillFailedError(detail="unverifiable radio export value")
+        if widget.annotation_flags & (1 | 2 | 32):
+            raise FillFailedError(detail="hidden radio widget")
+        # A missing /V can describe a fresh, entirely unselected group.
+        # A selected field needs exactly one matching on state.
+        current = on if owner.value == on else off
+        if widget.state != current or (written and owner.value != self.choice):
+            raise FillFailedError(detail="inconsistent radio field value or widget state")
+        want = on if self.choice == on else off
+        self.states[_object(widget.ref)] = want.raw
+        return want
+
+    def change(self, owner: Field) -> ButtonChange:
+        if not self.options:
+            raise FillFailedError(detail="the radio group has no widgets on a page")
+        for value in (owner.value, owner.default_value, self.choice):
+            if value is not None and (
+                not isinstance(value, Name) or (value.raw != b"Off" and value not in self.options)
+            ):
+                raise FillFailedError(detail="unknown radio selection or default")
+        return ButtonChange(
+            _object(owner.ref), tuple(self.states), self.choice.raw, tuple(self.states.values())
+        )
+
+
+@dataclass
 class _Plan:
     # The same representation describes the expected and the written file.
     fields: tuple[Field, ...]
     pages: list[tuple]
-    changes: tuple[CheckboxChange | TextChange, ...]
+    changes: tuple[ButtonChange | TextChange, ...]
+    radio_signature: bytes | None
 
 
 def _subset_tag(data: bytes, characters: str, used: set[str]) -> str:
@@ -336,6 +388,7 @@ def _plan(
     positions = {f.ref: i for i, f in enumerate(found)}
     expected = list(found)
     boxes = {i: _Target(checked) for i, checked in targets.items() if isinstance(checked, bool)}
+    radios = {i: _Radio(name) for i, name in targets.items() if isinstance(name, Name)}
     seen = set()
     pages = []
     for index in range(document.page_count):
@@ -396,6 +449,10 @@ def _plan(
                         widget.background_colour,
                     )
                     expected[i] = replace(field, value=texts[i])
+                elif i in radios:
+                    state = radios[i].select(widget, field, written=written)
+                    pair = _pair(widget, normal[widget.ref])
+                    expected[i] = replace(field, value=radios[i].choice)
                 else:
                     state = boxes[i].select(widget, field, written=written)
                     pair = _pair(widget, normal[widget.ref])
@@ -413,13 +470,18 @@ def _plan(
                 )
             )
         pages.append((page.geometry, placed))
-    changes: list[CheckboxChange | TextChange] = []
+    radio_changes = tuple(radio.change(found[i]) for i, radio in radios.items())
+    signature = None
+    if radio_changes:
+        with document._access() as access:
+            signature = access.radio_signature(radio_changes)
+    changes: list[ButtonChange | TextChange] = list(radio_changes)
     for i, box in boxes.items():
         if not box.objects:
             raise FillFailedError(detail="the checkbox has no widgets on a page")
         value = expected[i].value
         assert isinstance(value, Name)
-        changes.append(CheckboxChange(_object(found[i].ref), tuple(box.objects), value.raw))
+        changes.append(ButtonChange(_object(found[i].ref), tuple(box.objects), value.raw))
     for i, text in texts.items():
         if not refs[i]:
             raise FillFailedError(detail="the text field has no widgets on a page")
@@ -428,7 +490,7 @@ def _plan(
         )
     if document.warnings or isinstance(document.trailer_size, Unknown):
         raise FillFailedError(detail="the file gives warnings or has no usable trailer size")
-    return _Plan(tuple(expected), pages, tuple(changes))
+    return _Plan(tuple(expected), pages, tuple(changes), signature)
 
 
 def filled(
@@ -465,6 +527,8 @@ def filled(
         checked = _plan(result, after, targets, programs, written=True)
         if checked.pages != plan.pages:
             raise FillFailedError(detail="a page, widget or appearance changed unexpectedly")
+        if checked.radio_signature != plan.radio_signature:
+            raise FillFailedError(detail="radio options or appearance resources changed")
         with result._access() as access:
             access.verify_fields(checked.changes)
         return data, result.page_count
