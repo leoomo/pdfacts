@@ -34,6 +34,7 @@ on. Three states are used throughout:
 | Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`, development branch after 1.0) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
 | Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`, development branch after 1.0) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
 | Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`, development branch after 1.0) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
+| Opt-in TrueType subsets (`FILL_TEXT`, development branch after 1.0) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -152,6 +153,34 @@ samples inside, dropping to zero when cleared. Reversing the operations
 gave identical bytes each time. The nonempty results contained one
 copy of the program and the clear contained none. The font lacks
 `ü`, which was refused.
+
+## Subset comparison
+
+On 2026-12-26 on macOS arm64, #354 compared the two embedding modes on
+the same synthetic form with two single-line text fields and a checkbox,
+using the Ma Shan Zheng Regular program identified above. Both fields
+used the same font. Each nonempty batch contained eight distinct
+characters across Chinese and Latin text. The next edit reopened the
+previous result and used the original font bytes again.
+
+| Edit | Full PDF bytes | Subset PDF bytes | Full font bytes | Subset font bytes | Different pixels |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fill both and check the box | 5,867,326 | 13,947 | 5,857,936 | 4,544 | 0 |
+| Replace both | 5,867,326 | 14,143 | 5,857,936 | 4,740 | 0 |
+| Clear both | 7,768 | 7,768 | 0 | 0 | 0 |
+
+PDFium 161.0.8216.0 drew widgets at scale 2. All 660,960 RGB pixels
+agreed at each step. The field values, checked state and selected
+appearances read back without warnings. The two text streams had
+identical commands across modes. Reversing the operations gave identical
+PDF bytes within each mode. A nonempty save contained one program with
+7,017 glyphs and 7,015 Unicode mappings in full mode, or nine glyphs
+and eight mappings in subset mode. The CID-to-glyph maps used the IDs
+in the respective programs, with the same widths and Unicode values.
+
+Constructed fonts also test nested components without Unicode entries,
+permission bits, tag collisions, preservation of earlier shared subsets
+and refusal of changed outlines, names, maps, rights or program bytes.
 
 ## Milestone M0: install gate
 

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import re
-from struct import unpack_from
+from dataclasses import replace
+from struct import pack, unpack_from
 
 from pdfacts.backends.protocols import EmbeddedFont, EngineFailure, FailureKind
 
 
-def read_font(program: bytes, characters: str) -> EmbeddedFont:
-    """Only plain metrics, character codes and the original bytes leave here."""
+def read_font(program: bytes, characters: str, tag: str | None = None) -> EmbeddedFont:
+    """Keep the original metrics, even if only some glyphs will be embedded."""
     try:
         from fontTools.ttLib import TTFont
         from fontTools.ttLib.sfnt import calcChecksum
@@ -23,12 +25,146 @@ def read_font(program: bytes, characters: str) -> EmbeddedFont:
         raise EngineFailure(FailureKind.FORMAT, "invalid static TrueType program or checksum")
     try:
         with TTFont(io.BytesIO(program), lazy=True, checkChecksums=2) as font:
-            return _read(font, program, characters)
+            source = _read(font, program, characters)
+            if tag is None:
+                return source
+            if font["OS/2"].fsType & 0x100:
+                raise EngineFailure(FailureKind.FORMAT, "the font forbids subsetting")
+            if not characters:
+                # The writer emits no font for a clear.
+                return source
+            return _subset(font, source, tag)
     except (MemoryError, EngineFailure):
         raise
     except Exception:
         # A parser exception can quote private bytes or names from the program.
-        raise EngineFailure(FailureKind.FORMAT, "cannot read the TrueType program") from None
+        detail = (
+            "cannot read the TrueType program"
+            if tag is None
+            else "cannot subset the TrueType program"
+        )
+        raise EngineFailure(FailureKind.FORMAT, detail) from None
+
+
+def _glyphs(font, characters: str) -> tuple[int, bytes]:
+    """Count exactly the required glyphs and fingerprint their visible geometry.
+
+    Flatten composite points for comparison so the new GIDs need not agree
+    with the old ones. Component glyphs need no independent Unicode mapping.
+    """
+    cmap = font.getBestCmap()
+    glyf = font["glyf"]
+    needed = {cmap[ord(c)] for c in characters}
+    pending = list(needed)
+    while pending:
+        glyph = glyf[pending.pop()]
+        if glyph.isComposite():
+            for component in glyph.components:
+                if component.glyphName not in needed:
+                    needed.add(component.glyphName)
+                    pending.append(component.glyphName)
+    digest = hashlib.sha256()
+    for char in characters:
+        name = cmap[ord(char)]
+        points, ends, flags = glyf[name].getCoordinates(glyf)
+        digest.update(pack(">HhII", *font["hmtx"][name], len(points), len(ends)))
+        for end in ends:
+            digest.update(pack(">I", end))
+        for point, flag in zip(points, flags, strict=True):
+            digest.update(pack(">ddB", *point, flag & 1))
+    return len(needed | {".notdef"}), digest.digest()
+
+
+def _metadata(font) -> tuple:
+    """Snapshot rights and global metrics before the in-place reduction."""
+    head = font["head"]
+    notices = frozenset(
+        (n.nameID, n.platformID, n.platEncID, n.langID, n.toBytes())
+        for n in font["name"].names
+        if n.nameID in (0, 7, 13, 14)
+    )
+    return (
+        font["OS/2"].fsType,
+        notices,
+        head.unitsPerEm,
+        head.xMin,
+        head.yMin,
+        head.xMax,
+        head.yMax,
+        head.created,
+        head.modified,
+    )
+
+
+def _subset(font, source: EmbeddedFont, tag: str) -> EmbeddedFont:
+    """Subset only after checking the original coverage, limits and rights."""
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.sfnt import calcChecksum
+
+    name = tag + "+" + source.name
+    if len(name) > 63:
+        raise EngineFailure(FailureKind.FORMAT, "the PostScript name is too long to subset")
+    metadata = _metadata(font)
+    expected_count, expected_shapes = _glyphs(font, source.characters)
+    # Keep outlines, hinting and notices. No shaping or layout tables can
+    # select extra glyphs in the single-line writer's Identity-H strings.
+    keep = {
+        "GlyphOrder",
+        "head",
+        "hhea",
+        "maxp",
+        "OS/2",
+        "hmtx",
+        "cmap",
+        "cvt ",
+        "prep",
+        "fpgm",
+        "loca",
+        "glyf",
+        "name",
+        "post",
+        "gasp",
+    }
+    for table in font.keys():
+        if table not in keep:
+            del font[table]
+    font.recalcTimestamp = False
+    font.recalcBBoxes = False
+    options = subset.Options(
+        layout_closure=False,
+        bidi_closure=False,
+        ignore_missing_unicodes=False,
+        name_legacy=True,
+        name_languages=["*"],
+    )
+    reducer = subset.Subsetter(options=options)
+    reducer.populate(unicodes=map(ord, source.characters))
+    reducer.subset(font)
+    for record in font["name"].names:
+        if record.nameID == 6:
+            record.string = name.encode(record.getEncoding())
+    output = io.BytesIO()
+    font.save(output)
+    program = output.getvalue()
+    bad = "cannot verify the TrueType subset"
+    if len(program) > 16 * 1024 * 1024 or calcChecksum(program) != 0xB1B0AFBA:
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    with TTFont(io.BytesIO(program), lazy=True, checkChecksums=2) as saved:
+        _check_ranges(saved.getTableData("cmap"))
+        cmap = saved.getBestCmap()
+        if (
+            {n.toUnicode() for n in saved["name"].names if n.nameID == 6} != {name}
+            or _metadata(saved) != metadata
+            or saved["maxp"].numGlyphs != expected_count
+            or set(cmap) != set(map(ord, source.characters))
+            or _glyphs(saved, source.characters) != (expected_count, expected_shapes)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+        ids = tuple(saved.getGlyphID(cmap[ord(c)]) for c in source.characters)
+        if not all(0 < gid < expected_count for gid in ids):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+    return replace(source, program=program, name=name, glyph_ids=ids)
 
 
 def _outline(glyf, name: str):

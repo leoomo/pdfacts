@@ -343,19 +343,22 @@ rules. No installed font is selected.
 
 For Chinese, install the `fonts` extra from this development branch
 (`uv sync --extra fonts` in a checkout). Supply the bytes of a static
-TrueType font with the requested glyphs. The whole program goes into
-the PDF. Use a font you trust and may embed and distribute. Given the
-same input, references and your own `ttf_bytes`, this writes a checked
-box and a name together.
+TrueType font with the requested glyphs. Use a font you trust and may
+embed and distribute. By default the whole program goes into the PDF.
+If the licence permits subsetting, use `subset=True` to embed just the
+required glyphs and their components. Given the same input, references
+and your own `ttf_bytes`, this writes a checked box and a name together.
 
 ```python
 session = pdfacts.EditSession(data)
 session.add(pdfacts.Fill(box.ref, True))
-session.add(pdfacts.Fill(name.ref, "张三", font=ttf_bytes))
+session.add(pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True))
 filled = session.apply().data
 ```
 
-Pass the same font again to replace the text or clear it with `""`.
+Use the same mode for every field with identical font bytes in a
+session. They share one font. Pass the original bytes again to replace
+the text or clear it with `""`. A clear embeds no font for that field.
 The override applies to the saved appearance. It leaves the form's
 shared font resources and defaults alone. Unsupported glyphs or
 scripts requiring shaping fail the operation.
@@ -367,9 +370,10 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#filling-checkboxes),
-[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#filling-text)
-and [Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#choosing-a-font)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#choosing-a-font)
+and [Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#subsetting-a-font)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

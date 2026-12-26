@@ -24,6 +24,11 @@ may break callers.
   The save embeds the full program once per distinct font in a batch
   and verifies the character maps, widths and program on reopen.
   Omitting `font` keeps the previous behaviour.
+- `Fill(ref, text, font=program, subset=True)` embeds one verified
+  TrueType subset for the fields using those bytes in a session (#354).
+  This keyword-only option requires permission to subset the font.
+  The default remains full embedding. Conflicting modes for one font
+  or a failed reduction fail the session without returning a file.
 
 ## Unreleased
 

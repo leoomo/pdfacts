@@ -183,6 +183,8 @@ class FormWriter(Protocol):
 
     incremental_save: bool
 
+    def subset_tags(self) -> frozenset[str]: ...
+
     def text_styles(
         self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
     ) -> tuple[TextStyle, ...]: ...

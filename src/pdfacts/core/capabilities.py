@@ -30,7 +30,7 @@ class Capability(StrEnum):
     - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
     - `FILL_TEXT`: `Fill` with single-line plain text in an `EditSession`.
       Explicit standard faces are included. Caller-supplied TrueType
-      programs additionally require the optional fonts extra.
+      programs, including opt-in subsets, require the optional fonts extra.
     """
 
     PAGE_GEOMETRY = "page-geometry"
