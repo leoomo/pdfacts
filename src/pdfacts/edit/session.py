@@ -13,10 +13,11 @@ from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, _open, _start, classified
-from pdfacts.core.errors import DamagedFileError, PdfactsError
+from pdfacts.core.errors import DamagedFileError, FillFailedError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.values import _check_str_tuple
+from pdfacts.forms.edit import Fill, filled
 
 __all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
 
@@ -46,6 +47,9 @@ class EditSession:
     session runs their code. An empty session is one `Rewrite`. A damaged
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
     rebuilds it first. The order of the operations changes nothing.
+
+    One or more `Fill` operations set checkboxes in a full rewrite of an
+    unencrypted, unsigned AcroForm. Use them in a session of their own.
     """
 
     def __init__(self, data: bytes, *, password: str | None = None) -> None:
@@ -53,13 +57,13 @@ class EditSession:
             raise TypeError(f"data must be bytes, not {type(data).__name__}")
         self._data = data
         self._password = password
-        self._operations: list[Rewrite | Decrypt] = []
+        self._operations: list[Rewrite | Decrypt | Fill] = []
 
-    def add(self, operation: Rewrite | Decrypt) -> EditSession:
+    def add(self, operation: Rewrite | Decrypt | Fill) -> EditSession:
         """One more operation; the order in which they are added changes nothing."""
-        if not isinstance(operation, (Rewrite, Decrypt)):
+        if not isinstance(operation, (Rewrite, Decrypt, Fill)):
             raise TypeError(
-                f"an operation is a Rewrite or a Decrypt, not {type(operation).__name__}"
+                f"an operation is a Rewrite, Decrypt or Fill, not {type(operation).__name__}"
             )
         self._operations.append(operation)
         return self
@@ -75,11 +79,23 @@ class EditSession:
         raises for a `Decrypt`. A file that failed a check is not returned.
         max_bytes holds the input, and deadline_seconds counts from the start
         of apply(). The session stays as it is and can be applied again.
+
+        For `Fill`, raises the errors of opening and reading the form and
+        FillFailedError on a conflicting, unsupported or unverifiable change,
+        including combining Fill with Rewrite or Decrypt. See
+        docs/conventions.md, "Filling checkboxes".
         """
         operations = tuple(self._operations) or (Rewrite(),)
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
+        fills = tuple(op for op in operations if isinstance(op, Fill))
+        if fills:
+            if len(fills) != len(operations):
+                raise FillFailedError(detail="Fill cannot be combined with Rewrite or Decrypt")
+            data, pages = filled(self._data, self._password, limits, deadline, fills)
+            deadline()
+            return Edited(data=data, page_count=pages, warnings=())
         if not any(isinstance(operation, Decrypt) for operation in operations):
             rewritten = _recovered(self._data, self._password, limits, deadline)
             deadline()

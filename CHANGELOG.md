@@ -4,6 +4,16 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## After 1.0 (development branch only)
+
+### Added
+
+- `EditSession.add(Fill(field_ref, True))` checks an AcroForm checkbox.
+  `False` clears it. The session updates all its widgets with their existing
+  state names and verifies one full rewrite. `FillFailedError` explains an
+  unsupported or unverifiable fill. Availability is reported by
+  `Capability.FILL_CHECKBOXES` (#348).
+
 ## Unreleased
 
 ### Added

@@ -185,7 +185,8 @@ READING = [
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
-EDITING = "pdfacts.EditSession(data)"
+EDITING = "edited = pdfacts.EditSession(data)"
+FILLING = "pdfacts.Fill(box.ref, True)"
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -206,7 +207,7 @@ def block_with(line: str) -> str:
 
 
 def test_every_block_has_its_test():
-    lines = [INSTALLATION, *(line for line, _ in READING), RECOVERY, DECRYPTION, EDITING]
+    lines = [INSTALLATION, *(line for line, _ in READING), RECOVERY, DECRYPTION, EDITING, FILLING]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
 
@@ -264,3 +265,18 @@ def test_the_block_on_the_edit_session(capsys):
     assert capsys.readouterr().out == f"1 {len(edited.data)}\n"
     with pdfacts.open(edited.data) as document:
         assert [w.field.value for w in pdfacts.widgets(document, 0)][0] == "Ada"
+
+
+def test_the_checkbox_example():
+    objects = OBJECTS.copy()
+    objects[10] = (
+        objects[10]
+        .replace(b"/V /Yes /AS /Yes", b"/V /Off /AS /Off")
+        .replace(b"/Yes 11 0 R", b"/Yes 12 0 R")
+    )
+    objects[12] = stream(b"1 1 8 8 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
+    names = continued(block_with(FILLING), build(objects, 1))
+    with pdfacts.open(names["filled"]) as document:
+        note, box = pdfacts.fields(document)
+        assert note.value == "Ada"
+        assert box.value.raw == pdfacts.widgets(document, 0)[1].state.raw == b"Yes"

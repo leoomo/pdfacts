@@ -27,6 +27,7 @@ class Capability(StrEnum):
     - `DECRYPTION`: `decrypt()`.
     - `ANNOTATIONS`: `annotations()`.
     - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
+    - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
     """
 
     PAGE_GEOMETRY = "page-geometry"
@@ -41,6 +42,7 @@ class Capability(StrEnum):
     DECRYPTION = "decryption"
     ANNOTATIONS = "annotations"
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
+    FILL_CHECKBOXES = "fill-checkboxes"
 
 
 # Each entry becomes True in the change that implements it.
@@ -58,6 +60,7 @@ _TABLE: Mapping[Capability, bool] = MappingProxyType(
         Capability.DECRYPTION: True,
         Capability.ANNOTATIONS: True,
         Capability.FONT_POLICY_EMBEDDED_ONLY: True,
+        Capability.FILL_CHECKBOXES: True,
     }
 )
 

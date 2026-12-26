@@ -186,6 +186,18 @@ class DecryptionFailedError(PdfactsError):
         super().__init__(_with_detail("the file could not be decrypted", detail), detail=detail)
 
 
+class FillFailedError(PdfactsError):
+    """The session cannot safely fill the requested fields or verify its result.
+
+    - `detail`: What prevented the fill, for people.
+    """
+
+    detail: str
+
+    def __init__(self, *, detail: str) -> None:
+        super().__init__(_with_detail("the form could not be filled", detail), detail=detail)
+
+
 class UnsupportedError(PdfactsError):
     """This version of pdfacts does not have the capability.
 
