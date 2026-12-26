@@ -39,6 +39,8 @@ from pdfacts.backends.protocols import (
     FailureKind,
     FieldTree,
     FileStructure,
+    FlatPage,
+    Flattened,
     FormWriter,
     OtherAnnotation,
     PageAnnotations,
@@ -64,6 +66,7 @@ from pdfacts.core.errors import (
     EmptyInputError,
     EngineError,
     FillFailedError,
+    FlattenFailedError,
     LimitExceededError,
     LimitUncheckedError,
     NotPdfError,
@@ -287,6 +290,20 @@ class FeatureAccess:
     def lost_encryption(self) -> bool:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
+
+    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened:
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.write_flattened(pages),
+            lambda failure: FlattenFailedError(detail=failure.detail),
+        )
+
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None:
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.verify_flattened(pages, expected),
+            lambda failure: FlattenFailedError(detail=failure.detail),
+        )
 
     def subset_tags(self) -> frozenset[str]:
         """Subset prefixes already in use in the input."""

@@ -1929,11 +1929,13 @@ rebuilds it first. The order of the operations changes nothing.
 One or more `Fill` operations set checkboxes, radio groups, plain
 text, combo boxes and list boxes in one verified rewrite of an
 unencrypted, unsigned AcroForm. Keep other operations separate.
+Use `FlattenForms` alone in a new session on the saved bytes to
+paint the selected appearances into ordinary page content.
 
 #### EditSession.add
 
 ```python
-EditSession.add(operation: Rewrite | Decrypt | Fill) -> EditSession
+EditSession.add(operation: Rewrite | Decrypt | Fill | FlattenForms) -> EditSession
 ```
 
 One more operation; the order in which they are added changes nothing.
@@ -1957,6 +1959,10 @@ including combining Fill with Rewrite or Decrypt. See
 docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling multiline text", "Filling radio buttons" and
 "Filling combo boxes and lists".
+
+For `FlattenForms`, opening, reading and limit errors still apply.
+Raises FlattenFailedError on a mixed session, unsupported form or
+failed verification. See "Flattening forms" in docs/conventions.md.
 
 ### Rewrite
 
@@ -2013,6 +2019,20 @@ Set one AcroForm button, plain text field, combo box or list in an EditSession.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
+
+### FlattenForms
+
+```python
+class FlattenForms:
+    pass
+```
+
+Paint a supported AcroForm's existing normal appearances into a new PDF.
+
+Use alone in an EditSession, after saving any fills. Every field must
+have visible, printable widgets with verifiable artwork. The result has
+no AcroForm or widgets. The input remains interactive. This operation
+does not redact data, prevent editing or establish PDF/A conformance.
 
 ### Edited
 
@@ -2254,6 +2274,17 @@ The session cannot safely fill the requested fields or verify its result.
 
 - `detail`: What prevented the fill, for people.
 
+### FlattenFailedError
+
+```python
+class FlattenFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot flatten a whole form or verify the resulting copy.
+
+- `detail`: What prevented flattening, for people.
+
 ### UnsupportedError
 
 ```python
@@ -2489,6 +2520,7 @@ class Capability(StrEnum):
     FILL_TEXT = "fill-text"
     FILL_RADIO = "fill-radio"
     FILL_CHOICES = "fill-choices"
+    FLATTEN_FORMS = "flatten-forms"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2514,6 +2546,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
   in an `EditSession`.
 - `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
   combo boxes and lists, including multiple selections and clearing.
+- `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
+  supported AcroForm with existing printable widget appearances.
 
 ### configure
 

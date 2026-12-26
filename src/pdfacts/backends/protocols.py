@@ -199,10 +199,38 @@ class TextChange:
         return bool(self.value.strip("\r\n"))
 
 
+@dataclass(frozen=True, slots=True)
+class FlatWidget:
+    """The chosen normal stream and its outer placement in default user space."""
+
+    index: int
+    widget: tuple[int, int]
+    owner: tuple[int, int]
+    stream: tuple[int, int]
+    placement: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class FlatPage:
+    page: tuple[int, int]
+    annotations: int
+    widgets: tuple[FlatWidget, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Flattened:
+    data: bytes = field(repr=False)
+    expected: bytes
+
+
 class FormWriter(Protocol):
     """Write all changes together. Check the links and declarations in each file."""
 
     incremental_save: bool
+
+    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened: ...
+
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None: ...
 
     def subset_tags(self) -> frozenset[str]: ...
 

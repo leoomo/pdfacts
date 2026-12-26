@@ -38,6 +38,7 @@ on. Three states are used throughout:
 | Plain multiline AcroForm text and wrapping (`FILL_TEXT`, development branch after 1.0) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
 | Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`, development branch after 1.0) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
 | Combo boxes and single- or multi-select lists (`FILL_CHOICES`, development branch after 1.0) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
+| Whole-form flattening (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -327,6 +328,55 @@ write. Both columns cover the same five fields.
 | Select, switch and clear verified | 1 | 2 |
 | Encrypted input | 3 | 3 |
 | Unsupported font or custom metrics | 1 | 0 |
+
+## Flattening checks
+
+Constructed files for #362 cover transformed appearance boxes, page
+rotation and cropping, a trailing transform and clip, inherited
+resources with name collisions, nested artwork, retained links, mixed
+controls and widgets on different pages. Tests also change the saved
+placement, resource call, matrix, artwork, original content, page
+rotation and annotation after writing. Each change fails verification.
+
+On 2026-12-26 on macOS arm64, the three synthetic subset PDFs from
+the [choice comparison](#choice-round-trips) each reopened with all
+five fields and six widgets removed. Each copy had six vector Form
+calls and no images. The table counts RGB pixels with any channel
+different between PDFium 161.0.8216.0 with widgets and annotations
+enabled before flattening and both disabled afterwards.
+
+| State | Copy bytes | Scale 1 | Scale 1.5 | Scale 2 | Scale 3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Selected | 22,324 | 4,914 | 8,064 | 11,015 | 0 |
+| Switched | 38,249 | 4,961 | 8,176 | 11,166 | 0 |
+| Cleared | 36,903 | 4,466 | 7,305 | 9,947 | 0 |
+
+The page measures 540 by 616 pixels at scale 1. All differences were
+inside the name, combo and list rectangles. The largest channel
+difference was 82 out of 255. The ordinary `Page.render()` RGB pixels
+of each copy agreed exactly with the corresponding direct PDFium
+render at all four scales. Pixel identity with an interactive viewer
+at every scale is not guaranteed.
+
+Separately, all 104 original forms corpus files matched their manifest
+hashes. One complete document passed the in-memory rewrite and reopen
+checks (4 pages, 159 fields and 193 widgets). At scale 1 the same
+rendering comparison differed at 343 of 2,003,960 pixels across two
+pages. The other two pages matched exactly. The table counts each
+refused document once, by the first reason reported.
+
+| Refusal | Files |
+| --- | ---: |
+| No verifiable AcroForm fields | 28 |
+| Tagged document | 25 |
+| No verified normal appearance | 23 |
+| Encrypted input | 14 |
+| Hidden, nonprinting or unsupported widget flags | 4 |
+| Unsupported field type or signature | 4 |
+| Unverifiable field tree or value | 2 |
+| Incompatible checkbox states | 1 |
+| Unsupported form field or action | 1 |
+| Overlapping annotations | 1 |
 
 ## Milestone M0: install gate
 

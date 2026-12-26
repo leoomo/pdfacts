@@ -36,6 +36,8 @@ class Capability(StrEnum):
       in an `EditSession`.
     - `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
       combo boxes and lists, including multiple selections and clearing.
+    - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
+      supported AcroForm with existing printable widget appearances.
     """
 
     PAGE_GEOMETRY = "page-geometry"
@@ -54,6 +56,7 @@ class Capability(StrEnum):
     FILL_TEXT = "fill-text"
     FILL_RADIO = "fill-radio"
     FILL_CHOICES = "fill-choices"
+    FLATTEN_FORMS = "flatten-forms"
 
 
 # Each entry becomes True in the change that implements it.
@@ -75,6 +78,7 @@ _TABLE: Mapping[Capability, bool] = MappingProxyType(
         Capability.FILL_TEXT: True,
         Capability.FILL_RADIO: True,
         Capability.FILL_CHOICES: True,
+        Capability.FLATTEN_FORMS: True,
     }
 )
 

@@ -191,6 +191,7 @@ CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
 MULTILINE = "pdfacts.Fill(notes.ref,"
 RADIO = "pdfacts.Fill(route.ref, choice)"
 CHOICES = "pdfacts.Fill(palette.ref, picks)"
+FLATTENING = "pdfacts.FlattenForms()"
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -222,6 +223,7 @@ def test_every_block_has_its_test():
         MULTILINE,
         RADIO,
         CHOICES,
+        FLATTENING,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -356,3 +358,21 @@ def test_the_choice_example():
         colour, palette = pdfacts.fields(document)[-2:]
         assert colour.value == ("b",)
         assert palette.value == ("r", "b")
+
+
+def test_the_flattening_example():
+    from test_fill_text import _objects
+
+    objects = _objects(existing=False)
+    objects[30] = objects[30].replace(b"/Subtype /Widget", b"/Subtype /Widget /F 4")
+    data = build(objects, 1)
+    names = continued(block_with(FLATTENING), data)
+    with pdfacts.open(data) as original, pdfacts.open(names["saved"]) as saved:
+        assert pdfacts.fields(original)[0].value is None
+        assert pdfacts.fields(saved)[0].value == "München"
+        assert len(pdfacts.widgets(saved, 0)) == 2
+    with pdfacts.open(names["flat"]) as document:
+        assert all(pdfacts.widgets(document, i) == () for i in range(2))
+    preview = names["preview"]
+    assert (preview.width, preview.height) == (400, 80)
+    assert min(preview.data) < 100

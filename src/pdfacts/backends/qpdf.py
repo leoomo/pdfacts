@@ -65,6 +65,8 @@ from pdfacts.backends.protocols import (
     FieldNode,
     FieldTree,
     FileStructure,
+    FlatPage,
+    Flattened,
     KidEntry,
     Kids,
     ObjectCounts,
@@ -1257,6 +1259,75 @@ class QpdfDocument:
     # FormWriter. A new private view keeps mutations and save-time
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
+
+    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            _flat_tree(pdf, pages)
+            syntax = _FlatContent(pdf, self._data, self._compressed())
+            graph = _FlatGraph(tuple(p.page for p in pages))
+            changes = []
+            for plan in pages:
+                page = pdf.get_object(plan.page)
+                entries = _flat_page(pdf, page, plan, syntax)
+                graph.page(page, entries)
+                if plan.widgets:
+                    changes.append((page, entries))
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
+            # Freeze the expected result before touching the page tree.
+            expected = graph.digest.digest()
+            for page, (contents, resources, kept) in changes:
+                page.Contents = contents
+                page.Resources = resources
+                if kept is None:
+                    del page["/Annots"]
+                else:
+                    page.Annots = kept
+            del pdf.Root["/AcroForm"]
+            written = io.BytesIO()
+            pdf._save(
+                written,
+                deterministic_id=True,
+                fix_metadata_version=False,
+                compress_streams=False,
+                stream_decode_level=pikepdf.StreamDecodeLevel.none,
+            )
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned flattening the form")
+            return Flattened(written.getvalue(), expected)
+
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None:
+        with self._own_view() as pdf:
+            if (
+                any(
+                    k in pdf.Root
+                    for k in ("/AcroForm", "/Perms", "/OCProperties", "/StructTreeRoot")
+                )
+                or pdf.is_encrypted
+                or _lost_encryption(pdf)
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
+            graph = _FlatGraph(pages)
+            for ref in pages:
+                page = pdf.get_object(ref)
+                graph.page(
+                    page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
+                )
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
+            if graph.digest.digest() != expected:
+                raise EngineFailure(
+                    FailureKind.FORMAT, "flattened page or resources differ from plan"
+                )
+            if any(
+                isinstance(obj, pikepdf.Dictionary)
+                and (obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
+                for obj in pdf.objects
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "retained field or widget dictionary")
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned verifying form removal")
 
     def subset_tags(self) -> frozenset[str]:
         tags: set[str] = set()
@@ -2762,11 +2833,13 @@ class _FormResources:
     resources, stored streams, the /Kids permutation and exact export bytes.
     """
 
+    limit_mib = 8
+
     def __init__(self, kind: str) -> None:
         self.kind = kind
         self.digest = hashlib.sha256()
         self.seen: dict[tuple[int, int], int] = {}
-        self.remaining = 8 * 1024 * 1024
+        self.remaining = self.limit_mib * 1024 * 1024
         self.nodes = 65536
 
     def group(self, field, widgets, change: ButtonChange) -> None:
@@ -2809,7 +2882,9 @@ class _FormResources:
     def _bytes(self, tag: bytes, data: bytes) -> None:
         self.remaining -= len(data)
         if self.remaining < 0:
-            raise EngineFailure(FailureKind.FORMAT, f"{self.kind} resources exceed 8 MiB")
+            raise EngineFailure(
+                FailureKind.FORMAT, f"{self.kind} resources exceed {self.limit_mib} MiB"
+            )
         self.digest.update(tag + len(data).to_bytes(4))
         self.digest.update(data)
 
@@ -2853,6 +2928,419 @@ class _FormResources:
             self._bytes(b"V", str(obj).encode())
         else:
             raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
+
+
+class _FlatGraph(_FormResources):
+    """Fingerprint planned and actual page entries, with /P keyed by page index."""
+
+    limit_mib = 64
+
+    def __init__(self, pages):
+        super().__init__("flattened page")
+        self.positions = {ref: i for i, ref in enumerate(pages)}
+        if len(self.positions) != len(pages):
+            raise EngineFailure(FailureKind.FORMAT, "repeated page object")
+        self.nodes = 262144
+
+    def add(self, obj, depth: int = 0) -> None:
+        if isinstance(obj, pikepdf.Dictionary) and obj.objgen in self.positions:
+            self.nodes -= 1
+            if self.nodes < 0 or depth > 32:
+                raise EngineFailure(FailureKind.FORMAT, "excessive page references")
+            self.digest.update(b"P" + self.positions[obj.objgen].to_bytes(4))
+            return
+        if isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary)) and (
+            obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj or "/OC" in obj
+        ):
+            raise EngineFailure(
+                FailureKind.FORMAT, "widget, field or optional content in preserved resources"
+            )
+        super().add(obj, depth)
+
+    def page(self, page, entries) -> None:
+        for key in ("/MediaBox", "/CropBox", "/Rotate"):
+            self.add(_inherited(page, key))
+        for key in ("/UserUnit", "/BleedBox", "/TrimBox", "/ArtBox", "/Group"):
+            self.add(page.get(key))
+        for entry in entries:
+            self.add(entry)
+
+
+def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
+    """Consume the exact set of page widgets once from the original field tree."""
+    form = pdf.Root.AcroForm
+    if "/StructTreeRoot" in pdf.Root:
+        raise EngineFailure(FailureKind.FORMAT, "tagged document")
+    if "/OCProperties" in pdf.Root or "/CO" in form:
+        raise EngineFailure(FailureKind.FORMAT, "optional content or calculation order")
+    names = pdf.Root.get("/Names", pikepdf.Dictionary())
+    if (
+        "/AA" in pdf.Root
+        or isinstance(pdf.Root.get("/OpenAction"), pikepdf.Dictionary)
+        or not isinstance(names, pikepdf.Dictionary)
+        or "/JavaScript" in names
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "unsupported document actions")
+    by_owner = {}
+    for plan in pages:
+        for widget in plan.widgets:
+            by_owner.setdefault(widget.owner, set()).add(widget.widget)
+    seen = set()
+
+    def visit(node, parent, depth):
+        if (
+            depth > 32
+            or not isinstance(node, pikepdf.Dictionary)
+            or not node.is_indirect
+            or node.objgen in seen
+            or "/AA" in node
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported form field or action")
+        seen.add(node.objgen)
+        above = node.get("/Parent")
+        if above is not None and not isinstance(above, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, "invalid field parent")
+        if (above.objgen if above is not None else None) != parent:
+            raise EngineFailure(FailureKind.FORMAT, "inconsistent field parent")
+        wanted = by_owner.pop(node.objgen, None)
+        kids = node.get("/Kids")
+        if kids is None:
+            if wanted != {node.objgen} or node.get("/Subtype") != pikepdf.Name.Widget:
+                raise EngineFailure(FailureKind.FORMAT, "field without its page widget")
+            return
+        if not isinstance(kids, pikepdf.Array) or not len(kids) or "/Subtype" in node:
+            raise EngineFailure(FailureKind.FORMAT, "unsupported field children")
+        for child in kids:
+            if wanted is None:
+                visit(child, node.objgen, depth + 1)
+            elif (
+                not isinstance(child, pikepdf.Dictionary)
+                or child.objgen not in wanted
+                or child.get("/Subtype") != pikepdf.Name.Widget
+                or not isinstance(child.get("/Parent"), pikepdf.Dictionary)
+                or child.Parent.objgen != node.objgen
+                or any(
+                    k in child
+                    for k in ("/Kids", "/FT", "/Ff", "/T", "/V", "/DV", "/Opt", "/TI", "/I")
+                )
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "inconsistent field widget ownership")
+            else:
+                wanted.remove(child.objgen)
+        if wanted:
+            raise EngineFailure(FailureKind.FORMAT, "incomplete field /Kids")
+
+    if not isinstance(form.get("/Fields"), pikepdf.Array):
+        raise EngineFailure(FailureKind.FORMAT, "missing field tree")
+    for root in form.Fields:
+        visit(root, None, 0)
+    if by_owner:
+        raise EngineFailure(FailureKind.FORMAT, "widget missing from field tree")
+
+
+class _FlatContent:
+    """Check that isolation is possible and resource calls resolve locally."""
+
+    def __init__(self, pdf, data, compressed):
+        self.pdf = pdf
+        self.raw = _RawObjects(pdf, data, compressed)
+        self.raw.precheck_objstm_containers()
+        self.remaining = 32 * 1024 * 1024
+        self.filters = _Filters()
+        self.heights = {}
+        self.active = set()
+        self.work = 250000
+
+    def page(self, page, resources):
+        # A null nearer the page stops PDFium's lookup. QPDF skips
+        # it, so copying the latter's inherited dictionary could reveal
+        # a drawing the original page never made.
+        written = self.raw.dict_at(page.objgen)
+        _check_written_contents(written, page, self.raw)
+        raw_res = _raw_top(page, resources, self.raw, reject_null=True).raw_res
+        group, xobjects = _raw_group(raw_res, resources, self.raw)
+        if group is not None:
+            if not isinstance(group, dict) or not isinstance(xobjects, pikepdf.Dictionary):
+                raise EngineFailure(FailureKind.FORMAT, "invalid XObject resources")
+            for key, obj in xobjects.items():
+                if (
+                    not isinstance(obj, pikepdf.Stream)
+                    or group.get(_pdf_name_key_bytes(key)) != obj.objgen
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, "unverified XObject binding")
+
+    def read(self, stream):
+        if not isinstance(stream, pikepdf.Stream):
+            raise EngineFailure(FailureKind.FORMAT, "invalid content stream")
+        _check_decode_refs(stream, self.raw)
+        data, _, _ = _stream_under_bound(stream, min(8 * 1024 * 1024, self.remaining), self.filters)
+        if data is None or any(
+            byte in data and _outside_strings(data, byte) for byte in (0x0B, 0x80, 0xFF)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported or excessive content stream")
+        self.remaining -= len(data)
+        return data
+
+    def form(self, stream) -> int:
+        if stream.objgen in self.active or len(self.active) >= 16:
+            raise EngineFailure(FailureKind.FORMAT, "cyclic or excessive Form nesting")
+        if stream.objgen in self.heights:
+            height = self.heights[stream.objgen]
+            if len(self.active) + height > 16:
+                raise EngineFailure(FailureKind.FORMAT, "excessive shared Form nesting")
+            return height
+        if (
+            stream.get("/Subtype") != pikepdf.Name.Form
+            or _integer(stream.get("/FormType", 1)) != 1
+            or stream.get("/Type", pikepdf.Name.XObject) != pikepdf.Name.XObject
+            or any(
+                k in stream
+                for k in ("/OC", "/Ref", "/Group", "/StructParent", "/StructParents", "/OPI")
+            )
+            or not isinstance(stream.get("/BBox"), pikepdf.Array)
+            or not _numbers(stream.BBox, 4)
+            or (
+                "/Matrix" in stream
+                and (not isinstance(stream.Matrix, pikepdf.Array) or not _numbers(stream.Matrix, 6))
+            )
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported Form XObject")
+        self.active.add(stream.objgen)
+        height = 1 + self.check(self.read(stream), stream.get("/Resources"))
+        self.active.remove(stream.objgen)
+        self.heights[stream.objgen] = height
+        return height
+
+    def preserved(self, annot):
+        """A new page name must not satisfy a missing call in another annotation."""
+        ap = annot.get("/AP", pikepdf.Dictionary())
+        if not isinstance(ap, pikepdf.Dictionary) or len(ap) > 3:
+            raise EngineFailure(FailureKind.FORMAT, "invalid annotation appearances")
+        for value in ap.values():
+            states = value.values() if isinstance(value, pikepdf.Dictionary) else (value,)
+            for stream in states:
+                self.work -= 1
+                if self.work < 0 or not isinstance(stream, pikepdf.Stream):
+                    raise EngineFailure(FailureKind.FORMAT, "unverified annotation appearance")
+                self.form(stream)
+
+    def check(self, data, resources) -> int:
+        if resources is None:
+            resources = pikepdf.Dictionary()
+        if not isinstance(resources, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, "invalid resource dictionary")
+        spaces = resources.get("/ColorSpace", pikepdf.Dictionary())
+        if not isinstance(spaces, pikepdf.Dictionary) or any(
+            k in spaces for k in ("/DefaultGray", "/DefaultRGB", "/DefaultCMYK")
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported colour space defaults")
+        # A marked span can start inside a saved graphics state and
+        # continue after its Q. It has no graphics state of its own.
+        balance = {"q": 0, "BT": 0, "BMC": 0}
+        fonts = [False]
+        nested = []
+
+        def read(op, values, count):
+            self.work -= 1
+            if (
+                self.work < 0
+                or op not in _OPERATORS
+                or op in ("BI", "ID", "EI", "BX", "EX", "DP", "d0", "d1")
+                or count != len(values)
+                or not _well_formed(op, values, count)
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "unsupported graphics content")
+            if op == "BDC":
+                props = values[1] if count == 2 else None
+                if isinstance(props, pikepdf.Name):
+                    named = resources.get("/Properties")
+                    props = named.get(props) if isinstance(named, pikepdf.Dictionary) else None
+                if (
+                    not isinstance(props, pikepdf.Dictionary)
+                    or "/OC" in props
+                    or props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
+                op = "BMC"
+                count = 1
+            if op in ("q", "BT", "BMC"):
+                if (
+                    sum(balance.values()) >= 64
+                    or (
+                        op == "BMC"
+                        and (
+                            count != 1
+                            or not isinstance(values[0], pikepdf.Name)
+                            or bytes(values[0]) == b"/OC"
+                        )
+                    )
+                    or (op == "BT" and (count or balance["BT"]))
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, "unsupported graphics scope")
+                balance[op] += 1
+                if op == "q":
+                    fonts.append(fonts[-1])
+            elif op in ("Q", "ET", "EMC"):
+                start = {"Q": "q", "ET": "BT", "EMC": "BMC"}[op]
+                if count or balance[start] == 0:
+                    raise EngineFailure(FailureKind.FORMAT, "unbalanced graphics scope")
+                balance[start] -= 1
+                if op == "Q":
+                    fonts.pop()
+            elif op in ("Tj", "TJ", "'", '"') and (not balance["BT"] or not fonts[-1]):
+                raise EngineFailure(FailureKind.FORMAT, "text without a local font selection")
+            elif op == "cm" and (count != 6 or not _numbers(values, 6)):
+                raise EngineFailure(FailureKind.FORMAT, "invalid graphics transform")
+            elif op in ("Do", "gs", "Tf", "cs", "CS", "sh", "scn", "SCN"):
+                if (op in ("gs", "sh") and count != 1) or (
+                    op == "Tf" and (count != 2 or not _numbers(values[1:], 1))
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, "invalid resource operands")
+                if op in ("SCN", "scn") and not isinstance(values[-1], pikepdf.Name):
+                    return
+                name = values[-1] if op in ("SCN", "scn") else values[0] if values else None
+                if not isinstance(name, pikepdf.Name) or _name_bytes(name) is None:
+                    raise EngineFailure(FailureKind.FORMAT, "invalid resource operand")
+                if op in ("cs", "CS") and bytes(name) in (
+                    b"/DeviceGray",
+                    b"/DeviceRGB",
+                    b"/DeviceCMYK",
+                    b"/Pattern",
+                ):
+                    return
+                category = {
+                    "Do": "/XObject",
+                    "gs": "/ExtGState",
+                    "Tf": "/Font",
+                    "cs": "/ColorSpace",
+                    "CS": "/ColorSpace",
+                    "sh": "/Shading",
+                    "scn": "/Pattern",
+                    "SCN": "/Pattern",
+                }[op]
+                group = resources.get(category)
+                obj = group.get(name) if isinstance(group, pikepdf.Dictionary) else None
+                if obj is None or category == "/Pattern":
+                    raise EngineFailure(
+                        FailureKind.FORMAT, "missing or unsupported resource binding"
+                    )
+                if op == "Do":
+                    if not isinstance(obj, pikepdf.Stream) or "/OC" in obj:
+                        raise EngineFailure(FailureKind.FORMAT, "invalid XObject")
+                    if obj.get("/Subtype") != pikepdf.Name.Image:
+                        nested.append(obj)
+                elif op == "Tf":
+                    if not isinstance(obj, pikepdf.Dictionary) or obj.get("/Subtype") not in (
+                        pikepdf.Name.Type0,
+                        pikepdf.Name.Type1,
+                        pikepdf.Name.MMType1,
+                        pikepdf.Name.TrueType,
+                    ):
+                        raise EngineFailure(FailureKind.FORMAT, "unsupported font selection")
+                    fonts[-1] = True
+                elif op == "gs" and (
+                    not isinstance(obj, pikepdf.Dictionary) or "/SMask" in obj or "/Font" in obj
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, "unsupported graphics state")
+
+        end = []
+        long = []
+        images = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fault = _parse_content(
+                self.pdf.make_stream(data),
+                read,
+                end_state=end,
+                inline=images,
+                long_flag=long,
+                lookups=_PARSE_LOOKUPS | _PATTERN_LOOKUPS | {"sh", "BDC"},
+            )
+        if fault or caught or any(balance.values()) or images or any(end) or any(long):
+            raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
+        return max((self.form(child) for child in nested), default=0)
+
+
+def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
+    """Plan a separate resources dictionary and annotation list for this page."""
+    contents = page.get("/Contents")
+    resources = _resources_of(page)[0]
+    annots = page.get("/Annots")
+    if "/AA" in page:
+        raise EngineFailure(FailureKind.FORMAT, "unsupported page actions")
+    if annots is not None and (
+        not isinstance(annots, pikepdf.Array) or len(annots) != plan.annotations
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "inconsistent page annotations")
+    if not plan.widgets:
+        return contents, resources, annots
+    if (
+        not isinstance(resources, pikepdf.Dictionary)
+        or not isinstance(annots, pikepdf.Array)
+        or "/Group" in page
+        or "/StructParents" in page
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "unverifiable page resources or layering")
+    syntax.page(page, resources)
+    streams = (
+        contents if isinstance(contents, pikepdf.Array) else [] if contents is None else [contents]
+    )
+    if len(streams) > 4096:
+        raise EngineFailure(FailureKind.FORMAT, "too many page streams")
+    # PDFium puts a space between streams. A comment without a final
+    # newline can swallow the beginning of the next stream.
+    data = b" ".join(syntax.read(s) for s in streams)
+    if len(data) > 8 * 1024 * 1024:
+        raise EngineFailure(FailureKind.FORMAT, "excessive page content")
+    syntax.check(data, resources)
+    xobjects = resources.get("/XObject", pikepdf.Dictionary())
+    if not isinstance(xobjects, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, "invalid XObject resources")
+    # Neither the top level nor /XObject may be edited in place. Each
+    # can be inherited or shared with a page or another appearance.
+    updated = pikepdf.Dictionary(dict(resources.items()))
+    added = pikepdf.Dictionary(dict(xobjects.items()))
+    updated.XObject = added
+    kept = pikepdf.Array()
+    commands = bytearray(b"\nn Q\n")
+    number = 0
+    at = {w.index: w for w in plan.widgets}
+    for index, annot in enumerate(annots):
+        if not isinstance(annot, pikepdf.Dictionary) or not isinstance(
+            annot.get("/Subtype"), pikepdf.Name
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unidentified annotation")
+        if index not in at:
+            if annot.Subtype == pikepdf.Name.Widget:
+                raise EngineFailure(FailureKind.FORMAT, "unplanned widget")
+            syntax.preserved(annot)
+            kept.append(annot)
+            continue
+        placement = at.pop(index)
+        mk = annot.get("/MK", pikepdf.Dictionary())
+        if (
+            annot.objgen != placement.widget
+            or annot.Subtype != pikepdf.Name.Widget
+            or not isinstance(mk, pikepdf.Dictionary)
+            or _integer(mk.get("/R", 0)) != 0
+            or any(k in annot for k in ("/A", "/AA", "/OC", "/StructParent", "/CA", "/ca", "/BM"))
+        ):
+            raise EngineFailure(
+                FailureKind.FORMAT, "unsupported widget action, rotation or visibility"
+            )
+        stream = _selected_appearance(annot)
+        if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
+            raise EngineFailure(FailureKind.FORMAT, "unverified selected normal stream")
+        syntax.form(stream)
+        while (key := f"/PdfactsW{number}") in added:
+            number += 1
+        added[key] = stream
+        commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
+        number += 1
+    if at:
+        raise EngineFailure(FailureKind.FORMAT, "missing page widgets")
+    wrapped = pikepdf.Array([pdf.make_stream(b"q\n"), *streams, pdf.make_stream(bytes(commands))])
+    return wrapped, updated, kept if len(kept) else None
 
 
 def _field_objects(pdf: pikepdf.Pdf, change: ButtonChange | TextChange):
@@ -9655,7 +10143,9 @@ def _unwrap_dict(raw_val: object, got: object, raw_objs: _RawObjects) -> object:
     return _RAW_OTHER
 
 
-def _raw_top(page: pikepdf.Dictionary, resources: object, raw_objs: _RawObjects) -> _RawCtx:
+def _raw_top(
+    page: pikepdf.Dictionary, resources: object, raw_objs: _RawObjects, *, reject_null: bool = False
+) -> _RawCtx:
     """Raw /Resources of `_inherited(page, "/Resources")` along the same chain."""
     node: object = page
     seen: set[tuple[int, int]] = set()
@@ -9665,6 +10155,8 @@ def _raw_top(page: pikepdf.Dictionary, resources: object, raw_objs: _RawObjects)
         written = raw_objs.dict_at(node.objgen)
         raw_val = written.get(b"/Resources")
         got = node.get("/Resources")
+        if reject_null and b"/Resources" in written and got is None:
+            raise _CannotCount("a written /Resources masks inherited resources")
         if got is not None:
             raw_res = _unwrap_dict(raw_val, got, raw_objs)
             if raw_res is None:
