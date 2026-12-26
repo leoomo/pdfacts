@@ -20,6 +20,7 @@ import pypdfium2.raw as pdfium_c
 
 from pdfacts.backends.closing import close_each
 from pdfacts.backends.protocols import (
+    FONT_BYTES,
     AnnotationView,
     AppearanceDrawing,
     Box,
@@ -520,6 +521,23 @@ class PdfiumDocument:
         reads forms."""
         return self._read_page(index, _page_text_paints)
 
+    def font_evidence(self, index: int) -> tuple[bytes, set[bytes]] | None:
+        """One page selected by PDFium, and its embedded TrueType programs
+        actually used by text objects. Only called for a suspect page (#344).
+
+        PDFium exposes the program but not the PDF font subtype. Importing
+        this page alone gives its declarations even where the original two
+        page trees cannot be matched. Never draw or change the source.
+        """
+        with _translated():
+            used = self._read_page(index, _used_programs)
+            if not used:
+                return None
+            with pypdfium2.PdfDocument.new() as copy:
+                copy.import_pages(self._document, pages=[index])
+                data = _bounded_copy(copy)
+            return (data, used) if data else None
+
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]:
         """What PDFium reads in each annotation dictionary of the page's /Annots.
 
@@ -599,6 +617,64 @@ _IDENTITY: Transform = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 # PDFium reads forms 40 levels deep in a page's content and in an appearance;
 # a form drawn deeper is an object without children (measured, issue G3).
 _FORM_LEVELS = 40
+
+
+def _used_programs(page: pypdfium2.PdfPage) -> set[bytes]:
+    """Font handles are borrowed from text objects and live only on this page."""
+    seen: set[int] = set()
+    used: set[bytes] = set()
+    left = FONT_BYTES
+    for i, obj in enumerate(page.get_objects(max_depth=_FORM_LEVELS + 1)):
+        if i >= 16384:
+            break
+        if obj.type != pdfium_c.FPDF_PAGEOBJ_TEXT:
+            continue
+        font = pdfium_c.FPDFTextObj_GetFont(obj.raw)
+        if not font or (address := ctypes.addressof(font.contents)) in seen:
+            continue
+        seen.add(address)
+        if pdfium_c.FPDFFont_GetIsEmbedded(font) != 1:
+            continue
+        size = ctypes.c_size_t()
+        if not pdfium_c.FPDFFont_GetFontData(font, None, 0, ctypes.byref(size)):
+            continue
+        n = size.value
+        if not 12 <= n <= left:
+            continue
+        left -= n
+        buffer = (ctypes.c_ubyte * n)()
+        if pdfium_c.FPDFFont_GetFontData(font, buffer, n, ctypes.byref(size)) and size.value == n:
+            if bytes(buffer[:4]) in (b"\x00\x01\x00\x00", b"true"):
+                used.add(bytes(buffer))
+    return used
+
+
+def _bounded_copy(copy: pypdfium2.PdfDocument) -> bytes | None:
+    """Stop collecting the single-page PDF at 8 MiB, even if saving continues."""
+    out = bytearray()
+    failed: list[BaseException] = []
+    full = False
+
+    def write(_, data, size):
+        nonlocal full
+        if full or failed or len(out) + size > 8 * 1024 * 1024:
+            full = True
+            return 0
+        try:
+            out.extend(ctypes.string_at(data, size))
+        except BaseException as error:
+            # A ctypes callback cannot propagate an exception to its caller.
+            failed.append(error)
+            return 0
+        return 1
+
+    writer = pdfium_c.FPDF_FILEWRITE()
+    writer.version = 1
+    writer.WriteBlock = type(writer.WriteBlock)(write)
+    saved = pdfium_c.FPDF_SaveAsCopy(copy.raw, ctypes.byref(writer), 0)
+    if failed:
+        raise failed[0]
+    return bytes(out) if saved and not full else None
 
 
 def _check_cap(cap: int | None) -> None:

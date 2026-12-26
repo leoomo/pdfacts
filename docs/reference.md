@@ -178,6 +178,10 @@ the page and the cut to whole pixels, so that a region narrower than a
 pixel may give one or raise; and a scale at which the page is more
 pixels than the engine addresses.
 
+Raises EngineError when page text is confirmed to use an embedded
+TrueType program under a contradictory font subtype, even for a
+region (docs/conventions.md, "Glyphs, words and lines").
+
 Each call checks deadline_seconds after acquiring the engine lock,
 even if the page was rendered before. The deadline does not interrupt
 a render in progress. If the deadline has passed or the region at
@@ -388,7 +392,8 @@ glyphs(
 ```
 
 The page's glyphs in content order, by the rule set `rules`; or why
-they are unknown.
+they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+an embedded TrueType program under a contradictory font subtype.
 
 Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
 LimitExceededError for deadline_seconds and max_items_per_page
@@ -406,7 +411,8 @@ words(
 ```
 
 The page's words in content order, by the rule set `rules`; or why
-they are unknown.
+they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+an embedded TrueType program under a contradictory font subtype.
 
 Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
 LimitExceededError for deadline_seconds and max_items_per_page
@@ -424,7 +430,8 @@ lines(
 ```
 
 The page's lines in content order, by the rule set `rules`; or why
-they are unknown.
+they are unknown. V1 gives Unknown (unreadable) for confirmed use of
+an embedded TrueType program under a contradictory font subtype.
 
 Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
 LimitExceededError for deadline_seconds and max_items_per_page

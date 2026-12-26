@@ -48,7 +48,7 @@ from pdfacts.backends.protocols import (
     TextPaint,
     WalkedPath,
 )
-from pdfacts.backends.qpdf import QpdfDocument, revision_part_follows
+from pdfacts.backends.qpdf import QpdfDocument, contradictory_font, revision_part_follows
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
 from pdfacts.core.errors import (
@@ -145,6 +145,10 @@ class Page(_InThisProcess):
         pixel may give one or raise; and a scale at which the page is more
         pixels than the engine addresses.
 
+        Raises EngineError when page text is confirmed to use an embedded
+        TrueType program under a contradictory font subtype, even for a
+        region (docs/conventions.md, "Glyphs, words and lines").
+
         Each call checks deadline_seconds after acquiring the engine lock,
         even if the page was rendered before. The deadline does not interrupt
         a render in progress. If the deadline has passed or the region at
@@ -237,6 +241,7 @@ class FeatureAccess:
         qpdf_unknown: Callable[[], Unknown | None],
         max_items_per_page: int | None,
         check_forms: Callable[[int], None],
+        font_conflict: Callable[[int], str | None],
     ) -> None:
         self._qpdf = qpdf
         self._pdfium = pdfium
@@ -244,6 +249,7 @@ class FeatureAccess:
         self.max_items_per_page = max_items_per_page
         # Document._check_forms: what PDFium would parse, before it loads a page.
         self._check_forms = check_forms
+        self._font_conflict = font_conflict
         self._closed = False
 
     @property
@@ -350,6 +356,12 @@ class FeatureAccess:
         pdfium = self._pdfium_ready()
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.page_text(index, cap))
+
+    def font_conflict(self, index: int) -> str | None:
+        """A confirmed conflict on the page just read for V1, if any."""
+        self._pdfium_ready()
+        self._check_forms(index)
+        return self._font_conflict(index)
 
     def page_content_text(self, index: int, cap: int | None) -> ContentText:
         """The codes the page's content shows, read on QPDF's tokens, `cap` at most."""
@@ -485,6 +497,7 @@ class Document(_InThisProcess):
         self._max_content_bytes_per_page = opened.max_content_bytes_per_page
         # Pages that passed the pre-load check; each page is checked once.
         self._forms_passed: set[int] = set()
+        self._font_conflicts: dict[int, str | None] = {}
         self._read: dict[int, Page] = {}
         # The text reader's last page: the page and the rule set, its glyphs,
         # words and lines, and what the colours of the glyphs are still to be
@@ -618,6 +631,7 @@ class Document(_InThisProcess):
                 self._qpdf_unknown_lazy,
                 self._max_items_per_page,
                 self._check_forms,
+                self._font_conflict,
             )
             # The wait for the lock may have taken this thread past the deadline.
             self._deadline()
@@ -702,7 +716,29 @@ class Document(_InThisProcess):
             # called (#254). A rendering that runs is not ended.
             self._deadline()
             self._check_forms(index)
+            if detail := self._font_conflict(index):
+                raise EngineError(engine="pdfium", detail=detail)
             return _pdfium_call(lambda: self._pdfium.render(index, scale=scale, crop=crop, rgb=rgb))
+
+    def _font_conflict(self, index: int) -> str | None:
+        """With the engine held and the page's pre-load limits checked.
+
+        The original QPDF view is only a hint, including under rule A. Only
+        PDFium's own page and the programs its text objects use can establish
+        the conflict. Failure to obtain that evidence changes no answer.
+        """
+        if index not in self._font_conflicts:
+            detail = None
+            with suppress(EngineFailure):
+                if self._qpdf is not None and self._qpdf.suspect_font(index):
+                    evidence = self._pdfium.font_evidence(index)
+                    if evidence and contradictory_font(*evidence):
+                        detail = (
+                            "page text uses an embedded TrueType program "
+                            "under a contradictory font subtype"
+                        )
+            self._font_conflicts[index] = detail
+        return self._font_conflicts[index]
 
     def _check_forms(self, index: int) -> None:
         """Before PDFium loads page `index`: the pre-load limits.

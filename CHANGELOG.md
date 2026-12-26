@@ -62,6 +62,11 @@ may break callers.
 
 ### Changed
 
+- When a page's text demonstrably uses an embedded TrueType program under
+  a contradictory font subtype, `TextRules.V1` gives `Unknown` with reason
+  `unreadable` for its glyphs, words and lines, and `Page.render()` raises
+  `EngineError` (#344). Unused fonts and ambiguous declarations do not
+  trigger a refusal. V2 and V3 keep their existing rules.
 - `images()` skips path details on pages and in forms and annotation
   appearances. Paths still count toward the item limit and keep their
   positions in the drawing order (#340).
