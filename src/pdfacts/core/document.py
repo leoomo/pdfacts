@@ -33,6 +33,7 @@ from pdfacts.backends.protocols import (
     ContentText,
     DecryptedOtherwise,
     Drawing,
+    EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
     FailureKind,
@@ -53,6 +54,7 @@ from pdfacts.backends.protocols import (
     WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, contradictory_font, revision_part_follows
+from pdfacts.backends.truetype import read_font
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
 from pdfacts.core.errors import (
@@ -286,11 +288,20 @@ class FeatureAccess:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
 
-    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]:
+    def embedded_font(self, program: bytes, characters: str) -> EmbeddedFont:
+        """One checked program and the glyphs required across the batch."""
+        return _translated(
+            lambda: read_font(program, characters),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def text_styles(
+        self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
+    ) -> tuple[TextStyle, ...]:
         """Resolve field defaults and font resources in a private view."""
         writer: FormWriter = self._qpdf_ready()
         return _translated(
-            lambda: writer.text_styles(fields),
+            lambda: writer.text_styles(fields, overrides),
             lambda failure: FillFailedError(detail=failure.detail),
         )
 

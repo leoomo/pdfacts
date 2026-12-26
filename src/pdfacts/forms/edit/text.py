@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left
 
 from pdfacts.annotation.appearances import AppearanceStream
 from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.backends.adobe_fonts import GLYPH_LIST, STANDARD_FONTS, WIN_ANSI_ENCODING
-from pdfacts.backends.protocols import TextStream, TextStyle
+from pdfacts.backends.protocols import StrokeResources, TextStream, TextStyle
 from pdfacts.core.errors import FillFailedError
 from pdfacts.core.geometry import DeviceColour, Matrix, Rect
 from pdfacts.core.values import Unknown
@@ -59,6 +60,61 @@ _TEXT = {
     b"TL": 1,
     b"Tj": 1,
 }
+
+
+def _named_border(data: bytes, stroke: StrokeResources, box: Rect) -> tuple[bytes, float]:
+    """A named stroke followed by a translated, closed border rectangle.
+
+    Check the path against the box and use its actual width for text fit.
+    Preserve the original numbers, operators and resources unchanged.
+    """
+    bad = "unsupported named text border"
+    commands = iter(re.finditer(rb"[^\0\t\n\f\r ]+", data))
+
+    def take(expected: bytes) -> int:
+        token = next(commands, None)
+        if token is None or token[0] != expected:
+            raise FillFailedError(detail=bad)
+        return token.end()
+
+    def number() -> float:
+        token = next(commands, None)
+        if token is None or not re.fullmatch(rb"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", token[0]):
+            raise FillFailedError(detail=bad)
+        value = float(token[0])
+        if not math.isfinite(value):
+            raise FillFailedError(detail=bad)
+        return value
+
+    take(stroke.space.encode())
+    take(b"CS")
+    if not all(0 <= number() <= 1 for _ in range(3)):
+        raise FillFailedError(detail=bad)
+    take(b"SCN")
+    width = number()
+    take(b"w")
+    take(stroke.state.encode())
+    take(b"gs")
+    take(b"q")
+    if not 0 < width < min(box.width, box.height) or [number() for _ in range(4)] != [1, 0, 0, 1]:
+        raise FillFailedError(detail=bad)
+    dx, dy = number(), number()
+    take(b"cm")
+    inset = width / 2
+    corners = [
+        (inset, box.height - inset),
+        (box.width - inset, box.height - inset),
+        (box.width - inset, inset),
+        (inset, inset),
+    ]
+    for i, (x, y) in enumerate(corners):
+        if abs(number() + dx - x) > 0.01 or abs(number() + dy - y) > 0.01:
+            raise FillFailedError(detail=bad)
+        take(b"l" if i else b"m")
+    take(b"h")
+    take(b"S")
+    end = take(b"Q")
+    return data[:end] + _decoration(data[end:]), width
 
 
 def _decoration(data: bytes) -> bytes:
@@ -163,13 +219,16 @@ def _frame(widget: Widget, width: float, height: float, border: float) -> bytes:
     return result
 
 
-def _span(value: str, style: TextStyle, width: float, height: float, border: float) -> bytes:
-    if style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats"):
-        raise FillFailedError(detail="unsupported text font")
-    if not value:
-        return b"/Tx BMC EMC"
-    if len(value) > 4096 or (style.max_length is not None and len(value) > style.max_length):
-        raise FillFailedError(detail="text exceeds /MaxLen or the 4096-character limit")
+def _encoded(value: str, style: TextStyle) -> tuple[bytes, int, int, int, int]:
+    """Character codes, advance, bottom, top and extra side bearing in 1/1000 em."""
+    font = style.embedded
+    if font is not None:
+        # Characters were checked as a batch. Identity-H maps each
+        # two-byte code to the corresponding one-based CID.
+        indices = [bisect_left(font.characters, char) for char in value]
+        codes = b"".join((index + 1).to_bytes(2) for index in indices)
+        advance = sum(font.widths[index] for index in indices)
+        return codes, advance, font.bbox[1], font.bbox[3], font.overhang
     try:
         codes = value.encode("cp1252")
     except UnicodeEncodeError as error:
@@ -181,10 +240,23 @@ def _span(value: str, style: TextStyle, width: float, height: float, border: flo
         if glyph not in metrics or GLYPH_LIST.get(glyph) != char:
             raise FillFailedError(detail="the font cannot display a requested character")
         advance += metrics[glyph]
+    return codes, advance, bottom, top, -left
+
+
+def _span(value: str, style: TextStyle, width: float, height: float, border: float) -> bytes:
+    if style.embedded is None and (
+        style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats")
+    ):
+        raise FillFailedError(detail="unsupported text font")
+    if not value:
+        return b"/Tx BMC EMC"
+    if len(value) > 4096 or (style.max_length is not None and len(value) > style.max_length):
+        raise FillFailedError(detail="text exceeds /MaxLen or the 4096-character limit")
+    codes, advance, bottom, top, overhang = _encoded(value, style)
     # The entire font box includes the accents above the ascender. Leave
     # room for side bearings as well as the advances used for alignment.
     line = (top - bottom) / 1000
-    padding = max(-left / 1000, 0.2)
+    padding = max(overhang / 1000, 0.2)
     available = min(
         (width - 2 * border - 0.1) / (advance / 1000 + 2 * padding),
         (height - 2 * border - 0.1) / line,
@@ -231,6 +303,7 @@ def appearance(
     border = bs.width if bs and bs.width is not None else float(has_border)
     if border * 2 >= min(width, height):
         raise FillFailedError(detail="text border fills the rectangle")
+    stroke = style.strokes.get((widget.ref.object_number, widget.ref.generation))
     if not rows and widget.appearance is None and not written:
         before = _frame(widget, width, height, border)
     else:
@@ -250,8 +323,14 @@ def appearance(
         ):
             raise FillFailedError(detail="unverifiable normal text appearance")
         if written:
-            return TextStream(row.bbox.width, row.bbox.height, row.data)
-        before = _decoration(row.data)
+            return TextStream(row.bbox.width, row.bbox.height, row.data, stroke)
+        if stroke is None:
+            before = _decoration(row.data)
+        else:
+            if len(row.data) > 65536:
+                raise FillFailedError(detail="text appearance exceeds 64 KiB")
+            before, line_width = _named_border(row.data, stroke, row.bbox)
+            border = max(border, line_width)
         if before.strip():
             # Keep the coordinate system of painted art. Without decoration
             # the new appearance can use the widget's exact dimensions.
@@ -261,4 +340,4 @@ def appearance(
     data = before + _span(value, style, width, height, border)
     if len(data) > 65536:
         raise FillFailedError(detail="text appearance exceeds 64 KiB")
-    return TextStream(width, height, data)
+    return TextStream(width, height, data, stroke)

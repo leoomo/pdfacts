@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
-from pdfacts.backends.protocols import CheckboxChange, TextChange, TextStream
+from pdfacts.backends.protocols import CheckboxChange, EmbeddedFont, TextChange, TextStream
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FillFailedError, InputError, PasswordRequiredError
 from pdfacts.core.geometry import Rect
@@ -34,6 +34,10 @@ class Fill:
       replaces plain text. The empty string clears it. Use a bool for a
       checkbox and a str for text. Unsupported fonts, characters and layouts
       raise FillFailedError on apply().
+    - `font`: For text only, an explicit standard Latin face name such as
+      "Helvetica" or the bytes of a static TrueType font that you may embed.
+      The latter requires pdfacts[fonts]. None keeps the original font
+      rules. The choice applies to this edit's appearances only.
 
     The session sets the field and all its widgets together. Re-read the
     written file for its references. A full rewrite can renumber objects.
@@ -41,12 +45,17 @@ class Fill:
 
     field_ref: FieldRef
     value: bool | str
+    font: str | bytes | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
             raise TypeError("field_ref must be a FieldRef")
         if type(self.value) not in (bool, str):
             raise TypeError("a fill value must be a bool or str")
+        if self.font is not None and (
+            type(self.font) not in (str, bytes) or type(self.value) is not str
+        ):
+            raise TypeError("font must be a name or bytes and applies only to text")
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
@@ -55,12 +64,12 @@ def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
     return ref.object_number, ref.generation
 
 
-def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, bool | str]:
-    requested: dict[FieldRef, bool | str] = {}
+def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, Fill]:
+    requested: dict[FieldRef, Fill] = {}
     for op in operations:
         _object(op.field_ref)
-        if requested.setdefault(op.field_ref, op.value) != op.value:
-            raise FillFailedError(detail="conflicting values for one field")
+        if requested.setdefault(op.field_ref, op) != op:
+            raise FillFailedError(detail="conflicting values or fonts for one field")
     return requested
 
 
@@ -80,9 +89,7 @@ def _fields(document: Document) -> tuple[Field, ...]:
     return found
 
 
-def _positions(
-    found: tuple[Field, ...], requested: dict[FieldRef, bool | str]
-) -> dict[int, bool | str]:
+def _positions(found: tuple[Field, ...], requested: dict[FieldRef, Fill]) -> dict[int, Fill]:
     # The input's object numbers identify the targets. Depth-first positions
     # pair them with the corresponding fields in the written file.
     targets = {i: requested[f.ref] for i, f in enumerate(found) if f.ref in requested}
@@ -201,18 +208,75 @@ class _Plan:
     changes: tuple[CheckboxChange | TextChange, ...]
 
 
+def _programs(
+    document: Document, requests: dict[int, Fill], deadline: Callable[[], None]
+) -> dict[bytes, EmbeddedFont]:
+    """Assign one CID space per distinct caller program in this batch."""
+    needed: dict[bytes, set[str]] = {}
+    remaining = 32 * 1024 * 1024
+    for op in requests.values():
+        if not isinstance(op.font, bytes):
+            continue
+        assert isinstance(op.value, str)
+        if len(op.font) > 16 * 1024 * 1024:
+            raise FillFailedError(detail="the font exceeds 16 MiB")
+        if op.font not in needed:
+            remaining -= len(op.font)
+            if remaining < 0:
+                raise FillFailedError(detail="the fonts exceed 32 MiB")
+            needed[op.font] = set()
+        if len(op.value) > 4096:
+            raise FillFailedError(detail="text exceeds the 4096-character limit")
+        for char in op.value:
+            if not (
+                32 <= ord(char) <= 126
+                or 0xA1 <= ord(char) <= 0xFF
+                and char != "\xad"
+                or 0x3400 <= ord(char) <= 0x4DBF
+                or 0x4E00 <= ord(char) <= 0x9FFF
+                or char in "，。、！？：（）《》"
+            ):
+                raise FillFailedError(detail="unsupported character or text layout")
+        needed[op.font].update(op.value)
+        if len(needed[op.font]) > 4096:
+            raise FillFailedError(detail="more than 4096 characters for one font")
+    programs = {}
+    for data, chars in needed.items():
+        deadline()
+        with document._access() as access:
+            programs[data] = access.embedded_font(data, "".join(sorted(chars)))
+        deadline()
+    return programs
+
+
 def _plan(
-    document: Document, found: tuple[Field, ...], targets: dict[int, bool | str], *, written: bool
+    document: Document,
+    found: tuple[Field, ...],
+    requests: dict[int, Fill],
+    programs: dict[bytes, EmbeddedFont],
+    *,
+    written: bool,
 ) -> _Plan:
+    targets = {i: op.value for i, op in requests.items()}
     names = Counter(f.written_name for f in found)
     for i in targets:
         _check_field(found[i], names, targets[i])
     texts = {i: value for i, value in targets.items() if isinstance(value, str)}
     styles = {}
     if texts:
+        overrides = []
+        for i in texts:
+            choice = requests[i].font
+            overrides.append(programs[choice].name if isinstance(choice, bytes) else choice)
         with document._access() as access:
-            resolved = access.text_styles(tuple(_object(found[i].ref) for i in texts))
-        styles = dict(zip(texts, resolved, strict=True))
+            resolved = access.text_styles(
+                tuple(_object(found[i].ref) for i in texts), tuple(overrides)
+            )
+        for i, style in zip(texts, resolved, strict=True):
+            choice = requests[i].font
+            if isinstance(choice, bytes):
+                style = replace(style, embedded=programs[choice])
+            styles[i] = style
     streams: dict[int, list[TextStream]] = defaultdict(list)
     refs: dict[int, list[tuple[int, int]]] = defaultdict(list)
     positions = {f.ref: i for i, f in enumerate(found)}
@@ -318,7 +382,8 @@ def filled(
     with _open(data, password, limits, deadline) as source:
         found = _fields(source)
         targets = _positions(found, requested)
-        plan = _plan(source, found, targets, written=False)
+        programs = _programs(source, targets, deadline)
+        plan = _plan(source, found, targets, programs, written=False)
         with source._access() as access:
             data = access.write_fields(plan.changes)
     deadline()
@@ -335,7 +400,7 @@ def filled(
             for before, now in zip(plan.fields, after, strict=True)
         ):
             raise FillFailedError(detail="the written fields differ from the requested result")
-        checked = _plan(result, after, targets, written=True)
+        checked = _plan(result, after, targets, programs, written=True)
         if checked.pages != plan.pages:
             raise FillFailedError(detail="a page, widget or appearance changed unexpectedly")
         with result._access() as access:

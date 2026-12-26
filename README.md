@@ -336,6 +336,30 @@ the standard Latin PDF fonts with verified WinAnsi characters, including
 German umlauts. A custom font, a complex layout or text that will not
 fit can cause the whole session to fail.
 
+To replace the face explicitly, use
+`pdfacts.Fill(name.ref, "Müller", font="Helvetica")`. This still uses the
+form's colour, alignment and size. Omitting `font` keeps the original
+rules. No installed font is selected.
+
+For Chinese, install the `fonts` extra from this development branch
+(`uv sync --extra fonts` in a checkout). Supply the bytes of a static
+TrueType font with the requested glyphs. The whole program goes into
+the PDF. Use a font you trust and may embed and distribute. Given the
+same input, references and your own `ttf_bytes`, this writes a checked
+box and a name together.
+
+```python
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(box.ref, True))
+session.add(pdfacts.Fill(name.ref, "张三", font=ttf_bytes))
+filled = session.apply().data
+```
+
+Pass the same font again to replace the text or clear it with `""`.
+The override applies to the saved appearance. It leaves the form's
+shared font resources and defaults alone. Unsupported glyphs or
+scripts requiring shaping fail the operation.
+
 The session verifies the new file before returning it. Read `fields()`
 again on `filled` before replacing or clearing a value, since a full
 rewrite can change the object numbers. A reference carries no file
@@ -343,8 +367,9 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-text/docs/conventions.md#filling-checkboxes)
-and [Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-text/docs/conventions.md#filling-text)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#filling-text)
+and [Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-fonts/docs/conventions.md#choosing-a-font)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

@@ -1980,6 +1980,8 @@ QPDF writes the file anew without its encryption (decrypt()'s operation).
 class Fill:
     field_ref: FieldRef
     value: bool | str
+    _: KW_ONLY
+    font: str | bytes | None = None
 ```
 
 Set one AcroForm checkbox or single-line text field in an EditSession.
@@ -1990,6 +1992,10 @@ Set one AcroForm checkbox or single-line text field in an EditSession.
   replaces plain text. The empty string clears it. Use a bool for a
   checkbox and a str for text. Unsupported fonts, characters and layouts
   raise FillFailedError on apply().
+- `font`: For text only, an explicit standard Latin face name such as
+  "Helvetica" or the bytes of a static TrueType font that you may embed.
+  The latter requires pdfacts[fonts]. None keeps the original font
+  rules. The choice applies to this edit's appearances only.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
@@ -2485,6 +2491,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
 - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
 - `FILL_TEXT`: `Fill` with single-line plain text in an `EditSession`.
+  Explicit standard faces are included. Caller-supplied TrueType
+  programs additionally require the optional fonts extra.
 
 ### configure
 

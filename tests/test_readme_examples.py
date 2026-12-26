@@ -186,7 +186,8 @@ READING = [
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
 EDITING = "edited = pdfacts.EditSession(data)"
-FILLING = "pdfacts.Fill(box.ref, True)"
+FILLING = 'pdfacts.Fill(name.ref, "Müller")'
+CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes)'
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -207,7 +208,15 @@ def block_with(line: str) -> str:
 
 
 def test_every_block_has_its_test():
-    lines = [INSTALLATION, *(line for line, _ in READING), RECOVERY, DECRYPTION, EDITING, FILLING]
+    lines = [
+        INSTALLATION,
+        *(line for line, _ in READING),
+        RECOVERY,
+        DECRYPTION,
+        EDITING,
+        FILLING,
+        CHINESE,
+    ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
 
@@ -267,7 +276,7 @@ def test_the_block_on_the_edit_session(capsys):
         assert [w.field.value for w in pdfacts.widgets(document, 0)][0] == "Ada"
 
 
-def test_the_form_filling_example():
+def _form_input():
     objects = OBJECTS.copy()
     objects[1] = objects[1].replace(
         b"/Fields", b"/DR << /Font << /Body 13 0 R >> >> /DA (/Body 0 Tf 0 g) /Fields"
@@ -279,9 +288,28 @@ def test_the_form_filling_example():
         .replace(b"/Yes 11 0 R", b"/Yes 12 0 R")
     )
     objects[12] = stream(b"1 1 8 8 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10]")
-    names = continued(block_with(FILLING), build(objects, 1))
+    return build(objects, 1)
+
+
+def test_the_form_filling_example():
+    names = continued(block_with(FILLING), _form_input())
     with pdfacts.open(names["filled"]) as document:
         note, box = pdfacts.fields(document)
         assert note.value == "Müller"
         assert pdfacts.widgets(document, 0)[0].field == note
         assert box.value.raw == pdfacts.widgets(document, 0)[1].state.raw == b"Yes"
+
+
+def test_the_chinese_filling_example():
+    from test_fill_fonts import _font
+
+    data = _form_input()
+    with pdfacts.open(data) as document:
+        name, box = pdfacts.fields(document)
+    names = run(
+        block_with(CHINESE), dict(pdfacts=pdfacts, data=data, name=name, box=box, ttf_bytes=_font())
+    )
+    with pdfacts.open(names["filled"]) as document:
+        note, box = pdfacts.fields(document)
+        assert note.value == "张三"
+        assert box.value.raw == b"Yes"

@@ -33,6 +33,7 @@ on. Three states are used throughout:
 | The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
 | Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`, development branch after 1.0) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
 | Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`, development branch after 1.0) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
+| Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`, development branch after 1.0) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -109,6 +110,48 @@ refused batch says nothing about each field in isolation. Unembedded
 nonstandard fonts such as Roboto cannot establish glyph coverage from
 the name and widths alone. Embedded custom fonts, shaping and text
 outside the supported WinAnsi mapping need separate work.
+
+## Font selection checks
+
+On 2026-12-26 on macOS arm64, #352 repeated the one-field trial above
+with the same selection and input for both choices. All 104 files
+matched the manifest hashes. The 75 containing text fields were tried
+in memory with `Müller`, then with an empty string after reading fresh
+references. Each result was reopened to check the value and the
+selected appearance of each linked widget.
+
+| Choice | Files written and cleared | Widgets | First writes refused | Clears refused after a write |
+| --- | ---: | ---: | ---: | ---: |
+| Original defaults | 16 | 18 | 59 | 0 |
+| Explicit Helvetica | 51 | 53 | 24 | 0 |
+
+All 16 default successes passed with the override. Of the 38 refusals
+for font or metrics, 35 passed with explicit Helvetica. One each then
+failed on an unsupported normal appearance, border style or named
+border layout. Both runs refused the same 21 other requests for
+encryption (13), signatures (3), XFA (2), widget flags (1), field
+flags (1) or fit (1). The explicit option includes the additional
+named border layout. These counts do not measure other fields or fonts.
+
+The synthetic TrueType tests construct the outlines, code map, widths
+and permissions. They check CID ordering, placement and different
+painted shapes, sharing across fields and edits, refusal of altered
+maps, widths, program bytes and profile data, and mixed batches in
+either order. In an isolated install without fontTools, default and
+explicit Latin writes succeeded and a program request raised
+`FillFailedError` with the extra to install.
+
+An independent display check used a synthetic form with a checkbox and
+the external [Ma Shan Zheng Regular](https://github.com/google/fonts/tree/main/ofl/mashanzheng)
+static font (SHA-256 `6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb`).
+With PDFium 161.0.8216.0 drawing widgets at scale 3, the interior had
+2,201 grey samples below 170 for `张三`, 2,141 after replacement by
+`李四`, 4,822 for `北京A123` and zero after clearing. The six Han
+characters gave six distinct masks. The checked box had 483 dark
+samples inside, dropping to zero when cleared. Reversing the operations
+gave identical bytes each time. The nonempty results contained one
+copy of the program and the clear contained none. The font lacks
+`ü`, which was refused.
 
 ## Milestone M0: install gate
 

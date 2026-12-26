@@ -18,6 +18,12 @@ may break callers.
   share one verified save. Each text widget gets a new normal appearance
   for supported standard Latin fonts and layouts. Unsupported text fails
   the session. See `Capability.FILL_TEXT` (#350).
+- Text fills accept a keyword-only `font` (#352). A standard Latin face
+  name overrides an unavailable font. Static TrueType bytes with the
+  optional `fonts` extra enable Chinese and mixed single-line text.
+  The save embeds the full program once per distinct font in a batch
+  and verifies the character maps, widths and program on reopen.
+  Omitting `font` keeps the previous behaviour.
 
 ## Unreleased
 
