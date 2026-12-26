@@ -171,12 +171,12 @@ def test_glyphs_words_and_lines_are_as_constructed(seed):
     assert all(type(w) is Word for w in words) and all(type(x) is Line for x in lines)
 
 
-def content_glyph(matrix) -> ContentGlyph:
+def content_glyph(matrix, width=0.5) -> ContentGlyph:
     return ContentGlyph(
         text="A",
         text_invalid=False,
         matrix=matrix,
-        width=0.5,
+        width=width,
         ascent=0.9,
         descent=-0.2,
         heights_invalid=None,
@@ -185,6 +185,14 @@ def content_glyph(matrix) -> ContentGlyph:
         fill_alpha=1.0,
         stroke_alpha=1.0,
     )
+
+
+@pytest.mark.parametrize(("width", "left", "right"), [(0.5, 20, 25), (-0.5, 15, 20), (0, 20, 20)])
+def test_horizontal_box_from_signed_advance(width, left, right):
+    code = content_glyph((10.0, 0.0, 0.0, 10.0, 20.0, 30.0), width)
+    (glyph,) = content_glyphs_of(2, 0, [code])
+    assert glyph.ref == GlyphRef(page_index=2, glyph_index=0, rules=TextRules.V2)
+    assert glyph.quad == Quad(Point(left, 28), Point(right, 28), Point(right, 39), Point(left, 39))
 
 
 @pytest.mark.parametrize(("e", "f"), [(-0.0, 5.0), (5.0, -0.0), (-0.0, -0.0)])

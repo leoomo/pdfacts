@@ -901,17 +901,30 @@ def test_220r3_empty_hex_strings_do_not_unbalance_dict_depth():
         assert type(document.pages[0].ref.object_number) is int
 
 
-def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
+@pytest.mark.parametrize(
+    "stream_body",
+    [
+        b"<< /Length 3 >>\nstream\nxyzendstream",
+        b"<< /Length 3 /Ref 1 +0 R >>\nstream\nxyzendstream",
+    ],
+)
+def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch, stream_body):
     # Streams of the form `<< /Length 3 >>\nstream\nxyzendstream`: `endstream` is
     # not preceded by an EOL, so a scanner that searches past `stream` for EOL +
     # `endstream` scans to EOF per object. Rule A must stay inside each span and
     # stop at `stream`.
+    # Count the fast check too, even if a span needs no tokenization.
+    real_check = qpdf_backend._check_syntax_span
     real_syntax_tokens = getattr(qpdf_backend, "_syntax_tokens", None)
     real_span_tokens = getattr(qpdf_backend, "_span_tokens", None)
     real_eol_endstream = getattr(qpdf_backend, "_SY_ENDSTREAM_EOL_RE", None)
 
     def examined(n_streams: int) -> int:
         windows: list[int] = []
+
+        def counted_check(data, start, end, *args, **kwargs):
+            windows.append(end - start)
+            return real_check(data, start, end, *args, **kwargs)
 
         def counted_syntax_tokens(data, start, end):
             windows.append(end - start)
@@ -929,6 +942,7 @@ def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
                     return real_eol_endstream.search(string, pos)
                 return real_eol_endstream.search(string, pos, endpos)
 
+        monkeypatch.setattr(qpdf_backend, "_check_syntax_span", counted_check)
         monkeypatch.setattr(qpdf_backend, "_syntax_tokens", counted_syntax_tokens, raising=False)
         monkeypatch.setattr(qpdf_backend, "_span_tokens", counted_span_tokens, raising=False)
         if real_eol_endstream is not None:
@@ -937,7 +951,7 @@ def test_220r3_rule_a_work_grows_linearly_for_short_streams(monkeypatch):
             )
         objs = _standard_objects()
         for i in range(n_streams):
-            objs[30 + i] = b"<< /Length 3 >>\nstream\nxyzendstream"
+            objs[30 + i] = stream_body
         with pdfacts.open(build(objs, 1)) as document:
             after_open = sum(windows)
             assert after_open == 0, f"rule A scanned {after_open} bytes during open()"

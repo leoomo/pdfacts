@@ -2942,12 +2942,29 @@ _RAW_LONG_RUN_RE = re.compile(rb"(?<![0-9+\-.])[0-9+\-.]{257,}")
 _HEX_LINE_SPAN_RE = re.compile(rb"(?<!<)<[0-9A-Fa-f \t\f\x00]*+>")
 
 
+# Test for runs before tokenizing. Translate only one bounded window at a
+# time, overlapping by one less than the shortest run we are looking for.
+_NUMBER_BYTES = bytes(c in b"0123456789+-." for c in range(256))
+_OBJECT_RUN = b"\x01" * 257
+_CONTENT_RUN = b"\x01" * 256
+
+
+def _has_number_run(data: bytes, start: int, end: int, run: bytes) -> bool:
+    for pos in range(start, end - len(run) + 1, 65536):
+        stop = min(end, pos + 65536 + len(run) - 1)
+        if run in data[pos:stop].translate(_NUMBER_BYTES):
+            return True
+    return False
+
+
 def _first_unexcused_long_run(data: bytes) -> int | None:
     """Byte length of the first >256-byte number-character run not wholly inside
     a single-line hex span, or None. One merged two-pointer pass stepping through
     the two `finditer` iterators directly (no `list()` of spans, constant extra
     memory): the span cursor only advances forward and no span is ever rescanned
     per run."""
+    if not _has_number_run(data, 0, len(data), _OBJECT_RUN):
+        return None
     spans = _HEX_LINE_SPAN_RE.finditer(data)
     span = next(spans, None)
     for run in _RAW_LONG_RUN_RE.finditer(data):
@@ -3161,6 +3178,13 @@ def _uncertain_detail(onum: int, ogen: int, cause: str) -> str:
     return f"object {onum} {ogen} cannot be checked for numbers and generations: {cause}"
 
 
+# An integer and the R keyword need white space between them (a comment
+# ends in CR or LF). When every known number has generation zero, only
+# references spelled differently from the usual " 0 R" need inspection.
+# Include the leading space so a generation such as 10 still matches.
+_OTHER_REF = re.compile(rb"R(?<! 0 R)(?<=[" + _SY_WS_BYTES + rb"]R)")
+
+
 def _check_syntax_span(
     buf: bytes,
     start: int,
@@ -3170,6 +3194,7 @@ def _check_syntax_span(
     gens_by_num: Mapping[int, set[int]],
     *,
     stop_at_keyword: bool,
+    all_have_zero: bool,
 ) -> str | None:
     """Rule A finding in one bounded object span, or None where clean.
 
@@ -3182,6 +3207,9 @@ def _check_syntax_span(
     (#220 round 12): PDFium's page choice turns on those only in the trailer,
     catalog or page tree, which the open-warning check judges instead.
     """
+    if all_have_zero and _OTHER_REF.search(buf, start, end) is None:
+        if end - start <= 256 or not _has_number_run(buf, start, end, _OBJECT_RUN):
+            return None
     prev2 = prev1 = None
     for kind, s, e in _span_tokens(buf, start, end):
         if kind == -1:
@@ -3322,12 +3350,21 @@ def _tokens_read_otherwise(
         nonlocal best
         best = _keep_earlier(best, key, detail)
 
+    all_have_zero = all(0 in gens for gens in gens_by_num.values())
+
     def check_object(
         buf: bytes, start: int, end: int, number: int, gen: int, *, stop_at_keyword: bool
     ) -> None:
         nonlocal split_name
         detail = _check_syntax_span(
-            buf, start, end, number, gen, gens_by_num, stop_at_keyword=stop_at_keyword
+            buf,
+            start,
+            end,
+            number,
+            gen,
+            gens_by_num,
+            stop_at_keyword=stop_at_keyword,
+            all_have_zero=all_have_zero,
         )
         if detail is not None:
             note((number, gen), detail)
@@ -4868,10 +4905,11 @@ class _ContentParser(pikepdf.StreamParser):
         is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
         # Numbers keep their whole byte count here (`length` is the token's
         # length); inline image data items are pikepdf Objects, not int/Decimal.
-        if isinstance(item, (int, Decimal)) and not isinstance(item, bool) and length > 255:
+        if length > 255 and isinstance(item, (int, Decimal)) and not isinstance(item, bool):
             self.long_number = True
         elif (
-            self._syntax_bytes is not None
+            length > 255
+            and self._syntax_bytes is not None
             and not self.long_number
             and not is_operator
             and self._inline in (0, 1)
@@ -4883,7 +4921,11 @@ class _ContentParser(pikepdf.StreamParser):
             # original decoded stream bytes between `offset` and `offset +
             # length`. Image data (_inline 2 and 3) is never checked.
             end_pos = offset + length
-            if 0 <= offset and end_pos <= len(self._syntax_bytes):
+            if (
+                0 <= offset
+                and end_pos <= len(self._syntax_bytes)
+                and _has_number_run(self._syntax_bytes, offset, end_pos, _CONTENT_RUN)
+            ):
                 for t_kind, ts, te in _syntax_tokens(self._syntax_bytes, offset, end_pos):
                     if t_kind == 1 and te - ts > 255:
                         self.long_number = True
@@ -9335,7 +9377,7 @@ def _number(value: object) -> float | None:
     QPDF reads integers into 64 bits, so an int always fits a float; a real
     can still be too large and become infinite.
     """
-    if isinstance(value, bool) or not isinstance(value, int | Decimal):
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
         return None
     number = float(value)
     return number if math.isfinite(number) else None

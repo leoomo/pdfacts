@@ -78,5 +78,14 @@ def rect(x0: float, y0: float, x1: float, y1: float) -> Rect:
     return made(Rect, x0=min(x0, x1), y0=min(y0, y1), x1=max(x0, x1), y1=max(y0, y1))
 
 
-# Quad(p1, p2, p3, p4) of four points pdfacts made.
-quad = maker(Quad)
+_put_p1, _put_p2, _put_p3, _put_p4 = (Quad.__dict__[f.name].__set__ for f in fields(Quad))
+
+
+def quad(p1: Point, p2: Point, p3: Point, p4: Point) -> Quad:
+    """Quad of four points pdfacts made, without a loop per glyph."""
+    fact = _new(Quad)
+    _put_p1(fact, p1)
+    _put_p2(fact, p2)
+    _put_p3(fact, p3)
+    _put_p4(fact, p4)
+    return fact
