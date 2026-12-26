@@ -84,6 +84,7 @@ ERRORS = frozenset(
         "DecryptionFailedError",
         "EmptyInputError",
         "EngineError",
+        "FillFailedError",
         "InputError",
         "LimitError",
         "LimitExceededError",
