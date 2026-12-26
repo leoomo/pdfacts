@@ -4610,6 +4610,9 @@ _CONTENT_CUT = "QPDF reached a parser limit before the end of the content"
 
 _OPERATOR = pikepdf.ObjectType.operator
 _INLINE_IMAGE = pikepdf.ObjectType.inlineimage
+_ARRAY = pikepdf.ObjectType.array
+_DICTIONARY = pikepdf.ObjectType.dictionary
+_NAME = pikepdf.ObjectType.name_
 # No operator a content reader looks at takes more than six operands (cm, Tm,
 # c), so one with more than the parser keeps is known to have too many (#212).
 _MAX_OPERANDS = 7
@@ -4780,7 +4783,7 @@ def _may_hold_objects(unparsed: bytes) -> bool:
     """Whether an array QPDF writes as `unparsed` may hold an array or a
     dictionary: a [ after its own, or a <<. A string holding one is read
     again for nothing."""
-    return b"[" in unparsed[1:] or b"<<" in unparsed
+    return unparsed.find(b"[", 1) != -1 or b"<<" in unparsed
 
 
 class _ContentParser(pikepdf.StreamParser):
@@ -4902,7 +4905,10 @@ class _ContentParser(pikepdf.StreamParser):
     def handle_object(self, item, offset, length) -> None:
         # Keep the end of the last item even after the reader stopped.
         self.end = offset + length
-        is_operator = type(item) is pikepdf.Object and item._type_code == _OPERATOR
+        # QPDF delivers native objects and Python scalars. Reuse the type
+        # code for all checks on this token, including aggregate operands.
+        kind = item._type_code if type(item) is pikepdf.Object else None
+        is_operator = kind == _OPERATOR
         # Numbers keep their whole byte count here (`length` is the token's
         # length); inline image data items are pikepdf Objects, not int/Decimal.
         if length > 255 and isinstance(item, (int, Decimal)) and not isinstance(item, bool):
@@ -4911,9 +4917,8 @@ class _ContentParser(pikepdf.StreamParser):
             length > 255
             and self._syntax_bytes is not None
             and not self.long_number
-            and not is_operator
             and self._inline in (0, 1)
-            and isinstance(item, (pikepdf.Array, pikepdf.Dictionary))
+            and kind in (_ARRAY, _DICTIONARY)
         ):
             # Aggregate operands (a TJ array, or an array or dictionary in an
             # inline image header after BI and before ID): QPDF hands one
@@ -4991,18 +4996,14 @@ class _ContentParser(pikepdf.StreamParser):
             return
         if self._image is not None:
             if self._after_id:
-                if type(item) is pikepdf.Object and item._type_code == _INLINE_IMAGE:
+                if kind == _INLINE_IMAGE:
                     self._give_image(offset, length)
             elif self._header is not None:
                 # PDFium keeps the first bytes of a longer word only
                 # (_PDFIUM_WORD); None leaves the size uncertain.
                 self._header.append(item if length is None or length <= _PDFIUM_WORD else None)
         if self._inline:
-            if (
-                self._inline == 2
-                and type(item) is pikepdf.Object
-                and item._type_code == _INLINE_IMAGE
-            ):
+            if self._inline == 2 and kind == _INLINE_IMAGE:
                 self._inline = 3
                 if self._inline_list is not None:
                     self._inline_list.append((self._bi_offset, offset, length))
@@ -5016,9 +5017,9 @@ class _ContentParser(pikepdf.StreamParser):
                 # Every dictionary: what QPDF holds cannot tell where PDFium
                 # gives it up, for a later key written twice replaces the
                 # value it gives it up at (the review of #297, task 236).
-                or isinstance(item, pikepdf.Dictionary)
+                or kind == _DICTIONARY
                 # An array that may hold an array or a dictionary.
-                or (isinstance(item, pikepdf.Array) and _may_hold_objects(item.unparse()))
+                or (kind == _ARRAY and _may_hold_objects(item.unparse()))
             )
         ):
             if self._data is None:
@@ -5033,7 +5034,7 @@ class _ContentParser(pikepdf.StreamParser):
                 self._stopped = True
                 return
         self._count += 1
-        if length > _PDFIUM_NAME and isinstance(item, pikepdf.Name):
+        if length > _PDFIUM_NAME and kind == _NAME:
             self._long = True
         operands = self._operands
         operands.append(item)

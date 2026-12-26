@@ -17,6 +17,7 @@ import sys
 import tomllib
 import warnings
 import zlib
+from decimal import Decimal
 
 import pikepdf
 import pytest
@@ -277,6 +278,46 @@ def test_private__parse_stream_used_for_bare_streams_and_pikepdf_pinned_exactly(
     public_seen.clear()
     pikepdf.Page(plain).parse_contents(Recorder())
     assert public_seen == []
+
+
+def test_stream_callback_types_for_operand_dispatch():
+    # The parser uses one type code per native object. In particular a null
+    # must stay distinct from all the native kinds and the inline image data
+    # must arrive separately from its ID and EI.
+    seen = []
+
+    class Recorder(pikepdf.StreamParser):
+        def handle_object(self, item, offset, length):
+            seen.append(item._type_code if type(item) is pikepdf.Object else type(item))
+
+        def handle_eof(self):
+            pass
+
+    with pikepdf.new() as pdf:
+        content = pdf.make_stream(
+            b"null true 12345 3.125 (text) /LongName [1 2] << /A 1 >> op BI /W 1 /H 1 ID x EI"
+        )
+        pikepdf.Object._parse_stream(content, Recorder())
+    kind = pikepdf.ObjectType
+    assert seen == [
+        type(None),
+        bool,
+        int,
+        Decimal,
+        kind.string,
+        kind.name_,
+        kind.array,
+        kind.dictionary,
+        kind.operator,
+        kind.operator,
+        kind.name_,
+        int,
+        kind.name_,
+        int,
+        kind.operator,
+        kind.inlineimage,
+        kind.operator,
+    ]
 
 
 # ---------------------------------------------------------------------------
