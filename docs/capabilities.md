@@ -32,6 +32,7 @@ on. Three states are used throughout:
 | Scripts under a byte bound (`scripts()`) | proven | `tests/test_inspection_actions.py`; on the corpus, compared with what pikepdf reads for the same actions in the 160 forms and general files that open: 754 scripts, 13 `/Fields`, 13 `/Flags`, all equal (PR #232, one platform, not a three-platform gate); `bench/gates/damage.py` calls it on files made from 51 corpus files |
 | The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
 | Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`, development branch after 1.0) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
+| Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`, development branch after 1.0) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -61,6 +62,53 @@ Across the 60 files, the first reported reasons for the 23 refusals were
 encryption (11), signature indicators (3), a missing state pair (7),
 incompatible states across widgets (1) and widget flags (1). These counts
 describe the requests tried. They do not classify every field in a file.
+
+## Text round trips
+
+On the development branch after 1.0 (#350), pdfacts builds a normal
+appearance for each text widget. QPDF saves it together with the field
+value and any checkbox changes. The implementation uses standard Latin
+fonts with known metrics. It does not embed fonts, ask a viewer to
+generate an appearance or rely on a substitute for a custom font.
+
+On constructed files, PDFium with widgets enabled draws ink on both
+pages after setting and replacing text and none in the text interior
+after clearing it. The dots of `ü` add ink above the height of `u`.
+The tests also check the emitted character codes, alignment, colour,
+shared decoration and defaults, and reject a result with an altered
+font encoding even when the value and text commands are correct.
+
+On 2026-12-26 on macOS arm64, all 104 form corpus files matched their
+manifest hashes. The 75 containing text fields had 4,885 such fields.
+Each trial wrote `Müller` in memory, reopened the result, took fresh
+references, cleared the same fields and reopened again. Checks included
+the field values, each widget's selected stream and the presence and
+removal of the text commands. There were two selections of targets.
+
+- **One field per file.** Prefer indirect fields with compatible writable
+  flags, otherwise consider all text fields. Choose the largest widget
+  area with height capped at 20 units, breaking ties in field order.
+  In 16 of 75 files both saves succeeded, covering 18 widgets. The first
+  refusal in each of the other 59 files concerned fonts or custom metrics
+  (38), encryption (13), signatures (3), XFA (2), widget flags (1),
+  insufficient space (1) or field flags (1). No clear failed after a
+  successful write.
+- **Batches.** Exclude encrypted files and those with XFA, signature
+  indicators or a request for viewer regeneration. Select indirect text
+  fields with compatible flags, visible writable widgets at least 48 by
+  14 units, room for six characters under any length limit and a default
+  appearance beginning with a font name resolving to Helvetica,
+  Times-Roman or Courier. This selected 997 fields across 20 files.
+  In 15 files the whole batch succeeded in both directions, covering
+  727 fields and 756 widgets. Five batches failed on unsupported normal
+  appearances (2), font or metric restrictions (1), field entries on
+  a separate widget (1) or ambiguous widget text settings (1).
+
+These are overlapping trials of specific requests. In particular a
+refused batch says nothing about each field in isolation. Unembedded
+nonstandard fonts such as Roboto cannot establish glyph coverage from
+the name and widths alone. Embedded custom fonts, shaping and text
+outside the supported WinAnsi mapping need separate work.
 
 ## Milestone M0: install gate
 

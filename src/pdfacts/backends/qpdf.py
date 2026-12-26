@@ -76,6 +76,8 @@ from pdfacts.backends.protocols import (
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
+    TextChange,
+    TextStyle,
     WalkedPath,
     WidgetEntry,
     Written,
@@ -1249,15 +1251,26 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
-    # CheckboxWriter. A new private view keeps mutations and save-time
+    # FormWriter. A new private view keeps mutations and save-time
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
 
-    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes:
+    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]:
         with self._own_view() as pdf:
             _check_form_write(pdf)
-            targets = [_checkbox_objects(pdf, change) for change in changes]
+            styles = tuple(_text_style(pdf, pdf.get_object(ref)) for ref in fields)
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading text field styles")
+            return styles
+
+    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            targets = [_field_objects(pdf, change) for change in changes]
             for change, (field, widgets) in zip(changes, targets, strict=True):
+                if isinstance(change, TextChange):
+                    _write_text(pdf, field, widgets, change)
+                    continue
                 # Name(str) would re-encode non-UTF-8 names. Quote every byte,
                 # including delimiters, and parse just this one name.
                 value = pikepdf.Object.parse(b"/" + b"".join(b"#%02X" % b for b in change.state))
@@ -1278,11 +1291,14 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned while filling the form")
             return written.getvalue()
 
-    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None:
+    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
         with self._own_view() as pdf:
             _check_form_write(pdf)
             for change in changes:
-                field, widgets = _checkbox_objects(pdf, change)
+                field, widgets = _field_objects(pdf, change)
+                if isinstance(change, TextChange):
+                    _verify_text(field, widgets, change)
+                    continue
                 # The public field value can be inherited. Require the entry
                 # on the actual terminal field and every widget's own /AS.
                 for obj, key in chain([(field, "/V")], ((w, "/AS") for w in widgets)):
@@ -2685,32 +2701,35 @@ def _check_form_write(pdf: pikepdf.Pdf) -> None:
             )
 
 
-def _checkbox_objects(pdf: pikepdf.Pdf, change: CheckboxChange):
+def _field_objects(pdf: pikepdf.Pdf, change: CheckboxChange | TextChange):
     """The reader found the page widgets through /Annots. Require that
     list to cover exactly the widget objects of this field, also after save.
     """
     field = pdf.get_object(change.field)
     if not isinstance(field, pikepdf.Dictionary):
-        raise EngineFailure(FailureKind.FORMAT, "no such checkbox field")
+        raise EngineFailure(FailureKind.FORMAT, "no such form field")
     kids = field.get("/Kids")
     if kids is None:
         widgets = [field]
     elif isinstance(kids, pikepdf.Array):
         widgets = list(kids)
     else:
-        raise EngineFailure(FailureKind.FORMAT, "invalid checkbox /Kids")
+        raise EngineFailure(FailureKind.FORMAT, "invalid field /Kids")
     for widget in widgets:
         if (
             not isinstance(widget, pikepdf.Dictionary)
             or widget.get("/Subtype") != pikepdf.Name.Widget
         ):
-            raise EngineFailure(FailureKind.FORMAT, "invalid checkbox widget")
+            raise EngineFailure(FailureKind.FORMAT, "invalid form widget")
         if kids is not None:
             parent = widget.get("/Parent")
             if not isinstance(parent, pikepdf.Dictionary) or parent.objgen != change.field:
                 raise EngineFailure(FailureKind.FORMAT, "the widget belongs to another field")
             if any(key in widget for key in ("/V", "/FT", "/Ff", "/T", "/Kids")):
                 raise EngineFailure(FailureKind.FORMAT, "a separate widget has field entries")
+        if isinstance(change, TextChange):
+            _check_text_widget(widget, separate=kids is not None)
+            continue
         ap = widget.get("/AP")
         normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
         if not isinstance(normal, pikepdf.Dictionary) or len(normal) != 2:
@@ -2722,8 +2741,165 @@ def _checkbox_objects(pdf: pikepdf.Pdf, change: CheckboxChange):
             ):
                 raise EngineFailure(FailureKind.FORMAT, "a checkbox appearance is no form stream")
     if sorted(w.objgen for w in widgets) != sorted(change.widgets):
-        raise EngineFailure(FailureKind.FORMAT, "checkbox widgets differ between /Kids and /Annots")
+        raise EngineFailure(FailureKind.FORMAT, "field widgets differ between /Kids and /Annots")
     return field, widgets
+
+
+def _text_style(pdf: pikepdf.Pdf, field: pikepdf.Dictionary) -> TextStyle:
+    form = pdf.Root.AcroForm
+    entries = {}
+    parent = field
+    for _ in range(128):
+        if not isinstance(parent, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, "invalid text field ancestor")
+        if "/RV" in parent or "/DS" in parent:
+            raise EngineFailure(FailureKind.FORMAT, "rich text field entries")
+        for key in ("/DA", "/Q", "/MaxLen"):
+            if key in parent:
+                entries.setdefault(key, parent[key])
+        if "/Parent" not in parent:
+            break
+        parent = parent.Parent
+    else:
+        raise EngineFailure(FailureKind.FORMAT, "text field ancestry exceeds 128 levels")
+    length = _integer(entries.get("/MaxLen"))
+    if "/MaxLen" in entries and (length is None or length <= 0):
+        raise EngineFailure(FailureKind.FORMAT, "invalid /MaxLen")
+    alignment = _integer(entries.get("/Q", form.get("/Q", 0)))
+    if alignment not in (0, 1, 2):
+        raise EngineFailure(FailureKind.FORMAT, "invalid text alignment")
+    da = entries.get("/DA", form.get("/DA"))
+    if not isinstance(da, pikepdf.String) or len(bytes(da)) > 1024:
+        raise EngineFailure(FailureKind.FORMAT, "missing or excessive default appearance")
+    # Only a single selection of font and device colour. In particular no
+    # spacing, invisible text, scaling, transformations or graphics state.
+    declaration = bytes(da)
+    parts = re.split(rb"[\0\t\n\f\r ]+", declaration.strip(b"\0\t\n\f\r "))
+    if len(parts) >= 3 and parts[-1] == b"Tf":
+        parts = parts[-3:] + parts[:-3]
+    bad = "unsupported text default appearance"
+    if (
+        len(parts) < 3
+        or parts[2] != b"Tf"
+        or not re.fullmatch(rb"/[a-zA-Z0-9_.,+-]+", parts[0])
+        or (len(parts) != 3 and {b"g": 1, b"rg": 3, b"k": 4}.get(parts[-1]) != len(parts) - 4)
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    numbers = [parts[1], *parts[3:-1]]
+    if any(not re.fullmatch(rb"\+?(?:\d+(?:\.\d*)?|\.\d+)", n) for n in numbers):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    size, *components = map(float, numbers)
+    if size > 10000 or any(c > 1 for c in components):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    resources = form.get("/DR")
+    fonts = resources.get("/Font") if isinstance(resources, pikepdf.Dictionary) else None
+    font = fonts.get(parts[0].decode("ascii")) if isinstance(fonts, pikepdf.Dictionary) else None
+    if not isinstance(font, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, "missing default font resource")
+    descriptor = font.get("/FontDescriptor")
+    if (
+        font.get("/Subtype") != pikepdf.Name.Type1
+        or font.get("/Type", pikepdf.Name.Font) != pikepdf.Name.Font
+        or not isinstance(font.get("/BaseFont"), pikepdf.Name)
+        or "/Widths" in font
+        or (
+            descriptor is not None
+            and (
+                not isinstance(descriptor, pikepdf.Dictionary)
+                or descriptor.get("/FontName", font.BaseFont) != font.BaseFont
+                or any(key in descriptor for key in ("/FontFile", "/FontFile2", "/FontFile3"))
+            )
+        )
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "unsupported text font or custom metrics")
+    return TextStyle(
+        declaration, str(font.BaseFont)[1:], size, tuple(components or [0.0]), alignment, length
+    )
+
+
+def _check_text_widget(widget: pikepdf.Dictionary, *, separate: bool) -> None:
+    if separate and any(k in widget for k in ("/DA", "/Q", "/MaxLen", "/RV", "/DS")):
+        raise EngineFailure(FailureKind.FORMAT, "ambiguous widget text settings")
+    mk = widget.get("/MK", {})
+    if ("/MK" in widget and not isinstance(mk, pikepdf.Dictionary)) or _integer(
+        mk.get("/R", 0)
+    ) != 0:
+        raise EngineFailure(FailureKind.FORMAT, "invalid or rotated text widget")
+    ap = widget.get("/AP")
+    if ap is not None and (not isinstance(ap, pikepdf.Dictionary) or set(ap.keys()) - {"/N"}):
+        raise EngineFailure(FailureKind.FORMAT, "unsupported text appearances")
+    if ap is not None and "/N" in ap:
+        normal = ap.N
+        if (
+            not isinstance(normal, pikepdf.Stream)
+            or normal.get("/Subtype") != pikepdf.Name.Form
+            or normal.get("/Type", pikepdf.Name.XObject) != pikepdf.Name.XObject
+            or set(normal.keys())
+            - {
+                "/Type",
+                "/Subtype",
+                "/FormType",
+                "/BBox",
+                "/Matrix",
+                "/Resources",
+                "/Length",
+                "/Filter",
+                "/DecodeParms",
+            }
+            or _integer(normal.get("/FormType", 1)) != 1
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported normal text appearance")
+        # A default colour-space override could change the appearance of
+        # plain device-colour path art when moved into a fresh Form.
+        resources = normal.get("/Resources")
+        if resources is not None and (
+            not isinstance(resources, pikepdf.Dictionary) or "/ColorSpace" in resources
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "unsupported text appearance resources")
+    elif "/Border" in widget or set(mk.keys()) - {"/R", "/BG", "/BC"}:
+        raise EngineFailure(FailureKind.FORMAT, "unsupported text decoration")
+
+
+def _text_value(value: str) -> bytes:
+    return b"\xfe\xff" + value.encode("utf-16-be")
+
+
+def _text_font(style: TextStyle) -> pikepdf.Dictionary:
+    # A private standard font at a known encoding. Never reinterpret the
+    # original font's character codes, or change resources used elsewhere.
+    return pikepdf.Dictionary(
+        Type=pikepdf.Name.Font,
+        Subtype=pikepdf.Name.Type1,
+        Encoding=pikepdf.Name.WinAnsiEncoding,
+        BaseFont=pikepdf.Name("/" + style.font),
+    )
+
+
+def _write_text(pdf, field, widgets, change: TextChange) -> None:
+    field["/V"] = pikepdf.String(_text_value(change.value))
+    by_ref = dict(zip(change.widgets, change.streams, strict=True))
+    for widget in widgets:
+        appearance = by_ref[widget.objgen]
+        normal = pdf.make_stream(appearance.data)
+        normal.Type = pikepdf.Name.XObject
+        normal.Subtype = pikepdf.Name.Form
+        normal.BBox = [0, 0, Decimal(str(appearance.width)), Decimal(str(appearance.height))]
+        normal.Resources = pikepdf.Dictionary(
+            Font=pikepdf.Dictionary(Body=_text_font(change.style))
+        )
+        # The old dictionary or its stream can be shared by unrelated fields.
+        widget["/AP"] = pikepdf.Dictionary(N=normal)
+
+
+def _verify_text(field, widgets, change: TextChange) -> None:
+    value = field.get("/V")
+    if not isinstance(value, pikepdf.String) or bytes(value) != _text_value(change.value):
+        raise EngineFailure(FailureKind.FORMAT, "wrong terminal text value")
+    for widget in widgets:
+        normal = widget.AP.N
+        expected = pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=_text_font(change.style)))
+        if normal.get("/Resources") != expected:
+            raise EngineFailure(FailureKind.FORMAT, "wrong written text appearance resources")
 
 
 def _lost_encryption(pdf: pikepdf.Pdf) -> bool:

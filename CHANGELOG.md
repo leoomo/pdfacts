@@ -13,6 +13,11 @@ may break callers.
   state names and verifies one full rewrite. `FillFailedError` explains an
   unsupported or unverifiable fill. Availability is reported by
   `Capability.FILL_CHECKBOXES` (#348).
+- `EditSession.add(Fill(field_ref, "Müller"))` sets or replaces single-line
+  AcroForm text. An empty string clears it. Text and checkbox operations
+  share one verified save. Each text widget gets a new normal appearance
+  for supported standard Latin fonts and layouts. Unsupported text fails
+  the session. See `Capability.FILL_TEXT` (#350).
 
 ## Unreleased
 

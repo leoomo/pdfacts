@@ -23,6 +23,7 @@ def test_the_members_are_exactly_these():
         "ANNOTATIONS",
         "FONT_POLICY_EMBEDDED_ONLY",
         "FILL_CHECKBOXES",
+        "FILL_TEXT",
     ]
 
 
@@ -53,6 +54,7 @@ def test_nothing_is_claimed_that_is_not_implemented():
         Capability.ANNOTATIONS,
         Capability.FONT_POLICY_EMBEDDED_ONLY,
         Capability.FILL_CHECKBOXES,
+        Capability.FILL_TEXT,
     }
 
 

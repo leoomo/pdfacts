@@ -309,10 +309,11 @@ print(edited.page_count, len(edited.data))  # written anew, then checked
 decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
 do alone.
 
-### Filling checkboxes (development branch after 1.0)
+### Filling checkboxes and text (development branch after 1.0)
 
-For an unsigned, unencrypted AcroForm with one checkbox named `agree`,
-read its reference from the same bytes you give the session.
+For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a
+single-line text field named `name`, read both references from the same
+bytes you give the session.
 
 ```python
 with pdfacts.open(data) as document:
@@ -320,21 +321,30 @@ with pdfacts.open(data) as document:
     if isinstance(form, pdfacts.Unknown):
         raise ValueError(form.detail)
     (box,) = (f for f in form if f.name == "agree" and f.type == pdfacts.FieldType.CHECKBOX)
+    (name,) = (f for f in form if f.name == "name" and f.type == pdfacts.FieldType.TEXT)
 
 session = pdfacts.EditSession(data)
 session.add(pdfacts.Fill(box.ref, True))  # False clears the box
+session.add(pdfacts.Fill(name.ref, "Müller"))  # "" clears the text
 filled = session.apply().data
 ```
 
-Add all the checkboxes before calling `apply()`. The session reuses each
-widget's existing on and Off streams. It verifies the new file before
-returning it. Read `fields()` again on `filled` before making a second edit,
-since a full rewrite can change the object numbers. A reference carries
-no file identity. A reference from another file could select the wrong box.
+Add any combination of these operations before calling `apply()`. The
+session reuses each checkbox's existing on and Off streams. For plain
+text it writes a new normal appearance for each widget. This supports
+the standard Latin PDF fonts with verified WinAnsi characters, including
+German umlauts. A custom font, a complex layout or text that will not
+fit can cause the whole session to fail.
+
+The session verifies the new file before returning it. Read `fields()`
+again on `filled` before replacing or clearing a value, since a full
+rewrite can change the object numbers. A reference carries no file
+identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-checkboxes/docs/conventions.md#filling-checkboxes)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-text/docs/conventions.md#filling-checkboxes)
+and [Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-text/docs/conventions.md#filling-text)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

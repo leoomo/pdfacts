@@ -137,7 +137,7 @@ def test_fill_is_a_strict_immutable_operation():
     assert op == p.Fill(_ref(), True)
     with pytest.raises(FrozenInstanceError):
         op.value = False
-    for value in (1, 0, "yes", None):
+    for value in (1, 0, b"yes", None):
         with pytest.raises(TypeError):
             p.Fill(_ref(), value)
     with pytest.raises(TypeError):
@@ -321,7 +321,7 @@ def test_no_partial_write_with_a_bad_second_request(monkeypatch):
         pytest.fail("the writer ran before the requests were checked")
 
     with monkeypatch.context() as patch:
-        patch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_checkboxes", unexpected)
+        patch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_fields", unexpected)
         for a, b in ((first, last), (last, first)):
             with pytest.raises(p.FillFailedError, match="checkbox"):
                 p.EditSession(data).add(a).add(b).apply()
@@ -354,7 +354,7 @@ def test_wrong_written_result_is_never_returned(obj, before, after, monkeypatch)
     assert before in objects[obj]
     objects[obj] = objects[obj].replace(before, after)
     wrong = build(objects, 1)
-    monkeypatch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_checkboxes", lambda *_: wrong)
+    monkeypatch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_fields", lambda *_: wrong)
     with pytest.raises(p.FillFailedError):
         _fill(data)
 
@@ -367,12 +367,12 @@ def test_input_warnings_cannot_be_lost_by_rewriting():
 
 
 def test_written_file_must_open(monkeypatch):
-    monkeypatch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_checkboxes", lambda *_: b"%PDF-")
+    monkeypatch.setattr("pdfacts.backends.qpdf.QpdfDocument.write_fields", lambda *_: b"%PDF-")
     with pytest.raises(p.FillFailedError, match="does not open"):
         _fill(build(_objects(), 1))
 
 
-@pytest.mark.parametrize("stage", ["write_checkboxes", "verify_checkboxes"])
+@pytest.mark.parametrize("stage", ["write_fields", "verify_fields"])
 def test_writing_and_verification_share_the_deadline(stage, clock, monkeypatch):
     from pdfacts.backends.qpdf import QpdfDocument
 
