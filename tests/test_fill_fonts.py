@@ -229,9 +229,12 @@ def test_unsupported_layout_or_text(value):
 
 def test_overrides_cannot_bypass_field_limits():
     for font, value in [(_font(), "张三"), ("Helvetica", "AB")]:
-        for extra in (b"/MaxLen 1", b"/Ff 1", b"/Ff 4096"):
+        for extra in (b"/MaxLen 1", b"/Ff 1", b"/Ff 4096 /MaxLen 1"):
             with pytest.raises(p.FillFailedError):
                 _apply(_input(extra=extra), value, font)
+        data = _apply(_input(extra=b"/Ff 4096"), value, font)
+        with p.open(data) as doc:
+            assert p.fields(doc)[0].value == value
 
 
 @pytest.mark.parametrize("fault", ["font", "width", "unicode", "cid"])

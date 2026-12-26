@@ -29,6 +29,10 @@ may break callers.
   This keyword-only option requires permission to subset the font.
   The default remains full embedding. Conflicting modes for one font
   or a failed reduction fail the session without returning a file.
+- `Fill` accepts plain AcroForm text with the effective Multiline flag
+  (#356). Each widget wraps independently, preserving the field's exact
+  value, spaces and explicit line endings. Overflow in any widget fails
+  the session. Single-line behaviour is unchanged.
 
 ## Unreleased
 

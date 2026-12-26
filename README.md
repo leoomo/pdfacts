@@ -363,6 +363,27 @@ The override applies to the saved appearance. It leaves the form's
 shared font resources and defaults alone. Unsupported glyphs or
 scripts requiring shaping fail the operation.
 
+For a form with a multiline field named `notes`, pass the text directly.
+The field's Multiline flag can come from its parent.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (notes,) = (f for f in form if f.name == "notes" and f.type == pdfacts.FieldType.TEXT)
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(notes.ref, "North entrance\nPlease ring twice."))
+filled = session.apply().data
+```
+
+The saved value keeps your spaces and line endings (LF, CR or CRLF).
+Each widget wraps the text to its own width. Only the appearance gains
+those extra lines. A fixed font size stays fixed. Automatic sizing can
+shrink to 4 units. If any widget runs out of space the whole session
+fails. Single-line fields still reject line breaks and never wrap.
+
 The session verifies the new file before returning it. Read `fields()`
 again on `filled` before replacing or clearing a value, since a full
 rewrite can change the object numbers. A reference carries no file
@@ -370,10 +391,11 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#filling-checkboxes),
-[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#filling-text),
-[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#choosing-a-font)
-and [Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-font-subsets/docs/conventions.md#subsetting-a-font)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#choosing-a-font),
+[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#subsetting-a-font)
+and [Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-multiline-text)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

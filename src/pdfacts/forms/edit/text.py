@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_left
+from itertools import accumulate
 
 from pdfacts.annotation.appearances import AppearanceStream
 from pdfacts.annotation.model import AnnotationAppearance
@@ -62,7 +63,9 @@ _TEXT = {
 }
 
 
-def _named_border(data: bytes, stroke: StrokeResources, box: Rect) -> tuple[bytes, float]:
+def _named_border(
+    data: bytes, stroke: StrokeResources, box: Rect, *, multiline: bool
+) -> tuple[bytes, float]:
     """A named stroke followed by a translated, closed border rectangle.
 
     Check the path against the box and use its actual width for text fit.
@@ -114,16 +117,19 @@ def _named_border(data: bytes, stroke: StrokeResources, box: Rect) -> tuple[byte
     take(b"h")
     take(b"S")
     end = take(b"Q")
-    return data[:end] + _decoration(data[end:]), width
+    rest, other = _decoration(data[end:], multiline=multiline, width=width)
+    return data[:end] + rest, max(width, other)
 
 
-def _decoration(data: bytes) -> bytes:
+def _decoration(data: bytes, *, multiline: bool, width: float = 1) -> tuple[bytes, float]:
     """Keep resource-independent path art before one final variable-text span."""
     bad = "unsupported decoration or variable text in the normal appearance"
     if len(data) > 65536:
         raise FillFailedError(detail=bad)
     start = end = None
-    depth = pos = 0
+    saved = []
+    border = 0.0
+    pos = 0
     inside = in_text = False
     clip = None
     operands = []
@@ -142,7 +148,7 @@ def _decoration(data: bytes) -> bytes:
             or (clip is not None and token != clip)
         ):
             raise FillFailedError(detail=bad)
-        if token == b"/Tx" and start is None and not depth and not operands:
+        if token == b"/Tx" and start is None and not saved and not operands:
             start = match.start()
         if token[0] in b"/(<+-.0123456789":
             operands.append(token)
@@ -157,7 +163,7 @@ def _decoration(data: bytes) -> bytes:
             and end is None
         ):
             inside = True
-        elif token == b"EMC" and inside and not in_text and not operands and depth == 0:
+        elif token == b"EMC" and inside and not in_text and not operands and not saved:
             end = pos
             inside = False
         else:
@@ -185,15 +191,25 @@ def _decoration(data: bytes) -> bytes:
                     if token != clip:
                         raise FillFailedError(detail=bad)
                     clip = b"n" if token == b"W" else None
-            depth += (token == b"q") - (token == b"Q")
-            if depth < 0:
-                raise FillFailedError(detail=bad)
+            if token == b"q":
+                saved.append(width)
+            elif token == b"Q":
+                if not saved:
+                    raise FillFailedError(detail=bad)
+                width = saved.pop()
+            elif multiline and token == b"w":
+                width = float(operands[0])
+                if not math.isfinite(width) or width < 0:
+                    raise FillFailedError(detail=bad)
+            elif multiline and token in (b"S", b"s", b"B", b"b"):
+                # A painted frame can be wider than the widget's /BS.
+                border = max(border, width)
         operands.clear()
-    if depth or operands or inside or (start is not None and end is None):
+    if saved or operands or inside or (start is not None and end is None):
         raise FillFailedError(detail=bad)
     if start is None:
-        return data + b"\n"
-    return data[:start]
+        return data + b"\n", border
+    return data[:start], border
 
 
 def _numbers(*numbers: float) -> bytes:
@@ -219,31 +235,137 @@ def _frame(widget: Widget, width: float, height: float, border: float) -> bytes:
     return result
 
 
-def _encoded(value: str, style: TextStyle) -> tuple[bytes, int, int, int, int]:
-    """Character codes, advance, bottom, top and extra side bearing in 1/1000 em."""
+def _encoded(value: str, style: TextStyle) -> tuple[bytes, list[int], int, int, int]:
+    """Character codes, advances, bottom, top and extra side bearing in 1/1000 em."""
     font = style.embedded
     if font is not None:
         # Characters were checked as a batch. Identity-H maps each
         # two-byte code to the corresponding one-based CID.
         indices = [bisect_left(font.characters, char) for char in value]
         codes = b"".join((index + 1).to_bytes(2) for index in indices)
-        advance = sum(font.widths[index] for index in indices)
-        return codes, advance, font.bbox[1], font.bbox[3], font.overhang
+        widths = [font.widths[index] for index in indices]
+        return codes, widths, font.bbox[1], font.bbox[3], font.overhang
     try:
         codes = value.encode("cp1252")
     except UnicodeEncodeError as error:
         raise FillFailedError(detail="text is outside WinAnsi") from error
     _, _, (left, bottom, _, top), metrics, _ = STANDARD_FONTS[style.font]
-    advance = 0
+    widths = []
     for char, code in zip(value, codes, strict=True):
         glyph = WIN_ANSI_ENCODING[code]
         if glyph not in metrics or GLYPH_LIST.get(glyph) != char:
             raise FillFailedError(detail="the font cannot display a requested character")
-        advance += metrics[glyph]
-    return codes, advance, bottom, top, -left
+        widths.append(metrics[glyph])
+    return codes, widths, bottom, top, -left
 
 
-def _span(value: str, style: TextStyle, width: float, height: float, border: float) -> bytes:
+def _units(value: str) -> list[int | None]:
+    """End offsets into the printable characters. None ends a hard line."""
+    ends = []
+    offset = 0
+    # After validation the only supported characters at or above U+3000
+    # are Han and East Asian punctuation. Each can wrap independently.
+    for token in re.findall(r"\r\n|[^ \r\n\u3000-\uffff]+|.", value, re.S):
+        if token[0] in "\r\n":
+            ends.append(None)
+        else:
+            offset += len(token)
+            ends.append(offset)
+    return ends
+
+
+def _wrap(ends: list[int | None], offsets: list[int], room: int) -> list[tuple[int, int]]:
+    """Greedily pack whole units. Split only runs wider than an empty line."""
+    lines = []
+    start = cursor = 0
+    for end in ends:
+        if end is None:
+            lines.append((start, cursor))
+            start = cursor
+            continue
+        if offsets[end] - offsets[start] > room:
+            if cursor > start:
+                lines.append((start, cursor))
+                start = cursor
+            if offsets[end] - offsets[start] > room:
+                # Each individual glyph was checked against room already.
+                for i in range(cursor, end):
+                    if offsets[i + 1] - offsets[start] > room:
+                        lines.append((start, i))
+                        start = i
+        cursor = end
+    lines.append((start, cursor))
+    return lines
+
+
+def _multiline_span(
+    value: str, style: TextStyle, width: float, height: float, border: float
+) -> bytes:
+    printable = value.replace("\r", "").replace("\n", "")
+    codes, widths, bottom, top, overhang = _encoded(printable, style)
+    ends = _units(value)
+    offsets = list(accumulate(widths, initial=0))
+    widest = max(widths, default=0)
+    padding = max(overhang, 200)
+    box = top - bottom
+    pitch = max(box, 1200)
+    # Work in millionths of a user unit, the precision written by
+    # _numbers. An exact fit at a thousandth must not lose a size step.
+    inner_width = round((width - 2 * border - 0.1) * 1_000_000)
+    inner_height = round((height - 2 * border - 0.1) * 1_000_000)
+
+    def layout(size: float) -> list[tuple[int, int]] | None:
+        # Compare integer advances in thousandths of an em. Keep the
+        # original font box above and below every baseline, even blank ones.
+        if size < 4:
+            return None
+        scale = round(size * 1_000_000)
+        room = inner_width * 1000 // scale - 2 * padding
+        if room < widest:
+            return None
+        lines = _wrap(ends, offsets, room)
+        if (box + (len(lines) - 1) * pitch) * scale > inner_height * 1000:
+            return None
+        return lines
+
+    size = style.size or 12
+    lines = layout(size)
+    if not style.size and lines is None:
+        # Larger type can only reduce the available width in ems and
+        # increase the required height. At most 13 more linear probes.
+        lo, hi = 4000, 11999
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            trial = layout(mid / 1000)
+            if trial is None:
+                hi = mid - 1
+            else:
+                lines, size = trial, mid / 1000
+                lo = mid + 1
+    if lines is None:
+        raise FillFailedError(detail="the multiline text does not fit the widget")
+    if not codes:
+        return b"/Tx BMC EMC"
+    size = round(size, 6)
+    inset = border + padding * size / 1000
+    stride = 2 if style.embedded is not None else 1
+    data = bytearray(b"/Tx BMC q BT /Body " + _numbers(size) + b" Tf " + _colour(style.colour))
+    for row, (start, end) in enumerate(lines):
+        if start == end:
+            continue
+        advance = (offsets[end] - offsets[start]) * size / 1000
+        x = inset + (width - 2 * inset - advance) * style.alignment / 2
+        y = height - border - 0.05 - (top + row * pitch) * size / 1000
+        shown = codes[start * stride : end * stride].hex().encode()
+        data.extend(b" 1 0 0 1 " + _numbers(x, y) + b" Tm <" + shown + b"> Tj")
+        if len(data) > 65536:
+            raise FillFailedError(detail="text appearance exceeds 64 KiB")
+    return bytes(data) + b" ET Q EMC"
+
+
+def _span(
+    value: str, style: TextStyle, width: float, height: float, border: float, multiline: bool
+) -> bytes:
     if style.embedded is None and (
         style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats")
     ):
@@ -252,7 +374,10 @@ def _span(value: str, style: TextStyle, width: float, height: float, border: flo
         return b"/Tx BMC EMC"
     if len(value) > 4096 or (style.max_length is not None and len(value) > style.max_length):
         raise FillFailedError(detail="text exceeds /MaxLen or the 4096-character limit")
-    codes, advance, bottom, top, overhang = _encoded(value, style)
+    if multiline:
+        return _multiline_span(value, style, width, height, border)
+    codes, widths, bottom, top, overhang = _encoded(value, style)
+    advance = sum(widths)
     # The entire font box includes the accents above the ascender. Leave
     # room for side bearings as well as the advances used for alignment.
     line = (top - bottom) / 1000
@@ -281,7 +406,13 @@ def _span(value: str, style: TextStyle, width: float, height: float, border: flo
 
 
 def appearance(
-    widget: Widget, rows: list[AppearanceStream], style: TextStyle, value: str, *, written: bool
+    widget: Widget,
+    rows: list[AppearanceStream],
+    style: TextStyle,
+    value: str,
+    *,
+    multiline: bool,
+    written: bool,
 ) -> TextStream:
     """Build from the input. On reopen return the actual selected stream."""
     assert isinstance(widget.rect, Rect) and isinstance(widget.annotation_flags, int)
@@ -325,19 +456,21 @@ def appearance(
         if written:
             return TextStream(row.bbox.width, row.bbox.height, row.data, stroke)
         if stroke is None:
-            before = _decoration(row.data)
+            before, line_width = _decoration(row.data, multiline=multiline)
         else:
             if len(row.data) > 65536:
                 raise FillFailedError(detail="text appearance exceeds 64 KiB")
-            before, line_width = _named_border(row.data, stroke, row.bbox)
-            border = max(border, line_width)
+            before, line_width = _named_border(row.data, stroke, row.bbox, multiline=multiline)
+        border = max(border, line_width)
+        if multiline and 2 * border >= min(width, height):
+            raise FillFailedError(detail="text border fills the rectangle")
         if before.strip():
             # Keep the coordinate system of painted art. Without decoration
             # the new appearance can use the widget's exact dimensions.
             if abs(row.bbox.width - width) > 0.1 or abs(row.bbox.height - height) > 0.1:
                 raise FillFailedError(detail="text appearance does not fit the widget")
             width, height = row.bbox.width, row.bbox.height
-    data = before + _span(value, style, width, height, border)
+    data = before + _span(value, style, width, height, border, multiline)
     if len(data) > 65536:
         raise FillFailedError(detail="text appearance exceeds 64 KiB")
     return TextStream(width, height, data, stroke)

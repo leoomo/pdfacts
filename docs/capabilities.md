@@ -35,6 +35,7 @@ on. Three states are used throughout:
 | Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`, development branch after 1.0) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
 | Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`, development branch after 1.0) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
 | Opt-in TrueType subsets (`FILL_TEXT`, development branch after 1.0) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
+| Plain multiline AcroForm text and wrapping (`FILL_TEXT`, development branch after 1.0) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -181,6 +182,68 @@ in the respective programs, with the same widths and Unicode values.
 Constructed fonts also test nested components without Unicode entries,
 permission bits, tag collisions, preservation of earlier shared subsets
 and refusal of changed outlines, names, maps, rights or program bytes.
+
+## Multiline checks
+
+Constructed files for #356 check inherited flags, exact CR, LF and CRLF
+values, repeated spaces, blank lines, mixed Han and Latin text, per-line
+alignment, fixed and automatic sizes, and different widths on two pages.
+They also check refusal before writing on overflow in one widget and
+refusal on reopen after changing only the second displayed line.
+
+On 2026-12-26 on macOS arm64, a synthetic form used the Ma Shan Zheng
+Regular program identified above for a Chinese address and mixed-language
+notes, alongside a checkbox. The saved address had two explicit lines.
+The notes wrapped to three displayed lines from two explicit lines.
+Both values read back exactly, including their different line endings
+and repeated spaces. The checkbox remained checked. Reversing the
+operations gave identical bytes within each embedding mode.
+
+| Edit | Full PDF bytes | Subset PDF bytes | Subset font bytes | Dark pixels in address | Dark pixels in notes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fill | 5,869,462 | 45,965 | 34,424 | 7,789 | 12,656 |
+| Replace | 5,869,234 | 39,809 | 28,496 | 6,876 | 10,952 |
+| Clear | 8,180 | 8,180 | 0 | 0 | 0 |
+
+PDFium 161.0.8216.0 with widgets enabled at scale 2 produced identical
+1080 by 1072 RGB pixels across modes at each step. Pixels with all
+three channels below 170 formed two bands in the address and three
+in the notes on both nonempty saves. Each save embedded one shared
+program until both fields were cleared. Repeating the initial notes
+three times failed the session in both modes.
+
+### Multiline fields in the forms corpus
+
+On the same platform and date, all 104 original files matched their
+manifest hashes. Of 4,885 text fields, 257 had the effective Multiline
+flag across 38 files. Excluding seven read-only fields left 250 indirect
+fields with compatible flags. Each was tried separately in memory on its
+original file, once with the form's font and once with an explicit
+Helvetica override. There was no document-level preselection.
+
+Each trial set `A1\nB2`, replaced it with `C3\r\nD4` and cleared it,
+reopening after each save and using fresh references. Checks included
+the exact value, widget links, selected normal stream, displayed codes
+and removal of text on clear. Each successful trial covered one widget.
+All refusals occurred on the first write.
+
+| Result per field | Form font | Explicit Helvetica |
+| --- | ---: | ---: |
+| All three writes verified | 16 | 122 |
+| Unsupported font or custom metrics | 113 | 0 |
+| Encrypted input | 64 | 64 |
+| Signature indicators | 46 | 46 |
+| Unsupported border | 0 | 6 |
+| Read-only, locked or unknown widget flags | 4 | 4 |
+| Ambiguous widget settings | 3 | 3 |
+| XFA | 2 | 2 |
+| Insufficient space | 2 | 2 |
+| Unsupported named border | 0 | 1 |
+
+At least one field completed the trial in four files with the form
+font and in 22 with Helvetica. The two columns cover the same fields.
+These results measure short, explicit lines. The synthetic checks above
+cover automatic wrapping and Chinese display.
 
 ## Milestone M0: install gate
 

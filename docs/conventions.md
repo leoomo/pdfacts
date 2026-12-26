@@ -2269,6 +2269,58 @@ Use the original bytes again in a later session. A new subset leaves
 earlier resources in use by other fields intact. Editing fields together
 can save space. A subset need not make every file smaller.
 
+### Filling multiline text
+
+On the development branch after 1.0 (#356), `Fill(ref, text)` also
+supports plain multiline AcroForm text. "Filling text" above describes
+the single-line case, which still refuses explicit line breaks and
+overflow. The field decides which case applies. No argument changes
+the field type or its flags.
+
+- Use the nearest `/Ff` on the terminal `/Tx` field or its ancestors.
+  Bit 13 (4096) selects multiline layout. The other supported flags
+  are the same as for single-line text. Read-only, password, file
+  selection, comb, rich text and unknown flags still fail.
+- The terminal `/V` keeps the exact input. CR, LF and CRLF each start
+  one new display line. Keep leading, consecutive and trailing empty
+  lines, and every space. Count the original characters towards
+  `/MaxLen` and the 4096-character limit, so CRLF counts as two.
+  Other controls, including tabs, are unsupported. An empty string
+  clears the field. A value consisting only of line endings still
+  needs room for all its blank lines.
+- A soft wrap changes only the widget appearance. Pack each line
+  from the start, using glyph advances. Treat each space, Han character
+  and supported East Asian punctuation mark as a separate unit. Group
+  each remaining run, including Latin letters, digits and ordinary
+  punctuation, into one unit. Move a unit that does not fit to a new
+  line. Split a run wider than an empty line at the last character that
+  fits, repeating as necessary. Spaces can occupy a line of their own.
+  There is no hyphenation or language-specific punctuation handling.
+- Each widget uses its own box and the existing colour and decoration
+  rules. Reserve the declared border and allow for a wider painted
+  stroke in the retained decoration. Keep the single-line horizontal
+  padding and fit allowance. Align each line separately with `/Q`.
+  The first font box starts 0.05 units below the inside top edge.
+  Reserve the full font box for every line, with baseline spacing of
+  the greater of its height and 1.2 em. Leave at least 0.05 units at
+  the bottom.
+- Keep a positive declared size. For size zero, choose the largest
+  fitting size from 4 through 12 units in steps of 0.001, independently
+  per widget. A nonempty value fails below 4 units. A glyph too wide
+  for one line or any line beyond the available height fails the entire
+  session. The writer never clips, truncates or relies on scrolling.
+- "Choosing a font" and "Subsetting a font" also apply here. Line
+  endings consume no character codes and require no glyphs. A widget
+  containing only line endings neither shows text nor embeds a program.
+  Other widgets share a supplied program across single-line and multiline
+  fields in the same batch, including when subsetting.
+
+The existing limits, signature and permission checks, atomic save and
+verification apply. The session checks the deadline between multiline
+widgets. Reopening checks the original value including line endings,
+widget links, defaults, font resources and exact appearance commands
+including the position and codes of every displayed line.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
