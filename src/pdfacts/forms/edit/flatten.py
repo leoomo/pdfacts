@@ -27,8 +27,14 @@ class FlattenForms:
 
     Use alone in an EditSession, after saving any fills. Every field must
     have visible, printable widgets with verifiable artwork. The result has
-    no AcroForm or widgets. The input remains interactive. This operation
-    does not redact data, prevent editing or establish PDF/A conformance.
+    no AcroForm or widgets. The input remains interactive.
+
+    On supported tagged forms, existing Form elements keep their logical
+    order and refer to marked page content in the copy. Every widget must
+    have a verified structure association. No accessibility text is
+    inferred. See "Flattening tagged forms" in docs/conventions.md.
+    This operation does not redact data, prevent editing or establish
+    PDF/UA or PDF/A conformance.
     """
 
 

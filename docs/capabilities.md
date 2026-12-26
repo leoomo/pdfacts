@@ -39,6 +39,7 @@ on. Three states are used throughout:
 | Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`, development branch after 1.0) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
 | Combo boxes and single- or multi-select lists (`FILL_CHOICES`, development branch after 1.0) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
 | Whole-form flattening (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
+| Retaining tagged widget associations (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -377,6 +378,52 @@ refused document once, by the first reason reported.
 | Incompatible checkbox states | 1 |
 | Unsupported form field or action | 1 |
 | Overlapping annotations | 1 |
+
+## Tagged form checks
+
+The #364 tests construct two pages sharing resources, artwork and
+existing marked content. The logical positions of the Form elements
+run counter to page order. Checks cover both number tree layouts,
+empty array slots, a retained tagged link and PDFium's view of the
+resulting structure. Changing reading order, an ID, an association,
+alternative text or the document language after saving fails verification.
+The README example also runs on a tagged input.
+
+A separate synthetic Chinese workshop form supplied six widget
+references, six labels and an existing paragraph with ID 0. The
+25,355-byte filled file became a 23,894-byte copy. PDFium 161.0.8216.0
+read the paragraph followed by all six labelled Form elements with
+IDs 1 through 6. With widgets on before and annotations and widgets
+off afterwards, the numbers of different pixels at scales 1, 1.5, 2
+and 3 were 4,914, 8,064, 11,015 and zero. All differences were inside
+widget rectangles. The three original untagged workshop controls
+produced the same PDF and PNG bytes as in the earlier flattening checks.
+
+On macOS arm64 all 104 original forms matched their manifest hashes.
+Against #363 the original successful copy was byte-identical and
+78 refusals retained their reasons, including all 23 cases lacking
+a verified normal appearance. The 25 previous tagged-document
+refusals had the following results, counting the first refusal only.
+
+| Result for a previously refused tagged document | Files |
+| --- | ---: |
+| Verified copy | 9 |
+| Unsupported document actions | 8 |
+| Missing structure child or object reference | 4 |
+| Unverifiable page resources or layering | 1 |
+| Unclaimed parent tree entry | 1 |
+| Unlinked widget | 1 |
+| Inconsistent field and widget ownership | 1 |
+
+This brings complete conversions to 10 of 104 files. The nine added
+documents had seven flat and two branching parent trees. Across their
+28 pages they contained 446 fields, 520 widgets and 16 other annotations.
+The copies had 520 new marked content references and retained the
+16 other annotation mappings. At scale 1, 27 pages matched exactly.
+One pixel out of 14,051,296 differed, inside a widget rectangle.
+Ordinary `Page.render()` RGB output matched PDFium with annotations
+and widgets disabled on every converted page. These checks cover
+associations and rendering. They do not establish PDF/UA conformance.
 
 ## Milestone M0: install gate
 

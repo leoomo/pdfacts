@@ -1264,8 +1264,13 @@ class QpdfDocument:
         with self._own_view() as pdf:
             _check_form_write(pdf)
             _flat_tree(pdf, pages)
-            syntax = _FlatContent(pdf, self._data, self._compressed())
             graph = _FlatGraph(tuple(p.page for p in pages))
+            tags = None
+            if "/StructTreeRoot" in pdf.Root:
+                tags = _FlatTags(pdf, graph.positions)
+                tags.plan(pages)
+                graph.replacements = tags.replacements
+            syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
             changes = []
             for plan in pages:
                 page = pdf.get_object(plan.page)
@@ -1273,10 +1278,13 @@ class QpdfDocument:
                 graph.page(page, entries)
                 if plan.widgets:
                     changes.append((page, entries))
+            graph.structure(pdf.Root)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
             expected = graph.digest.digest()
+            for ref, (key, value) in graph.replacements.items():
+                pdf.get_object(ref)[key] = value
             for page, (contents, resources, kept) in changes:
                 page.Contents = contents
                 page.Resources = resources
@@ -1300,20 +1308,26 @@ class QpdfDocument:
     def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None:
         with self._own_view() as pdf:
             if (
-                any(
-                    k in pdf.Root
-                    for k in ("/AcroForm", "/Perms", "/OCProperties", "/StructTreeRoot")
-                )
+                any(k in pdf.Root for k in ("/AcroForm", "/Perms", "/OCProperties"))
                 or pdf.is_encrypted
                 or _lost_encryption(pdf)
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
             graph = _FlatGraph(pages)
+            syntax = None
+            if "/StructTreeRoot" in pdf.Root:
+                # Resolve the written associations from scratch, including
+                # the IDs the actual page streams declare after the rewrite.
+                tags = _FlatTags(pdf, graph.positions)
+                syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
             for ref in pages:
                 page = pdf.get_object(ref)
+                if syntax is not None:
+                    syntax.page(page, _resources_of(page)[0])
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
+            graph.structure(pdf.Root)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
             if graph.digest.digest() != expected:
@@ -2888,6 +2902,9 @@ class _FormResources:
         self.digest.update(tag + len(data).to_bytes(4))
         self.digest.update(data)
 
+    def _entries(self, obj):
+        return obj.items()
+
     def add(self, obj, depth: int = 0) -> None:
         self.nodes -= 1
         if self.nodes < 0 or depth > 32:
@@ -2913,7 +2930,7 @@ class _FormResources:
                     FailureKind.FORMAT, f"excessive {self.kind} resource dictionary"
                 )
             self.digest.update(b"D" + len(obj).to_bytes(4))
-            for key, value in sorted(obj.items()):
+            for key, value in sorted(self._entries(obj)):
                 self._bytes(b"K", key.encode("utf-8", "surrogateescape"))
                 self.add(value, depth + 1)
         elif isinstance(obj, pikepdf.Array):
@@ -2941,6 +2958,26 @@ class _FlatGraph(_FormResources):
         if len(self.positions) != len(pages):
             raise EngineFailure(FailureKind.FORMAT, "repeated page object")
         self.nodes = 262144
+        self.replacements = {}
+
+    def _entries(self, obj):
+        # Substitute only the planned /K and /ParentTree in the input
+        # fingerprint. Verification always reads the actual dictionaries.
+        change = self.replacements.get(obj.objgen)
+        if change is None:
+            return obj.items()
+        key, value = change
+        return ((k, value if k == key else v) for k, v in obj.items())
+
+    def structure(self, catalog):
+        if "/StructTreeRoot" in catalog:
+            self.digest.update(b"Tagged")
+            for key in ("/MarkInfo", "/Lang", "/StructTreeRoot"):
+                self.add(catalog.get(key))
+        else:
+            info = catalog.get("/MarkInfo")
+            if isinstance(info, pikepdf.Dictionary) and info.get("/Marked") is True:
+                raise EngineFailure(FailureKind.FORMAT, "marked document without a structure tree")
 
     def add(self, obj, depth: int = 0) -> None:
         if isinstance(obj, pikepdf.Dictionary) and obj.objgen in self.positions:
@@ -2962,6 +2999,8 @@ class _FlatGraph(_FormResources):
             self.add(_inherited(page, key))
         for key in ("/UserUnit", "/BleedBox", "/TrimBox", "/ArtBox", "/Group"):
             self.add(page.get(key))
+        if "/StructParents" in page:
+            self.add(page.StructParents)
         for entry in entries:
             self.add(entry)
 
@@ -2969,8 +3008,6 @@ class _FlatGraph(_FormResources):
 def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
     """Consume the exact set of page widgets once from the original field tree."""
     form = pdf.Root.AcroForm
-    if "/StructTreeRoot" in pdf.Root:
-        raise EngineFailure(FailureKind.FORMAT, "tagged document")
     if "/OCProperties" in pdf.Root or "/CO" in form:
         raise EngineFailure(FailureKind.FORMAT, "optional content or calculation order")
     names = pdf.Root.get("/Names", pikepdf.Dictionary())
@@ -3038,11 +3075,280 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
         raise EngineFailure(FailureKind.FORMAT, "widget missing from field tree")
 
 
+def _tag_check(condition, detail):
+    if not condition:
+        raise EngineFailure(FailureKind.FORMAT, detail)
+
+
+def _tag_key(value):
+    key = _integer(value)
+    _tag_check(key is not None and 0 <= key < 2**31, "invalid structure key or MCID")
+    return key
+
+
+class _FlatTags:
+    """Bind the two directions of each structural link before assigning any IDs.
+
+    Every page array slot used in the number tree must have one logical
+    child in /K and one physical mark in that page's content. Annotation
+    keys instead bind exactly one /OBJR to its actual page annotation.
+    """
+
+    def __init__(self, pdf, pages):
+        self.pdf = pdf
+        self.tree = tree = pdf.Root.StructTreeRoot
+        info = pdf.Root.get("/MarkInfo")
+        _tag_check(
+            isinstance(tree, pikepdf.Dictionary)
+            and tree.is_indirect
+            and tree.get("/Type") == pikepdf.Name.StructTreeRoot
+            and isinstance(info, pikepdf.Dictionary)
+            and info.get("/Marked") is True
+            and info.get("/Suspects", False) is False
+            and "/K" in tree,
+            "unverified tagged document",
+        )
+        roles = tree.get("/RoleMap", pikepdf.Dictionary())
+        _tag_check(
+            isinstance(roles, pikepdf.Dictionary) and "/Form" not in roles,
+            "ambiguous Form structure role",
+        )
+        self.remaining = 131072
+        self.seen = {tree.objgen}
+        self.entries = {}
+        _, last = self._numbers(tree.get("/ParentTree"), 0)
+        if "/ParentTreeNextKey" in tree:
+            _tag_check(_tag_key(tree.ParentTreeNextKey) > last, "invalid next parent key")
+
+        self.page_keys = {}
+        self.marked = {}
+        self.owners = {}
+        self.objects = {}
+        self.widgets = {}
+        self.mcids = {}
+        self.replacements = {}
+        claimed = set()
+        for ref in pages:
+            self._spend(1)
+            page = pdf.get_object(ref)
+            key = _tag_key(page.get("/StructParents"))
+            row = self.entries.get(key)
+            _tag_check(
+                "/StructParent" not in page
+                and key not in claimed
+                and isinstance(row, pikepdf.Array),
+                "missing or shared page structure key",
+            )
+            claimed.add(key)
+            self.page_keys[ref] = key
+            self.marked[ref] = set()
+            self._spend(len(row))
+            for mcid, elem in enumerate(row):
+                if elem is not None:
+                    _tag_check(
+                        isinstance(elem, pikepdf.Dictionary) and elem.is_indirect,
+                        "invalid page parent array",
+                    )
+                    self.owners[ref, mcid] = elem.objgen
+                    self.marked[ref].add(mcid)
+            annots = page.get("/Annots", pikepdf.Array())
+            _tag_check(isinstance(annots, pikepdf.Array), "invalid tagged annotations")
+            self._spend(len(annots))
+            for obj in annots:
+                _tag_check(isinstance(obj, pikepdf.Dictionary), "invalid tagged annotation")
+                if "/StructParent" not in obj:
+                    _tag_check(obj.get("/Subtype") != pikepdf.Name.Widget, "unlinked tagged widget")
+                    continue
+                key = _tag_key(obj.StructParent)
+                elem = self.entries.get(key)
+                _tag_check(
+                    obj.is_indirect
+                    and obj.objgen not in self.objects
+                    and key not in claimed
+                    and isinstance(elem, pikepdf.Dictionary)
+                    and elem.is_indirect
+                    and (
+                        "/P" not in obj
+                        or isinstance(obj.P, pikepdf.Dictionary)
+                        and obj.P.objgen == ref
+                    )
+                    and "/StructParents" not in obj,
+                    "invalid annotation structure key",
+                )
+                claimed.add(key)
+                self.objects[obj.objgen] = (ref, key, elem.objgen)
+        _tag_check(len(claimed) == len(self.entries), "unclaimed structure parent entry")
+        self._walk(tree, 0)
+        _tag_check(
+            not self.owners and not self.objects, "missing structure child or object reference"
+        )
+
+    def _spend(self, count):
+        self.remaining -= count
+        _tag_check(self.remaining >= 0, "excessive tagged structure")
+
+    def _numbers(self, node, depth):
+        """Check sorted disjoint ranges, including every child's actual endpoints."""
+        self._spend(1)
+        _tag_check(
+            depth <= 16
+            and isinstance(node, pikepdf.Dictionary)
+            and node.objgen not in self.seen
+            and (depth == 0 or node.is_indirect)
+            and len(node) <= 2
+            and (("/Nums" in node) != ("/Kids" in node))
+            and set(node.keys()) <= {"/Nums", "/Kids", "/Limits"},
+            "unsupported or repeated parent number tree node",
+        )
+        if node.is_indirect:
+            self.seen.add(node.objgen)
+        values = node.Nums if "/Nums" in node else node.Kids
+        _tag_check(isinstance(values, pikepdf.Array) and len(values) > 0, "empty parent tree node")
+        self._spend(len(values))
+        first = None
+        last = -1
+        if "/Nums" in node:
+            _tag_check(len(values) % 2 == 0, "odd parent tree entries")
+            for i in range(0, len(values), 2):
+                key = _tag_key(values[i])
+                _tag_check(key > last and key not in self.entries, "unordered parent tree keys")
+                self.entries[key] = values[i + 1]
+                if first is None:
+                    first = key
+                last = key
+        else:
+            for child in values:
+                lo, hi = self._numbers(child, depth + 1)
+                _tag_check(lo > last, "overlapping parent tree ranges")
+                if first is None:
+                    first = lo
+                last = hi
+        if depth or "/Limits" in node:
+            bounds = node.get("/Limits")
+            _tag_check(
+                isinstance(bounds, pikepdf.Array)
+                and len(bounds) == 2
+                and [_tag_key(x) for x in bounds] == [first, last],
+                "inconsistent parent tree limits",
+            )
+        return first, last
+
+    def _walk(self, elem, depth):
+        _tag_check(depth <= 24, "excessive structure element depth")
+        if "/K" not in elem:
+            return
+        kids = elem.K if isinstance(elem.K, pikepdf.Array) else (elem.K,)
+        self._spend(len(kids))
+        for kid in kids:
+            if isinstance(kid, pikepdf.Dictionary) and "/S" in kid:
+                parent = kid.get("/P")
+                _tag_check(
+                    kid.is_indirect
+                    and kid.objgen not in self.seen
+                    and isinstance(kid.S, pikepdf.Name)
+                    and kid.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem
+                    and isinstance(parent, pikepdf.Dictionary)
+                    and parent.objgen == elem.objgen,
+                    "ambiguous structure parent or repeated element",
+                )
+                self.seen.add(kid.objgen)
+                if "/Pg" in kid:
+                    _tag_check(
+                        isinstance(kid.Pg, pikepdf.Dictionary) and kid.Pg.objgen in self.page_keys,
+                        "unknown structure page",
+                    )
+                self._walk(kid, depth + 1)
+            else:
+                _tag_check(depth > 0, "invalid child of structure root")
+                self._content_item(elem, kid, len(kids))
+
+    def _content_item(self, elem, kid, count):
+        page = elem.get("/Pg")
+        if isinstance(kid, pikepdf.Dictionary) and "/Pg" in kid:
+            _tag_check(
+                isinstance(kid.Pg, pikepdf.Dictionary)
+                and (page is None or kid.Pg.objgen == page.objgen),
+                "conflicting structure pages",
+            )
+            page = kid.Pg
+        _tag_check(page is not None and page.objgen in self.page_keys, "missing structure page")
+        if isinstance(kid, pikepdf.Dictionary) and kid.get("/Type") == pikepdf.Name.OBJR:
+            target = kid.get("/Obj")
+            _tag_check(
+                isinstance(target, pikepdf.Dictionary)
+                and target.is_indirect
+                and "/MCID" not in kid,
+                "invalid structural object reference",
+            )
+            match = self.objects.pop(target.objgen, None)
+            _tag_check(
+                match is not None and (match[0], match[2]) == (page.objgen, elem.objgen),
+                "dangling, repeated or misdirected object reference",
+            )
+            if target.get("/Subtype") == pikepdf.Name.Widget:
+                _tag_check(
+                    elem.S == pikepdf.Name.Form
+                    and count == 1
+                    and "/NS" not in elem
+                    and len(kid) <= 3
+                    and set(kid.keys()) <= {"/Type", "/Pg", "/Obj"},
+                    "unsupported widget structure association",
+                )
+                self.widgets[target.objgen] = (elem, match[1])
+            return
+        if isinstance(kid, pikepdf.Dictionary):
+            _tag_check(
+                kid.get("/Type") == pikepdf.Name.MCR
+                and "/Obj" not in kid
+                and "/Stm" not in kid
+                and "/StmOwn" not in kid,
+                "unsupported marked content reference",
+            )
+            kid = kid.get("/MCID")
+        owner = self.owners.pop((page.objgen, _tag_key(kid)), None)
+        _tag_check(owner == elem.objgen, "missing, repeated or misdirected marked content")
+
+    def plan(self, pages):
+        """Keep all original page slots and assign one new slot per call in paint order."""
+        for plan in pages:
+            if not plan.widgets:
+                continue
+            key = self.page_keys[plan.page]
+            page = self.pdf.get_object(plan.page)
+            row = pikepdf.Array(list(self.entries[key]))
+            self._spend(len(plan.widgets))
+            for w in plan.widgets:
+                link = self.widgets.pop(w.widget, None)
+                _tag_check(link is not None, "missing tagged widget association")
+                elem, old = link
+                del self.entries[old]
+                mcid = len(row)
+                self.mcids[w.widget] = mcid
+                row.append(elem)
+                ref = pikepdf.Dictionary(Type=pikepdf.Name.MCR, Pg=page, MCID=mcid)
+                child = pikepdf.Array([ref]) if isinstance(elem.K, pikepdf.Array) else ref
+                self.replacements[elem.objgen] = ("/K", child)
+            self.entries[key] = self.pdf.make_indirect(row)
+        _tag_check(not self.widgets, "unplanned tagged widget")
+        # No new number-tree key is needed. Retain the high water mark and
+        # every surviving key, including those for unrelated annotations.
+        _tag_check(len(self.entries) <= 2048, "excessive remaining parent tree")
+        nums = pikepdf.Array()
+        for key, value in self.entries.items():
+            nums.append(key)
+            nums.append(value)
+        self.replacements[self.tree.objgen] = (
+            "/ParentTree",
+            self.pdf.make_indirect(pikepdf.Dictionary(Nums=nums)),
+        )
+
+
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
-    def __init__(self, pdf, data, compressed):
+    def __init__(self, pdf, data, compressed, tags):
         self.pdf = pdf
+        self.tags = tags
         self.raw = _RawObjects(pdf, data, compressed)
         self.raw.precheck_objstm_containers()
         self.remaining = 32 * 1024 * 1024
@@ -3068,6 +3374,23 @@ class _FlatContent:
                     or group.get(_pdf_name_key_bytes(key)) != obj.objgen
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unverified XObject binding")
+        contents = page.get("/Contents")
+        if contents is None:
+            streams = ()
+        elif isinstance(contents, pikepdf.Array):
+            streams = contents
+        else:
+            streams = (contents,)
+        if len(streams) > 4096:
+            raise EngineFailure(FailureKind.FORMAT, "too many page streams")
+        # PDFium puts a space between streams. A comment without a final
+        # newline can swallow the beginning of the next stream.
+        data = b" ".join(self.read(s) for s in streams)
+        if len(data) > 8 * 1024 * 1024:
+            raise EngineFailure(FailureKind.FORMAT, "excessive page content")
+        expected = self.tags.marked[page.objgen] if self.tags is not None else None
+        self.check(data, resources, expected)
+        return streams
 
     def read(self, stream):
         if not isinstance(stream, pikepdf.Stream):
@@ -3124,7 +3447,7 @@ class _FlatContent:
                     raise EngineFailure(FailureKind.FORMAT, "unverified annotation appearance")
                 self.form(stream)
 
-    def check(self, data, resources) -> int:
+    def check(self, data, resources, expected=None) -> int:
         if resources is None:
             resources = pikepdf.Dictionary()
         if not isinstance(resources, pikepdf.Dictionary):
@@ -3139,6 +3462,7 @@ class _FlatContent:
         balance = {"q": 0, "BT": 0, "BMC": 0}
         fonts = [False]
         nested = []
+        marked = set()
 
         def read(op, values, count):
             self.work -= 1
@@ -3161,6 +3485,16 @@ class _FlatContent:
                     or props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
+                if self.tags is not None and "/MCID" in props:
+                    mcid = _tag_key(props.MCID)
+                    _tag_check(
+                        expected is not None
+                        and mcid in expected
+                        and mcid not in marked
+                        and values[0] != pikepdf.Name.Artifact,
+                        "unexpected or repeated marked content ID",
+                    )
+                    marked.add(mcid)
                 op = "BMC"
                 count = 1
             if op in ("q", "BT", "BMC"):
@@ -3238,9 +3572,7 @@ class _FlatContent:
                     ):
                         raise EngineFailure(FailureKind.FORMAT, "unsupported font selection")
                     fonts[-1] = True
-                elif op == "gs" and (
-                    not isinstance(obj, pikepdf.Dictionary) or "/SMask" in obj or "/Font" in obj
-                ):
+                elif op == "gs" and not self._graphics_state(obj):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported graphics state")
 
         end = []
@@ -3258,7 +3590,22 @@ class _FlatContent:
             )
         if fault or caught or any(balance.values()) or images or any(end) or any(long):
             raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
+        if expected is not None and marked != expected:
+            raise EngineFailure(FailureKind.FORMAT, "missing marked page content")
         return max((self.form(child) for child in nested), default=0)
+
+    def _graphics_state(self, obj):
+        if not isinstance(obj, pikepdf.Dictionary) or "/Font" in obj:
+            return False
+        if self.tags is None:
+            return "/SMask" not in obj
+        # /None explicitly disables a soft mask. PDFium dispatches on the
+        # first four bytes (#271), so an alias could still install one.
+        return (
+            len(obj) <= 64
+            and all(k == "/SMask" or not k.startswith(("/SMas", "/Font")) for k in obj.keys())
+            and ("/SMask" not in obj or obj.SMask == pikepdf.Name("/None"))
+        )
 
 
 def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
@@ -3273,26 +3620,17 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
     ):
         raise EngineFailure(FailureKind.FORMAT, "inconsistent page annotations")
     if not plan.widgets:
+        if syntax.tags is not None:
+            syntax.page(page, resources)
         return contents, resources, annots
     if (
         not isinstance(resources, pikepdf.Dictionary)
         or not isinstance(annots, pikepdf.Array)
         or "/Group" in page
-        or "/StructParents" in page
+        or (syntax.tags is None and "/StructParents" in page)
     ):
         raise EngineFailure(FailureKind.FORMAT, "unverifiable page resources or layering")
-    syntax.page(page, resources)
-    streams = (
-        contents if isinstance(contents, pikepdf.Array) else [] if contents is None else [contents]
-    )
-    if len(streams) > 4096:
-        raise EngineFailure(FailureKind.FORMAT, "too many page streams")
-    # PDFium puts a space between streams. A comment without a final
-    # newline can swallow the beginning of the next stream.
-    data = b" ".join(syntax.read(s) for s in streams)
-    if len(data) > 8 * 1024 * 1024:
-        raise EngineFailure(FailureKind.FORMAT, "excessive page content")
-    syntax.check(data, resources)
+    streams = syntax.page(page, resources)
     xobjects = resources.get("/XObject", pikepdf.Dictionary())
     if not isinstance(xobjects, pikepdf.Dictionary):
         raise EngineFailure(FailureKind.FORMAT, "invalid XObject resources")
@@ -3323,7 +3661,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
             or annot.Subtype != pikepdf.Name.Widget
             or not isinstance(mk, pikepdf.Dictionary)
             or _integer(mk.get("/R", 0)) != 0
-            or any(k in annot for k in ("/A", "/AA", "/OC", "/StructParent", "/CA", "/ca", "/BM"))
+            or any(k in annot for k in ("/A", "/AA", "/OC", "/CA", "/ca", "/BM"))
+            or (syntax.tags is None and "/StructParent" in annot)
         ):
             raise EngineFailure(
                 FailureKind.FORMAT, "unsupported widget action, rotation or visibility"
@@ -3335,7 +3674,12 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
         while (key := f"/PdfactsW{number}") in added:
             number += 1
         added[key] = stream
+        if syntax.tags is not None:
+            mcid = syntax.tags.mcids[placement.widget]
+            commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
         commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
+        if syntax.tags is not None:
+            commands.extend(b"EMC\n")
         number += 1
     if at:
         raise EngineFailure(FailureKind.FORMAT, "missing page widgets")

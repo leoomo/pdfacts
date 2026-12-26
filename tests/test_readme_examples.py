@@ -360,11 +360,27 @@ def test_the_choice_example():
         assert palette.value == ("r", "b")
 
 
-def test_the_flattening_example():
+@pytest.mark.parametrize("tagged", [False, True])
+def test_the_flattening_example(tagged):
     from test_fill_text import _objects
 
     objects = _objects(existing=False)
     objects[30] = objects[30].replace(b"/Subtype /Widget", b"/Subtype /Widget /F 4")
+    if tagged:
+        objects[1] = objects[1].replace(
+            b"/Pages", b"/MarkInfo << /Marked true >> /StructTreeRoot 70 0 R /Pages"
+        )
+        for i, n in enumerate((3, 4)):
+            objects[n] = objects[n].replace(b"/Parent", b"/StructParents %d /Parent" % i)
+        objects[70] = (
+            b"<< /Type /StructTreeRoot /K [72 0 R 73 0 R] "
+            b"/ParentTree << /Nums [0 [] 1 [] 2 72 0 R 3 73 0 R] >> >>"
+        )
+        for key, n in enumerate((20, 30), 2):
+            objects[n] = objects[n].replace(b"/Rect", b"/StructParent %d /Rect" % key)
+            objects[70 + key] = (
+                b"<< /S /Form /P 70 0 R /K << /Type /OBJR /Pg 3 0 R /Obj %d 0 R >> >>" % n
+            )
     data = build(objects, 1)
     names = continued(block_with(FLATTENING), data)
     with pdfacts.open(data) as original, pdfacts.open(names["saved"]) as saved:

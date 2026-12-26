@@ -2524,6 +2524,66 @@ still apply. No partial result is returned. The operation does no
 rasterization. It does not sanitize the file, prevent future edits,
 remove unrelated interactive features or establish PDF/A conformance.
 
+### Flattening tagged forms
+
+The development branch after 1.0 adds a supported case to the tagged
+document exclusion in [Flattening forms](#flattening-forms) (#364).
+Use the same `FlattenForms()` operation. The visibility, signature,
+action, appearance, layering and verification rules above still apply.
+In this tagged case an explicit `/SMask /None` turns masking off.
+An actual soft mask, another key with the same four-byte prefix,
+a graphics state font or a graphics state with more than 64 entries
+is refused. Untagged documents keep the previous checks.
+
+- The catalog must declare `/Marked true` in `/MarkInfo` without
+  `/Suspects true`. The structure root and elements must be indirect.
+  Elements occur once in the logical tree and their `/P` links must
+  agree with that tree. The role map cannot redefine `/Form`.
+- The parent number tree may use sorted `/Nums` or nested `/Kids`
+  with exact, disjoint, ordered `/Limits`. Keys and marked content
+  identifiers (MCIDs) are nonnegative integers below 2³¹. A written
+  `/ParentTreeNextKey` must exceed all keys. Every page needs a distinct
+  `/StructParents` key for an existing array. Every other key must
+  belong to one annotation on a page.
+- Each non-null array slot must point to the exact structure element
+  that names that page and MCID, by integer child or page `/MCR`.
+  The ID must occur once in the page content, in a `BDC` with direct
+  properties or a named property list. The check runs in both
+  directions, including on pages without widgets. IDs in nested artwork,
+  stream-specific references and conflicting page declarations fail.
+- An annotation with a `/StructParent` must have a single matching
+  `/OBJR` in the element identified by that key. The page on the object
+  reference or its containing element must agree with the annotation's
+  actual page. For each widget that reference must be the sole child of
+  a standard `/Form` element without a namespace override. The reference
+  may contain only `/Type`, `/Obj` and `/Pg`. An unlinked widget in a
+  tagged document is refused because it has no verified logical position.
+
+In page annotation order, append the widget's existing Form element
+to the page parent array. Its new index is the MCID. Existing entries,
+including empty slots, stay in place. Enclose that widget's painting
+commands in `/Form << /MCID … >> BDC` and `EMC`. Replace the original
+object reference at its logical position with an `/MCR` naming the
+page and new ID. Keep the single-child or array form of `/K`. Write the
+surviving keys in one sorted `/Nums` node, omitting only the former
+widget keys. The next-key declaration stays as written.
+
+Verification reconstructs the associations from the saved tree, page
+streams and remaining annotations. The fingerprint also covers the
+catalog language and marking information, page keys, the entire
+structure tree with the planned replacements, reading order, existing
+text attributes and parent mappings. There is no generation of labels
+or check of the accuracy of the original text, and no claim of PDF/UA
+conformance.
+
+Each structural walk allows 131,072 visits combined across number tree
+nodes, their child or number array entries, pages, parent array slots,
+annotations, logical children and planned widget replacements. The
+number tree permits 16 levels below the root and the logical tree 24.
+At most 2,048 number tree keys may remain. The existing graph limits
+include the structure tree. The syntax budgets apply independently
+on each read, including the added calls on the second read.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
