@@ -34,6 +34,8 @@ class Capability(StrEnum):
       programs, including opt-in subsets, require the optional fonts extra.
     - `FILL_RADIO`: `Fill` with a radio widget's appearance state `Name`
       in an `EditSession`.
+    - `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
+      combo boxes and lists, including multiple selections and clearing.
     """
 
     PAGE_GEOMETRY = "page-geometry"
@@ -51,6 +53,7 @@ class Capability(StrEnum):
     FILL_CHECKBOXES = "fill-checkboxes"
     FILL_TEXT = "fill-text"
     FILL_RADIO = "fill-radio"
+    FILL_CHOICES = "fill-choices"
 
 
 # Each entry becomes True in the change that implements it.
@@ -71,6 +74,7 @@ _TABLE: Mapping[Capability, bool] = MappingProxyType(
         Capability.FILL_CHECKBOXES: True,
         Capability.FILL_TEXT: True,
         Capability.FILL_RADIO: True,
+        Capability.FILL_CHOICES: True,
     }
 )
 

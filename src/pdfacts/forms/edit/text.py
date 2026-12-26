@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_left
-from itertools import accumulate
+from itertools import accumulate, pairwise
 
 from pdfacts.annotation.appearances import AppearanceStream
 from pdfacts.annotation.model import AnnotationAppearance
@@ -14,6 +14,7 @@ from pdfacts.backends.protocols import StrokeResources, TextStream, TextStyle
 from pdfacts.core.errors import FillFailedError
 from pdfacts.core.geometry import DeviceColour, Matrix, Rect
 from pdfacts.core.values import Unknown
+from pdfacts.forms.edit.choices import Selection
 from pdfacts.forms.model import Widget
 
 # A small grammar, not a search for the bytes "EMC". Strings can contain
@@ -64,7 +65,7 @@ _TEXT = {
 
 
 def _named_border(
-    data: bytes, stroke: StrokeResources, box: Rect, *, multiline: bool
+    data: bytes, stroke: StrokeResources, box: Rect, *, multiline: bool, list_box: bool
 ) -> tuple[bytes, float]:
     """A named stroke followed by a translated, closed border rectangle.
 
@@ -117,11 +118,18 @@ def _named_border(
     take(b"h")
     take(b"S")
     end = take(b"Q")
-    rest, other = _decoration(data[end:], multiline=multiline, width=width)
+    rest, other = _decoration(data[end:], multiline=multiline, width=width, list_box=list_box)
     return data[:end] + rest, max(width, other)
 
 
-def _decoration(data: bytes, *, multiline: bool, width: float = 1) -> tuple[bytes, float]:
+_LIST_MARK = b"\n%pdfacts-list-1\n"
+_BLUE = b"q 0.08 0.32 0.64 rg "
+_HIGHLIGHT = re.compile(re.escape(_BLUE) + rb"(?:\d+(?:\.\d+)? ){4}re f Q\n")
+
+
+def _decoration(
+    data: bytes, *, multiline: bool, width: float = 1, list_box: bool = False
+) -> tuple[bytes, float]:
     """Keep resource-independent path art before one final variable-text span."""
     bad = "unsupported decoration or variable text in the normal appearance"
     if len(data) > 65536:
@@ -163,6 +171,12 @@ def _decoration(data: bytes, *, multiline: bool, width: float = 1) -> tuple[byte
             and end is None
         ):
             inside = True
+            # Only our own marked list span can have these highlights
+            # before its text. Other painted paths inside /Tx still fail.
+            if list_box and data.startswith(_LIST_MARK, pos):
+                pos += len(_LIST_MARK)
+                while highlight := _HIGHLIGHT.match(data, pos):
+                    pos = highlight.end()
         elif token == b"EMC" and inside and not in_text and not operands and not saved:
             end = pos
             inside = False
@@ -405,6 +419,55 @@ def _span(
     )
 
 
+def _list_span(
+    choice: Selection, style: TextStyle, width: float, height: float, border: float
+) -> bytes:
+    """Whole rows, top down. The selection must fit one common viewport."""
+    labels = choice.labels
+    assert labels
+    if style.embedded is None and (
+        style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats")
+    ):
+        raise FillFailedError(detail="unsupported list font")
+    codes, widths, bottom, top, overhang = _encoded(choice.text, style)
+    padding = max(overhang / 1000, 0.2)
+    pitch = max(1.25, (top - bottom) / 1000 + 0.1)
+    offsets = list(accumulate((len(s) for s in labels), initial=0))
+    advances = [sum(widths[a:b]) / 1000 for a, b in pairwise(offsets)]
+    first = choice.indices[0] if choice.indices else 0
+    last = choice.indices[-1] if choice.indices else 0
+    inner = height - 2 * border - 0.1
+    available = min(
+        (width - 2 * border - 0.1) / (max(advances) + 2 * padding),
+        inner / (pitch * (last - first + 1)),
+    )
+    size = style.size or math.floor(min(12, available) * 1000) / 1000
+    if size < 4 or size > available:
+        raise FillFailedError(detail="the list labels or selection do not fit the widget")
+    step = pitch * size
+    capacity = math.floor(inner / step + 1e-9)
+    start = choice.viewport(capacity)
+    if not start <= first <= last < start + capacity:
+        raise FillFailedError(detail="list widgets cannot show the same selected rows")
+    inset = border + padding * size
+    selected = set(choice.indices)
+    data = bytearray(b"/Tx BMC" + _LIST_MARK)
+    lines = bytearray(b"q BT /Body " + _numbers(size) + b" Tf")
+    stride = 2 if style.embedded is not None else 1
+    for i in range(start, min(len(labels), start + capacity)):
+        base = height - border - 0.05 - (i + 1 - start) * step
+        if i in selected:
+            data.extend(_BLUE + _numbers(border, base, width - 2 * border, step) + b" re f Q\n")
+        x = inset + (width - 2 * inset - advances[i] * size) * style.alignment / 2
+        y = base + (step - (top + bottom) * size / 1000) / 2
+        shown = codes[stride * offsets[i] : stride * offsets[i + 1]]
+        lines.extend(b" " + (b"1 g" if i in selected else _colour(style.colour)))
+        lines.extend(b" 1 0 0 1 " + _numbers(x, y) + b" Tm <" + shown.hex().encode() + b"> Tj")
+        if len(data) + len(lines) > 65536:
+            raise FillFailedError(detail="list appearance exceeds 64 KiB")
+    return bytes(data + lines) + b" ET Q EMC"
+
+
 def appearance(
     widget: Widget,
     rows: list[AppearanceStream],
@@ -413,6 +476,7 @@ def appearance(
     *,
     multiline: bool,
     written: bool,
+    choice: Selection | None = None,
 ) -> TextStream:
     """Build from the input. On reopen return the actual selected stream."""
     assert isinstance(widget.rect, Rect) and isinstance(widget.annotation_flags, int)
@@ -435,6 +499,8 @@ def appearance(
     if border * 2 >= min(width, height):
         raise FillFailedError(detail="text border fills the rectangle")
     stroke = style.strokes.get((widget.ref.object_number, widget.ref.generation))
+    list_box = choice is not None and choice.labels is not None
+    measure = multiline or choice is not None
     if not rows and widget.appearance is None and not written:
         before = _frame(widget, width, height, border)
     else:
@@ -456,13 +522,15 @@ def appearance(
         if written:
             return TextStream(row.bbox.width, row.bbox.height, row.data, stroke)
         if stroke is None:
-            before, line_width = _decoration(row.data, multiline=multiline)
+            before, line_width = _decoration(row.data, multiline=measure, list_box=list_box)
         else:
             if len(row.data) > 65536:
                 raise FillFailedError(detail="text appearance exceeds 64 KiB")
-            before, line_width = _named_border(row.data, stroke, row.bbox, multiline=multiline)
+            before, line_width = _named_border(
+                row.data, stroke, row.bbox, multiline=measure, list_box=list_box
+            )
         border = max(border, line_width)
-        if multiline and 2 * border >= min(width, height):
+        if measure and 2 * border >= min(width, height):
             raise FillFailedError(detail="text border fills the rectangle")
         if before.strip():
             # Keep the coordinate system of painted art. Without decoration
@@ -470,7 +538,12 @@ def appearance(
             if abs(row.bbox.width - width) > 0.1 or abs(row.bbox.height - height) > 0.1:
                 raise FillFailedError(detail="text appearance does not fit the widget")
             width, height = row.bbox.width, row.bbox.height
-    data = before + _span(value, style, width, height, border, multiline)
+    if choice is not None and choice.labels is not None:
+        data = before + _list_span(choice, style, width, height, border)
+    else:
+        # Leave space for a viewer's dropdown control at the right edge.
+        room = width if choice is None else width - min(18, height)
+        data = before + _span(value, style, room, height, border, multiline)
     if len(data) > 65536:
         raise FillFailedError(detail="text appearance exceeds 64 KiB")
     return TextStream(width, height, data, stroke)

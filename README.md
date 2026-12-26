@@ -309,7 +309,7 @@ print(edited.page_count, len(edited.data))  # written anew, then checked
 decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
 do alone.
 
-### Filling checkboxes, radio buttons and text (development branch after 1.0)
+### Filling forms (development branch after 1.0)
 
 For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a
 single-line text field named `name`, read both references from the same
@@ -414,6 +414,36 @@ keeps it on. To clear a group, pass the `Off` name from one widget.
 Groups with NoToggleToOff refuse that request. A single session can
 combine radio buttons, text and checkboxes.
 
+For a combo box or list, pass an option from the field's own `options`.
+This example picks the entry with export code `"b"` in the combo box
+`colour` and two entries in the multi-select list `palette`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (colour,) = (f for f in form if f.name == "colour")
+    (palette,) = (f for f in form if f.name == "palette")
+    if not isinstance(colour.options, tuple) or not isinstance(palette.options, tuple):
+        raise ValueError("Missing or unreadable options")
+    (blue,) = (o for o in colour.options if o.export == "b")
+    picks = (palette.options[0], palette.options[2])
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(colour.ref, blue))
+session.add(pdfacts.Fill(palette.ref, picks))
+filled = session.apply().data
+```
+
+The saved value contains export codes. The form shows the corresponding
+labels and highlights the selected list rows. Pass `()` to clear either
+kind of field. A cleared list still shows its options. For Chinese labels
+use a font that covers them, for example
+`pdfacts.Fill(palette.ref, picks, font=ttf_bytes, subset=True)`.
+Editable combo boxes, ambiguous options and selections that cannot all
+be shown together fail the session.
+
 The session verifies the new file before returning it. Read `fields()`
 again on `filled` before replacing or clearing a value, since a full
 rewrite can change the object numbers. A reference carries no file
@@ -421,12 +451,13 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-checkboxes),
-[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-text),
-[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#choosing-a-font),
-[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#subsetting-a-font),
-[Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-multiline-text)
-and [Filling radio buttons](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-radio-buttons)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#choosing-a-font),
+[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#subsetting-a-font),
+[Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-multiline-text),
+[Filling radio buttons](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-radio-buttons)
+and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-combo-boxes-and-lists)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

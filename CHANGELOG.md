@@ -38,6 +38,12 @@ may break callers.
   a group that allows it. A session can also fill checkboxes and text.
   The save verifies every selection and reuses the existing appearance
   streams. See `Capability.FILL_RADIO`.
+- `Fill(ref, option)` selects an existing `ChoiceOption` in a combo box
+  or list (#359). Pass a tuple to select several options on a list
+  that allows it, or `()` to clear. The session saves exports in option
+  order, draws labels and highlights selected list rows. Choice fields
+  can share fonts and a verified save with text fields. See
+  `Capability.FILL_CHOICES`.
 
 ## Unreleased
 

@@ -17,8 +17,9 @@ from pdfacts.core.limits import Limits
 from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef
 from pdfacts.core.strings import Name
 from pdfacts.core.values import Unknown
+from pdfacts.forms.edit.choices import Selection, selection
 from pdfacts.forms.edit.text import appearance
-from pdfacts.forms.model import Field, FieldType, Widget
+from pdfacts.forms.model import ChoiceOption, Field, FieldType, Widget
 from pdfacts.forms.reader import fields, widgets
 
 __all__ = ["Fill"]
@@ -31,19 +32,23 @@ _RADIOS_IN_UNISON = 1 << 25
 
 @dataclass(frozen=True, slots=True)
 class Fill:
-    """Set one AcroForm checkbox, radio group or plain text field in an EditSession.
+    """Set one AcroForm button, plain text field, combo box or list in an EditSession.
 
     - `field_ref`: The indirect terminal field's reference from fields() on
       the session's input. References are local to those exact bytes.
     - `value`: True checks a checkbox and False clears it. For a radio
       group pass the exact Name from the chosen widget's states. The Off
       name clears a group that allows it. Export strings are separate.
+      For a combo box or list, pass a ChoiceOption from field.options.
+      A list allowing multiple selections accepts a tuple of options.
+      An empty tuple clears a choice field. Labels are drawn and export
+      values are saved in option order.
       A string replaces plain text. The empty string clears it. Only a field with
       the effective Multiline flag accepts CR, LF and CRLF and wraps
       automatically. Wrapping affects the appearance only. Unsupported
       fonts, characters or layouts and overflow in any widget raise
       FillFailedError on apply().
-    - `font`: For text only, an explicit standard Latin face name such as
+    - `font`: For text or choice labels, an explicit Latin face name such as
       "Helvetica" or the bytes of a static TrueType font that you may embed.
       The latter requires pdfacts[fonts]. None keeps the original font
       rules. The choice applies to this edit's appearances only.
@@ -56,19 +61,21 @@ class Fill:
     """
 
     field_ref: FieldRef
-    value: bool | str | Name
+    value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...]
     font: str | bytes | None = field(default=None, kw_only=True, repr=False)
     subset: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
             raise TypeError("field_ref must be a FieldRef")
-        if type(self.value) not in (bool, str, Name):
-            raise TypeError("a fill value must be a bool, str or Name")
-        if self.font is not None and (
-            type(self.font) not in (str, bytes) or type(self.value) is not str
+        if type(self.value) not in (bool, str, Name, ChoiceOption, tuple) or (
+            isinstance(self.value, tuple) and any(type(o) is not ChoiceOption for o in self.value)
         ):
-            raise TypeError("font must be a name or bytes and applies only to text")
+            raise TypeError("expected a bool, str, Name, ChoiceOption or tuple of ChoiceOptions")
+        if self.font is not None and (
+            type(self.font) not in (str, bytes) or isinstance(self.value, (bool, Name))
+        ):
+            raise TypeError("font must be a name or bytes for text or choice labels")
         if type(self.subset) is not bool:
             raise TypeError("subset must be a bool")
         if self.subset and not isinstance(self.font, bytes):
@@ -85,8 +92,22 @@ def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, Fill]:
     requested: dict[FieldRef, Fill] = {}
     for op in operations:
         _object(op.field_ref)
-        if requested.setdefault(op.field_ref, op) != op:
-            raise FillFailedError(detail="conflicting values, fonts or subset modes for one field")
+        previous = requested.setdefault(op.field_ref, op)
+        if previous == op:
+            continue
+        # A multi-selection is unordered. Keep repetitions for the
+        # duplicate-pick check when resolving the field's /Opt.
+        if (
+            isinstance(previous.value, (tuple, ChoiceOption))
+            and isinstance(op.value, (tuple, ChoiceOption))
+            and previous.font == op.font
+            and previous.subset == op.subset
+        ):
+            left = previous.value if isinstance(previous.value, tuple) else (previous.value,)
+            right = op.value if isinstance(op.value, tuple) else (op.value,)
+            if len(left) == len(right) <= 4096 and Counter(left) == Counter(right):
+                continue
+        raise FillFailedError(detail="conflicting values, fonts or subset modes for one field")
     return requested
 
 
@@ -119,8 +140,12 @@ def _multiline(field: Field) -> bool:
     return isinstance(field.field_flags, int) and bool(field.field_flags & _MULTILINE)
 
 
-def _check_field(field: Field, names: Counter, value: bool | str | Name) -> None:
-    kind = {bool: FieldType.CHECKBOX, str: FieldType.TEXT, Name: FieldType.RADIO}[type(value)]
+def _check_field(field: Field, names: Counter, value: object) -> None:
+    if isinstance(value, (ChoiceOption, tuple)):
+        # selection() already checked the kind and flags.
+        kind = field.type
+    else:
+        kind = {bool: FieldType.CHECKBOX, str: FieldType.TEXT, Name: FieldType.RADIO}[type(value)]
     if field.type is not kind or field.in_form is not True:
         raise FillFailedError(detail=f"the field is not a known AcroForm {kind.value}")
     if not isinstance(field.name, str) or not field.name or names[field.name] != 1:
@@ -274,6 +299,7 @@ class _Plan:
     pages: list[tuple]
     changes: tuple[ButtonChange | TextChange, ...]
     radio_signature: bytes | None
+    choice_signature: bytes | None
 
 
 def _subset_tag(data: bytes, characters: str, used: set[str]) -> str:
@@ -298,6 +324,7 @@ def _programs(
     document: Document,
     found: tuple[Field, ...],
     requests: dict[int, Fill],
+    choices: dict[int, Selection],
     deadline: Callable[[], None],
 ) -> dict[bytes, EmbeddedFont]:
     """Assign one CID space per distinct caller program in this batch."""
@@ -307,7 +334,8 @@ def _programs(
     for i, op in requests.items():
         if not isinstance(op.font, bytes):
             continue
-        assert isinstance(op.value, str)
+        chars = choices[i].text if i in choices else op.value
+        assert isinstance(chars, str)
         if len(op.font) > 16 * 1024 * 1024:
             raise FillFailedError(detail="the font exceeds 16 MiB")
         if modes.setdefault(op.font, op.subset) != op.subset:
@@ -317,11 +345,10 @@ def _programs(
             if remaining < 0:
                 raise FillFailedError(detail="the fonts exceed 32 MiB")
             needed[op.font] = set()
-        if len(op.value) > 4096:
+        if len(chars) > 4096:
             raise FillFailedError(detail="text exceeds the 4096-character limit")
         # Hard breaks consume field length and line height, never CIDs.
-        chars = op.value
-        if _multiline(found[i]):
+        if i not in choices and _multiline(found[i]):
             chars = chars.replace("\r", "").replace("\n", "")
         for char in chars:
             if not (
@@ -359,6 +386,7 @@ def _plan(
     document: Document,
     found: tuple[Field, ...],
     requests: dict[int, Fill],
+    choices: dict[int, Selection],
     programs: dict[bytes, EmbeddedFont],
     *,
     written: bool,
@@ -367,7 +395,11 @@ def _plan(
     names = Counter(f.written_name for f in found)
     for i in targets:
         _check_field(found[i], names, targets[i])
-    texts = {i: value for i, value in targets.items() if isinstance(value, str)}
+    texts = {
+        i: choices[i].text if i in choices else value
+        for i, value in targets.items()
+        if i in choices or isinstance(value, str)
+    }
     styles = {}
     if texts:
         overrides = []
@@ -379,6 +411,8 @@ def _plan(
                 tuple(_object(found[i].ref) for i in texts), tuple(overrides)
             )
         for i, style in zip(texts, resolved, strict=True):
+            if i in choices and style.max_length is not None:
+                raise FillFailedError(detail="unexpected /MaxLen on a choice field")
             choice = requests[i].font
             if isinstance(choice, bytes):
                 style = replace(style, embedded=programs[choice])
@@ -426,7 +460,7 @@ def _plan(
                 seen.add(obj)
                 if i in texts:
                     multiline = _multiline(field)
-                    if multiline:
+                    if multiline or i in choices:
                         document._deadline()
                     stream = appearance(
                         widget,
@@ -435,6 +469,7 @@ def _plan(
                         texts[i],
                         multiline=multiline,
                         written=written,
+                        choice=choices.get(i),
                     )
                     remaining -= len(stream.data)
                     if remaining < 0:
@@ -448,7 +483,9 @@ def _plan(
                         widget.border_colour,
                         widget.background_colour,
                     )
-                    expected[i] = replace(field, value=texts[i])
+                    expected[i] = replace(
+                        field, value=choices[i].exports if i in choices else texts[i]
+                    )
                 elif i in radios:
                     state = radios[i].select(widget, field, written=written)
                     pair = _pair(widget, normal[widget.ref])
@@ -486,11 +523,23 @@ def _plan(
         if not refs[i]:
             raise FillFailedError(detail="the text field has no widgets on a page")
         changes.append(
-            TextChange(_object(found[i].ref), tuple(refs[i]), text, styles[i], tuple(streams[i]))
+            TextChange(
+                _object(found[i].ref),
+                tuple(refs[i]),
+                text,
+                styles[i],
+                tuple(streams[i]),
+                choices[i].change() if i in choices else None,
+            )
         )
+    choice_signature = None
+    if choices:
+        selected = tuple(c for c in changes if isinstance(c, TextChange) and c.choice is not None)
+        with document._access() as access:
+            choice_signature = access.choice_signature(selected, written=written)
     if document.warnings or isinstance(document.trailer_size, Unknown):
         raise FillFailedError(detail="the file gives warnings or has no usable trailer size")
-    return _Plan(tuple(expected), pages, tuple(changes), signature)
+    return _Plan(tuple(expected), pages, tuple(changes), signature, choice_signature)
 
 
 def filled(
@@ -506,8 +555,19 @@ def filled(
     with _open(data, password, limits, deadline) as source:
         found = _fields(source)
         targets = _positions(found, requested)
-        programs = _programs(source, found, targets, deadline)
-        plan = _plan(source, found, targets, programs, written=False)
+        choices = {
+            i: selection(found[i], op.value)
+            for i, op in targets.items()
+            if isinstance(op.value, (ChoiceOption, tuple))
+        }
+        programs = _programs(source, found, targets, choices, deadline)
+        plan = _plan(source, found, targets, choices, programs, written=False)
+        if any(c.shifted for c in choices.values()):
+            # A later, shorter list widget changed the common /TI. We
+            # now have the maximum across every page. One more pass
+            # suffices even for several lists, before any write.
+            del plan
+            plan = _plan(source, found, targets, choices, programs, written=False)
         with source._access() as access:
             data = access.write_fields(plan.changes)
     deadline()
@@ -524,11 +584,13 @@ def filled(
             for before, now in zip(plan.fields, after, strict=True)
         ):
             raise FillFailedError(detail="the written fields differ from the requested result")
-        checked = _plan(result, after, targets, programs, written=True)
+        checked = _plan(result, after, targets, choices, programs, written=True)
         if checked.pages != plan.pages:
             raise FillFailedError(detail="a page, widget or appearance changed unexpectedly")
         if checked.radio_signature != plan.radio_signature:
             raise FillFailedError(detail="radio options or appearance resources changed")
+        if checked.choice_signature != plan.choice_signature:
+            raise FillFailedError(detail="choice options, defaults or declarations changed")
         with result._access() as access:
             access.verify_fields(checked.changes)
         return data, result.page_count
