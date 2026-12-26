@@ -104,6 +104,25 @@ class RecoveredBytes:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckboxChange:
+    """Indirect objects in one specific file, and a decoded PDF name without its slash."""
+
+    field: tuple[int, int]
+    widgets: tuple[tuple[int, int], ...]
+    state: bytes
+
+
+class CheckboxWriter(Protocol):
+    """Write all changes together. Check the links and declarations in each file."""
+
+    incremental_save: bool
+
+    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes: ...
+
+    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class DecryptedBytes:
     """An encrypted file as QPDF reads it, written anew without encryption."""
 

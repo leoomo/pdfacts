@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from itertools import chain
 from types import MappingProxyType
 from typing import NamedTuple, cast
 
@@ -44,6 +45,7 @@ from pdfacts.backends.protocols import (
     AnnotationEntry,
     AppearanceStreamRow,
     Box,
+    CheckboxChange,
     ColoursUsed,
     Components,
     ContentsForm,
@@ -1246,6 +1248,49 @@ class QpdfDocument:
         finally:
             for source in sources:
                 source.close()
+
+    # CheckboxWriter. A new private view keeps mutations and save-time
+    # warnings out of the reader, even if a later check fails.
+    incremental_save = False
+
+    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            targets = [_checkbox_objects(pdf, change) for change in changes]
+            for change, (field, widgets) in zip(changes, targets, strict=True):
+                # Name(str) would re-encode non-UTF-8 names. Quote every byte,
+                # including delimiters, and parse just this one name.
+                value = pikepdf.Object.parse(b"/" + b"".join(b"#%02X" % b for b in change.state))
+                field["/V"] = value
+                for widget in widgets:
+                    widget["/AS"] = value
+            written = io.BytesIO()
+            # Keep existing streams encoded as supplied, including the two
+            # appearances. Leave XMP alone, as in rewrite_decrypted.
+            pdf._save(
+                written,
+                deterministic_id=True,
+                fix_metadata_version=False,
+                compress_streams=False,
+                stream_decode_level=pikepdf.StreamDecodeLevel.none,
+            )
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned while filling the form")
+            return written.getvalue()
+
+    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            for change in changes:
+                field, widgets = _checkbox_objects(pdf, change)
+                # The public field value can be inherited. Require the entry
+                # on the actual terminal field and every widget's own /AS.
+                for obj, key in chain([(field, "/V")], ((w, "/AS") for w in widgets)):
+                    value = obj.get(key)
+                    if not isinstance(value, pikepdf.Name) or _name_bytes(value) != change.state:
+                        raise EngineFailure(FailureKind.FORMAT, f"wrong written checkbox {key}")
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written form")
 
     def suspect_font(self, index: int) -> bool:
         """A cheap reason to ask PDFium for *its* page. No stream data here.
@@ -2598,6 +2643,87 @@ def _reads_as_written(data: bytes, password: str | None) -> bool:
         for source in sources:
             source.close()
     return True
+
+
+def _check_form_write(pdf: pikepdf.Pdf) -> None:
+    """A full rewrite is unsuitable even for a signature outside /Fields.
+
+    Look in direct dictionaries too, including those inside arrays. Each
+    indirect object is a root of its own walk, so cycles cost no more.
+    """
+    if pdf.is_encrypted or _lost_encryption(pdf):
+        raise EngineFailure(FailureKind.FORMAT, "the input is encrypted")
+    form = pdf.Root.get("/AcroForm")
+    if not isinstance(form, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, "no AcroForm dictionary")
+    if "/XFA" in form:
+        raise EngineFailure(FailureKind.FORMAT, "XFA forms cannot be filled")
+    if form.get("/NeedAppearances", False) is not False:
+        raise EngineFailure(FailureKind.FORMAT, "the form requests /NeedAppearances")
+    signed = "a full rewrite cannot preserve a signature"
+    if "/Perms" in pdf.Root or _integer(form.get("/SigFlags", 0)) != 0:
+        raise EngineFailure(FailureKind.FORMAT, signed)
+    for root in chain([pdf.trailer], pdf.objects):
+        pending = [root]
+        while pending:
+            obj = pending.pop()
+            if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
+                if (
+                    "/ByteRange" in obj
+                    or _subtype_is(obj.get("/Type"), b"Sig")
+                    or _subtype_is(obj.get("/Type"), b"DocTimeStamp")
+                    or _subtype_is(obj.get("/FT"), b"Sig")
+                ):
+                    raise EngineFailure(FailureKind.FORMAT, signed)
+                obj = obj.values()
+            elif not isinstance(obj, pikepdf.Array):
+                continue
+            pending.extend(
+                item
+                for item in obj
+                if isinstance(item, (pikepdf.Dictionary, pikepdf.Array)) and not item.is_indirect
+            )
+
+
+def _checkbox_objects(pdf: pikepdf.Pdf, change: CheckboxChange):
+    """The reader found the page widgets through /Annots. Require that
+    list to cover exactly the widget objects of this field, also after save.
+    """
+    field = pdf.get_object(change.field)
+    if not isinstance(field, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, "no such checkbox field")
+    kids = field.get("/Kids")
+    if kids is None:
+        widgets = [field]
+    elif isinstance(kids, pikepdf.Array):
+        widgets = list(kids)
+    else:
+        raise EngineFailure(FailureKind.FORMAT, "invalid checkbox /Kids")
+    for widget in widgets:
+        if (
+            not isinstance(widget, pikepdf.Dictionary)
+            or widget.get("/Subtype") != pikepdf.Name.Widget
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "invalid checkbox widget")
+        if kids is not None:
+            parent = widget.get("/Parent")
+            if not isinstance(parent, pikepdf.Dictionary) or parent.objgen != change.field:
+                raise EngineFailure(FailureKind.FORMAT, "the widget belongs to another field")
+            if any(key in widget for key in ("/V", "/FT", "/Ff", "/T", "/Kids")):
+                raise EngineFailure(FailureKind.FORMAT, "a separate widget has field entries")
+        ap = widget.get("/AP")
+        normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
+        if not isinstance(normal, pikepdf.Dictionary) or len(normal) != 2:
+            raise EngineFailure(FailureKind.FORMAT, "no checkbox appearance pair")
+        for appearance in normal.values():
+            if (
+                not isinstance(appearance, pikepdf.Stream)
+                or appearance.get("/Subtype") != pikepdf.Name.Form
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "a checkbox appearance is no form stream")
+    if sorted(w.objgen for w in widgets) != sorted(change.widgets):
+        raise EngineFailure(FailureKind.FORMAT, "checkbox widgets differ between /Kids and /Annots")
+    return field, widgets
 
 
 def _lost_encryption(pdf: pikepdf.Pdf) -> bool:

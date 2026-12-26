@@ -1803,6 +1803,7 @@ and are readable under the same names.
 | `RecoveryFailedError` | `PdfactsError` | `detail` | recovery did not produce a usable file |
 | `NotEncryptedError` | `PdfactsError` | - | `decrypt()` was given a file both engines read as not encrypted |
 | `DecryptionFailedError` | `PdfactsError` | `detail` | `decrypt()` refused the file, or its result failed a check |
+| `FillFailedError` | `PdfactsError` | `detail` | a checkbox fill is unsupported or failed verification (development branch after 1.0) |
 | `UnsupportedError` | `PdfactsError` | `capability` | a feature was asked for that this version does not have; every capability of this version is available, so it does not occur |
 | `ClosedError` | `PdfactsError` | - | a document or page was used after it was closed |
 | `ConfigurationError` | `PdfactsError` | - | the runtime was configured with another font policy than the one it started with; there is one policy, so it does not occur |
@@ -1820,6 +1821,11 @@ pypdfium2, is raised as `EngineError`. A message QPDF writes to pikepdf's
 logger, such as one about a page tree it repairs, is not an error and not
 among a document's warnings; Python's logging prints it to standard error
 where nothing else handles it.
+
+The session entries below describe the release operations. On the development
+branch after 1.0, `add()` also accepts `Fill`. The errors and rules for a
+session containing it are given under "Filling checkboxes". The recovery and
+decryption rules apply to sessions without a `Fill`.
 
 What each entry raises (measured, 2026-10-06):
 
@@ -2040,6 +2046,64 @@ bytes again, except where the result is encrypted.
 other limits hold as in recover() and decrypt(), for a rebuilt file as for any
 input. `apply()` leaves the session as it was: it can be applied again, and an
 operation added later counts from then on.
+
+### Filling checkboxes
+
+On the development branch after 1.0 (#348), a session of one or more
+`Fill(field_ref, value)` operations checks (`True`) or clears (`False`)
+AcroForm checkboxes. Construction requires a `FieldRef` and an actual
+`bool`, otherwise it raises `TypeError`. Take the reference from `fields()`
+on the exact input. An object number and generation identify a terminal
+field only within that file. A reference cannot detect reuse with another
+file that happens to have a field at the same address.
+
+Identical requests collapse to one. Conflicting requests for one field
+fail in either order. Combining `Fill` with `Rewrite` or `Decrypt` fails
+explicitly. Recovery can change the targets and decryption has its own
+verification contract. A failed session returns no bytes. The session
+retains its operations and the original input.
+
+- The field needs an indirect reference, a unique, nonempty qualified
+  name and a known writable checkbox type under the usual inheritance
+  rules. Every widget must link to the field tree. The target's widgets
+  must be indirect and occur once each on the pages, either merged with
+  the field or exactly its `/Kids`. Separate widgets cannot carry their
+  own `/FT`, `/Ff`, `/V`, `/T` or `/Kids`. They need a rectangle with area
+  and known flags without ReadOnly or Locked. A written `/P` must agree
+  with the page.
+- Each target widget needs exactly two distinct normal appearance streams
+  of subtype `/Form` in its `/AP /N` states dictionary, with usable bounding
+  boxes and matrices. One state is `Off`. The other must have the same
+  nonempty name on all the field's widgets, at most 85 bytes so that the
+  widget reader compares it with PDFium. Existing field and widget states,
+  where present, must agree and name one of the two states.
+- QPDF writes the selected name's exact bytes to the terminal field's
+  `/V` and every widget's `/AS`. The default `/DV`, unrelated fields and
+  appearance streams are left alone. There is no appearance generation,
+  flattening, script execution or calculation of dependent fields.
+- The save is a deterministic full rewrite. Encrypted files, XFA,
+  `/NeedAppearances`, signature fields, nonzero `/SigFlags`, catalog
+  `/Perms`, signature dictionaries and `/ByteRange` entries are refused.
+  This checks for indicators in the current file. It does not validate
+  signatures or examine superseded revisions.
+- The result reopens without a password. Both reads require usable object
+  identity, page count, trailer size and no document or writer warnings.
+  Fields are paired in tree order and widgets by page and position in
+  `/Annots`. Object numbers can change. The checks compare the fields,
+  page geometry, widget links, rectangles, flags, states and export values,
+  and the target pairs' decoded bytes, boxes and matrices. Each written
+  widget must select the expected stream by its reference in the new file.
+  This verifies the selection. Only a viewer that draws widgets can show
+  what the existing appearances look like.
+
+`apply()` raises `FillFailedError` on a refused change, a writer failure or
+failed verification. The errors of opening the input and reading the form,
+including password, engine and limit errors, still apply. `max_bytes`
+holds the input. One deadline covers planning, writing and verification.
+Page, object, pre-load and annotation count limits apply on both reads.
+On each page holding a target, `appearances()` has an 8 MiB decoded data
+budget shared across that page's appearances. If either target state
+cannot be checked within it, the fill fails. No page is rendered.
 
 ## Decryption
 

@@ -31,7 +31,36 @@ on. Three states are used throughout:
 | Appearance streams of annotations under a byte bound (`appearances()`) | proven | `tests/test_appearance_streams.py`, `tests/test_backend_qpdf_appearances.py`; constructed files, no corpus run recorded (#192) |
 | Scripts under a byte bound (`scripts()`) | proven | `tests/test_inspection_actions.py`; on the corpus, compared with what pikepdf reads for the same actions in the 160 forms and general files that open: 754 scripts, 13 `/Fields`, 13 `/Flags`, all equal (PR #232, one platform, not a three-platform gate); `bench/gates/damage.py` calls it on files made from 51 corpus files |
 | The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
+| Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`, development branch after 1.0) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
+
+## Checkbox round trips
+
+On the development branch after 1.0 (#348), QPDF can set a checkbox's
+`/V` and each widget's `/AS` without regenerating the appearances. The
+constructed tests cover shared fields, inherited flags, object renumbering,
+escaped delimiters and names in UTF-8 and Latin-1. With PDFium's form
+environment enabled, the centre pixel of a synthetic white box with a black
+mark is 255, 0, 255 in grey before checking, after checking and after
+clearing it. The library's ordinary rendering leaves the pixel white.
+The tests also supply wrong results to the verifier, including a missed
+widget, swapped streams, changed defaults and an unrelated field change.
+
+On 2026-12-26 on macOS arm64, all 104 form corpus files matched their
+manifest hashes. Of the 60 containing checkboxes, 42 had at least one
+candidate with a writable field flag, indirect references and a common
+pair of state names including `Off`. Each candidate file was tried in
+memory with the first such field and again with all such fields together.
+In 37 files both runs checked and then cleared the boxes, reading fresh
+references for the second save. The batch runs covered 794 fields and
+806 widgets. For 708 fields the on name differed from `Yes`. Reversing the
+order of the check requests gave identical bytes in all 37 files.
+
+For the other 18 files with checkboxes the first checkbox was tried.
+Across the 60 files, the first reported reasons for the 23 refusals were
+encryption (11), signature indicators (3), a missing state pair (7),
+incompatible states across widgets (1) and widget flags (1). These counts
+describe the requests tried. They do not classify every field in a file.
 
 ## Milestone M0: install gate
 

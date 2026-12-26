@@ -28,6 +28,8 @@ from pdfacts.backends.protocols import (
     AppearanceDrawing,
     AppearanceStreamRow,
     Box,
+    CheckboxChange,
+    CheckboxWriter,
     ColoursUsed,
     ContentText,
     DecryptedOtherwise,
@@ -57,6 +59,7 @@ from pdfacts.core.errors import (
     DamagedFileError,
     EmptyInputError,
     EngineError,
+    FillFailedError,
     LimitExceededError,
     LimitUncheckedError,
     NotPdfError,
@@ -280,6 +283,22 @@ class FeatureAccess:
     def lost_encryption(self) -> bool:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
+
+    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes:
+        """A new file made from the input, without modifying this document."""
+        writer: CheckboxWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.write_checkboxes(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None:
+        """Check the written objects, using the written file's own references."""
+        writer: CheckboxWriter = self._qpdf_ready()
+        _translated(
+            lambda: writer.verify_checkboxes(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
 
     def misread(self) -> bool:
         """Whether QPDF has warned that it mis-read an object."""

@@ -1926,10 +1926,13 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of the operations changes nothing.
 
+One or more `Fill` operations set checkboxes in a full rewrite of an
+unencrypted, unsigned AcroForm. Use them in a session of their own.
+
 #### EditSession.add
 
 ```python
-EditSession.add(operation: Rewrite | Decrypt) -> EditSession
+EditSession.add(operation: Rewrite | Decrypt | Fill) -> EditSession
 ```
 
 One more operation; the order in which they are added changes nothing.
@@ -1946,6 +1949,11 @@ Raises what recover() raises for a `Rewrite` and what decrypt()
 raises for a `Decrypt`. A file that failed a check is not returned.
 max_bytes holds the input, and deadline_seconds counts from the start
 of apply(). The session stays as it is and can be applied again.
+
+For `Fill`, raises the errors of opening and reading the form and
+FillFailedError on a conflicting, unsupported or unverifiable change,
+including combining Fill with Rewrite or Decrypt. See
+docs/conventions.md, "Filling checkboxes".
 
 ### Rewrite
 
@@ -1964,6 +1972,24 @@ class Decrypt:
 ```
 
 QPDF writes the file anew without its encryption (decrypt()'s operation).
+
+### Fill
+
+```python
+class Fill:
+    field_ref: FieldRef
+    value: bool
+```
+
+Check or uncheck one AcroForm checkbox in an EditSession.
+
+- `field_ref`: The indirect terminal field's reference from fields() on
+  the session's input. References are local to those exact bytes.
+- `value`: True for the existing on state, False for Off. Only bool
+  is accepted.
+
+The session sets the field and all its widgets together. Re-read the
+written file for its references. A full rewrite can renumber objects.
 
 ### Edited
 
@@ -2193,6 +2219,17 @@ class DecryptionFailedError(PdfactsError):
 `decrypt()` could not write the file, or the result failed a check.
 
 - `detail`: What failed, for people.
+
+### FillFailedError
+
+```python
+class FillFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot safely fill the requested fields or verify its result.
+
+- `detail`: What prevented the fill, for people.
 
 ### UnsupportedError
 
@@ -2425,6 +2462,7 @@ class Capability(StrEnum):
     DECRYPTION = "decryption"
     ANNOTATIONS = "annotations"
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
+    FILL_CHECKBOXES = "fill-checkboxes"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2441,6 +2479,7 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `DECRYPTION`: `decrypt()`.
 - `ANNOTATIONS`: `annotations()`.
 - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
+- `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
 
 ### configure
 

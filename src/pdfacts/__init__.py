@@ -17,6 +17,7 @@ from pdfacts.core.errors import (
     DecryptionFailedError,
     EmptyInputError,
     EngineError,
+    FillFailedError,
     InputError,
     LimitError,
     LimitExceededError,
@@ -37,6 +38,7 @@ from pdfacts.core.strings import Name, NameEncoding
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.edit import Decrypt, Edited, EditSession, Rewrite
+from pdfacts.forms.edit import Fill
 from pdfacts.forms.model import (
     BorderStyle,
     ChoiceOption,
@@ -129,6 +131,8 @@ __all__ = [
     "Field",
     "FieldRef",
     "FieldType",
+    "Fill",
+    "FillFailedError",
     "FillRule",
     "FontPolicy",
     "Glyph",
