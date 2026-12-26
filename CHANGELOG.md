@@ -49,6 +49,10 @@ may break callers.
   appearances in the page content (#362). Reopening verifies the artwork,
   placements and retained annotations. `FlattenFailedError` reports a
   refused operation or failed verification. See `Capability.FLATTEN_FORMS`.
+- `FlattenForms()` also supports tagged AcroForms with verified widget
+  links (#364). The existing Form elements retain their positions and
+  accessibility text. They now point to marked page content in the copy.
+  The writer verifies the saved structure and parent mappings on reopen.
 
 ## Unreleased
 

@@ -493,6 +493,13 @@ for the supported subset. The copy may still contain links, other
 annotations and private data. Flattening provides no redaction, protection
 against edits or PDF/A guarantee.
 
+The same example works for [supported tagged forms](https://github.com/leoomo/pdfacts/blob/forms/flatten-tagged/docs/conventions.md#flattening-tagged-forms).
+For example, a visitor field between a heading and a link keeps its
+place in the reading order. Its existing Form tag points to the painted
+page content in the copy. A widget without a matching structure entry
+in a tagged file blocks the operation. No accessible text is generated
+and PDF/UA conformance is not assessed.
+
 ## Two engines, one answer
 
 | Engine | Binding | Used for |
