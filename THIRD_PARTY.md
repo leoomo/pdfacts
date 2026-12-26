@@ -90,7 +90,9 @@ Keep that notice and the accompanying `LICENSE.external` when redistributing
 the wheel. The default installation does not require fontTools.
 
 No font program is packaged with pdfacts. Callers supply any TrueType
-bytes and must have permission to embed the complete program in their
+bytes and must have permission to embed and distribute the full program
+or, with `subset=True`, to create, embed and distribute the subset.
+Callers are responsible for any licence notices that must accompany the
 output. The external display check used Ma Shan Zheng Regular from
 [Google Fonts](https://github.com/google/fonts/tree/main/ofl/mashanzheng)
 under the accompanying SIL Open Font License 1.1, copyright 2018 The Ma

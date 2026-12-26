@@ -1258,6 +1258,14 @@ class QpdfDocument:
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
 
+    def subset_tags(self) -> frozenset[str]:
+        tags: set[str] = set()
+        with self._own_view() as pdf:
+            _check_form_write(pdf, tags=tags)
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading font subset tags")
+        return frozenset(tags)
+
     def text_styles(
         self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
     ) -> tuple[TextStyle, ...]:
@@ -1304,7 +1312,7 @@ class QpdfDocument:
     def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
         with self._own_view() as pdf:
             _check_form_write(pdf)
-            verified: dict[bytes, tuple[int, int]] = {}
+            verified: dict[EmbeddedFont, tuple[int, int]] = {}
             for change in changes:
                 field, widgets = _field_objects(pdf, change)
                 if isinstance(change, TextChange):
@@ -2672,7 +2680,7 @@ def _reads_as_written(data: bytes, password: str | None) -> bool:
     return True
 
 
-def _check_form_write(pdf: pikepdf.Pdf) -> None:
+def _check_form_write(pdf: pikepdf.Pdf, *, tags: set[str] | None = None) -> None:
     """A full rewrite is unsuitable even for a signature outside /Fields.
 
     Look in direct dictionaries too, including those inside arrays. Each
@@ -2702,6 +2710,13 @@ def _check_form_write(pdf: pikepdf.Pdf) -> None:
                     or _subtype_is(obj.get("/FT"), b"Sig")
                 ):
                     raise EngineFailure(FailureKind.FORMAT, signed)
+                if tags is not None:
+                    for key in ("/BaseFont", "/FontName"):
+                        name = obj.get(key)
+                        if isinstance(name, pikepdf.Name) and re.match(
+                            rb"/[A-Z]{6}\+", bytes(name)
+                        ):
+                            tags.add(bytes(name)[1:7].decode("ascii"))
                 obj = obj.values()
             elif not isinstance(obj, pikepdf.Array):
                 continue
@@ -3040,13 +3055,16 @@ def _batch_fonts(pdf, changes):
     a matching program through a different CID mapping. Only share the
     unfiltered bytes there, never another edit's character codes.
     """
-    needed = {
-        c.style.embedded.program: c.style.embedded
+    # Program bytes alone identify a stream, never the character map or
+    # font dictionary. Preserve field order for deterministic allocation.
+    faces = dict.fromkeys(
+        c.style.embedded
         for c in changes
         if isinstance(c, TextChange) and c.value and c.style.embedded is not None
-    }
-    if not needed:
+    )
+    if not faces:
         return {}
+    needed = {font.program for font in faces}
     programs = {}
     sizes = {len(data) for data in needed}
     remaining = 32 * 1024 * 1024
@@ -3071,18 +3089,20 @@ def _batch_fonts(pdf, changes):
                 break
 
     bodies = {}
-    for program, font in needed.items():
+    for font in faces:
+        program = font.program
         descriptor, descendant, body = _font_entries_for_write(font)
         source = programs.get(program)
         if source is None:
             source = pdf.make_stream(program)
             source.Length1 = len(program)
+            programs[program] = source
         descriptor.FontFile2 = source
         descendant.FontDescriptor = pdf.make_indirect(descriptor)
         descendant.CIDToGIDMap = pdf.make_stream(_glyph_map(font))
         body.DescendantFonts = [pdf.make_indirect(descendant)]
         body.ToUnicode = pdf.make_stream(_unicode_map(font))
-        bodies[program] = pdf.make_indirect(body)
+        bodies[font] = pdf.make_indirect(body)
     return bodies
 
 
@@ -3099,8 +3119,8 @@ def _verify_embedded(resources, font: EmbeddedFont, verified) -> None:
     body = resources.Font.Body
     if not isinstance(body, pikepdf.Dictionary) or not body.is_indirect:
         raise EngineFailure(FailureKind.FORMAT, bad)
-    if font.program in verified:
-        if verified[font.program] != body.objgen:
+    if font in verified:
+        if verified[font] != body.objgen:
             raise EngineFailure(FailureKind.FORMAT, bad)
         return
     if (
@@ -3136,7 +3156,7 @@ def _verify_embedded(resources, font: EmbeddedFont, verified) -> None:
     program = child.FontDescriptor.FontFile2
     if not _program_stream(program, len(font.program)) or program.read_raw_bytes() != font.program:
         raise EngineFailure(FailureKind.FORMAT, bad)
-    verified[font.program] = body.objgen
+    verified[font] = body.objgen
 
 
 def _text_font(style: TextStyle) -> pikepdf.Dictionary:
@@ -3156,7 +3176,7 @@ def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
     if font is None:
         body = _text_font(change.style)
     elif change.value:
-        body = fonts[font.program]
+        body = fonts[font]
     else:
         body = None
     by_ref = dict(zip(change.widgets, change.streams, strict=True))

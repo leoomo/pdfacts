@@ -1982,6 +1982,7 @@ class Fill:
     value: bool | str
     _: KW_ONLY
     font: str | bytes | None = None
+    subset: bool = False
 ```
 
 Set one AcroForm checkbox or single-line text field in an EditSession.
@@ -1996,6 +1997,9 @@ Set one AcroForm checkbox or single-line text field in an EditSession.
   "Helvetica" or the bytes of a static TrueType font that you may embed.
   The latter requires pdfacts[fonts]. None keeps the original font
   rules. The choice applies to this edit's appearances only.
+- `subset`: True embeds only the glyphs needed from supplied TrueType
+  bytes across this session, including their components. Use only if
+  the licence permits subsetting. False keeps full-program embedding.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
@@ -2492,7 +2496,7 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
 - `FILL_TEXT`: `Fill` with single-line plain text in an `EditSession`.
   Explicit standard faces are included. Caller-supplied TrueType
-  programs additionally require the optional fonts extra.
+  programs, including opt-in subsets, require the optional fonts extra.
 
 ### configure
 

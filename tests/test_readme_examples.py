@@ -187,7 +187,7 @@ RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
 EDITING = "edited = pdfacts.EditSession(data)"
 FILLING = 'pdfacts.Fill(name.ref, "Müller")'
-CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes)'
+CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
 
 
 def run(block: str, given: dict | None = None) -> dict:

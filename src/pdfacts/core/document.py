@@ -288,10 +288,17 @@ class FeatureAccess:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
 
-    def embedded_font(self, program: bytes, characters: str) -> EmbeddedFont:
+    def subset_tags(self) -> frozenset[str]:
+        """Subset prefixes already in use in the input."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            writer.subset_tags, lambda failure: FillFailedError(detail=failure.detail)
+        )
+
+    def embedded_font(self, program: bytes, characters: str, tag: str | None) -> EmbeddedFont:
         """One checked program and the glyphs required across the batch."""
         return _translated(
-            lambda: read_font(program, characters),
+            lambda: read_font(program, characters, tag),
             lambda failure: FillFailedError(detail=failure.detail),
         )
 

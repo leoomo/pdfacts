@@ -2230,6 +2230,45 @@ scope, deadline and verification rules above still apply.
   stored and decoded, with at most 128 distinct profiles per read.
   The writer does not convert the profile to a device colour.
 
+### Subsetting a font
+
+On the development branch after 1.0 (#354), the keyword-only argument
+`subset=False` keeps the behaviour under "Choosing a font".
+`Fill(ref, text, font=program, subset=True)` requests a TrueType subset
+for this session. A non-boolean `subset` or `True` without font bytes
+raises `TypeError` on construction. The same font, character, layout,
+fit, deadline and verification checks apply to the original input.
+
+- Supply the complete, trusted program with the `fonts` extra installed.
+  The caller must have permission to subset, embed and distribute it
+  and meet any notice requirements. Only `fsType` 0 or 8 is accepted,
+  even on a clear. The no-subsetting bit rules out this mode. A failed
+  subset request raises `FillFailedError` without falling back to the
+  whole program or another face.
+- Requests using identical bytes in one session must agree on the mode,
+  including clears and repeated requests for a field. A conflict fails
+  the whole session. Nonempty fields share one subset per source program,
+  covering their combined characters, all required components and glyph
+  zero. A clear adds no glyphs and embeds no program for that widget.
+  The 16 MiB per program and 32 MiB per batch limits apply separately
+  to the input programs and the resulting programs.
+- The PostScript name gains six uppercase letters and a plus sign.
+  The original name must fit in 56 characters for a nonempty subset.
+  The tag derives from the input program and sorted characters, skipping
+  tags already present in the file or assigned earlier in field order.
+  The Type 0 font, descendant, descriptor and embedded PostScript name
+  agree. The writer preserves the original font dates and global bounds.
+- Placement and widths use the original metrics. CIDs stay in Unicode
+  order. The writer reopens the subset to check its checksum, rights,
+  names, character coverage, glyph count, outlines and horizontal metrics,
+  and takes the new glyph IDs from it. Reopening the PDF checks the actual
+  program bytes, dictionaries, links, widths, CID-to-glyph map,
+  `/ToUnicode` and widget commands.
+
+Use the original bytes again in a later session. A new subset leaves
+earlier resources in use by other fields intact. Editing fields together
+can save space. A subset need not make every file smaller.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

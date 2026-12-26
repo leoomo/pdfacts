@@ -38,6 +38,9 @@ class Fill:
       "Helvetica" or the bytes of a static TrueType font that you may embed.
       The latter requires pdfacts[fonts]. None keeps the original font
       rules. The choice applies to this edit's appearances only.
+    - `subset`: True embeds only the glyphs needed from supplied TrueType
+      bytes across this session, including their components. Use only if
+      the licence permits subsetting. False keeps full-program embedding.
 
     The session sets the field and all its widgets together. Re-read the
     written file for its references. A full rewrite can renumber objects.
@@ -46,6 +49,7 @@ class Fill:
     field_ref: FieldRef
     value: bool | str
     font: str | bytes | None = field(default=None, kw_only=True, repr=False)
+    subset: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
@@ -56,6 +60,10 @@ class Fill:
             type(self.font) not in (str, bytes) or type(self.value) is not str
         ):
             raise TypeError("font must be a name or bytes and applies only to text")
+        if type(self.subset) is not bool:
+            raise TypeError("subset must be a bool")
+        if self.subset and not isinstance(self.font, bytes):
+            raise TypeError("subset=True requires TrueType font bytes")
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
@@ -69,7 +77,7 @@ def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, Fill]:
     for op in operations:
         _object(op.field_ref)
         if requested.setdefault(op.field_ref, op) != op:
-            raise FillFailedError(detail="conflicting values or fonts for one field")
+            raise FillFailedError(detail="conflicting values, fonts or subset modes for one field")
     return requested
 
 
@@ -208,11 +216,30 @@ class _Plan:
     changes: tuple[CheckboxChange | TextChange, ...]
 
 
+def _subset_tag(data: bytes, characters: str, used: set[str]) -> str:
+    """Reserve six capital letters, avoiding existing and planned PDF subset tags."""
+    digest = hashlib.sha256(data)
+    digest.update(characters.encode("utf-16-be"))
+    start = int.from_bytes(digest.digest()[:8])
+    for offset in range(len(used) + 1):
+        number = start + offset
+        letters = []
+        for _ in range(6):
+            number, digit = divmod(number, 26)
+            letters.append(chr(65 + digit))
+        tag = "".join(letters)
+        if tag not in used:
+            used.add(tag)
+            return tag
+    raise FillFailedError(detail="no available font subset tag")
+
+
 def _programs(
     document: Document, requests: dict[int, Fill], deadline: Callable[[], None]
 ) -> dict[bytes, EmbeddedFont]:
     """Assign one CID space per distinct caller program in this batch."""
     needed: dict[bytes, set[str]] = {}
+    modes: dict[bytes, bool] = {}
     remaining = 32 * 1024 * 1024
     for op in requests.values():
         if not isinstance(op.font, bytes):
@@ -220,6 +247,8 @@ def _programs(
         assert isinstance(op.value, str)
         if len(op.font) > 16 * 1024 * 1024:
             raise FillFailedError(detail="the font exceeds 16 MiB")
+        if modes.setdefault(op.font, op.subset) != op.subset:
+            raise FillFailedError(detail="conflicting subset modes for one font")
         if op.font not in needed:
             remaining -= len(op.font)
             if remaining < 0:
@@ -241,11 +270,21 @@ def _programs(
         if len(needed[op.font]) > 4096:
             raise FillFailedError(detail="more than 4096 characters for one font")
     programs = {}
+    used = set()
+    if any(modes.values()):
+        with document._access() as access:
+            used.update(access.subset_tags())
+    output_left = 32 * 1024 * 1024
     for data, chars in needed.items():
         deadline()
+        characters = "".join(sorted(chars))
+        tag = _subset_tag(data, characters, used) if modes[data] else None
         with document._access() as access:
-            programs[data] = access.embedded_font(data, "".join(sorted(chars)))
+            programs[data] = access.embedded_font(data, characters, tag)
         deadline()
+        output_left -= len(programs[data].program)
+        if output_left < 0:
+            raise FillFailedError(detail="the resulting fonts exceed 32 MiB")
     return programs
 
 
