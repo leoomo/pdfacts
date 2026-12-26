@@ -2165,6 +2165,71 @@ Any refusal, including failure to verify one widget, fails the session.
   text-showing operator. This checks the saved appearance structurally.
   No viewer regeneration or rendering is part of the operation.
 
+### Choosing a font
+
+On the development branch after 1.0 (#352), the keyword-only argument
+`Fill(ref, text, font=...)` selects the face for the new normal
+appearances. Omitting it or supplying `None` keeps the rules under
+"Filling text". A boolean value with a font, or a font other than an
+actual `str`, `bytes` or `None`, raises `TypeError` on construction.
+Requests for the same field must agree on both the value and the
+choice of font. Unsupported choices fail the whole session with
+`FillFailedError` on application.
+
+The override still needs a supported default appearance for its size
+and colour. It replaces only the face, so the original name need not
+resolve to a usable font. The writer leaves the original `/DA`, shared
+`/DR`, defaults and other fields alone. The override is local to this
+edit. Specify it again when replacing or clearing the value. The field
+and widget checks, inherited alignment and length, fit, single-line
+scope, deadline and verification rules above still apply.
+
+- A name selects one of the twelve standard Latin faces by exact PDF
+  base name without a slash. Examples include `Helvetica`, `Times-Roman`
+  and `Courier-Bold`. The usual WinAnsi and Adobe glyph checks apply.
+  No font is fetched or looked up by host name.
+- Bytes require the optional `fonts` extra. Supply a trusted, complete
+  static TrueType program with monochrome `glyf` outlines. The caller
+  is responsible for permission to embed and distribute it. The writer
+  checks the program checksum and the OS/2 embedding flags. It accepts
+  installable or editable embedding, including the no-subsetting bit
+  (`fsType` 0, 8, 256 or 264). It embeds the full original bytes. This
+  can increase the output size substantially. A clear does not embed a
+  program for the cleared widget. A font collection, variable, colour
+  or CFF font, unavailable metrics or unsupported map fails the fill.
+- Supported input with a supplied program is printable ASCII, U+00A1
+  through U+00FF except the soft hyphen, U+3400 through U+4DBF and
+  U+4E00 through U+9FFF, plus `，。、！？：（）《》`. Every character needs
+  its own Unicode mapping to a nonzero glyph ID, a positive horizontal
+  advance and a usable outline except for space. The writer uses the
+  actual horizontal metrics, ink overhang and font box, with advances
+  rounded to thousandths of an em. It does no shaping, kerning,
+  bidirectional layout, normalization or fallback.
+- At most 16 MiB per program and 32 MiB of distinct programs per batch
+  are accepted, with at most 4096 distinct characters per program.
+  Character maps use formats 0, 4, 6 or 12, at most 32 encoding records,
+  65,536 groups per format 12 map and 262,144 codes across distinct
+  subtables. Compound expansion permits eight levels, 64 components and
+  65,536 outline points per glyph. The checks bound supported inputs.
+  They do not validate arbitrary fonts for safe use by another viewer.
+- A batch shares one Type 0 font per distinct program across its
+  nonempty targets. `Identity-H` codes are one-based CIDs assigned in
+  Unicode order. The CIDFontType2 descendant carries explicit widths,
+  a CID-to-glyph map and a descriptor with the full `/FontFile2`. A
+  `/ToUnicode` map records every code. A prior unfiltered font stream
+  with identical bytes can be reused across edits even when its old
+  maps differ. Reading candidate programs is limited to 32 MiB.
+  Reopening checks the actual dictionaries, links, widths, maps,
+  program bytes and selected commands. Object numbers may change.
+- An explicit choice also accepts a narrow additional border layout.
+  It uses a single named three-component ICC stroke and an opaque
+  graphics state, followed by a translated rectangular path along
+  the box edges. The stroke width counts towards the fit. Commands
+  and resources are preserved, with the graphics settings and decoded
+  profile checked again on reopen. Each profile is limited to 64 KiB
+  stored and decoded, with at most 128 distinct profiles per read.
+  The writer does not convert the profile to a device colour.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

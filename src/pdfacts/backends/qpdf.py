@@ -6,6 +6,7 @@ The only module allowed to import pikepdf.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import io
 import json
 import math
@@ -56,6 +57,7 @@ from pdfacts.backends.protocols import (
     DecryptedBytes,
     DecryptedOtherwise,
     EmbeddedFile,
+    EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
     FailureKind,
@@ -76,6 +78,7 @@ from pdfacts.backends.protocols import (
     RecoveredBytes,
     SelectedAppearance,
     StateKeys,
+    StrokeResources,
     TextChange,
     TextStyle,
     WalkedPath,
@@ -1255,10 +1258,16 @@ class QpdfDocument:
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
 
-    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]:
+    def text_styles(
+        self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
+    ) -> tuple[TextStyle, ...]:
         with self._own_view() as pdf:
             _check_form_write(pdf)
-            styles = tuple(_text_style(pdf, pdf.get_object(ref)) for ref in fields)
+            profiles: dict[tuple[int, int], bytes] = {}
+            styles = tuple(
+                _text_style(pdf, pdf.get_object(ref), override, profiles)
+                for ref, override in zip(fields, overrides, strict=True)
+            )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading text field styles")
             return styles
@@ -1267,9 +1276,10 @@ class QpdfDocument:
         with self._own_view() as pdf:
             _check_form_write(pdf)
             targets = [_field_objects(pdf, change) for change in changes]
+            fonts = _batch_fonts(pdf, changes)
             for change, (field, widgets) in zip(changes, targets, strict=True):
                 if isinstance(change, TextChange):
-                    _write_text(pdf, field, widgets, change)
+                    _write_text(pdf, field, widgets, change, fonts)
                     continue
                 # Name(str) would re-encode non-UTF-8 names. Quote every byte,
                 # including delimiters, and parse just this one name.
@@ -1294,10 +1304,11 @@ class QpdfDocument:
     def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
         with self._own_view() as pdf:
             _check_form_write(pdf)
+            verified: dict[bytes, tuple[int, int]] = {}
             for change in changes:
                 field, widgets = _field_objects(pdf, change)
                 if isinstance(change, TextChange):
-                    _verify_text(field, widgets, change)
+                    _verify_text(field, widgets, change, verified)
                     continue
                 # The public field value can be inherited. Require the entry
                 # on the actual terminal field and every widget's own /AS.
@@ -2728,7 +2739,9 @@ def _field_objects(pdf: pikepdf.Pdf, change: CheckboxChange | TextChange):
             if any(key in widget for key in ("/V", "/FT", "/Ff", "/T", "/Kids")):
                 raise EngineFailure(FailureKind.FORMAT, "a separate widget has field entries")
         if isinstance(change, TextChange):
-            _check_text_widget(widget, separate=kids is not None)
+            _check_text_widget(
+                widget, separate=kids is not None, stroke=widget.objgen in change.style.strokes
+            )
             continue
         ap = widget.get("/AP")
         normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
@@ -2745,7 +2758,12 @@ def _field_objects(pdf: pikepdf.Pdf, change: CheckboxChange | TextChange):
     return field, widgets
 
 
-def _text_style(pdf: pikepdf.Pdf, field: pikepdf.Dictionary) -> TextStyle:
+def _text_style(
+    pdf: pikepdf.Pdf,
+    field: pikepdf.Dictionary,
+    override: str | None,
+    profiles: dict[tuple[int, int], bytes],
+) -> TextStyle:
     form = pdf.Root.AcroForm
     entries = {}
     parent = field
@@ -2791,6 +2809,23 @@ def _text_style(pdf: pikepdf.Pdf, field: pikepdf.Dictionary) -> TextStyle:
     size, *components = map(float, numbers)
     if size > 10000 or any(c > 1 for c in components):
         raise EngineFailure(FailureKind.FORMAT, bad)
+    if override is not None:
+        # Only the face changes. The value in /DA and the shared /DR stay
+        # untouched, even when the declared font has no usable program.
+        strokes = {}
+        for widget in field.get("/Kids", [field]):
+            stroke = _stroke_resources(widget, profiles)
+            if stroke is not None:
+                strokes[widget.objgen] = stroke
+        return TextStyle(
+            declaration,
+            override,
+            size,
+            tuple(components or [0.0]),
+            alignment,
+            length,
+            strokes=MappingProxyType(strokes),
+        )
     resources = form.get("/DR")
     fonts = resources.get("/Font") if isinstance(resources, pikepdf.Dictionary) else None
     font = fonts.get(parts[0].decode("ascii")) if isinstance(fonts, pikepdf.Dictionary) else None
@@ -2817,7 +2852,80 @@ def _text_style(pdf: pikepdf.Pdf, field: pikepdf.Dictionary) -> TextStyle:
     )
 
 
-def _check_text_widget(widget: pikepdf.Dictionary, *, separate: bool) -> None:
+def _stroke_resources(widget, profiles: dict[tuple[int, int], bytes]) -> StrokeResources | None:
+    """A single named ICC stroke and an opaque graphics state. Never
+    reinterpret a profile as device RGB or inherit a text rendering effect.
+    """
+    normal = widget.get("/AP", {}).get("/N")
+    if not isinstance(normal, pikepdf.Stream):
+        return None
+    resources = normal.get("/Resources", {})
+    if "/ColorSpace" not in resources:
+        return None
+    bad = "unsupported text border resources"
+    spaces = resources.ColorSpace
+    states = resources.get("/ExtGState")
+    if (
+        set(resources.keys()) - {"/ColorSpace", "/ExtGState", "/Font"}
+        or not isinstance(spaces, pikepdf.Dictionary)
+        or len(spaces) != 1
+        or not isinstance(states, pikepdf.Dictionary)
+        or len(states) != 1
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    ((space, colour),) = spaces.items()
+    ((state, settings),) = states.items()
+    if (
+        not all(re.fullmatch(r"/[A-Za-z0-9._-]{1,63}", name) for name in (space, state))
+        or not isinstance(colour, pikepdf.Array)
+        or len(colour) != 2
+        or colour[0] != pikepdf.Name.ICCBased
+        or not isinstance(colour[1], pikepdf.Stream)
+        or set(colour[1].keys()) - {"/Length", "/N", "/Filter"}
+        or _integer(colour[1].get("/N")) != 3
+        or not 0 < (_integer(colour[1].get("/Length")) or 0) <= 65536
+        or not isinstance(settings, pikepdf.Dictionary)
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    allowed = {
+        "/Type": pikepdf.Name.ExtGState,
+        "/BM": pikepdf.Name.Normal,
+        "/SMask": pikepdf.Name("/None"),
+        "/CA": 1,
+        "/ca": 1,
+        "/AIS": False,
+        "/OP": False,
+        "/op": False,
+    }
+    for key, value in settings.items():
+        if key == "/SA" and isinstance(value, bool):
+            continue
+        if key == "/OPM" and _integer(value) in (0, 1):
+            continue
+        if (
+            key not in allowed
+            or value != allowed[key]
+            or isinstance(value, bool) != isinstance(allowed[key], bool)
+            or isinstance(value, pikepdf.Name) != isinstance(allowed[key], pikepdf.Name)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+    ref = colour[1].objgen
+    if ref not in profiles:
+        if len(profiles) >= 128:
+            raise EngineFailure(FailureKind.FORMAT, "more than 128 border profiles")
+        profile, _, _ = _stream_under_bound(colour[1], 65536, _Filters())
+        if not profile:
+            raise EngineFailure(FailureKind.FORMAT, bad)
+        profiles[ref] = hashlib.sha256(profile).digest()
+    return StrokeResources(
+        space,
+        state,
+        profiles[ref],
+        tuple(sorted((k, str(v)) for k, v in settings.items())),
+    )
+
+
+def _check_text_widget(widget: pikepdf.Dictionary, *, separate: bool, stroke: bool) -> None:
     if separate and any(k in widget for k in ("/DA", "/Q", "/MaxLen", "/RV", "/DS")):
         raise EngineFailure(FailureKind.FORMAT, "ambiguous widget text settings")
     mk = widget.get("/MK", {})
@@ -2853,7 +2961,8 @@ def _check_text_widget(widget: pikepdf.Dictionary, *, separate: bool) -> None:
         # plain device-colour path art when moved into a fresh Form.
         resources = normal.get("/Resources")
         if resources is not None and (
-            not isinstance(resources, pikepdf.Dictionary) or "/ColorSpace" in resources
+            not isinstance(resources, pikepdf.Dictionary)
+            or ("/ColorSpace" in resources and not stroke)
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported text appearance resources")
     elif "/Border" in widget or set(mk.keys()) - {"/R", "/BG", "/BC"}:
@@ -2862,6 +2971,172 @@ def _check_text_widget(widget: pikepdf.Dictionary, *, separate: bool) -> None:
 
 def _text_value(value: str) -> bytes:
     return b"\xfe\xff" + value.encode("utf-16-be")
+
+
+def _unicode_map(font: EmbeddedFont) -> bytes:
+    """One BMP code point per CID. PDF limits a bfchar group to 100 entries."""
+    lines = [
+        b"/CIDInit /ProcSet findresource begin",
+        b"12 dict begin begincmap",
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+        b"/CMapName /Adobe-Identity-UCS def /CMapType 2 def",
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange",
+    ]
+    for start in range(0, len(font.characters), 100):
+        chars = font.characters[start : start + 100]
+        lines.append(b"%d beginbfchar" % len(chars))
+        lines.extend(b"<%04X> <%04X>" % (i, ord(c)) for i, c in enumerate(chars, start + 1))
+        lines.append(b"endbfchar")
+    lines.append(b"endcmap CMapName currentdict /CMap defineresource pop end end\n")
+    return b"\n".join(lines)
+
+
+def _glyph_map(font: EmbeddedFont) -> bytes:
+    return b"\0\0" + b"".join(gid.to_bytes(2) for gid in font.glyph_ids)
+
+
+def _font_entries_for_write(font: EmbeddedFont):
+    """The three dictionaries without their indirect links."""
+    name = pikepdf.Name("/" + font.name)
+    descriptor = pikepdf.Dictionary(
+        Type=pikepdf.Name.FontDescriptor,
+        FontName=name,
+        FontBBox=list(font.bbox),
+        Flags=4 | (64 if font.italic_angle else 0),
+        ItalicAngle=Decimal(str(font.italic_angle)),
+        Ascent=font.ascent,
+        Descent=font.descent,
+        CapHeight=font.cap_height,
+        FontWeight=font.weight,
+        StemV=0,
+    )
+    descendant = pikepdf.Dictionary(
+        Type=pikepdf.Name.Font,
+        Subtype=pikepdf.Name.CIDFontType2,
+        BaseFont=name,
+        CIDSystemInfo=pikepdf.Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+        W=[1, list(font.widths)],
+    )
+    body = pikepdf.Dictionary(
+        Type=pikepdf.Name.Font,
+        Subtype=pikepdf.Name.Type0,
+        BaseFont=name,
+        Encoding=pikepdf.Name("/Identity-H"),
+    )
+    return descriptor, descendant, body
+
+
+def _program_stream(stream, size: int) -> bool:
+    return (
+        isinstance(stream, pikepdf.Stream)
+        and set(stream.keys()) == {"/Length", "/Length1"}
+        and _integer(stream.Length) == size
+        and _integer(stream.Length1) == size
+    )
+
+
+def _batch_fonts(pdf, changes):
+    """Share a Type 0 font in this save. Earlier edits may still reference
+    a matching program through a different CID mapping. Only share the
+    unfiltered bytes there, never another edit's character codes.
+    """
+    needed = {
+        c.style.embedded.program: c.style.embedded
+        for c in changes
+        if isinstance(c, TextChange) and c.value and c.style.embedded is not None
+    }
+    if not needed:
+        return {}
+    programs = {}
+    sizes = {len(data) for data in needed}
+    remaining = 32 * 1024 * 1024
+    seen = set()
+    for obj in pdf.objects:
+        if not isinstance(obj, pikepdf.Dictionary) or "/FontFile2" not in obj:
+            continue
+        stream = obj.FontFile2
+        if not isinstance(stream, pikepdf.Stream) or stream.objgen in seen:
+            continue
+        seen.add(stream.objgen)
+        size = _integer(stream.get("/Length"))
+        if size not in sizes or not _program_stream(stream, size):
+            continue
+        if size > remaining:
+            raise EngineFailure(FailureKind.FORMAT, "font reuse check exceeds 32 MiB")
+        remaining -= size
+        data = stream.read_raw_bytes()
+        if data in needed:
+            programs[data] = stream
+            if len(programs) == len(needed):
+                break
+
+    bodies = {}
+    for program, font in needed.items():
+        descriptor, descendant, body = _font_entries_for_write(font)
+        source = programs.get(program)
+        if source is None:
+            source = pdf.make_stream(program)
+            source.Length1 = len(program)
+        descriptor.FontFile2 = source
+        descendant.FontDescriptor = pdf.make_indirect(descriptor)
+        descendant.CIDToGIDMap = pdf.make_stream(_glyph_map(font))
+        body.DescendantFonts = [pdf.make_indirect(descendant)]
+        body.ToUnicode = pdf.make_stream(_unicode_map(font))
+        bodies[program] = pdf.make_indirect(body)
+    return bodies
+
+
+def _verify_embedded(resources, font: EmbeddedFont, verified) -> None:
+    """Verify every link, all metrics and the exact streams, without decoding filters."""
+    bad = "wrong embedded text appearance resources"
+    if (
+        not isinstance(resources, pikepdf.Dictionary)
+        or set(resources.keys()) != {"/Font"}
+        or not isinstance(resources.Font, pikepdf.Dictionary)
+        or set(resources.Font.keys()) != {"/Body"}
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    body = resources.Font.Body
+    if not isinstance(body, pikepdf.Dictionary) or not body.is_indirect:
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    if font.program in verified:
+        if verified[font.program] != body.objgen:
+            raise EngineFailure(FailureKind.FORMAT, bad)
+        return
+    if (
+        not isinstance(body.get("/DescendantFonts"), pikepdf.Array)
+        or len(body.DescendantFonts) != 1
+    ):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    child = body.DescendantFonts[0]
+    expected_descriptor, expected_child, expected_body = _font_entries_for_write(font)
+    for actual, expected, links in (
+        (body, expected_body, {"/DescendantFonts", "/ToUnicode"}),
+        (child, expected_child, {"/CIDToGIDMap", "/FontDescriptor"}),
+        (child.FontDescriptor, expected_descriptor, {"/FontFile2"}),
+    ):
+        if (
+            not isinstance(actual, pikepdf.Dictionary)
+            or not actual.is_indirect
+            or set(actual.keys()) != set(expected.keys()) | links
+            or any(actual[key] != value for key, value in expected.items())
+        ):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+    for stream, expected_data in (
+        (body.ToUnicode, _unicode_map(font)),
+        (child.CIDToGIDMap, _glyph_map(font)),
+    ):
+        if (
+            not isinstance(stream, pikepdf.Stream)
+            or set(stream.keys()) != {"/Length"}
+            or _integer(stream.Length) != len(expected_data)
+            or stream.read_raw_bytes() != expected_data
+        ):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+    program = child.FontDescriptor.FontFile2
+    if not _program_stream(program, len(font.program)) or program.read_raw_bytes() != font.program:
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    verified[font.program] = body.objgen
 
 
 def _text_font(style: TextStyle) -> pikepdf.Dictionary:
@@ -2875,8 +3150,15 @@ def _text_font(style: TextStyle) -> pikepdf.Dictionary:
     )
 
 
-def _write_text(pdf, field, widgets, change: TextChange) -> None:
+def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
     field["/V"] = pikepdf.String(_text_value(change.value))
+    font = change.style.embedded
+    if font is None:
+        body = _text_font(change.style)
+    elif change.value:
+        body = fonts[font.program]
+    else:
+        body = None
     by_ref = dict(zip(change.widgets, change.streams, strict=True))
     for widget in widgets:
         appearance = by_ref[widget.objgen]
@@ -2884,21 +3166,41 @@ def _write_text(pdf, field, widgets, change: TextChange) -> None:
         normal.Type = pikepdf.Name.XObject
         normal.Subtype = pikepdf.Name.Form
         normal.BBox = [0, 0, Decimal(str(appearance.width)), Decimal(str(appearance.height))]
-        normal.Resources = pikepdf.Dictionary(
-            Font=pikepdf.Dictionary(Body=_text_font(change.style))
+        normal.Resources = (
+            pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=body))
+            if body is not None
+            else pikepdf.Dictionary()
         )
+        if appearance.stroke is not None:
+            old = widget.AP.N.Resources
+            normal.Resources.ColorSpace = old.ColorSpace
+            normal.Resources.ExtGState = old.ExtGState
         # The old dictionary or its stream can be shared by unrelated fields.
         widget["/AP"] = pikepdf.Dictionary(N=normal)
 
 
-def _verify_text(field, widgets, change: TextChange) -> None:
+def _verify_text(field, widgets, change: TextChange, verified) -> None:
     value = field.get("/V")
     if not isinstance(value, pikepdf.String) or bytes(value) != _text_value(change.value):
         raise EngineFailure(FailureKind.FORMAT, "wrong terminal text value")
     for widget in widgets:
         normal = widget.AP.N
-        expected = pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=_text_font(change.style)))
-        if normal.get("/Resources") != expected:
+        font = change.style.embedded
+        resources = normal.get("/Resources")
+        if widget.objgen in change.style.strokes:
+            # Already compared by widget position in TextStream.
+            resources = pikepdf.Dictionary(
+                {k: v for k, v in resources.items() if k not in ("/ColorSpace", "/ExtGState")}
+            )
+        if font is not None and change.value:
+            _verify_embedded(resources, font, verified)
+            continue
+        expected = (
+            pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=_text_font(change.style)))
+            if font is None
+            else pikepdf.Dictionary()
+        )
+        if resources != expected:
             raise EngineFailure(FailureKind.FORMAT, "wrong written text appearance resources")
 
 

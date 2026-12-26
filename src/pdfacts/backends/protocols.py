@@ -113,6 +113,35 @@ class CheckboxChange:
 
 
 @dataclass(frozen=True, slots=True)
+class EmbeddedFont:
+    """One static program and the sorted characters of this batch.
+
+    The position in characters plus one is the CID. Metrics use 1/1000 em.
+    """
+
+    program: bytes = field(repr=False)
+    name: str
+    characters: str
+    glyph_ids: tuple[int, ...]
+    widths: tuple[int, ...]
+    bbox: tuple[int, int, int, int]
+    ascent: int
+    descent: int
+    cap_height: int
+    italic_angle: float
+    weight: int
+    overhang: int
+
+
+@dataclass(frozen=True, slots=True)
+class StrokeResources:
+    space: str
+    state: str
+    profile: bytes
+    settings: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TextStyle:
     """Resolved default appearance and inherited constraints of one field."""
 
@@ -122,6 +151,12 @@ class TextStyle:
     colour: tuple[float, ...]
     alignment: int
     max_length: int | None
+    embedded: EmbeddedFont | None = None
+    # References can change on save. Compare the resources at their
+    # respective widget positions via TextStream instead.
+    strokes: Mapping[tuple[int, int], StrokeResources] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +164,7 @@ class TextStream:
     width: float
     height: float
     data: bytes = field(repr=False)
+    stroke: StrokeResources | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +183,9 @@ class FormWriter(Protocol):
 
     incremental_save: bool
 
-    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]: ...
+    def text_styles(
+        self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
+    ) -> tuple[TextStyle, ...]: ...
 
     def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes: ...
 

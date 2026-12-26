@@ -48,7 +48,7 @@ data only, not AFM files.
 
 ## Runtime dependencies
 
-pdfacts pins only its two engines' Python packages in `pyproject.toml`:
+The default installation pins its two engines' Python packages in `pyproject.toml`:
 `pypdfium2==5.16.0` and `pikepdf==10.19.0`. Their bundled engine builds come
 with those wheels: PDFium `161.0.8216.0` (`pypdfium2.PDFIUM_INFO` reads
 `161.0.8216.0@sourcebuild-toolchained` in the locked wheel) and QPDF `12.4.4`
@@ -80,6 +80,22 @@ Every other version in this table is **only the lock of this repository**
 | Pillow | 13.0.0 | uv.lock only (`pyproject.toml` requires `pillow>=13.0.0`) | MIT-CMU (`License-Expression`) | dependency of pikepdf, also required by pdfacts at that minimum version |
 | lxml | 6.1.3 | uv.lock only (pikepdf requires `lxml>=4.8`; wheel `License` field `BSD-3-Clause`) | BSD-3-Clause, with the exceptions in `LICENSES.txt` (below) | dependency of pikepdf |
 | packaging | 26.3 | uv.lock only (pikepdf requires `packaging`) | Apache-2.0 OR BSD-2-Clause (`License-Expression`, dual choice) | dependency of pikepdf |
+
+## Optional TrueType support on the development branch
+
+The `fonts` extra and development tests pin `fonttools==4.69.1` (#352).
+The macOS arm64 wheel metadata and `fonttools-4.69.1.dist-info/licenses/LICENSE`
+read on 2026-12-26 identify the MIT licence, copyright 2017 Just van Rossum.
+Keep that notice and the accompanying `LICENSE.external` when redistributing
+the wheel. The default installation does not require fontTools.
+
+No font program is packaged with pdfacts. Callers supply any TrueType
+bytes and must have permission to embed the complete program in their
+output. The external display check used Ma Shan Zheng Regular from
+[Google Fonts](https://github.com/google/fonts/tree/main/ofl/mashanzheng)
+under the accompanying SIL Open Font License 1.1, copyright 2018 The Ma
+Shan Zheng Project Authors. Neither the font nor a PDF containing it is
+part of this distribution.
 
 ## Components inside the pypdfium2 wheel
 
