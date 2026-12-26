@@ -15,14 +15,34 @@ hold a text of a document. The receipt holds, for each source, what the
 readers gave as counts and a digest, and a digest of the pixels rendered; it holds
 no value and no text of a document.
 
+The platforms may decode the JPEG of a damaged file differently: PDFium's
+libjpeg-turbo reads its pixels with SIMD instructions where it can, and the SIMD
+and scalar decoders differ by a pixel in places. The opt-in scalar run
+(--jpeg-scalar) starts every child, on the host and in the containers alike,
+with JSIMD_FORCENONE=1 in its environment, so libjpeg-turbo decodes scalar and
+the platforms agree on the decoded pixels. The variable is set only in the
+environment a child starts with, never on library import and never in the
+caller's environment, and its effect is process-wide: everything in such a
+child that decodes JPEG decodes scalar, which can cost time. Each child answers
+with the value the variable has for it, and the run refuses a child that
+reports another mode than the run asks for; a default run refuses an
+environment that already sets the variable, for its children would inherit it.
+The receipt records the mode as jpeg_simd, default or scalar; the receipts of
+the scalar run are kept apart (bench/gates/run.py --jpeg-scalar), and
+compare.py refuses receipts whose modes differ or are not recorded. Nothing
+else changes: the same seed, the same limits, the same digests, and a
+comparison can still fail, as it does on a damaged font.
+
 Exit status 1 when a call raises what is not a PdfactsError, when a reader gives
 an answer after its deadline, when a child ends before its answer, takes longer
 than SECONDS over a file or more than MEMORY, or when no damaged file could be
-opened, which would show nothing; 0 otherwise. A pass
+opened, which would show nothing; 2 when the run is refused, for the
+environment of a mode it cannot keep; 0 otherwise. A pass
 says that these files found no fault, not that none exists. Run from the
 repository root:
 
     uv run python bench/gates/damage.py --commit SHA --out PATH [--count N] [--seed N]
+        [--jpeg-scalar]
 """
 
 from __future__ import annotations
@@ -233,6 +253,14 @@ def variant(files: Sequence[tuple[str, bytes]], seed: int, number: int) -> tuple
 
 # Of the file made, of what the readers gave, and of what was rendered.
 DIGESTS = ("made", "facts", "pixels")
+# The variable that makes libjpeg-turbo decode JPEG scalar, set in the
+# environment every child of a --jpeg-scalar run starts with (#345). Its
+# presence alone counts, whatever the value, so the default run needs it unset.
+JPEG_FORCENONE = "JSIMD_FORCENONE"
+# The modes of a run, and the value each child must report: the default run
+# needs the variable unset, the scalar run sets it to 1. Recorded in the
+# receipt as jpeg_simd.
+MODES = {"default": None, "scalar": "1"}
 
 SMALL = pdfacts.Limits(
     max_objects=200,
@@ -423,6 +451,8 @@ def child(arguments: argparse.Namespace) -> int:
             "number": number,
             "source": name,
             "made": hashlib.sha256(data).hexdigest(),
+            # The JPEG mode this child runs in, as its environment has it.
+            "simd": os.environ.get(JPEG_FORCENONE),
             **reading.digests(),
             "opened": reading.opened,
             "calls": reading.tally,
@@ -454,6 +484,11 @@ class Ended(Exception):
     """A child gave no answer; the text says why, and the process has ended."""
 
 
+class Refused(Exception):
+    """A child runs in another JPEG mode than the run asks for; the text says
+    which, and no receipt is written."""
+
+
 class Child:
     """A process that reads the variants it is asked for. It says the number of
     each before it begins with it, and gives one line of JSON when it is done."""
@@ -462,7 +497,13 @@ class Child:
         command = [sys.executable, __file__, "--child", "--seed", str(arguments.seed)]
         command += ["--corpus", str(arguments.corpus)]
         self._process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            # The scalar run starts each child with the variable in its
+            # environment, before it imports anything; None inherits as before.
+            env={**os.environ, JPEG_FORCENONE: "1"} if arguments.jpeg_scalar else None,
         )
         self._read = b""
         # When its memory is looked at next.
@@ -560,8 +601,14 @@ def is_answer(answer: object, number: int, name: str) -> bool:
         return False
     kinds = {"number": int, "source": str, "made": str, "facts": str, "pixels": str}
     kinds |= {"opened": int, "calls": dict, "failed": list}
+    # The mode a child reports is a string, the variable's value, or None for
+    # unset; the run checks it against its mode apart.
+    typed = {key: type(value) for key, value in answer.items() if key != "simd"}
+    simd = answer.get("simd")
     return (
-        {key: type(value) for key, value in answer.items()} == kinds
+        set(answer) == set(kinds) | {"simd"}
+        and typed == kinds
+        and (simd is None or type(simd) is str)
         and (answer["number"], answer["source"]) == (number, name)
         and all(re.fullmatch("[0-9a-f]{64}", answer[key]) for key in DIGESTS)
         and answer["opened"] in (0, 1)
@@ -574,7 +621,11 @@ def is_answer(answer: object, number: int, name: str) -> bool:
 def read_variants(
     arguments: argparse.Namespace, names: Sequence[str], numbers: Sequence[int]
 ) -> dict[int, dict]:
-    """The answer for each of `numbers`, a new child after one that ended."""
+    """The answer for each of `numbers`, a new child after one that ended.
+
+    A child that reports another JPEG mode than the run asks for refuses the
+    run: its receipt could not say which mode it holds.
+    """
     results: dict[int, dict] = {}
     child, last = None, -1
     try:
@@ -598,6 +649,8 @@ def read_variants(
                 child = None
                 results[number] = {"failed": [str(ended)], "opened": 0, "calls": {}}
                 results[number] |= dict.fromkeys(DIGESTS, "")
+            else:
+                check_mode(arguments, results[number], number)
             last = number
         if child is not None:
             try:
@@ -608,6 +661,17 @@ def read_variants(
         if child is not None:
             child.close()
     return results
+
+
+def check_mode(arguments: argparse.Namespace, answer: dict, number: int) -> None:
+    """That a child's answer reports the mode the run asks for, or Refused."""
+    mode = "scalar" if arguments.jpeg_scalar else "default"
+    expected = MODES[mode]
+    if answer["simd"] != expected:
+        found = "unset" if answer["simd"] is None else repr(answer["simd"])
+        raise Refused(
+            f"variant {number}: {JPEG_FORCENONE} is {found} in the child, the run is the {mode} one"
+        )
 
 
 def gathered(names: Sequence[str], results: dict[int, dict]) -> dict[str, dict]:
@@ -651,10 +715,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--corpus", type=Path, default=ROOT / "bench" / "corpus" / "files")
     parser.add_argument("--variant", type=int, help="write the file of this number and stop")
     parser.add_argument("--write", type=Path, help="where to, with --variant")
+    parser.add_argument(
+        "--jpeg-scalar",
+        action="store_true",
+        help="start every child with JSIMD_FORCENONE=1, so libjpeg-turbo"
+        " decodes scalar; the receipt records jpeg_simd scalar",
+    )
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
     if arguments.child:
         return child(arguments)
+    mode = "scalar" if arguments.jpeg_scalar else "default"
+    if arguments.variant is None:
+        # The checks of a run, before the corpus is read; --variant writes a
+        # file and reads nothing, so it takes neither --commit nor --out.
+        if arguments.commit is None or arguments.out is None:
+            parser.error("a run needs --commit and --out")
+        if arguments.count < 1:
+            parser.error("a run needs at least one file")
+        if mode == "default" and JPEG_FORCENONE in os.environ:
+            # A child inherits it, and the receipt could then not say which
+            # mode the pixels it holds were read in.
+            print(
+                f"refused: {JPEG_FORCENONE} is set in the environment; a default"
+                " run needs it unset, or ask for the scalar run with --jpeg-scalar",
+                file=sys.stderr,
+            )
+            return 2
     files = list(sources(arguments.corpus))
     if arguments.variant is not None:
         if arguments.write is None:
@@ -663,19 +750,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments.write.write_bytes(data)
         print(f"{name}: {len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()}")
         return 0
-    if arguments.commit is None or arguments.out is None:
-        parser.error("a run needs --commit and --out")
-    if arguments.count < 1:
-        parser.error("a run needs at least one file")
 
     names = [name for name, _ in files]
     workers = min(4, os.cpu_count() or 1, arguments.count)
     results: dict[int, dict] = {}
     started = time.perf_counter()
-    with ThreadPoolExecutor(workers) as pool:
-        parts = [range(first, arguments.count, workers) for first in range(workers)]
-        for part in pool.map(lambda numbers: read_variants(arguments, names, numbers), parts):
-            results.update(part)
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            parts = [range(first, arguments.count, workers) for first in range(workers)]
+            for part in pool.map(lambda numbers: read_variants(arguments, names, numbers), parts):
+                results.update(part)
+    except Refused as refused:
+        print(f"refused: {refused}", file=sys.stderr)
+        return 2
     seconds = round(time.perf_counter() - started, 1)
 
     if set(results) != set(range(arguments.count)):
@@ -687,6 +774,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "commit": arguments.commit,
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
             "engine_info": dataclasses.asdict(pdfacts.engine_info()),
+            "jpeg_simd": mode,
             "machine": platform.machine(),
             "platform": platform.platform(),
             "python": platform.python_version(),
@@ -709,7 +797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{arguments.count} damaged files of {len(entries)} sources, {opened} opened; calls:")
     for kind, count in calls.most_common():
         print(f"  {count} {kind}")
-    print(f"{seconds} s, seed {arguments.seed}; receipt {arguments.out}")
+    print(f"{seconds} s, seed {arguments.seed}, jpeg {mode}; receipt {arguments.out}")
     return exit_status(entries)
 
 

@@ -204,6 +204,7 @@ for line in sys.stdin:
     answer = {"number": number, "source": "ab"[number % 2], "made": "0" * 64}
     answer |= {"facts": "0" * 64, "pixels": "0" * 64}
     answer |= {"opened": 1, "calls": {"given": 1}, "failed": []}
+    answer |= {"simd": SIMD_REPORT}
     if number == 4:
         BODY
     print(json.dumps(answer), flush=True)
@@ -212,14 +213,24 @@ END
 """
 
 
-def run(monkeypatch, tmp_path, body: str = "pass", **parts: str) -> dict[int, list[str]]:
-    """What the gate finds with this child in place of its own, for each number."""
+def fake_child(tmp_path, monkeypatch, body: str = "pass", **parts: str) -> None:
+    """A child in place of the gate's own, `parts` written into its script."""
     script = CHILD.replace("BODY", body)
     for name in ("start", "ahead", "after", "end"):
         script = script.replace(name.upper(), parts.get(name, "pass"))
+    script = script.replace(
+        "SIMD_REPORT", parts.get("simd_report", "os.environ.get('JSIMD_FORCENONE')")
+    )
     (tmp_path / "child.py").write_text(script)
     monkeypatch.setattr(damage, "__file__", str(tmp_path / "child.py"))
-    arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"))
+
+
+def run(
+    monkeypatch, tmp_path, body: str = "pass", scalar: bool = False, **parts: str
+) -> dict[int, list[str]]:
+    """What the gate finds with this child in place of its own, for each number."""
+    fake_child(tmp_path, monkeypatch, body, **parts)
+    arguments = argparse.Namespace(seed=1, corpus=Path("nowhere"), jpeg_scalar=scalar)
     results = damage.read_variants(arguments, "ab", [0, 2, 4, 6])
     return {number: result["failed"] for number, result in results.items()}
 
@@ -247,6 +258,8 @@ LATE = "took longer than 3 s"
         ("print('{')", "answered something else"),
         ("answer['number'] = 6", "answered something else"),
         ("answer['source'] = 'b'", "answered something else"),
+        ("answer['simd'] = 1", "answered something else"),
+        ("del answer['simd']", "answered something else"),
     ],
 )
 def test_a_child_that_ends_is_a_fault_of_its_file(monkeypatch, tmp_path, body, reason):
@@ -301,6 +314,53 @@ def test_what_comes_with_an_answer_is_a_fault(monkeypatch, tmp_path):
 def test_a_child_that_cannot_begin(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="a new child ended: 1 before its first file"):
         run(monkeypatch, tmp_path, start="import nothing_of_this_name")
+
+
+def test_a_scalar_run_starts_its_children_with_the_variable(monkeypatch, tmp_path):
+    """--jpeg-scalar: every child starts with JSIMD_FORCENONE=1, whatever the
+    gate's own environment holds; the default run's children report unset."""
+    monkeypatch.setenv("JSIMD_FORCENONE", "0")
+    assert run(monkeypatch, tmp_path, scalar=True) == {0: [], 2: [], 4: [], 6: []}
+    monkeypatch.delenv("JSIMD_FORCENONE")
+    assert run(monkeypatch, tmp_path) == {0: [], 2: [], 4: [], 6: []}
+
+
+def test_a_scalar_child_without_the_variable_refuses_the_run(monkeypatch, tmp_path):
+    with pytest.raises(
+        damage.Refused,
+        match="JSIMD_FORCENONE is unset in the child, the run is the scalar one",
+    ):
+        run(monkeypatch, tmp_path, scalar=True, simd_report="None")
+
+
+def test_a_default_child_with_the_variable_refuses_the_run(monkeypatch, tmp_path):
+    """A variable inherited from the environment is refused: the receipt could
+    not say which mode it holds."""
+    with pytest.raises(
+        damage.Refused,
+        match="JSIMD_FORCENONE is '1' in the child, the run is the default one",
+    ):
+        run(monkeypatch, tmp_path, simd_report='"1"')
+
+
+def test_a_default_run_refuses_an_inherited_variable(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(damage, "sources", lambda corpus: iter(FILES))
+    monkeypatch.setenv("JSIMD_FORCENONE", "1")
+    out = tmp_path / "one.json"
+    assert damage.main(["--commit", "a" * 40, "--out", str(out), "--count", "3"]) == 2
+    assert not out.exists()
+    assert "--jpeg-scalar" in capsys.readouterr().err
+
+
+def test_a_refused_child_ends_the_run_without_a_receipt(monkeypatch, tmp_path, capsys):
+    # Sources of the names the fake child answers with.
+    monkeypatch.setattr(damage, "sources", lambda corpus: iter([("a", b"x"), ("b", b"y")]))
+    fake_child(tmp_path, monkeypatch, simd_report="None")
+    out = tmp_path / "one.json"
+    given = ["--commit", "a" * 40, "--out", str(out), "--count", "3", "--jpeg-scalar"]
+    assert damage.main(given) == 2
+    assert not out.exists()
+    assert "JSIMD_FORCENONE" in capsys.readouterr().err
 
 
 def test_no_child_is_left(monkeypatch, tmp_path):
@@ -382,7 +442,7 @@ def test_memory_that_is_taken_and_given_back(tmp_path, where):
         "import argparse, json, damage\n"
         "from pathlib import Path\n"
         f"damage.__file__ = {str(tmp_path / 'small.py')!r}\n"
-        "arguments = argparse.Namespace(seed=1, corpus=Path('nowhere'))\n"
+        "arguments = argparse.Namespace(seed=1, corpus=Path('nowhere'), jpeg_scalar=False)\n"
         "print(json.dumps(damage.read_variants(arguments, 'a', [0])))\n"
     )
     done = subprocess.run(
@@ -457,12 +517,23 @@ def test_a_run_and_its_comparison(monkeypatch, tmp_path, capsys):
     assert "20 damaged files of 2 sources" in capsys.readouterr().out
     receipt = json.loads(Path(paths[0]).read_text())
     assert receipt["seed"] == 1
+    assert receipt["environment"]["jpeg_simd"] == "default"
     assert sum(one["variant_count"] for one in receipt["files"].values()) == 20
     assert compare.main(paths[:2]) == 0
     assert compare.main([paths[0], paths[2]]) == 1
     receipt["files"]["text"]["failed"] = ["1 ended: -11"]
     Path(paths[2]).write_text(json.dumps(receipt))
     assert compare.main([paths[0], paths[2]]) == 1
+    scalar = str(tmp_path / "scalar.json")
+    again = str(tmp_path / "scalar-two.json")
+    for path in (scalar, again):
+        given = ["--commit", "a" * 40, "--out", path, "--count", "20", "--jpeg-scalar"]
+        assert damage.main(given) == 0
+    written = json.loads(Path(scalar).read_text())
+    assert written["environment"]["jpeg_simd"] == "scalar"
+    assert compare.main([scalar, again]) == 0
+    assert compare.main([paths[0], scalar]) == 2
+    assert "jpeg_simd" in capsys.readouterr().err
 
 
 def test_a_worker_that_raises_ends_the_run(monkeypatch, tmp_path):
