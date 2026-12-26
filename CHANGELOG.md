@@ -62,6 +62,9 @@ may break callers.
 
 ### Changed
 
+- `images()` skips path details on pages and in forms and annotation
+  appearances. Paths still count toward the item limit and keep their
+  positions in the drawing order (#340).
 - Reduced first-read work for text by skipping unnecessary number and
   reference scans and constructing fewer temporary objects for glyphs and
   lines. The reading rules and limits are unchanged (#338).

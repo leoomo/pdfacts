@@ -331,19 +331,19 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.annotation_views(index))
 
-    def page_drawing(self, index: int, cap: int | None) -> Drawing:
+    def page_drawing(self, index: int, cap: int | None, *, images_only: bool = False) -> Drawing:
         """PDFium's paths and images of the page's content, `cap` at most."""
         pdfium = self._pdfium_ready()
         self._check_forms(index)
-        return _pdfium_call(lambda: pdfium.page_drawing(index, cap))
+        return _pdfium_call(lambda: pdfium.page_drawing(index, cap, images_only=images_only))
 
     def appearance_drawings(
-        self, index: int, cap: int | None
+        self, index: int, cap: int | None, *, images_only: bool = False
     ) -> tuple[AppearanceDrawing | None, ...]:
         """PDFium's paths and images of each annotation's normal appearance, `cap` at most."""
         pdfium = self._pdfium_ready()
         self._check_forms(index)
-        return _pdfium_call(lambda: pdfium.appearance_drawings(index, cap))
+        return _pdfium_call(lambda: pdfium.appearance_drawings(index, cap, images_only=images_only))
 
     def page_text(self, index: int, cap: int | None) -> PageText:
         """PDFium's characters of the page's content in content order, `cap` at most."""

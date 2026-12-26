@@ -479,17 +479,18 @@ class PdfiumDocument:
         """The number of annotations PDFium counts on the page, every entry."""
         return self._read_page(index, lambda page: int(pdfium_c.FPDFPage_GetAnnotCount(page.raw)))
 
-    def page_drawing(self, index: int, cap: int | None) -> Drawing:
+    def page_drawing(self, index: int, cap: int | None, *, images_only: bool = False) -> Drawing:
         """The paths and images of the page's content, forms expanded, in drawing order.
 
         Reading stops once `cap` objects are read and another follows; a cap
-        below 0 is a ValueError.
+        below 0 is a ValueError. With `images_only` each path counts and
+        occupies a slot without reading its matrix, segments or style.
         """
         _check_cap(cap)
-        return self._read_page(index, lambda page: _page_drawing(page, cap))
+        return self._read_page(index, lambda page: _page_drawing(page, cap, images_only))
 
     def appearance_drawings(
-        self, index: int, cap: int | None
+        self, index: int, cap: int | None, *, images_only: bool = False
     ) -> tuple[AppearanceDrawing | None, ...]:
         """For each entry of the page's /Annots, what PDFium draws as its normal appearance.
 
@@ -502,7 +503,7 @@ class PdfiumDocument:
         (issue A1).
         """
         _check_cap(cap)
-        return self._read_page(index, lambda page: _appearance_drawings(page, cap))
+        return self._read_page(index, lambda page: _appearance_drawings(page, cap, images_only))
 
     def page_text(self, index: int, cap: int | None) -> PageText:
         """The characters of the page's content, forms expanded, in content order.
@@ -633,17 +634,18 @@ def _count(value: int, what: str) -> int:
 class _Found:
     """The objects of one drawing so far, and whether a form lay too deep."""
 
-    def __init__(self) -> None:
-        self.objects: list[DrawnPath | DrawnImage] = []
+    def __init__(self, images_only: bool) -> None:
+        self.images_only = images_only
+        self.objects: list[DrawnPath | DrawnImage | None] = []
         self.too_deep = False
 
     def drawing(self, budget: _Budget) -> Drawing:
         return Drawing(objects=tuple(self.objects), stopped=budget.stopped, too_deep=self.too_deep)
 
 
-def _page_drawing(page: pypdfium2.PdfPage, cap: int | None) -> Drawing:
+def _page_drawing(page: pypdfium2.PdfPage, cap: int | None, images_only: bool) -> Drawing:
     budget = _Budget(cap)
-    found = _Found()
+    found = _Found(images_only)
     raw = page.raw
     for i in range(_count(pdfium_c.FPDFPage_CountObjects(raw), "the page's objects")):
         if not _walk(pdfium_c.FPDFPage_GetObject(raw, i), _IDENTITY, 0, raw, found, budget):
@@ -815,7 +817,7 @@ def _text_objects(
 
 
 def _appearance_drawings(
-    page: pypdfium2.PdfPage, cap: int | None
+    page: pypdfium2.PdfPage, cap: int | None, images_only: bool
 ) -> tuple[AppearanceDrawing | None, ...]:
     budget = _Budget(cap)
     drawings: list[AppearanceDrawing | None] = []
@@ -826,7 +828,7 @@ def _appearance_drawings(
             drawings.append(None)
             continue
         try:
-            found = _Found()
+            found = _Found(images_only)
             count = _count(pdfium_c.FPDFAnnot_GetObjectCount(annot), "an appearance's objects")
             for i in range(count):
                 obj = pdfium_c.FPDFAnnot_GetObject(annot, i)
@@ -868,6 +870,12 @@ def _walk(
         pdfium_c.FPDF_PAGEOBJ_IMAGE,
     ):
         return True
+    if kind != pdfium_c.FPDF_PAGEOBJ_FORM:
+        if not budget.take():
+            return False
+        if found.images_only and kind == pdfium_c.FPDF_PAGEOBJ_PATH:
+            found.objects.append(None)
+            return True
     own = _matrix(obj)
     matrix = None if own is None or outer is None else _then(own, outer)
     if kind == pdfium_c.FPDF_PAGEOBJ_FORM:
@@ -879,8 +887,6 @@ def _walk(
             if not _walk(child, matrix, level + 1, page, found, budget):
                 return False
         return True
-    if not budget.take():
-        return False
     found.objects.append(
         _path(obj, matrix, level)
         if kind == pdfium_c.FPDF_PAGEOBJ_PATH
