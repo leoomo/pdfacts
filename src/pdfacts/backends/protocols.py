@@ -580,6 +580,11 @@ class TextCharacter:
     descent: float | None
 
 
+# The two sides of the optional embedded-font check each read at most this
+# many program bytes on a page. An incomplete check cannot refuse a page.
+FONT_BYTES = 4 * 1024 * 1024
+
+
 @dataclass(frozen=True, slots=True)
 class PageText:
     """The characters of a page's content, in content order.

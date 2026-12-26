@@ -117,10 +117,36 @@ text is unknown as a whole, `unreadable`: PDFium's text page leaves out what
 such a form draws without a sign. The characters PDFium reads from the
 content count against `max_items_per_page`, white space among them; above
 the limit the page is refused, and no more characters are read than the
-limit and one, though PDFium has made the whole text page by then. PDFium loads the
-page only once `max_forms_per_page` is checked; apart from that count, which
-QPDF makes, nothing of the text depends on QPDF: where QPDF's values are
-unknown, the text is given as usual ("Object identity").
+limit and one, though PDFium has made the whole text page by then. PDFium loads
+the page after the pre-load limits are checked. Where QPDF's values for the
+input are unknown, V1 still reads PDFium's text ("Object identity").
+
+Where a text object of the page, including one in a form, demonstrably uses
+an embedded TrueType program under a contradictory font subtype, V1 gives
+`unknown`, `unreadable`, for the page's glyphs, words and lines together
+(#344). PDFium can give different glyph boxes and draw different pixels on
+different platforms for such a font (measured). V2 and V3 are unchanged.
+
+The check is shared with rendering. A resource on the requested page in a
+private QPDF view of the input can prompt the check, even under rule A. It
+cannot establish which page PDFium read. PDFium supplies both the program
+of an actual text object and a copy of the page it selected. QPDF reads the
+declarations in that copy alone. The program must have a TrueType signature
+and match a decoded `/FontFile2` byte for byte. Its font must have a subtype
+other than `/TrueType` or `/CIDFontType2`, for example `/Type1` or an array.
+Another possible declaration of those bytes without the contradiction,
+even through a different stream, leaves the result as before. An unused
+resource or a warning alone never suffices. Neither private view contributes
+to the document's warnings.
+
+This is a bounded check, so a contradiction can go undetected. It considers
+inputs up to 16 MiB, up to 512 entries across font, graphics state, XObject
+and descendant font lists per walk, and the first 16,384 page objects in
+drawing order. It collects at most 8 MiB for the page copy and 4 MiB each
+for PDFium's program bytes, the declared streams' stored bytes and their
+decoded bytes (one more byte can detect overflow). Only unfiltered programs
+and single Flate streams without a predictor are compared. Where the hint
+is missing or an alternative cannot be checked, there is no new refusal.
 
 PDFium leaves out of its text page what it takes for text drawn again, as a
 bold face drawn twice is, and keeps the first drawing, its render mode with
@@ -2747,6 +2773,10 @@ as before this limit was added, on all 171 manifest entries, the 3
 A page or a region of it is rendered at a given scale to grey or RGB. The
 result is raw bytes with width, height and row length. No type of an imaging
 library appears in the public interface.
+
+Where use of a contradictory embedded TrueType font is confirmed as in
+"Glyphs, words and lines" (#344), `Page.render()` raises `EngineError`
+(`engine="pdfium"`) for the whole page, including a request for a region.
 
 What is drawn is the page's content and the normal appearances of its
 annotations, as PDFium draws them by default: an annotation's appearance is
