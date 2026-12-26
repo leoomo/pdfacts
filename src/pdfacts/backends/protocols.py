@@ -112,14 +112,46 @@ class CheckboxChange:
     state: bytes
 
 
-class CheckboxWriter(Protocol):
+@dataclass(frozen=True, slots=True)
+class TextStyle:
+    """Resolved default appearance and inherited constraints of one field."""
+
+    declaration: bytes
+    font: str
+    size: float
+    colour: tuple[float, ...]
+    alignment: int
+    max_length: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class TextStream:
+    width: float
+    height: float
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class TextChange:
+    """One value, with a normal appearance per widget in page order."""
+
+    field: tuple[int, int]
+    widgets: tuple[tuple[int, int], ...]
+    value: str
+    style: TextStyle
+    streams: tuple[TextStream, ...]
+
+
+class FormWriter(Protocol):
     """Write all changes together. Check the links and declarations in each file."""
 
     incremental_save: bool
 
-    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes: ...
+    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]: ...
 
-    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None: ...
+    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes: ...
+
+    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)

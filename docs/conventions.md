@@ -2105,6 +2105,66 @@ On each page holding a target, `appearances()` has an 8 MiB decoded data
 budget shared across that page's appearances. If either target state
 cannot be checked within it, the fill fails. No page is rendered.
 
+### Filling text
+
+On the development branch after 1.0 (#350), `Fill` also accepts an actual
+`str`. It sets or replaces plain text in a single-line AcroForm field.
+`""` writes an empty string. A string on a checkbox or a boolean on a
+text field fails at `apply()`. Other value types raise `TypeError` on
+construction. Text and checkboxes can share a session in either order.
+The same reference, conflict, link, signature, encryption, XFA, warning,
+limit and full-rewrite checks as for checkboxes apply to the whole batch.
+Any refusal, including failure to verify one widget, fails the session.
+
+- A text target needs a unique writable terminal field of type `/Tx`.
+  The only supported field flags are Required, NoExport, DoNotSpellCheck
+  and DoNotScroll, in any combination including none. Required concerns
+  submission. It does not prevent clearing a value. Multiline, password,
+  file selection, comb and rich text are outside this operation. The
+  writer runs no scripts and submits nothing.
+- The nearest `/DA`, `/Q` and `/MaxLen` on the field or its ancestors
+  apply, with at most 128 levels including the terminal field. The form
+  supplies any remaining `/DA` and `/Q` defaults. Alignment defaults to
+  left. A separate widget cannot override these settings. The default
+  appearance, at most 1024 bytes, selects one font and size with `Tf`,
+  optionally with a device grey, RGB or CMYK fill colour. The default
+  colour is black. The font name must resolve in the form's `/DR /Font`.
+- The font must be a standard Latin Type 1 face from the Helvetica,
+  Times or Courier families without an embedded program or custom widths.
+  Each new appearance has a private WinAnsi instance of that same face.
+  This leaves shared fonts and their encodings intact. Each character
+  needs an exact Windows-1252 code, a WinAnsi glyph whose Adobe name
+  maps back to that character and a known width for the selected face.
+  Controls, line breaks and unrepresentable characters fail. There is
+  no substitution, wrapping or truncation. A positive integer `/MaxLen`,
+  when present, and a ceiling of 4096 characters both apply.
+- Each widget needs a visible, unrotated rectangle with positive sides
+  at most 100,000 units long. The writer uses the declared size or, for
+  size zero, fits a size up to 12 units rounded down to thousandths.
+  Nonempty text must fit at 4 units or larger. The fit reserves space
+  for a solid border, side bearings, glyph advances and the full height
+  of the standard font box including accents. The line is centred
+  vertically. `/Q` selects left (0), centre (1) or right (2).
+- With no existing normal appearance the writer can paint a simple
+  `/MK` background and solid border. Otherwise it accepts a single Form
+  stream with a zero-origin box and absent or identity matrix. It keeps
+  simple device-colour path decoration and replaces a final `/Tx BMC`
+  through `EMC` span of plain text, or adds one if only decoration
+  exists. A decorated box must match the rectangle within 0.1 unit on
+  each axis. Unmarked existing text, other drawing inside the span,
+  state dictionaries, rollover and down appearances, rotations and
+  unsupported syntax fail. Each old and new text stream is limited to
+  64 KiB, with up to 8 MiB of new streams per page in addition to the
+  existing read checks on both files.
+- The terminal `/V` is a UTF-16BE string with a byte order mark. The
+  default `/DV` is untouched. Each widget gets a fresh `/AP /N` Form
+  stream. The saved file must reopen with the requested field values
+  and matching widget links. The verifier checks the terminal entry,
+  resolved defaults, selected stream reference, box, matrix, decoded
+  commands and font resources against the plan. Clearing leaves no
+  text-showing operator. This checks the saved appearance structurally.
+  No viewer regeneration or rendering is part of the operation.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

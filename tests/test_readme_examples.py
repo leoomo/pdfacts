@@ -267,8 +267,12 @@ def test_the_block_on_the_edit_session(capsys):
         assert [w.field.value for w in pdfacts.widgets(document, 0)][0] == "Ada"
 
 
-def test_the_checkbox_example():
+def test_the_form_filling_example():
     objects = OBJECTS.copy()
+    objects[1] = objects[1].replace(
+        b"/Fields", b"/DR << /Font << /Body 13 0 R >> >> /DA (/Body 0 Tf 0 g) /Fields"
+    )
+    objects[13] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     objects[10] = (
         objects[10]
         .replace(b"/V /Yes /AS /Yes", b"/V /Off /AS /Off")
@@ -278,5 +282,6 @@ def test_the_checkbox_example():
     names = continued(block_with(FILLING), build(objects, 1))
     with pdfacts.open(names["filled"]) as document:
         note, box = pdfacts.fields(document)
-        assert note.value == "Ada"
+        assert note.value == "Müller"
+        assert pdfacts.widgets(document, 0)[0].field == note
         assert box.value.raw == pdfacts.widgets(document, 0)[1].state.raw == b"Yes"

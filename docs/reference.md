@@ -1926,8 +1926,9 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of the operations changes nothing.
 
-One or more `Fill` operations set checkboxes in a full rewrite of an
-unencrypted, unsigned AcroForm. Use them in a session of their own.
+One or more `Fill` operations set checkboxes and single-line text in
+a full rewrite of an unencrypted, unsigned AcroForm. Use them in a
+session of their own.
 
 #### EditSession.add
 
@@ -1953,7 +1954,7 @@ of apply(). The session stays as it is and can be applied again.
 For `Fill`, raises the errors of opening and reading the form and
 FillFailedError on a conflicting, unsupported or unverifiable change,
 including combining Fill with Rewrite or Decrypt. See
-docs/conventions.md, "Filling checkboxes".
+docs/conventions.md, "Filling checkboxes" and "Filling text".
 
 ### Rewrite
 
@@ -1978,15 +1979,17 @@ QPDF writes the file anew without its encryption (decrypt()'s operation).
 ```python
 class Fill:
     field_ref: FieldRef
-    value: bool
+    value: bool | str
 ```
 
-Check or uncheck one AcroForm checkbox in an EditSession.
+Set one AcroForm checkbox or single-line text field in an EditSession.
 
 - `field_ref`: The indirect terminal field's reference from fields() on
   the session's input. References are local to those exact bytes.
-- `value`: True for the existing on state, False for Off. Only bool
-  is accepted.
+- `value`: True for the existing on state, False for Off. A string
+  replaces plain text. The empty string clears it. Use a bool for a
+  checkbox and a str for text. Unsupported fonts, characters and layouts
+  raise FillFailedError on apply().
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
@@ -2463,6 +2466,7 @@ class Capability(StrEnum):
     ANNOTATIONS = "annotations"
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
     FILL_CHECKBOXES = "fill-checkboxes"
+    FILL_TEXT = "fill-text"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2480,6 +2484,7 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `ANNOTATIONS`: `annotations()`.
 - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
 - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
+- `FILL_TEXT`: `Fill` with single-line plain text in an `EditSession`.
 
 ### configure
 

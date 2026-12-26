@@ -29,7 +29,6 @@ from pdfacts.backends.protocols import (
     AppearanceStreamRow,
     Box,
     CheckboxChange,
-    CheckboxWriter,
     ColoursUsed,
     ContentText,
     DecryptedOtherwise,
@@ -39,6 +38,7 @@ from pdfacts.backends.protocols import (
     FailureKind,
     FieldTree,
     FileStructure,
+    FormWriter,
     OtherAnnotation,
     PageAnnotations,
     PageObject,
@@ -47,7 +47,9 @@ from pdfacts.backends.protocols import (
     PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
+    TextChange,
     TextPaint,
+    TextStyle,
     WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, contradictory_font, revision_part_follows
@@ -284,19 +286,27 @@ class FeatureAccess:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
 
-    def write_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> bytes:
-        """A new file made from the input, without modifying this document."""
-        writer: CheckboxWriter = self._qpdf_ready()
+    def text_styles(self, fields: tuple[tuple[int, int], ...]) -> tuple[TextStyle, ...]:
+        """Resolve field defaults and font resources in a private view."""
+        writer: FormWriter = self._qpdf_ready()
         return _translated(
-            lambda: writer.write_checkboxes(changes),
+            lambda: writer.text_styles(fields),
             lambda failure: FillFailedError(detail=failure.detail),
         )
 
-    def verify_checkboxes(self, changes: tuple[CheckboxChange, ...]) -> None:
+    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes:
+        """A new file made from the input, without modifying this document."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.write_fields(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
         """Check the written objects, using the written file's own references."""
-        writer: CheckboxWriter = self._qpdf_ready()
+        writer: FormWriter = self._qpdf_ready()
         _translated(
-            lambda: writer.verify_checkboxes(changes),
+            lambda: writer.verify_fields(changes),
             lambda failure: FillFailedError(detail=failure.detail),
         )
 

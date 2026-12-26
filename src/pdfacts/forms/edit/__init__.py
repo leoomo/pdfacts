@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
-from pdfacts.backends.protocols import CheckboxChange
+from pdfacts.backends.protocols import CheckboxChange, TextChange, TextStream
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FillFailedError, InputError, PasswordRequiredError
 from pdfacts.core.geometry import Rect
@@ -17,6 +17,7 @@ from pdfacts.core.limits import Limits
 from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef
 from pdfacts.core.strings import Name
 from pdfacts.core.values import Unknown
+from pdfacts.forms.edit.text import appearance
 from pdfacts.forms.model import Field, FieldType, Widget
 from pdfacts.forms.reader import fields, widgets
 
@@ -25,35 +26,37 @@ __all__ = ["Fill"]
 
 @dataclass(frozen=True, slots=True)
 class Fill:
-    """Check or uncheck one AcroForm checkbox in an EditSession.
+    """Set one AcroForm checkbox or single-line text field in an EditSession.
 
     - `field_ref`: The indirect terminal field's reference from fields() on
       the session's input. References are local to those exact bytes.
-    - `value`: True for the existing on state, False for Off. Only bool
-      is accepted.
+    - `value`: True for the existing on state, False for Off. A string
+      replaces plain text. The empty string clears it. Use a bool for a
+      checkbox and a str for text. Unsupported fonts, characters and layouts
+      raise FillFailedError on apply().
 
     The session sets the field and all its widgets together. Re-read the
     written file for its references. A full rewrite can renumber objects.
     """
 
     field_ref: FieldRef
-    value: bool
+    value: bool | str
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
             raise TypeError("field_ref must be a FieldRef")
-        if type(self.value) is not bool:
-            raise TypeError("a checkbox value must be a bool")
+        if type(self.value) not in (bool, str):
+            raise TypeError("a fill value must be a bool or str")
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
     if not isinstance(ref.object_number, int) or not isinstance(ref.generation, int):
-        raise FillFailedError(detail="a checkbox field and its widgets must be indirect")
+        raise FillFailedError(detail="a field and its widgets must be indirect")
     return ref.object_number, ref.generation
 
 
-def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, bool]:
-    requested: dict[FieldRef, bool] = {}
+def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, bool | str]:
+    requested: dict[FieldRef, bool | str] = {}
     for op in operations:
         _object(op.field_ref)
         if requested.setdefault(op.field_ref, op.value) != op.value:
@@ -77,7 +80,9 @@ def _fields(document: Document) -> tuple[Field, ...]:
     return found
 
 
-def _positions(found: tuple[Field, ...], requested: dict[FieldRef, bool]) -> dict[int, bool]:
+def _positions(
+    found: tuple[Field, ...], requested: dict[FieldRef, bool | str]
+) -> dict[int, bool | str]:
     # The input's object numbers identify the targets. Depth-first positions
     # pair them with the corresponding fields in the written file.
     targets = {i: requested[f.ref] for i, f in enumerate(found) if f.ref in requested}
@@ -86,13 +91,21 @@ def _positions(found: tuple[Field, ...], requested: dict[FieldRef, bool]) -> dic
     return targets
 
 
-def _check_field(field: Field, names: Counter) -> None:
-    if field.type is not FieldType.CHECKBOX or field.in_form is not True:
-        raise FillFailedError(detail="the field is not a known AcroForm checkbox")
+def _check_field(field: Field, names: Counter, value: bool | str) -> None:
+    kind = FieldType.CHECKBOX if isinstance(value, bool) else FieldType.TEXT
+    if field.type is not kind or field.in_form is not True:
+        raise FillFailedError(detail=f"the field is not a known AcroForm {kind.value}")
     if not isinstance(field.name, str) or not field.name or names[field.name] != 1:
-        raise FillFailedError(detail="ambiguous checkbox name")
+        raise FillFailedError(detail="ambiguous field name")
     if not isinstance(field.field_flags, int) or field.field_flags & 1:
-        raise FillFailedError(detail="read-only checkbox or unknown flags")
+        raise FillFailedError(detail="read-only field or unknown flags")
+    if kind is FieldType.TEXT:
+        # Required, NoExport, DoNotSpellCheck and DoNotScroll are compatible
+        # with plain text that fits the widget in full.
+        if field.field_flags & ~(2 | 4 | 1 << 22 | 1 << 23):
+            raise FillFailedError(detail="unsupported text field flags")
+        if field.value is not None and not isinstance(field.value, str):
+            raise FillFailedError(detail="unverifiable current text value")
 
 
 def _states(widget: Widget) -> tuple[Name, Name]:
@@ -114,9 +127,9 @@ def _check_widget(widget: Widget, page: ObjectRef) -> None:
     if not isinstance(widget.annotation_flags, int) or widget.annotation_flags & (64 | 128):
         raise FillFailedError(detail="read-only or locked widget or unknown flags")
     if not isinstance(widget.rect, Rect) or not widget.rect.width or not widget.rect.height:
-        raise FillFailedError(detail="no usable checkbox rectangle")
+        raise FillFailedError(detail="no usable widget rectangle")
     if widget.written_page is not None and widget.written_page != page:
-        raise FillFailedError(detail="checkbox widget names a different or unknown page")
+        raise FillFailedError(detail="widget names a different or unknown page")
 
 
 def _pair(widget: Widget, rows: list[AppearanceStream]) -> tuple:
@@ -185,18 +198,26 @@ class _Plan:
     # The same representation describes the expected and the written file.
     fields: tuple[Field, ...]
     pages: list[tuple]
-    changes: tuple[CheckboxChange, ...]
+    changes: tuple[CheckboxChange | TextChange, ...]
 
 
 def _plan(
-    document: Document, found: tuple[Field, ...], targets: dict[int, bool], *, written: bool
+    document: Document, found: tuple[Field, ...], targets: dict[int, bool | str], *, written: bool
 ) -> _Plan:
     names = Counter(f.written_name for f in found)
     for i in targets:
-        _check_field(found[i], names)
+        _check_field(found[i], names, targets[i])
+    texts = {i: value for i, value in targets.items() if isinstance(value, str)}
+    styles = {}
+    if texts:
+        with document._access() as access:
+            resolved = access.text_styles(tuple(_object(found[i].ref) for i in texts))
+        styles = dict(zip(texts, resolved, strict=True))
+    streams: dict[int, list[TextStream]] = defaultdict(list)
+    refs: dict[int, list[tuple[int, int]]] = defaultdict(list)
     positions = {f.ref: i for i, f in enumerate(found)}
     expected = list(found)
-    boxes = {i: _Target(checked) for i, checked in targets.items()}
+    boxes = {i: _Target(checked) for i, checked in targets.items() if isinstance(checked, bool)}
     seen = set()
     pages = []
     for index in range(document.page_count):
@@ -213,6 +234,7 @@ def _plan(
                 if row.kind is AppearanceKind.NORMAL:
                     normal[row.annotation].append(row)
         placed = []
+        remaining = 8 * 1024 * 1024
         for widget in group:
             field = widget.field
             if not isinstance(field, Field) or field.ref not in positions:
@@ -229,11 +251,29 @@ def _plan(
                 )
                 obj = _object(widget.ref)
                 if obj in seen:
-                    raise FillFailedError(detail="repeated checkbox widget in /Annots")
+                    raise FillFailedError(detail="repeated widget in /Annots")
                 seen.add(obj)
-                state = boxes[i].select(widget, field, written=written)
-                pair = _pair(widget, normal[widget.ref])
-                expected[i] = replace(field, value=state)
+                if i in texts:
+                    stream = appearance(
+                        widget, normal[widget.ref], styles[i], texts[i], written=written
+                    )
+                    remaining -= len(stream.data)
+                    if remaining < 0:
+                        raise FillFailedError(detail="text appearances exceed 8 MiB on one page")
+                    refs[i].append(obj)
+                    streams[i].append(stream)
+                    pair = (
+                        styles[i],
+                        stream,
+                        widget.border,
+                        widget.border_colour,
+                        widget.background_colour,
+                    )
+                    expected[i] = replace(field, value=texts[i])
+                else:
+                    state = boxes[i].select(widget, field, written=written)
+                    pair = _pair(widget, normal[widget.ref])
+                    expected[i] = replace(field, value=state)
             placed.append(
                 (
                     widget.ref.annotation_index,
@@ -247,13 +287,19 @@ def _plan(
                 )
             )
         pages.append((page.geometry, placed))
-    changes = []
+    changes: list[CheckboxChange | TextChange] = []
     for i, box in boxes.items():
         if not box.objects:
             raise FillFailedError(detail="the checkbox has no widgets on a page")
         value = expected[i].value
         assert isinstance(value, Name)
         changes.append(CheckboxChange(_object(found[i].ref), tuple(box.objects), value.raw))
+    for i, text in texts.items():
+        if not refs[i]:
+            raise FillFailedError(detail="the text field has no widgets on a page")
+        changes.append(
+            TextChange(_object(found[i].ref), tuple(refs[i]), text, styles[i], tuple(streams[i]))
+        )
     if document.warnings or isinstance(document.trailer_size, Unknown):
         raise FillFailedError(detail="the file gives warnings or has no usable trailer size")
     return _Plan(tuple(expected), pages, tuple(changes))
@@ -274,7 +320,7 @@ def filled(
         targets = _positions(found, requested)
         plan = _plan(source, found, targets, written=False)
         with source._access() as access:
-            data = access.write_checkboxes(plan.changes)
+            data = access.write_fields(plan.changes)
     deadline()
     try:
         result = _open(data, None, limits, deadline)
@@ -293,5 +339,5 @@ def filled(
         if checked.pages != plan.pages:
             raise FillFailedError(detail="a page, widget or appearance changed unexpectedly")
         with result._access() as access:
-            access.verify_checkboxes(checked.changes)
+            access.verify_fields(checked.changes)
         return data, result.page_count
