@@ -2321,6 +2321,51 @@ widgets. Reopening checks the original value including line endings,
 widget links, defaults, font resources and exact appearance commands
 including the position and codes of every displayed line.
 
+### Filling radio buttons
+
+On the development branch after 1.0 (#358), `Fill(field_ref, value)`
+also accepts a `Name`. Use the terminal radio field's reference and an
+appearance state from one of its widgets' `states`. Selection compares
+the name's exact bytes, including any bytes that share a text decoding
+with another name. Strings remain text values and booleans remain
+checkbox values. Font options apply only to text.
+
+- A writable `/Btn` field needs the effective Radio flag. It may also
+  have Required, NoExport and NoToggleToOff. Other flags, including
+  RadiosInUnison, fail the session. Required concerns submission.
+  NoToggleToOff forbids an explicit `Off` request, even on a fresh form.
+  Selecting the current option again keeps it selected.
+- The field and all its widgets must meet the checkbox rules for identity,
+  ownership, permissions, placement and normal appearance pairs. A group
+  can have a single widget. Invisible, Hidden or NoView widgets fail.
+  Separate widgets cannot carry `/Opt` or `/DV`. Each widget needs `Off`
+  and one on name of 1 to 85 bytes. On names must be distinct across
+  the group. A normal stream's `/Resources`, if present, must be a
+  dictionary.
+- An effective `/Opt` must hold one string per widget in `/Kids` order.
+  Export strings may repeat. Neither these strings nor the position of
+  a widget identifies the state to select. A present `/V` or `/DV` must
+  name an option or `Off`. Each `/AS` must already select the corresponding
+  appearance for `/V`. An absent `/V` is allowed only with every `/AS`
+  explicitly `Off`.
+- QPDF sets the terminal `/V` and the chosen widget's `/AS` to the
+  requested on name. Every other widget gets `/AS /Off`, including on
+  other pages. Clearing writes `/Off` to the field and all its widgets.
+  The writer uses each widget's reference even when page order differs
+  from `/Kids` order. It retains the existing appearances.
+- A session can mix radio, checkbox and text fills. The same conflict,
+  document, limit, warning and full-rewrite checks apply to the entire
+  session. The checkbox verification also applies to radio groups, with
+  each widget checked against its own expected state. On reopen the
+  writer checks the terminal entry, child order, export bytes, defaults,
+  flags and inherited values. It compares the targeted widgets' `/AP`,
+  `/MK` and `/BS` dictionaries, including shared resources and stored
+  streams, independently of object numbers. This additional check on
+  each read allows 8 MiB of keys, scalar values and stored stream data,
+  65,536 visits and nesting through depth 32 across the batch. External
+  streams or exceeding these bounds fail the session. The existing
+  per-page decoded appearance limit still applies.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

@@ -46,7 +46,7 @@ from pdfacts.backends.protocols import (
     AnnotationEntry,
     AppearanceStreamRow,
     Box,
-    CheckboxChange,
+    ButtonChange,
     ColoursUsed,
     Components,
     ContentsForm,
@@ -1280,7 +1280,18 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading text field styles")
             return styles
 
-    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes:
+    def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes:
+        with self._own_view() as pdf:
+            _check_form_write(pdf)
+            resources = _RadioResources()
+            for change in changes:
+                field, widgets = _field_objects(pdf, change)
+                resources.group(field, widgets, change)
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading radio resources")
+            return resources.digest.digest()
+
+    def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes:
         with self._own_view() as pdf:
             _check_form_write(pdf)
             targets = [_field_objects(pdf, change) for change in changes]
@@ -1289,12 +1300,9 @@ class QpdfDocument:
                 if isinstance(change, TextChange):
                     _write_text(pdf, field, widgets, change, fonts)
                     continue
-                # Name(str) would re-encode non-UTF-8 names. Quote every byte,
-                # including delimiters, and parse just this one name.
-                value = pikepdf.Object.parse(b"/" + b"".join(b"#%02X" % b for b in change.state))
-                field["/V"] = value
-                for widget in widgets:
-                    widget["/AS"] = value
+                # Name(str) would re-encode non-UTF-8 names.
+                for obj, key, raw in _button_entries(field, widgets, change):
+                    obj[key] = _name_of(b"/" + raw)
             written = io.BytesIO()
             # Keep existing streams encoded as supplied, including the two
             # appearances. Leave XMP alone, as in rewrite_decrypted.
@@ -1309,7 +1317,7 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned while filling the form")
             return written.getvalue()
 
-    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
+    def verify_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> None:
         with self._own_view() as pdf:
             _check_form_write(pdf)
             verified: dict[EmbeddedFont, tuple[int, int]] = {}
@@ -1320,10 +1328,10 @@ class QpdfDocument:
                     continue
                 # The public field value can be inherited. Require the entry
                 # on the actual terminal field and every widget's own /AS.
-                for obj, key in chain([(field, "/V")], ((w, "/AS") for w in widgets)):
+                for obj, key, raw in _button_entries(field, widgets, change):
                     value = obj.get(key)
-                    if not isinstance(value, pikepdf.Name) or _name_bytes(value) != change.state:
-                        raise EngineFailure(FailureKind.FORMAT, f"wrong written checkbox {key}")
+                    if not isinstance(value, pikepdf.Name) or _name_bytes(value) != raw:
+                        raise EngineFailure(FailureKind.FORMAT, f"wrong written button {key}")
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written form")
 
@@ -2727,7 +2735,111 @@ def _check_form_write(pdf: pikepdf.Pdf, *, tags: set[str] | None = None) -> None
             )
 
 
-def _field_objects(pdf: pikepdf.Pdf, change: CheckboxChange | TextChange):
+def _button_entries(field, widgets, change: ButtonChange):
+    """Map the page-order plan to /Kids by object identity in this file."""
+    yield field, "/V", change.state
+    states = change.radio_states
+    by_ref = None if states is None else dict(zip(change.widgets, states, strict=True))
+    for widget in widgets:
+        yield widget, "/AS", change.state if by_ref is None else by_ref[widget.objgen]
+
+
+class _RadioResources:
+    """Compare the original and saved appearance graphs across object renumbering.
+
+    The decoded pairs are checked by the form reader. Also cover nested
+    resources, stored streams, the /Kids permutation and exact export bytes.
+    """
+
+    def __init__(self) -> None:
+        self.digest = hashlib.sha256()
+        self.seen: dict[tuple[int, int], int] = {}
+        self.remaining = 8 * 1024 * 1024
+        self.nodes = 65536
+
+    def group(self, field, widgets, change: ButtonChange) -> None:
+        positions = {ref: i for i, ref in enumerate(change.widgets)}
+        self.add(len(widgets))
+        # /Opt is indexed by /Kids even when the pages list them in a
+        # different order. Check the original strings before decoding.
+        options = None
+        for depth in range(33):
+            if not isinstance(field, pikepdf.Dictionary):
+                raise EngineFailure(FailureKind.FORMAT, "invalid radio field ancestor")
+            # Keep declarations where they were, even when moving one
+            # would leave the effective value unchanged. Only the terminal
+            # /V may change.
+            self.add(field.get("/DV"))
+            self.add(field.get("/Ff"))
+            self.add(field.get("/Opt"))
+            if depth:
+                self.add(field.get("/V"))
+            if options is None:
+                options = field.get("/Opt")
+            if "/Parent" not in field:
+                break
+            field = field.Parent
+        else:
+            raise EngineFailure(FailureKind.FORMAT, "invalid radio field ancestry")
+        if options is not None and (
+            not isinstance(options, pikepdf.Array)
+            or len(options) != len(widgets)
+            or not all(isinstance(item, pikepdf.String) for item in options)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "invalid radio /Opt")
+        self.digest.update(b"W")
+        for widget in widgets:
+            self.add(positions[widget.objgen])
+            self.add(widget.AP)
+            self.add(widget.get("/MK"))
+            self.add(widget.get("/BS"))
+
+    def _bytes(self, tag: bytes, data: bytes) -> None:
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise EngineFailure(FailureKind.FORMAT, "radio resources exceed 8 MiB")
+        self.digest.update(tag + len(data).to_bytes(4))
+        self.digest.update(data)
+
+    def add(self, obj, depth: int = 0) -> None:
+        self.nodes -= 1
+        if self.nodes < 0 or depth > 32:
+            raise EngineFailure(FailureKind.FORMAT, "excessive radio appearance resources")
+        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
+            # Number shared objects by first occurrence, in sorted key order.
+            if obj.objgen in self.seen:
+                self.digest.update(b"R" + self.seen[obj.objgen].to_bytes(4))
+                return
+            self.seen[obj.objgen] = len(self.seen)
+            self.digest.update(b"I")
+        if isinstance(obj, pikepdf.Stream):
+            length = _integer(obj.get("/Length"))
+            if length is None or not 0 <= length <= self.remaining or "/F" in obj:
+                raise EngineFailure(FailureKind.FORMAT, "unsupported or excessive radio stream")
+            self._bytes(b"S", obj.read_raw_bytes())
+            obj = obj.stream_dict
+        if isinstance(obj, pikepdf.Dictionary):
+            if len(obj) > self.nodes:
+                raise EngineFailure(FailureKind.FORMAT, "excessive radio resource dictionary")
+            self.digest.update(b"D" + len(obj).to_bytes(4))
+            for key, value in sorted(obj.items()):
+                self._bytes(b"K", key.encode("utf-8", "surrogateescape"))
+                self.add(value, depth + 1)
+        elif isinstance(obj, pikepdf.Array):
+            self.digest.update(b"A" + len(obj).to_bytes(4))
+            for item in obj:
+                self.add(item, depth + 1)
+        elif isinstance(obj, pikepdf.Name):
+            self._bytes(b"N", bytes(obj))
+        elif isinstance(obj, pikepdf.String):
+            self._bytes(b"T", bytes(obj))
+        elif obj is None or isinstance(obj, (bool, int, Decimal)):
+            self._bytes(b"V", str(obj).encode())
+        else:
+            raise EngineFailure(FailureKind.FORMAT, "unsupported radio appearance resource")
+
+
+def _field_objects(pdf: pikepdf.Pdf, change: ButtonChange | TextChange):
     """The reader found the page widgets through /Annots. Require that
     list to cover exactly the widget objects of this field, also after save.
     """
@@ -2758,16 +2870,28 @@ def _field_objects(pdf: pikepdf.Pdf, change: CheckboxChange | TextChange):
                 widget, separate=kids is not None, stroke=widget.objgen in change.style.strokes
             )
             continue
+        if (
+            change.radio_states is not None
+            and kids is not None
+            and ("/Opt" in widget or "/DV" in widget)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "a radio widget has field defaults")
         ap = widget.get("/AP")
         normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
         if not isinstance(normal, pikepdf.Dictionary) or len(normal) != 2:
-            raise EngineFailure(FailureKind.FORMAT, "no checkbox appearance pair")
+            raise EngineFailure(FailureKind.FORMAT, "no button appearance pair")
         for appearance in normal.values():
             if (
                 not isinstance(appearance, pikepdf.Stream)
                 or appearance.get("/Subtype") != pikepdf.Name.Form
             ):
-                raise EngineFailure(FailureKind.FORMAT, "a checkbox appearance is no form stream")
+                raise EngineFailure(FailureKind.FORMAT, "a button appearance is no form stream")
+            if (
+                change.radio_states is not None
+                and "/Resources" in appearance
+                and not isinstance(appearance.Resources, pikepdf.Dictionary)
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "invalid radio appearance resources")
     if sorted(w.objgen for w in widgets) != sorted(change.widgets):
         raise EngineFailure(FailureKind.FORMAT, "field widgets differ between /Kids and /Annots")
     return field, widgets

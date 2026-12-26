@@ -189,6 +189,7 @@ EDITING = "edited = pdfacts.EditSession(data)"
 FILLING = 'pdfacts.Fill(name.ref, "Müller")'
 CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
 MULTILINE = "pdfacts.Fill(notes.ref,"
+RADIO = "pdfacts.Fill(route.ref, choice)"
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -218,6 +219,7 @@ def test_every_block_has_its_test():
         FILLING,
         CHINESE,
         MULTILINE,
+        RADIO,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -328,3 +330,13 @@ def test_the_multiline_filling_example():
         assert note.value == "North entrance\nPlease ring twice."
         assert box.value.raw == b"Off"
         assert pdfacts.appearances(document, 0, 4096)[0].data.count(b"Tj") == 2
+
+
+def test_the_radio_example():
+    from test_fill_radio import _radio
+
+    names = continued(block_with(RADIO), build(_radio(), 1))
+    with pdfacts.open(names["filled"]) as document:
+        assert pdfacts.fields(document)[2].value.raw == b"East"
+        assert pdfacts.widgets(document, 0)[-1].state.raw == b"Off"
+        assert pdfacts.widgets(document, 1)[0].state.raw == b"East"

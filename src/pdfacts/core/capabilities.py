@@ -32,6 +32,8 @@ class Capability(StrEnum):
       `EditSession`. The field's Multiline flag enables wrapping.
       Explicit standard faces are included. Caller-supplied TrueType
       programs, including opt-in subsets, require the optional fonts extra.
+    - `FILL_RADIO`: `Fill` with a radio widget's appearance state `Name`
+      in an `EditSession`.
     """
 
     PAGE_GEOMETRY = "page-geometry"
@@ -48,6 +50,7 @@ class Capability(StrEnum):
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
     FILL_CHECKBOXES = "fill-checkboxes"
     FILL_TEXT = "fill-text"
+    FILL_RADIO = "fill-radio"
 
 
 # Each entry becomes True in the change that implements it.
@@ -67,6 +70,7 @@ _TABLE: Mapping[Capability, bool] = MappingProxyType(
         Capability.FONT_POLICY_EMBEDDED_ONLY: True,
         Capability.FILL_CHECKBOXES: True,
         Capability.FILL_TEXT: True,
+        Capability.FILL_RADIO: True,
     }
 )
 

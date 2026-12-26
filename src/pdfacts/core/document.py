@@ -28,7 +28,7 @@ from pdfacts.backends.protocols import (
     AppearanceDrawing,
     AppearanceStreamRow,
     Box,
-    CheckboxChange,
+    ButtonChange,
     ColoursUsed,
     ContentText,
     DecryptedOtherwise,
@@ -312,7 +312,15 @@ class FeatureAccess:
             lambda failure: FillFailedError(detail=failure.detail),
         )
 
-    def write_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> bytes:
+    def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes:
+        """Check radio group declarations and fingerprint their appearance resources."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.radio_signature(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes:
         """A new file made from the input, without modifying this document."""
         writer: FormWriter = self._qpdf_ready()
         return _translated(
@@ -320,7 +328,7 @@ class FeatureAccess:
             lambda failure: FillFailedError(detail=failure.detail),
         )
 
-    def verify_fields(self, changes: tuple[CheckboxChange | TextChange, ...]) -> None:
+    def verify_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> None:
         """Check the written objects, using the written file's own references."""
         writer: FormWriter = self._qpdf_ready()
         _translated(

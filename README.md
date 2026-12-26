@@ -309,7 +309,7 @@ print(edited.page_count, len(edited.data))  # written anew, then checked
 decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
 do alone.
 
-### Filling checkboxes and text (development branch after 1.0)
+### Filling checkboxes, radio buttons and text (development branch after 1.0)
 
 For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a
 single-line text field named `name`, read both references from the same
@@ -384,6 +384,36 @@ those extra lines. A fixed font size stays fixed. Automatic sizing can
 shrink to 4 units. If any widget runs out of space the whole session
 fails. Single-line fields still reject line breaks and never wrap.
 
+For a radio group named `route` with an `East` appearance, take its
+`Name` from the widget. Options can span pages. Match the exact bytes
+of the state, even if the form has separate export strings in `/Opt`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (route,) = (f for f in form if f.name == "route" and f.type == pdfacts.FieldType.RADIO)
+    choices = []
+    for index in range(document.page_count):
+        widgets = pdfacts.widgets(document, index)
+        if isinstance(widgets, pdfacts.Unknown):
+            raise ValueError(widgets.detail)
+        for widget in widgets:
+            if widget.field == route and isinstance(widget.states, tuple):
+                choices.extend(s for s in widget.states if s.raw == b"East")
+    (choice,) = choices
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(route.ref, choice))
+filled = session.apply().data
+```
+
+Selecting another option switches the group. Repeating the selection
+keeps it on. To clear a group, pass the `Off` name from one widget.
+Groups with NoToggleToOff refuse that request. A single session can
+combine radio buttons, text and checkboxes.
+
 The session verifies the new file before returning it. Read `fields()`
 again on `filled` before replacing or clearing a value, since a full
 rewrite can change the object numbers. A reference carries no file
@@ -391,11 +421,12 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-checkboxes),
-[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-text),
-[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#choosing-a-font),
-[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#subsetting-a-font)
-and [Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-multiline/docs/conventions.md#filling-multiline-text)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#choosing-a-font),
+[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#subsetting-a-font),
+[Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-multiline-text)
+and [Filling radio buttons](https://github.com/leoomo/pdfacts/blob/forms/fill-radio/docs/conventions.md#filling-radio-buttons)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 

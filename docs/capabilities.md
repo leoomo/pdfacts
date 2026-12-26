@@ -36,6 +36,7 @@ on. Three states are used throughout:
 | Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`, development branch after 1.0) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
 | Opt-in TrueType subsets (`FILL_TEXT`, development branch after 1.0) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
 | Plain multiline AcroForm text and wrapping (`FILL_TEXT`, development branch after 1.0) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
+| Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`, development branch after 1.0) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -244,6 +245,45 @@ At least one field completed the trial in four files with the form
 font and in 22 with Helvetica. The two columns cover the same fields.
 These results measure short, explicit lines. The synthetic checks above
 cover automatic wrapping and Chinese display.
+
+## Radio round trips
+
+Constructed files for #358 put the widgets on one or two pages in the
+reverse of their `/Kids` order. They cover inherited flags and values,
+distinct state bytes that decode to the same text, repeated or absent
+export strings, reselection, permitted clearing and NoToggleToOff.
+Tests also check atomic mixed sessions and refusal on changes to saved
+state, child order, defaults, exports and nested appearance resources.
+
+On 2026-12-26 on macOS arm64, a synthetic form with three radio options,
+a text field and a checkbox was rendered with PDFium 161.0.8216.0,
+widgets enabled at scale 2. Selecting the first option set its centre
+to the constructed ink colour. Switching to the second changed 1,044
+pixels in each of those two options. Clearing changed 1,044 pixels in
+the second. Neither step changed any other pixel, including in the text
+and checked box. Repeating the selection gave identical saved bytes.
+
+All 104 forms corpus files matched their manifest hashes. The 40 with
+radio buttons contained 564 groups and 1,180 widgets. All groups had
+NoToggleToOff, 17 also had Required, and 396 had export strings. Each
+group was tried separately in memory on its original file using an
+existing on name, preferring a different one from the current value.
+After each success the file was reopened and the group switched to
+another on name where available, using fresh references.
+
+| Result | With export strings | Without | Total |
+| --- | ---: | ---: | ---: |
+| First write verified | 324 | 62 | 386 |
+| Encrypted input refused | 72 | 106 | 178 |
+| Second write switched and verified | 324 | 61 | 385 |
+
+The 385 switches cover every successful group with a second option.
+One successful group had a single widget. Both steps succeeded in 35
+files and all refusals occurred at the first write. Verification covered
+the field values and defaults, widget links and states, export strings,
+flags and selected normal streams. The corpus contained no cross-page
+group and no group permitting an explicit clear. The constructed cases
+cover both.
 
 ## Milestone M0: install gate
 
