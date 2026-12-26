@@ -2,7 +2,8 @@
 
 Takes two or more receipts that one gate wrote (m1.py, m4a.py, m4b.py, m5a.py,
 m5b.py or damage.py, named in the receipt), refuses those that would not answer the question
-(partial, another gate, other engines, another commit, no file), prints the
+(partial, another gate, other engines, another commit, another run mode — the
+damage gate's jpeg_simd —, no file), prints the
 numbers of each receipt and one table over the files of all receipts
 together, and says with its exit status whether every cell is identical.
 Standard library only.
@@ -32,6 +33,10 @@ class Gate:
     failed: tuple[str, type, str]
     # The keys of a dictionary of counts, each an int.
     tallies: tuple[str, ...] = ()
+    # The environment key that records how a run ran, and the values it may
+    # take, where a gate has one. A receipt without the key, or of another
+    # value, is refused, and receipts of differing values are refused too.
+    modes: tuple[str, tuple[str, ...]] | None = None
 
 
 GATES = {
@@ -122,6 +127,7 @@ GATES = {
         ),
         failed=("failed", str, "faults"),
         tallies=("calls",),
+        modes=("jpeg_simd", ("default", "scalar")),
     ),
 }
 
@@ -184,6 +190,15 @@ def read_report(path: str, receipt: dict, gate: Gate) -> bool:
     if missing:
         refuse(path, "not a receipt: environment without " + ", ".join(missing))
         return False
+    if gate.modes is not None:
+        key, allowed = gate.modes
+        found = environment.get(key)
+        if found is None:
+            refuse(path, f"not a receipt: environment without {key}")
+            return False
+        if found not in allowed:
+            refuse(path, f"not a receipt: {key} is {found!r}, not {', '.join(allowed)}")
+            return False
     seconds = receipt.get("seconds")
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
         refuse(path, "not a receipt: seconds is not a number")
@@ -218,9 +233,11 @@ def print_block(path: str, receipt: dict, gate: Gate) -> None:
     environment = receipt["environment"]
     files = receipt["files"]
     print(f"receipt {path}")
+    mode = f", {environment[gate.modes[0]]} JPEG" if gate.modes is not None else ""
     print(
         f"  {environment['platform']}, machine {environment['machine']}, "
-        f"Python {environment['python']}, commit {environment['commit']}, {environment['date']}"
+        f"Python {environment['python']}, commit {environment['commit']}, "
+        f"{environment['date']}{mode}"
     )
     counted = "".join(
         f"{sum(entry[key] for entry in files.values())} {words}, " for key, words in gate.counts
@@ -273,6 +290,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         other_commit = receipt["environment"]["commit"]
         if other_commit != commit:
             return refuse(path, f"names commit {other_commit}, {paths[0]} names {commit}")
+    if gate.modes is not None:
+        key, _ = gate.modes
+        ran = receipts[0][1]["environment"][key]
+        for path, receipt in receipts[1:]:
+            other = receipt["environment"][key]
+            if other != ran:
+                return refuse(path, f"ran {key} {other!r}, {paths[0]} ran {ran!r}")
     names = sorted(
         {file for _, receipt in receipts for file in (*receipt["files"], *receipt["errors"])}
     )

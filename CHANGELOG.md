@@ -59,6 +59,12 @@ may break callers.
   memory of pdfacts (words with V1, V2 and V3), pypdfium2, pypdf, pdfplumber
   and PyMuPDF on the forms and general corpora beside part 1's constructed-
   fact table, with pinned versions and adapters (#200).
+- `python3 bench/gates/run.py damage --jpeg-scalar` runs the damage gate
+  with SIMD disabled for libjpeg-turbo in each reader process (#345).
+  The default command, seed, limits and exact comparisons are unchanged.
+  Scalar receipts go to `bench/out/jpeg-scalar/`. Both modes now record
+  `jpeg_simd`. The comparison refuses mixed modes and older damage
+  receipts without that field.
 
 ### Changed
 

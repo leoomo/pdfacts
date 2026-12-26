@@ -10,10 +10,15 @@ places it with bench/corpus/fetch.py --from, from a read-only source, checking
 every hash. The receipts name the commit and go to bench/out/. Standard library
 only.
 
-    python3 bench/gates/run.py GATE
+    python3 bench/gates/run.py GATE [--jpeg-scalar]
+
+For damage only, --jpeg-scalar sets JSIMD_FORCENONE=1 in each reader
+child on all three platforms. Receipts go to bench/out/jpeg-scalar/.
+Both modes record jpeg_simd. Default receipt paths stay the same.
 
 Exit status 0 when the host and both containers returned 0, 1 otherwise, 2
-when the run was refused (uncommitted changes, an incomplete corpus).
+when the run was refused (uncommitted changes, an incomplete corpus, an
+environment that sets JSIMD_FORCENONE on a default damage run).
 run.py does not compare the receipts; compare.py does.
 """
 
@@ -48,6 +53,9 @@ from checks import (  # noqa: E402
 
 OUT = ROOT / "bench" / "out"
 CORPUS = ROOT / "bench" / "corpus" / "files"
+# The variable behind the damage gate's --jpeg-scalar; set in the environment
+# the gate's children start with, never in this process or the caller's (#345).
+JPEG_FORCENONE = "JSIMD_FORCENONE"
 
 
 def host_receipt(gate: str) -> str:
@@ -67,8 +75,20 @@ def verify_corpus() -> bool:
 
 
 def container_command(
-    gate: str, architecture: str, *, commit: str, corpus: Path, out: Path
+    gate: str,
+    architecture: str,
+    *,
+    commit: str,
+    corpus: Path,
+    out: Path,
+    jpeg_scalar: bool = False,
 ) -> list[str]:
+    gate_step = (
+        f"uv run --locked --group bench python bench/gates/{gate}.py --commit "
+        f"{commit} --out /out/{container_receipt(gate, architecture)}"
+    )
+    if jpeg_scalar:
+        gate_step += " --jpeg-scalar"
     inside = "; ".join(
         [
             "set -e",
@@ -79,8 +99,7 @@ def container_command(
             "cd /work",
             "uv sync --locked --group bench",
             "uv run --locked python bench/corpus/fetch.py --verify-only --from /corpus",
-            f"uv run --locked --group bench python bench/gates/{gate}.py --commit "
-            f"{commit} --out /out/{container_receipt(gate, architecture)}",
+            gate_step,
         ]
     )
     return [
@@ -106,9 +125,18 @@ def container_command(
 
 
 def run_container(
-    snapshot: bytes, gate: str, architecture: str, *, commit: str, corpus: Path, out: Path
+    snapshot: bytes,
+    gate: str,
+    architecture: str,
+    *,
+    commit: str,
+    corpus: Path,
+    out: Path,
+    jpeg_scalar: bool = False,
 ) -> int:
-    command = container_command(gate, architecture, commit=commit, corpus=corpus, out=out)
+    command = container_command(
+        gate, architecture, commit=commit, corpus=corpus, out=out, jpeg_scalar=jpeg_scalar
+    )
     try:
         return subprocess.run(command, input=snapshot, cwd=ROOT).returncode
     except OSError as error:
@@ -116,10 +144,27 @@ def run_container(
         return 1
 
 
-def run_host(snapshot: bytes, gate: str, *, commit: str, corpus: Path, out: Path) -> int:
+def run_host(
+    snapshot: bytes, gate: str, *, commit: str, corpus: Path, out: Path, jpeg_scalar: bool = False
+) -> int:
     with tempfile.TemporaryDirectory(prefix="pdfacts-gate-") as folder:
         with tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
             archive.extractall(folder, filter="data")
+        gate_step = [
+            "uv",
+            "run",
+            "--locked",
+            "--group",
+            "bench",
+            "python",
+            f"bench/gates/{gate}.py",
+            "--commit",
+            commit,
+            "--out",
+            str(out / host_receipt(gate)),
+        ]
+        if jpeg_scalar:
+            gate_step.append("--jpeg-scalar")
         steps = [
             ["uv", "sync", "--locked", "--group", "bench"],
             [
@@ -132,19 +177,7 @@ def run_host(snapshot: bytes, gate: str, *, commit: str, corpus: Path, out: Path
                 "--from",
                 str(corpus),
             ],
-            [
-                "uv",
-                "run",
-                "--locked",
-                "--group",
-                "bench",
-                "python",
-                f"bench/gates/{gate}.py",
-                "--commit",
-                commit,
-                "--out",
-                str(out / host_receipt(gate)),
-            ],
+            gate_step,
         ]
         for step in steps:
             status = subprocess.run(step, cwd=folder, env=clean_environment(os.environ)).returncode
@@ -158,7 +191,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     # rest, so a stray argument cannot start a full run.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("gate", choices=sorted(GATES))
-    gate = parser.parse_args(argv).gate
+    parser.add_argument(
+        "--jpeg-scalar",
+        action="store_true",
+        help="the damage gate only: start every process that reads a damaged"
+        " file with JSIMD_FORCENONE=1; the receipts go to bench/out/jpeg-scalar/",
+    )
+    arguments = parser.parse_args(argv)
+    gate = arguments.gate
+    if arguments.jpeg_scalar and gate != "damage":
+        parser.error("--jpeg-scalar is the damage gate's option")
+    if gate == "damage" and not arguments.jpeg_scalar and JPEG_FORCENONE in os.environ:
+        print(
+            f"refused: {JPEG_FORCENONE} is set in the environment; the default"
+            " damage run needs it unset, or ask for the scalar run with --jpeg-scalar",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
     state = tree_state(ROOT)
     print(f"gate on {state.describe()}", flush=True)
     if state.changes:
@@ -173,18 +223,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     snapshot = tree_archive(ROOT)
-    OUT.mkdir(parents=True, exist_ok=True)
+    out = OUT / "jpeg-scalar" if arguments.jpeg_scalar else OUT
+    out.mkdir(parents=True, exist_ok=True)
     commit = state.commit
     runs: list[tuple[str, Path, Callable[[], int]]] = [
         (
             "the host",
-            OUT / host_receipt(gate),
-            partial(run_host, snapshot, gate, commit=commit, corpus=CORPUS, out=OUT),
+            out / host_receipt(gate),
+            partial(
+                run_host,
+                snapshot,
+                gate,
+                commit=commit,
+                corpus=CORPUS,
+                out=out,
+                jpeg_scalar=arguments.jpeg_scalar,
+            ),
         ),
         *[
             (
                 architecture,
-                OUT / container_receipt(gate, architecture),
+                out / container_receipt(gate, architecture),
                 partial(
                     run_container,
                     snapshot,
@@ -192,7 +251,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     architecture,
                     commit=commit,
                     corpus=CORPUS,
-                    out=OUT,
+                    out=out,
+                    jpeg_scalar=arguments.jpeg_scalar,
                 ),
             )
             for architecture in LINUX_ARCHITECTURES

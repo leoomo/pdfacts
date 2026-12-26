@@ -29,7 +29,7 @@ import checks  # noqa: E402
 def gate(monkeypatch, tmp_path):
     """One run of main() with everything replaced: the tree clean, the corpus
     complete, one snapshot, and runners that record what they get and succeed."""
-    recorded = {"snapshots": [], "runs": []}
+    recorded = {"snapshots": [], "runs": [], "keywords": []}
 
     def take_snapshot(root):
         recorded["snapshots"].append(root)
@@ -37,10 +37,12 @@ def gate(monkeypatch, tmp_path):
 
     def host(snapshot, gate, **keywords):
         recorded["runs"].append(("the host", gate, snapshot))
+        recorded["keywords"].append(keywords)
         return 0
 
     def container(snapshot, gate, architecture, **keywords):
         recorded["runs"].append((architecture, gate, snapshot))
+        recorded["keywords"].append(keywords)
         return 0
 
     monkeypatch.setattr(run, "OUT", tmp_path)
@@ -147,6 +149,113 @@ def test_one_gate_compare_knows_is_named(gate, arguments):
     assert raised.value.code == 2
     assert gate["snapshots"] == []
     assert gate["runs"] == []
+
+
+@pytest.mark.parametrize("name", ["m1", "m4a", "m4b", "m5a", "m5b"])
+def test_the_scalar_run_is_the_damage_gate_s_option(gate, name):
+    with pytest.raises(SystemExit) as raised:
+        run.main([name, "--jpeg-scalar"])
+    assert raised.value.code == 2
+    assert gate["snapshots"] == []
+    assert gate["runs"] == []
+
+
+def test_a_default_damage_run_refuses_an_inherited_variable(gate, monkeypatch):
+    monkeypatch.setenv(run.JPEG_FORCENONE, "1")
+    assert run.main(["damage"]) == 2
+    assert gate["snapshots"] == []
+    assert gate["runs"] == []
+
+
+def test_the_scalar_run_starts_the_gate_with_its_flag(gate, monkeypatch, tmp_path):
+    """Whatever the environment holds, the scalar run goes ahead, on the host
+    and in the containers, with its receipts in a folder of their own."""
+    monkeypatch.setenv(run.JPEG_FORCENONE, "1")
+    assert run.main(["damage", "--jpeg-scalar"]) == 0
+    assert gate["runs"] == [
+        ("the host", "damage", b"snapshot"),
+        ("arm64", "damage", b"snapshot"),
+        ("amd64", "damage", b"snapshot"),
+    ]
+    assert all(one["jpeg_scalar"] is True for one in gate["keywords"])
+    assert all(one["out"] == tmp_path / "jpeg-scalar" for one in gate["keywords"])
+
+
+def test_the_default_run_keeps_its_receipts_where_they_were(gate, tmp_path):
+    assert run.main(["damage"]) == 0
+    assert all(one["jpeg_scalar"] is False for one in gate["keywords"])
+    assert all(one["out"] == tmp_path for one in gate["keywords"])
+
+
+def test_no_scalar_receipt_of_an_earlier_run_is_left(gate, monkeypatch, tmp_path):
+    folder = tmp_path / "jpeg-scalar"
+    stale = [
+        folder / run.host_receipt("damage"),
+        *(folder / run.container_receipt("damage", a) for a in checks.LINUX_ARCHITECTURES),
+    ]
+    for path in stale:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("stale", encoding="utf-8")
+    default = tmp_path / run.host_receipt("damage")
+    default.write_text("the default run's", encoding="utf-8")
+    kept = tmp_path / run.host_receipt("m1")
+    kept.write_text("another gate's", encoding="utf-8")
+    monkeypatch.setattr(run, "run_host", lambda snapshot, name, **keywords: 1)
+    monkeypatch.setattr(run, "run_container", lambda snapshot, name, architecture, **keywords: 1)
+    assert run.main(["damage", "--jpeg-scalar"]) == 1
+    assert not any(path.exists() for path in stale)
+    assert default.exists()
+    assert kept.exists()
+
+
+def test_the_scalar_container_starts_the_gate_with_the_flag():
+    command = run.container_command(
+        "damage",
+        "arm64",
+        commit="c0ffee",
+        corpus=Path("/host/corpus"),
+        out=Path("/host/out"),
+        jpeg_scalar=True,
+    )
+    inside = command[-1]
+    assert inside.index("--jpeg-scalar") > inside.index("bench/gates/damage.py")
+    plain = run.container_command(
+        "damage", "arm64", commit="c0ffee", corpus=Path("/host/corpus"), out=Path("/host/out")
+    )
+    assert "--jpeg-scalar" not in plain[-1]
+
+
+def test_the_host_starts_the_scalar_gate_with_the_flag(monkeypatch, tmp_path):
+    """The host's steps, run in a copy of an empty snapshot: the last one runs
+    the gate's script with the flag and writes the receipt of its name."""
+    empty = io.BytesIO()
+    with tarfile.open(fileobj=empty, mode="w"):
+        pass
+    steps = []
+
+    def record(step, **keywords):
+        steps.append(step)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(run.subprocess, "run", record)
+    out = tmp_path / "out"
+    status = run.run_host(
+        empty.getvalue(),
+        "damage",
+        commit="c0ffee",
+        corpus=tmp_path,
+        out=out,
+        jpeg_scalar=True,
+    )
+    assert status == 0
+    assert steps[-1][-6:] == [
+        "bench/gates/damage.py",
+        "--commit",
+        "c0ffee",
+        "--out",
+        str(out / run.host_receipt("damage")),
+        "--jpeg-scalar",
+    ]
 
 
 @pytest.mark.parametrize("name", ["m1", "m4a", "m4b", "m5a", "m5b"])

@@ -145,7 +145,7 @@ installed the font policy. What is there:
 | `gates/m5a.py` | the M5a gate: what `pdfacts.inspect()` finds, checked with pikepdf; the encrypted files decrypted, and read and written by pypdf and PyMuPDF; faults introduced into the results of `decrypt()` and `recover()` |
 | `gates/m5b.py` | the M5b gate: the annotations other than widgets and the words and lines of `TextRules.V3` of the corpus, digested for comparing platforms; per file an EditSession with `Decrypt` alone and one with `Rewrite` alone, each compared with the function it replaces |
 | `gates/general.py` | the general gate: every file of `general.csv` in a process of its own, with a wall time and a memory limit, read through the public interface; per function the pages known and unknown, the time and a digest |
-| `gates/damage.py` | the gate of damaged files: files made from the small corpus files and from `tests/synthetic`, broken by a seed, each read in a child process by every public reader, `recover()`, `decrypt()` and an edit session, without limits and with small ones, and every reader again after its deadline; per source the counts of what was given and raised, a digest of the facts and one of the pixels rendered |
+| `gates/damage.py` | the gate of damaged files: files made from the small corpus files and from `tests/synthetic`, broken by a seed, each read in a child process by every public reader, `recover()`, `decrypt()` and an edit session, without limits and with small ones, and every reader again after its deadline; per source the counts of what was given and raised, a digest of the facts and one of the pixels rendered. `--jpeg-scalar` starts every child with `JSIMD_FORCENONE=1`, so the platforms decode JPEG alike |
 
 The M2, M3, M4a, M4b, M5a and M5b gates take the same `--commit`, `--out`,
 `--only` and `--corpus` as the M1 gate and refuse a run on the same grounds;
@@ -202,7 +202,9 @@ snapshot of the tree. It refuses to run while the working tree has uncommitted
 changes, and when `bench/corpus/fetch.py --verify-only` does not report
 `104 files: ok 104`. The corpus is not part of the snapshot: each run places
 it from a read-only source with `fetch.py --from`, which checks every hash. A
-platform that fails leaves no receipt of an earlier run behind.
+platform that fails leaves no receipt of an earlier run behind. With
+`--jpeg-scalar`, the damage gate's option above, the receipts go to
+`bench/out/jpeg-scalar/` under the same names.
 
 The three receipts go to `bench/out/`, named `m1-darwin-arm64.json`,
 `m1-linux-arm64.json` and `m1-linux-amd64.json` on this machine. A full run
@@ -310,14 +312,44 @@ For the damage gate, `python3 bench/gates/run.py damage` writes
 file N again. The gate exits 1 when a call
 raises what is not a `PdfactsError`, when a reader answers after its deadline,
 and when a child ends before its answer, takes more than 120 seconds over a
-file or more than 2 GiB. A pass says that these files found no fault, not that
-none exists. The comparison has a column for the files made, one for what was
-read, and one for the pixels rendered, which are no facts and are compared
-apart:
+file or more than 2 GiB. Exit status 2 means the run was refused. A pass
+says that these files found no fault, not that none exists. The comparison
+checks three things separately — the files made, the answers and the pixels.
+Each damage receipt records `environment.jpeg_simd` as `default` or `scalar`.
+Compare only receipts from the same mode. The comparison refuses a mix or a
+missing mode. Use the original comparison tool for older unlabelled receipts.
 
 ```bash
 uv run python bench/gates/compare.py bench/out/damage-darwin-arm64.json bench/out/damage-linux-arm64.json bench/out/damage-linux-amd64.json
 ```
+
+#### The scalar JPEG run
+
+Two damaged JPEGs in the seed 1 run produced different pixels on arm64 and
+x86_64. With SIMD disabled in libjpeg-turbo both images agreed across all
+three platforms. To repeat that comparison, run the following commands.
+
+```bash
+python3 bench/gates/run.py damage --jpeg-scalar
+uv run python bench/gates/compare.py bench/out/jpeg-scalar/damage-{darwin-arm64,linux-arm64,linux-amd64}.json
+```
+
+The runner sets `JSIMD_FORCENONE=1` only in the reader children on the host
+and in both containers. Each child reports its setting. The default run
+requires the variable to be unset. Neither mode changes the caller's
+environment. The seed, limits and exact checks stay the same. Differences
+can still occur and still fail the comparison.
+
+For a single platform, give the receipt its own path.
+
+```bash
+uv run --locked --group bench python bench/gates/damage.py --commit "$(git rev-parse HEAD)" --out bench/out/jpeg-scalar/damage-manual.json --jpeg-scalar
+```
+
+To reproduce a variant, generate it with `--variant N --write PATH` as
+usual. Set `JSIMD_FORCENONE=1` before starting the process that **reads**
+the resulting file. This can slow down JPEG decoding and affects other
+users of libjpeg-turbo in that process.
 
 ### The general gate
 

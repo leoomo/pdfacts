@@ -145,6 +145,60 @@ def test_identical_receipts(tmp_path, capsys):
         assert f"{column}: identical in 2 of 2 files" in captured.out
 
 
+def damage_entry(**changes) -> dict:
+    entry = {
+        "variant_count": 5,
+        "opened_count": 4,
+        "calls": {"given": 30},
+        "made": "1" * 64,
+        "facts": "2" * 64,
+        "pixels": "3" * 64,
+        "failed": [],
+    }
+    entry.update(changes)
+    return entry
+
+
+def damage_receipt(**changes) -> dict:
+    """A fresh receipt of the damage gate with two files, jpeg default."""
+    data = receipt(gate="damage", files={"a.pdf": damage_entry(), "b.pdf": damage_entry()})
+    data["environment"]["jpeg_simd"] = "default"
+    data.update(changes)
+    return data
+
+
+def test_identical_damage_receipts_of_one_mode(tmp_path, capsys):
+    for mode in ("default", "scalar"):
+        first, second = damage_receipt(), damage_receipt()
+        first["environment"]["jpeg_simd"] = second["environment"]["jpeg_simd"] = mode
+        status, captured = run(tmp_path, capsys, first, second)
+        assert status == 0
+        assert f"{mode} JPEG" in captured.out
+
+
+def test_damage_receipts_of_mixed_modes(tmp_path, capsys):
+    scalar = damage_receipt()
+    scalar["environment"]["jpeg_simd"] = "scalar"
+    status, captured = run(tmp_path, capsys, damage_receipt(), scalar)
+    assert status == 2
+    assert "jpeg_simd" in captured.err
+
+
+def test_a_damage_receipt_without_a_mode(tmp_path, capsys):
+    unlabelled = damage_receipt()
+    del unlabelled["environment"]["jpeg_simd"]
+    status, captured = run(tmp_path, capsys, damage_receipt(), unlabelled)
+    assert status == 2
+    assert "environment without jpeg_simd" in captured.err
+
+
+def test_a_damage_receipt_of_another_mode(tmp_path, capsys):
+    odd = damage_receipt()
+    odd["environment"]["jpeg_simd"] = "1"
+    status, _ = run(tmp_path, capsys, damage_receipt(), odd)
+    assert status == 2
+
+
 @pytest.mark.parametrize("key", ["geometry", "glyphs"])
 def test_a_digest_differs(tmp_path, capsys, key):
     first, second = receipt(), receipt()
