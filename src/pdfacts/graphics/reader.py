@@ -104,7 +104,7 @@ def paths(document: Document, page_index: int) -> tuple[Path, ...] | Unknown:
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
     read = _read(document, page_index, for_paths=True)
-    return read if isinstance(read, Unknown) else read[0]
+    return read if isinstance(read, Unknown) else tuple(read.paths)
 
 
 def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
@@ -114,7 +114,7 @@ def images(document: Document, page_index: int) -> tuple[Image, ...] | Unknown:
     deadline_seconds and max_items_per_page (docs/conventions.md, "Errors").
     """
     read = _read(document, page_index)
-    return read if isinstance(read, Unknown) else read[1]
+    return read if isinstance(read, Unknown) else tuple(read.images)
 
 
 _PATH_COLOUR_OPS = frozenset(("g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"))
@@ -157,9 +157,7 @@ def _path_operand_unknown(
     return None
 
 
-def _read(
-    document: Document, page_index: int, *, for_paths: bool = False
-) -> tuple[tuple[Path, ...], tuple[Image, ...]] | Unknown:
+def _read(document: Document, page_index: int, *, for_paths: bool = False) -> _Out | Unknown:
     if not isinstance(document, Document):
         raise TypeError(f"a document of pdfacts, not {type(document).__name__}")
     page = document.pages[page_index]  # the index checks of Document._page
@@ -182,11 +180,11 @@ def _read(
             return Unknown(
                 _DISAGREE, f"QPDF finds {count} annotations on the page, PDFium {theirs}"
             )
-        content = access.page_drawing(page_index, cap)
+        content = access.page_drawing(page_index, cap, images_only=not for_paths)
         if content.stopped:
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
         left = None if cap is None else cap - len(content.objects)
-        drawings = access.appearance_drawings(page_index, left)
+        drawings = access.appearance_drawings(page_index, left, images_only=not for_paths)
         if any(d is not None and d.drawing.stopped for d in drawings):
             raise LimitExceededError(limit="max_items_per_page", allowed=cap, found=cap + 1)
         # Read QPDF's facts in fresh prepared views made for this call (#243):
@@ -240,12 +238,8 @@ def _read(
                 }
     if content.too_deep:
         return Unknown(_UNREADABLE, _TOO_DEEP)
-    out = _Out(page_index)
-    walk_items = _pair_walk(walk, content.objects)
-    for obj, colour, item in zip(
-        content.objects, _colours(pattern, painted, content.objects), walk_items, strict=True
-    ):
-        out.add(obj, obj.matrix, None, None, colour, item)
+    out = _Out(page_index, for_paths)
+    out.add_drawing(content.objects, pattern, painted, walk)
     for entry in appearances:
         drawing = (
             drawings[entry.annotation.index] if entry.annotation.index < len(drawings) else None
@@ -265,37 +259,51 @@ def _read(
         )
         if found_unknown is not None:
             return found_unknown
-    return tuple(out.paths), tuple(out.images)
+    return out
 
 
 class _Out:
     """The facts made so far, and the next drawing index."""
 
-    def __init__(self, page_index: int) -> None:
+    def __init__(self, page_index: int, for_paths: bool) -> None:
         self.page_index = page_index
+        self.for_paths = for_paths
+        self.next_index = 0
         self.paths: list[Path] = []
         self.images: list[Image] = []
         # Positions in /Annots whose facts are already unknown placeholders.
         self.unknown_annotations: set[int] = set()
 
-    def ref(self, annotation: AnnotationRef | None) -> GraphicRef:
-        index = len(self.paths) + len(self.images)
-        return GraphicRef(page_index=self.page_index, annotation=annotation, drawing_index=index)
-
-    def add(
+    def add_drawing(
         self,
-        obj: DrawnPath | DrawnImage,
-        matrix: Transform | None,
-        annotation: AnnotationRef | None,
-        flags: int | None | Unknown,
-        colour: _Colours,
-        walk: WalkedPath | Unknown | None = None,
+        objects: Sequence[DrawnPath | DrawnImage | None],
+        pattern: bool | None,
+        painted: tuple[Painted, ...] | None,
+        walk: tuple[WalkedPath, ...] | None,
+        annotation: AnnotationRef | None = None,
+        flags: int | None | Unknown = None,
+        placement: Transform | None = None,
     ) -> None:
-        ref = self.ref(annotation)
-        if isinstance(obj, DrawnPath):
-            self.paths.append(_path(obj, matrix, ref, flags, colour, walk))
-        else:
-            self.images.append(_image(obj, matrix, ref, flags))
+        first = self.next_index
+        self.next_index += len(objects)
+        colours = _colours(pattern, painted, objects) if self.for_paths else None
+        walk_items = _pair_walk(walk, objects) if self.for_paths else None
+        for i, obj in enumerate(objects):
+            if obj is None:
+                # A path counted by PDFium on an images-only read.
+                assert not self.for_paths
+                continue
+            matrix = obj.matrix
+            if placement is not None and matrix is not None:
+                matrix = _then(matrix, placement)
+            ref = GraphicRef(
+                page_index=self.page_index, annotation=annotation, drawing_index=first + i
+            )
+            if isinstance(obj, DrawnPath):
+                assert colours is not None and walk_items is not None
+                self.paths.append(_path(obj, matrix, ref, flags, colours[i], walk_items[i]))
+            else:
+                self.images.append(_image(obj, matrix, ref, flags))
 
     def unknown(self, annotation: AnnotationRef, why: Unknown) -> None:
         """One path and one image standing for an annotation whose graphics are unknown.
@@ -303,29 +311,37 @@ class _Out:
         Every value is unknown with the reason, the flags included: where the
         engines disagree, they may disagree on the flags.
         """
-        self.unknown_annotations.add(annotation.annotation_index)
-        self.paths.append(
-            Path(
-                ref=self.ref(annotation),
-                subpaths=why,
-                fill=why,
-                stroke=why,
-                fill_colour=why,
-                stroke_colour=why,
-                line_width=why,
-                dash=why,
-                line_cap=why,
-                line_join=why,
-                annotation_flags=why,
-                written_line_width=why,
-                matrix=why,
-                form_depth=why,
-                clip_count=why,
+        # Unknown appearances always reserve the path slot before the image.
+        first = self.next_index
+        self.next_index += 2
+        if self.for_paths:
+            self.unknown_annotations.add(annotation.annotation_index)
+            self.paths.append(
+                Path(
+                    ref=GraphicRef(
+                        page_index=self.page_index, annotation=annotation, drawing_index=first
+                    ),
+                    subpaths=why,
+                    fill=why,
+                    stroke=why,
+                    fill_colour=why,
+                    stroke_colour=why,
+                    line_width=why,
+                    dash=why,
+                    line_cap=why,
+                    line_join=why,
+                    annotation_flags=why,
+                    written_line_width=why,
+                    matrix=why,
+                    form_depth=why,
+                    clip_count=why,
+                )
             )
-        )
         self.images.append(
             Image(
-                ref=self.ref(annotation),
+                ref=GraphicRef(
+                    page_index=self.page_index, annotation=annotation, drawing_index=first + 1
+                ),
                 corners=why,
                 pixel_width=why,
                 pixel_height=why,
@@ -394,12 +410,9 @@ def _annotation(
     if isinstance(placement, Unknown) or drawing is None:
         out.unknown(annotation, placement if isinstance(placement, Unknown) else _GONE)
         return None
-    objects = drawing.drawing.objects
-    colours = _colours(selected.uses_pattern, painted, objects)
-    walk_items = _pair_walk(walk, objects)
-    for obj, colour, item in zip(objects, colours, walk_items, strict=True):
-        matrix = None if obj.matrix is None else _then(obj.matrix, placement)
-        out.add(obj, matrix, annotation, flags, colour, item)
+    out.add_drawing(
+        drawing.drawing.objects, selected.uses_pattern, painted, walk, annotation, flags, placement
+    )
     return None
 
 
@@ -496,8 +509,9 @@ _UNPAIRED = Unknown(
 _Colours = tuple[Unknown | None, Unknown | None]
 
 
-def _paths_in(objects: Sequence[DrawnPath | DrawnImage]) -> int:
-    return sum(isinstance(obj, DrawnPath) for obj in objects)
+def _paths_in(objects: Sequence[DrawnPath | DrawnImage | None]) -> int:
+    # None is a counted path when only images were requested.
+    return sum(not isinstance(obj, DrawnImage) for obj in objects)
 
 
 # Why every subpath of a content is Unknown where QPDF's walk refuses it, or
@@ -508,7 +522,7 @@ _SUBPATH_DISAGREE = Unknown(_DISAGREE, "QPDF and PDFium read different subpaths 
 
 
 def _pair_walk(
-    walk: tuple[WalkedPath, ...] | None, objects: Sequence[DrawnPath | DrawnImage]
+    walk: tuple[WalkedPath, ...] | None, objects: Sequence[DrawnPath | DrawnImage | None]
 ) -> list[WalkedPath | Unknown]:
     """WalkedPath for each DrawnPath of `objects` where QPDF's walk pairs with
     PDFium's paths one for one (painting and path first point within the
@@ -530,7 +544,7 @@ def _pair_walk(
 def _colours(
     uses_pattern: bool | None,
     painted: tuple[Painted, ...] | None,
-    objects: Sequence[DrawnPath | DrawnImage],
+    objects: Sequence[DrawnPath | DrawnImage | None],
 ) -> list[_Colours]:
     """Why the fill and the stroke of each of `objects` are unknown, None
     where they are known.

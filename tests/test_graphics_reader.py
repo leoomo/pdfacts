@@ -771,3 +771,75 @@ def test_254_item3_green_controls_broken_only_and_clean_square():
         assert not isinstance(p[0].subpaths, Unknown)
         assert p[0].annotation_flags == 4
         assert images(d, 0) == ()
+
+
+def test_images_count_paths_without_reading_their_details(monkeypatch):
+    """Page, form and appearance paths each occupy a position and consume the cap."""
+    from pdfacts.backends import pdfium
+    from pdfacts.graphics import reader
+
+    data = page_file(
+        b"0 0 1 1 re f /Fm Do /Im Do",
+        resources=b"<< /XObject << /Im 5 0 R /Fm 8 0 R >> >>",
+        annots=b"[6 0 R]",
+        objects={
+            5: GREY,
+            6: square(b"/F 4"),
+            7: appearance(b"0 0 1 1 re f /Im Do", b"/Resources << /XObject << /Im 5 0 R >> >>"),
+            8: stream(b"0 0 2 2 re f", FORM),
+        },
+    )
+    calls = []
+
+    def spy(fn):
+        def counted(*args, **kwargs):
+            calls.append(fn.__module__)
+            return fn(*args, **kwargs)
+
+        return counted
+
+    for module in (pdfium, reader):
+        monkeypatch.setattr(module, "_path", spy(module._path))
+    with pdfacts.open(data, limits=Limits(max_items_per_page=5)) as doc:
+        page_image, stamp = images(doc, 0)
+        assert page_image.ref == GraphicRef(page_index=0, annotation=None, drawing_index=2)
+        assert stamp.ref.drawing_index == 4
+        assert stamp.ref.annotation.annotation_index == 0
+        assert stamp.annotation_flags == 4
+        assert stamp.corners == pdfacts.Quad(
+            Point(10, 10), Point(12, 10), Point(12, 12), Point(10, 12)
+        )
+        assert calls == []
+        assert [p.ref.drawing_index for p in paths(doc, 0)] == [0, 1, 3]
+        assert calls.count(pdfium.__name__) == calls.count(reader.__name__) == 3
+    with pdfacts.open(data, limits=Limits(max_items_per_page=4)) as doc:
+        with pytest.raises(LimitExceededError) as raised:
+            images(doc, 0)
+        assert raised.value.found == 5
+
+
+def test_images_skip_an_unknown_path_but_keep_its_index(monkeypatch):
+    from pdfacts.graphics import reader
+
+    data = page_file(
+        b"0 0 1 1 re f",
+        annots=b"[6 0 R 8 0 R]",
+        objects={
+            5: GREY,
+            6: square(),
+            7: appearance(b"\xfe\xff\n0 0 100 20 re f"),
+            8: square().replace(b"7 0 R", b"9 0 R"),
+            9: appearance(b"/Im Do", b"/Resources << /XObject << /Im 5 0 R >> >>"),
+        },
+    )
+
+    def unexpected_path(**kwargs):
+        pytest.fail("images() constructed a Path")
+
+    monkeypatch.setattr(reader, "Path", unexpected_path)
+    with pdfacts.open(data) as doc:
+        lost, placed = images(doc, 0)
+        assert lost.ref.drawing_index == 2
+        assert lost.corners.reason is UnknownReason.ENGINES_DISAGREE
+        assert placed.ref.drawing_index == 3
+        assert placed.pixel_width == 3

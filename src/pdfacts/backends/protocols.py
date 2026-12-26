@@ -502,7 +502,9 @@ class DrawnImage:
 class Drawing:
     """The paths and images of a page's content, or of one appearance, in drawing order."""
 
-    objects: tuple[DrawnPath | DrawnImage, ...]
+    # With images_only, each path occupies its normal position as None.
+    # This keeps drawing indices, annotation presence and item limits intact.
+    objects: tuple[DrawnPath | DrawnImage | None, ...]
     # Set when reading stopped at `cap`, before the last objects were read.
     stopped: bool
     # Set when a form lies deeper than PDFium reads forms, 40 levels: it is an
@@ -527,10 +529,12 @@ class AppearanceDrawing:
 class DrawingReader(Protocol):
     """The paths and images an engine that interprets the page finds."""
 
-    def page_drawing(self, index: int, cap: int | None) -> Drawing: ...
+    def page_drawing(
+        self, index: int, cap: int | None, *, images_only: bool = False
+    ) -> Drawing: ...
 
     def appearance_drawings(
-        self, index: int, cap: int | None
+        self, index: int, cap: int | None, *, images_only: bool = False
     ) -> tuple[AppearanceDrawing | None, ...]: ...
 
 

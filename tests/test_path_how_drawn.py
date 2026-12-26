@@ -990,9 +990,10 @@ def test_no_extra_pdfium_walk_for_the_four_fields(monkeypatch):
     calls = []
     real = pdfium_backend.PdfiumDocument.page_drawing
 
-    def spy(self, index, cap):
+    def spy(self, index, cap, *, images_only=False):
+        assert not images_only
         calls.append(index)
-        return real(self, index, cap)
+        return real(self, index, cap, images_only=images_only)
 
     monkeypatch.setattr(pdfium_backend.PdfiumDocument, "page_drawing", spy)
     data = page_file(b"10 10 20 20 re S")
