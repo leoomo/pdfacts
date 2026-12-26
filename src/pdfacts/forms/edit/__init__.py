@@ -23,17 +23,21 @@ from pdfacts.forms.reader import fields, widgets
 
 __all__ = ["Fill"]
 
+_MULTILINE = 1 << 12
+
 
 @dataclass(frozen=True, slots=True)
 class Fill:
-    """Set one AcroForm checkbox or single-line text field in an EditSession.
+    """Set one AcroForm checkbox or plain text field in an EditSession.
 
     - `field_ref`: The indirect terminal field's reference from fields() on
       the session's input. References are local to those exact bytes.
     - `value`: True for the existing on state, False for Off. A string
-      replaces plain text. The empty string clears it. Use a bool for a
-      checkbox and a str for text. Unsupported fonts, characters and layouts
-      raise FillFailedError on apply().
+      replaces plain text. The empty string clears it. Only a field with
+      the effective Multiline flag accepts CR, LF and CRLF and wraps
+      automatically. Wrapping affects the appearance only. Unsupported
+      fonts, characters or layouts and overflow in any widget raise
+      FillFailedError on apply().
     - `font`: For text only, an explicit standard Latin face name such as
       "Helvetica" or the bytes of a static TrueType font that you may embed.
       The latter requires pdfacts[fonts]. None keeps the original font
@@ -106,6 +110,10 @@ def _positions(found: tuple[Field, ...], requested: dict[FieldRef, Fill]) -> dic
     return targets
 
 
+def _multiline(field: Field) -> bool:
+    return isinstance(field.field_flags, int) and bool(field.field_flags & _MULTILINE)
+
+
 def _check_field(field: Field, names: Counter, value: bool | str) -> None:
     kind = FieldType.CHECKBOX if isinstance(value, bool) else FieldType.TEXT
     if field.type is not kind or field.in_form is not True:
@@ -117,7 +125,7 @@ def _check_field(field: Field, names: Counter, value: bool | str) -> None:
     if kind is FieldType.TEXT:
         # Required, NoExport, DoNotSpellCheck and DoNotScroll are compatible
         # with plain text that fits the widget in full.
-        if field.field_flags & ~(2 | 4 | 1 << 22 | 1 << 23):
+        if field.field_flags & ~(2 | 4 | _MULTILINE | 1 << 22 | 1 << 23):
             raise FillFailedError(detail="unsupported text field flags")
         if field.value is not None and not isinstance(field.value, str):
             raise FillFailedError(detail="unverifiable current text value")
@@ -235,13 +243,16 @@ def _subset_tag(data: bytes, characters: str, used: set[str]) -> str:
 
 
 def _programs(
-    document: Document, requests: dict[int, Fill], deadline: Callable[[], None]
+    document: Document,
+    found: tuple[Field, ...],
+    requests: dict[int, Fill],
+    deadline: Callable[[], None],
 ) -> dict[bytes, EmbeddedFont]:
     """Assign one CID space per distinct caller program in this batch."""
     needed: dict[bytes, set[str]] = {}
     modes: dict[bytes, bool] = {}
     remaining = 32 * 1024 * 1024
-    for op in requests.values():
+    for i, op in requests.items():
         if not isinstance(op.font, bytes):
             continue
         assert isinstance(op.value, str)
@@ -256,7 +267,11 @@ def _programs(
             needed[op.font] = set()
         if len(op.value) > 4096:
             raise FillFailedError(detail="text exceeds the 4096-character limit")
-        for char in op.value:
+        # Hard breaks consume field length and line height, never CIDs.
+        chars = op.value
+        if _multiline(found[i]):
+            chars = chars.replace("\r", "").replace("\n", "")
+        for char in chars:
             if not (
                 32 <= ord(char) <= 126
                 or 0xA1 <= ord(char) <= 0xFF
@@ -266,7 +281,7 @@ def _programs(
                 or char in "，。、！？：（）《》"
             ):
                 raise FillFailedError(detail="unsupported character or text layout")
-        needed[op.font].update(op.value)
+        needed[op.font].update(chars)
         if len(needed[op.font]) > 4096:
             raise FillFailedError(detail="more than 4096 characters for one font")
     programs = {}
@@ -357,8 +372,16 @@ def _plan(
                     raise FillFailedError(detail="repeated widget in /Annots")
                 seen.add(obj)
                 if i in texts:
+                    multiline = _multiline(field)
+                    if multiline:
+                        document._deadline()
                     stream = appearance(
-                        widget, normal[widget.ref], styles[i], texts[i], written=written
+                        widget,
+                        normal[widget.ref],
+                        styles[i],
+                        texts[i],
+                        multiline=multiline,
+                        written=written,
                     )
                     remaining -= len(stream.data)
                     if remaining < 0:
@@ -421,7 +444,7 @@ def filled(
     with _open(data, password, limits, deadline) as source:
         found = _fields(source)
         targets = _positions(found, requested)
-        programs = _programs(source, targets, deadline)
+        programs = _programs(source, found, targets, deadline)
         plan = _plan(source, found, targets, programs, written=False)
         with source._access() as access:
             data = access.write_fields(plan.changes)

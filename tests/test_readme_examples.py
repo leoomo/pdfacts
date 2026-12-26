@@ -188,6 +188,7 @@ DECRYPTION = "pdfacts.decrypt(data)"
 EDITING = "edited = pdfacts.EditSession(data)"
 FILLING = 'pdfacts.Fill(name.ref, "Müller")'
 CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
+MULTILINE = "pdfacts.Fill(notes.ref,"
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -216,6 +217,7 @@ def test_every_block_has_its_test():
         EDITING,
         FILLING,
         CHINESE,
+        MULTILINE,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -313,3 +315,16 @@ def test_the_chinese_filling_example():
         note, box = pdfacts.fields(document)
         assert note.value == "张三"
         assert box.value.raw == b"Yes"
+
+
+def test_the_multiline_filling_example():
+    from test_fill_text import _objects
+
+    objects = _objects(existing=False, extra=b"/Ff 4096", da=b"/Body 9 Tf")
+    objects[20] = objects[20].replace(b"(town)", b"(notes)")
+    names = continued(block_with(MULTILINE), build(objects, 1))
+    with pdfacts.open(names["filled"]) as document:
+        note, box = pdfacts.fields(document)
+        assert note.value == "North entrance\nPlease ring twice."
+        assert box.value.raw == b"Off"
+        assert pdfacts.appearances(document, 0, 4096)[0].data.count(b"Tj") == 2

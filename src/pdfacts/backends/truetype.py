@@ -108,7 +108,7 @@ def _subset(font, source: EmbeddedFont, tag: str) -> EmbeddedFont:
     metadata = _metadata(font)
     expected_count, expected_shapes = _glyphs(font, source.characters)
     # Keep outlines, hinting and notices. No shaping or layout tables can
-    # select extra glyphs in the single-line writer's Identity-H strings.
+    # select extra glyphs in the form writer's Identity-H strings.
     keep = {
         "GlyphOrder",
         "head",

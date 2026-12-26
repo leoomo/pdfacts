@@ -146,7 +146,7 @@ def test_unrepresentable_or_overflow_is_atomic(value):
         assert p.fields(doc)[1].value.raw == b"Off"
 
 
-@pytest.mark.parametrize("flag", [1, 1 << 12, 1 << 13, 1 << 20, 1 << 24, 1 << 25])
+@pytest.mark.parametrize("flag", [1, 1 << 13, 1 << 20, 1 << 24, 1 << 25])
 def test_read_only_and_non_plain_text(flag):
     with pytest.raises(p.FillFailedError):
         _write(build(_objects(extra=b"/Ff %d" % flag), 1), "A")

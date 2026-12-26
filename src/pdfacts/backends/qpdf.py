@@ -3060,7 +3060,7 @@ def _batch_fonts(pdf, changes):
     faces = dict.fromkeys(
         c.style.embedded
         for c in changes
-        if isinstance(c, TextChange) and c.value and c.style.embedded is not None
+        if isinstance(c, TextChange) and c.has_glyphs and c.style.embedded is not None
     )
     if not faces:
         return {}
@@ -3175,7 +3175,7 @@ def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
     font = change.style.embedded
     if font is None:
         body = _text_font(change.style)
-    elif change.value:
+    elif change.has_glyphs:
         body = fonts[font]
     else:
         body = None
@@ -3212,7 +3212,7 @@ def _verify_text(field, widgets, change: TextChange, verified) -> None:
             resources = pikepdf.Dictionary(
                 {k: v for k, v in resources.items() if k not in ("/ColorSpace", "/ExtGState")}
             )
-        if font is not None and change.value:
+        if font is not None and change.has_glyphs:
             _verify_embedded(resources, font, verified)
             continue
         expected = (

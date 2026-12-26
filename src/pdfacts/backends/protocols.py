@@ -177,6 +177,11 @@ class TextChange:
     style: TextStyle
     streams: tuple[TextStream, ...]
 
+    @property
+    def has_glyphs(self) -> bool:
+        """A clear or a value consisting entirely of line endings needs no program."""
+        return bool(self.value.strip("\r\n"))
+
 
 class FormWriter(Protocol):
     """Write all changes together. Check the links and declarations in each file."""

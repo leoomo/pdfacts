@@ -28,7 +28,8 @@ class Capability(StrEnum):
     - `ANNOTATIONS`: `annotations()`.
     - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
     - `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
-    - `FILL_TEXT`: `Fill` with single-line plain text in an `EditSession`.
+    - `FILL_TEXT`: `Fill` with single-line or multiline plain text in an
+      `EditSession`. The field's Multiline flag enables wrapping.
       Explicit standard faces are included. Caller-supplied TrueType
       programs, including opt-in subsets, require the optional fonts extra.
     """
