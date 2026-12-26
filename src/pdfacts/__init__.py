@@ -18,6 +18,7 @@ from pdfacts.core.errors import (
     EmptyInputError,
     EngineError,
     FillFailedError,
+    FlattenFailedError,
     InputError,
     LimitError,
     LimitExceededError,
@@ -37,7 +38,7 @@ from pdfacts.core.runtime import FontPolicy, configure
 from pdfacts.core.strings import Name, NameEncoding
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
-from pdfacts.edit import Decrypt, Edited, EditSession, Rewrite
+from pdfacts.edit import Decrypt, Edited, EditSession, FlattenForms, Rewrite
 from pdfacts.forms.edit import Fill
 from pdfacts.forms.model import (
     BorderStyle,
@@ -134,6 +135,8 @@ __all__ = [
     "Fill",
     "FillFailedError",
     "FillRule",
+    "FlattenFailedError",
+    "FlattenForms",
     "FontPolicy",
     "Glyph",
     "GlyphRef",

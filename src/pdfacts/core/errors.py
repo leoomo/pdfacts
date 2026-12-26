@@ -198,6 +198,18 @@ class FillFailedError(PdfactsError):
         super().__init__(_with_detail("the form could not be filled", detail), detail=detail)
 
 
+class FlattenFailedError(PdfactsError):
+    """The session cannot flatten a whole form or verify the resulting copy.
+
+    - `detail`: What prevented flattening, for people.
+    """
+
+    detail: str
+
+    def __init__(self, *, detail: str) -> None:
+        super().__init__(_with_detail("the form could not be flattened", detail), detail=detail)
+
+
 class UnsupportedError(PdfactsError):
     """This version of pdfacts does not have the capability.
 

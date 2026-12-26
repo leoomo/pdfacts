@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, _open, _start, classified
-from pdfacts.core.errors import DamagedFileError, FillFailedError, PdfactsError
+from pdfacts.core.errors import DamagedFileError, FillFailedError, FlattenFailedError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.values import _check_str_tuple
 from pdfacts.forms.edit import Fill, filled
+from pdfacts.forms.edit.flatten import FlattenForms, flattened
 
-__all__ = ["Decrypt", "EditSession", "Edited", "Rewrite"]
+__all__ = ["Decrypt", "EditSession", "Edited", "FlattenForms", "Rewrite"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -51,6 +52,8 @@ class EditSession:
     One or more `Fill` operations set checkboxes, radio groups, plain
     text, combo boxes and list boxes in one verified rewrite of an
     unencrypted, unsigned AcroForm. Keep other operations separate.
+    Use `FlattenForms` alone in a new session on the saved bytes to
+    paint the selected appearances into ordinary page content.
     """
 
     def __init__(self, data: bytes, *, password: str | None = None) -> None:
@@ -58,13 +61,13 @@ class EditSession:
             raise TypeError(f"data must be bytes, not {type(data).__name__}")
         self._data = data
         self._password = password
-        self._operations: list[Rewrite | Decrypt | Fill] = []
+        self._operations: list[Rewrite | Decrypt | Fill | FlattenForms] = []
 
-    def add(self, operation: Rewrite | Decrypt | Fill) -> EditSession:
+    def add(self, operation: Rewrite | Decrypt | Fill | FlattenForms) -> EditSession:
         """One more operation; the order in which they are added changes nothing."""
-        if not isinstance(operation, (Rewrite, Decrypt, Fill)):
+        if not isinstance(operation, (Rewrite, Decrypt, Fill, FlattenForms)):
             raise TypeError(
-                f"an operation is a Rewrite, Decrypt or Fill, not {type(operation).__name__}"
+                f"expected Rewrite, Decrypt, Fill or FlattenForms, got {type(operation).__name__}"
             )
         self._operations.append(operation)
         return self
@@ -87,11 +90,21 @@ class EditSession:
         docs/conventions.md, "Filling checkboxes", "Filling text",
         "Filling multiline text", "Filling radio buttons" and
         "Filling combo boxes and lists".
+
+        For `FlattenForms`, opening, reading and limit errors still apply.
+        Raises FlattenFailedError on a mixed session, unsupported form or
+        failed verification. See "Flattening forms" in docs/conventions.md.
         """
         operations = tuple(self._operations) or (Rewrite(),)
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
+        if any(isinstance(op, FlattenForms) for op in operations):
+            if not all(isinstance(op, FlattenForms) for op in operations):
+                raise FlattenFailedError(detail="FlattenForms requires its own session")
+            data, pages = flattened(self._data, self._password, limits, deadline)
+            deadline()
+            return Edited(data=data, page_count=pages, warnings=())
         fills = tuple(op for op in operations if isinstance(op, Fill))
         if fills:
             if len(fills) != len(operations):

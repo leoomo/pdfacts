@@ -2426,6 +2426,104 @@ for text also apply to choice labels.
   the actual label and highlight commands, and its font resources against
   the plan. Any failure discards the entire result.
 
+### Flattening forms
+
+On the development branch after 1.0 (#362), `FlattenForms()` makes
+a separate copy of the complete AcroForm with its selected normal
+appearances painted into the pages. Use a fresh `EditSession` on the
+saved bytes. Repeating the operation in the same session counts once.
+Combining it with `Rewrite`, `Decrypt` or `Fill` fails in either order.
+The session keeps the original interactive file. A file without
+verifiable terminal fields is refused.
+
+**What can be flattened**
+
+- Text, combo boxes, lists, checkboxes and radio groups need known
+  types, flags and readable values. Password and file-selection text
+  fields are excluded. Each terminal field and widget must be indirect.
+  A widget must occur once in page `/Annots` and agree with any written
+  `/P`. It must be the field itself or one of its exact `/Kids`. Every
+  terminal field needs at least one widget. Parent links must agree,
+  even across pages and when the page and child orders differ.
+- Only widgets with Print set and at most ReadOnly in addition are
+  supported (`/F` 4 or 68). Ordinary page marks appear on screen and
+  on paper. Hidden, Invisible, NoView, ToggleNoView, nonprinting,
+  locked, NoZoom and NoRotate widgets therefore fail the whole operation.
+  Rectangles on a widget page must be known. A widget may not overlap
+  another widget or a retained annotation. Widget rotations, actions,
+  optional content and widget opacity or blend overrides are unsupported.
+- Text and choice widgets need one normal Form stream without states.
+  Buttons need `Off` and one on name of 1 to 85 bytes. Checkboxes use
+  the same on name across widgets and radio buttons distinct ones.
+  Each explicit `/AS` must select the state required by `/V`. An absent
+  value permits only off widgets. The selected stream must agree with
+  the appearance reader. The copy shows the saved artwork. There is no
+  regeneration, check of the spelling painted by a text stream against
+  its field value, or reproduction of hover, focus and pressed states.
+- The full-rewrite restrictions under [Filling checkboxes](#filling-checkboxes)
+  also apply, including encryption, XFA, signature indicators and
+  `/NeedAppearances`. Tagged documents, optional content configurations,
+  calculation order, field and page additional actions, catalog action
+  dictionaries and document JavaScript name trees are excluded.
+
+**Placement and verification**
+
+On each widget page the writer makes private copies of the effective
+resources dictionary and its XObject dictionary. It assigns fresh
+names to the selected Form streams in page annotation order. A save
+of the graphics state precedes the existing content streams. A new
+stream ends any current path and restores that state before making
+each new call in a separate saved state. This isolates existing
+transforms, clipping and colours. The original streams stay in order.
+
+For each call, transform the four corners of the appearance `/BBox`
+by its `/Matrix` (identity if absent). Scale and translate the enclosing
+rectangle to the widget `/Rect` in default user space. The Form applies
+its own matrix once. The existing crop, page rotation and unit still
+apply to the whole page. The matrix must be invertible. All three
+rectangles require sides of at least 0.001 units and coordinates within
+±1,000,000. Placement scales range from 0.000001 to 1,000,000, with
+translations within ±1,000,000.
+
+Content checks require balanced graphics, text and marked content
+scopes and locally resolved resource calls. The writer also checks
+retained annotation appearances on the same page so a new name cannot
+activate a previously missing XObject. Unsupported cases include
+inline images, pattern paints, optional content spans, transparency
+groups, graphics state soft masks or fonts, default colour space
+substitutions, Type 3 font selections and uncertain stream or resource
+bindings. Text must have a local font selection before it is shown.
+
+QPDF removes the widget entries and catalog `/AcroForm` in one
+deterministic full rewrite. Other annotations stay in order. The
+result must reopen without fields or widgets and agree on page count
+and geometry. The writer compares a fingerprint of the planned page
+entries with one read independently from the saved copy. This covers
+the placement commands, original contents, effective resources,
+selected artwork and nested streams, and retained annotations. Shared
+objects are numbered by first visit and page references by page index
+so file object numbers may change. Both reads and the writer must be
+free of warnings.
+
+**Limits and failures**
+
+The input byte limit, common deadline, limits on both reads and
+8 MiB per-page appearance budget follow the checkbox rules. A widget
+page permits 1,024 annotations in total and 4,096 content streams.
+The additional syntax check handles unfiltered and simple Flate
+content only, up to 8 MiB decoded per stream and per joined page,
+32 MiB across the document. Its budget is 250,000 operators and
+retained appearance visits combined, 64 open scopes and 16 levels
+of nested Forms. Field traversal permits 32 child levels. The page
+fingerprint on each side permits 262,144 visits, depth 32 and 64 MiB
+of keys, scalar data and stored stream bytes.
+
+`FlattenFailedError` reports an unsupported operation, writer error
+or failed verification. Ordinary opening, reading and limit errors
+still apply. No partial result is returned. The operation does no
+rasterization. It does not sanitize the file, prevent future edits,
+remove unrelated interactive features or establish PDF/A conformance.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

@@ -44,6 +44,11 @@ may break callers.
   order, draws labels and highlights selected list rows. Choice fields
   can share fonts and a verified save with text fields. See
   `Capability.FILL_CHOICES`.
+- `EditSession(saved).add(FlattenForms()).apply()` creates a separate
+  copy of a supported AcroForm with its visible, printable normal
+  appearances in the page content (#362). Reopening verifies the artwork,
+  placements and retained annotations. `FlattenFailedError` reports a
+  refused operation or failed verification. See `Capability.FLATTEN_FORMS`.
 
 ## Unreleased
 

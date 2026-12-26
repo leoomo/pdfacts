@@ -42,7 +42,8 @@ revisions where a check needs them.
 - [The facts of a page](#the-facts-of-a-page) — [text](#text), [forms](#forms),
   [paths and images](#paths-and-images), [annotations](#annotations),
   [inspection](#inspection), [recovery](#recovery), [decryption](#decryption),
-  [the edit session](#the-edit-session)
+  [the edit session](#the-edit-session),
+  [flattening forms](#flattening-forms-development-branch-after-10)
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
 - [Limits](#limits)
@@ -460,6 +461,37 @@ See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-choic
 and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-combo-boxes-and-lists)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
+
+### Flattening forms (development branch after 1.0)
+
+To keep an interactive original and give someone a copy that shows
+the form in an ordinary page viewer, save any fills first. In this
+example the form has a text field named `town`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (town,) = (f for f in form if f.name == "town")
+
+saved = pdfacts.EditSession(data).add(pdfacts.Fill(town.ref, "München")).apply().data
+flat = pdfacts.EditSession(saved).add(pdfacts.FlattenForms()).apply().data
+with pdfacts.open(flat) as document:
+    assert pdfacts.fields(document) == ()
+    assert all(pdfacts.widgets(document, i) == () for i in range(document.page_count))
+    preview = document.pages[0].render(scale=2)
+```
+
+`FlattenForms()` paints the saved normal appearances as vector objects
+and removes the fields and widgets from the copy. Every widget needs
+an unambiguous appearance and must be visible and printable. A hidden
+widget, an unsigned signature field or a missing appearance can therefore
+block the whole operation. `FlattenFailedError` explains a refusal.
+See [Flattening forms](https://github.com/leoomo/pdfacts/blob/forms/flatten/docs/conventions.md#flattening-forms)
+for the supported subset. The copy may still contain links, other
+annotations and private data. Flattening provides no redaction, protection
+against edits or PDF/A guarantee.
 
 ## Two engines, one answer
 
