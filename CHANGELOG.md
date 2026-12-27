@@ -139,6 +139,9 @@ may break callers.
   text markers on supported DeviceRGB transparency group pages (#402).
   The page group, artwork and colour declarations stay in the copy.
 
+- Static copies can omit unreferenced duplicates of complete page
+  widget lists. `StaticLoss.discarded_widget_lists` counts them (#405).
+
 ## Unreleased
 
 ### Added

@@ -3322,6 +3322,29 @@ existing ICC and ordinary mode rules remain unchanged.
   names in the saved copy. Compare the complete group, resources and
   content with the plan. No colour conversion or rasterization occurs.
 
+### Detached widget lists in static copies
+
+On the post-1.0 development branch (#405), a static copy can omit
+one unreferenced duplicate of a verified page's widget list. Count
+each such array once in `StaticLoss.discarded_widget_lists` and
+count the actual fields, widgets and triggers as before. Other
+flattening modes keep their rules.
+
+- Require a separate indirect array containing only references, in
+  exactly the order of every annotation on a nonempty page containing
+  only widgets. Check the written references, including generations,
+  against the resolved objects. A live annotation, field or child
+  array cannot qualify.
+- Count all incoming references before classifying a list. Even a
+  reference from another unused object disqualifies it. Reject a
+  second duplicate for the same page. Account separately for the
+  edges from the verified duplicate. The field tree, annotation slots,
+  parent links and logical associations must still agree exactly.
+- The same checks cover active objects in conventional files,
+  object streams and supported incremental revisions. Keep the
+  existing limits and verify the saved graph without any widgets.
+  No appearance, field value or action is inferred from a duplicate.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

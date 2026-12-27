@@ -7,9 +7,11 @@ import pikepdf as q
 import pytest
 
 import pdfacts as p
+from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream
 from test_flatten_static import BLUE, static
 from test_flatten_static_blank import objects, snapshot
+from test_static_navigation import navigation
 from test_static_pipeline import nested
 from test_static_revisions import update
 
@@ -52,7 +54,11 @@ def test_unreferenced_copy_of_all_page_widgets(storage, indirect):
         page = copy.pages[0].obj
         assert "/Annots" not in page and "/AcroForm" not in copy.Root
         assert page.Resources.XObject.PdfactsW0.read_bytes() == BLUE
-        assert all(not isinstance(x, q.Array) for x in copy.objects)
+        # The writer may move the inherited media box to an indirect array.
+        for value in copy.objects:
+            if isinstance(value, q.Array):
+                assert value.objgen == page.MediaBox.objgen
+                assert list(value) == [0, 0, 100, 50]
         assert not copy.get_warnings()
 
 
@@ -133,3 +139,41 @@ def test_a_live_indirect_page_or_field_array_is_not_a_discarded_list():
     for count in (-1, 3):
         with pytest.raises(ValueError):
             replace(loss, discarded_widget_lists=count)
+
+
+@pytest.mark.parametrize("target", [b"14 0 R", b"[14 0 R]", b"<< /Entries 14 0 R >>"])
+def test_reference_from_the_catalog_is_live(target):
+    o = {**objects(), 14: ORDER}
+    o[1] = o[1][:-2] + b" /Other " + target + b" >>"
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        static(o)
+
+
+def test_separate_list_does_not_allow_a_shared_live_container():
+    o = {**objects(), 13: ORDER, 14: ORDER, 15: b"[13 0 R]"}
+    o[3] = o[3].replace(ORDER, b"13 0 R")
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        static(o)
+
+
+@pytest.mark.parametrize("old", [ORDER, b"[5 0 R 18 0 R 6 0 R]"])
+def test_mixed_page_does_not_supply_a_widget_only_list(old):
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        static({**navigation(), 30: old})
+
+
+def test_verify_the_saved_copy_has_no_other_widget_list(monkeypatch):
+    write = QpdfDocument.write_flattened
+
+    def changed(*args):
+        written = write(*args)
+        with q.open(io.BytesIO(written.data)) as doc:
+            widget = doc.make_indirect(q.Dictionary(Subtype=q.Name.Widget))
+            doc.Root.Other = doc.make_indirect(q.Array([widget]))
+            out = io.BytesIO()
+            doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+            return replace(written, data=out.getvalue())
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
+    with pytest.raises(p.FlattenFailedError):
+        static({**objects(), 14: ORDER})

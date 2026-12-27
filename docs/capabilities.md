@@ -1000,6 +1000,39 @@ white fill of the original checkbox stayed in place. There were no
 changed pixels at any of the four scales. These comparisons do not
 establish colour fidelity on other devices or a printer.
 
+### Unreferenced lists in static copies (#405)
+
+Across the same 104 originals, the two additional static copies
+raised static coverage from 22 to 24 of the fixed 62. One already
+worked in another mode. Distinct successes rose from 32 to 33.
+Default and strict each retained 20 successes and compatible kept
+21. All prior successful bytes and all other refusal details
+matched #402.
+
+Two originals contained an indirect array with no incoming references
+and a separate live array with the same widgets in page order. One
+duplicate had 14 entries and the other 22. Each receipt reports one
+discarded list. The copies preserved all five original page streams,
+60 selected normal appearances, two opening views, three links and
+ten bookmarks. The 44 logically linked widgets kept their original
+positions. The other 43 had no such links and gained none.
+
+The 78 terminal fields and 87 widgets are no longer interactive.
+The receipts also account for 78 alternate names, ten removed widget
+triggers and 27 verified blanks. No script ran. Controls for the
+visual checks excluded actions on both sides. The blank regions
+matched the page background at all four scales.
+
+| Scale | RGB pixels | Changes inside saved artwork | In blanks | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,509,160 | 12 | 0 | 0 | 1 |
+| 1.5 | 5,639,295 | 33 | 0 | 0 | 1 |
+| 2 | 10,028,220 | 195 | 0 | 0 | 1 |
+| 3 | 22,557,180 | 125 | 0 | 0 | 1 |
+
+A separate constructed page with two widgets and a duplicate list
+had zero changed pixels at all four scales.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
