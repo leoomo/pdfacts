@@ -133,6 +133,23 @@ may break callers.
   markers gained the subtype. Missing normal checkbox states still
   prevent a static copy.
 
+- Static form copies keep linked widgets in their original reading
+  positions, including shared Form elements and verified blanks.
+  Supported passive layout attributes survive the rewrite (#399).
+
+- Static snapshots can discard checked widget-local editing defaults
+  on verified empty text fields. A saved normal text marker retains
+  its own resources and placement (#400).
+
+- Static snapshots can retain saved black and white paths and empty
+  text markers on supported DeviceRGB transparency group pages (#402).
+  The page group, artwork and colour declarations stay in the copy.
+
+- When these features are combined, a linked blank keeps an empty
+  reading position and a saved marker keeps its own resources. A
+  marker may gain a missing Form subtype only on a page without a
+  transparency group.
+
 ## Unreleased
 
 ### Added
