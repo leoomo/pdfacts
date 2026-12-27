@@ -43,6 +43,8 @@ on. Three states are used throughout:
 | Flattening blank text fields (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
 | Drawing a missing unchecked checkbox (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
 | Retaining a structure-only strikeout (`FLATTEN_FORMS`, development branch after 1.0) | proven for the [compatible strikeout case](conventions.md#structure-only-strikeout) | `tests/test_flatten_strikeout.py` and the [strikeout checks](#structure-only-strikeout-checks) below |
+| Static copies with separate fields and unlinked widgets (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [static plan rules](conventions.md#static-field-and-page-plans) | `tests/test_static_pipeline.py` and the [static plan checks](#static-plan-checks) below |
+| Static navigation and linked widgets (development branch after 1.0) | within the [navigation rules](conventions.md#navigation-and-marked-content-in-static-copies) | `tests/test_static_navigation.py` and the [navigation checks](#static-navigation-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -845,6 +847,92 @@ outputs byte for byte. Enabling forms on the controls changed no pixel
 inside the blank rectangles. Public RGB `Page.render()` matched ordinary
 output exactly. No script ran. This comparison says nothing about a
 viewer's formatting after executing an action.
+
+## Static plan checks
+
+The constructed cases in `tests/test_static_pipeline.py` exercise
+inherited values and comb limits, reversed child order, radio and
+choice states, input-relative receipts for separate owners, shared
+bindings, local opening views, layout attributes and tagged pages.
+They include packed objects, malformed links, altered saves and an
+independent action walk that disagrees with the plan. The README
+example also runs on a separate field with two children.
+
+The development branch after 1.0 (#390) was compared with #389 on
+104 originals verified against the manifest. Default and explicit
+strict each kept all 20 successful output hashes and 84 refusal
+details. Compatible kept 21 hashes and 83 refusal details. Static
+kept its four successful outputs and all 90 previous widget triggers,
+and completed three more files. Across the four calls, 27 of the
+fixed 62 eligible files succeeded in at least one mode, up from 24.
+The remaining files include unsupported artwork, visibility, field
+types, structure links, packed histories and navigation.
+
+The three new copies kept six tagged pages and three local opening
+views. Checks on reopening compared geometry, original page streams,
+logical structure, marks, page destinations and resources across
+renumbering. All 31 selected appearances kept their stored and decoded
+bytes. These included 26 buttons and five text widgets. Another 107
+text widgets were verified blank. The receipts counted 127 fields,
+138 unlinked widgets, 127 lost alternate names, 55 widget triggers
+and eight triggers on separate fields.
+
+| Scale | RGB pixels | Changed on saved artwork | Changed in blank rectangles | Changed outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,010,992 | 0 | 0 | 0 | 0 |
+| 1.5 | 6,767,154 | 36 | 0 | 0 | 1 |
+| 2 | 12,033,864 | 0 | 0 | 0 | 0 |
+| 3 | 27,068,616 | 30 | 0 | 0 | 1 |
+
+Rendering used **action-free controls on both sides**. In memory, the
+input control omitted field action bindings and the opening action.
+The output control omitted the opening action. Each surviving catalog
+graph was compared across the control rewrite, including all artwork.
+Independent checks found no remaining actions before rendering.
+PDFium showed widgets and annotations on the input control and neither
+on the output control. Public RGB `Page.render()` matched the ordinary
+output control exactly. Enabling forms changed no pixel in the blank
+rectangles. No script ran. This measures saved appearance fidelity
+and says nothing about scripted formatting or accessibility.
+
+## Static navigation checks
+
+The synthetic PDFs in `tests/test_static_navigation.py` exercise renamed
+page objects, a link between two widgets, nested and obsolete bookmarks,
+literal and named destinations and linked widgets. Negative controls
+change a title, target, trigger or mark independently. These cases are
+separate from the measurements below.
+
+The #392 revision walk added one static success to the seven reported
+for #390. On the same 104 originals, #393 then raised static from 8 to
+20. The eight earlier static outputs kept their hashes. Thirteen static
+refusals changed detail. Default and strict each kept 20 successes and
+compatible kept 21. All three kept the same successful bytes and refusal
+details as #389. Nine of the twelve additional static successes were
+already covered by another mode. The union rose from 28 to 31 of the
+fixed 62 eligible files. The other 42 originals still participated in
+the comparison.
+
+The twelve new static copies covered 45 pages, 961 fields and 1,062
+widgets. They lost 961 alternate names and five unreachable bookmark
+entries. They retained 117 live bookmarks, 21 web links and five local
+opening actions. Reopening checked page geometry, widget and field
+removal, saved placements, structure and resources. The independent
+navigation comparison checked actual destinations by page index.
+
+| Scale | RGB pixels | Changed inside widgets | Changed outside | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 22,582,440 | 4 | 0 | 1 |
+| 1.5 | 50,753,655 | 133 | 0 | 1 |
+| 2 | 90,253,980 | 815 | 0 | 1 |
+| 3 | 203,014,620 | 371 | 0 | 1 |
+
+Only verified action-free controls were rendered. Both sides retained
+the link annotations and their rectangles. The viewer drew form widgets
+on the input side. The output control's graph also matched the graph
+made by flattening the input control. No action was followed. The
+measurement covers these saved appearances, without testing a viewer's
+response to a click, an accessibility tool or a printer.
 
 ## Milestone M0: install gate
 

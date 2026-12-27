@@ -371,7 +371,23 @@ def test_static_copy_example(capsys, blank):
 
     data = packed(objects()) if blank else build(form(), 1)
     names = continued(block_with(STATIC), data)
-    assert capsys.readouterr().out == "0 0 K JavaScript\n0 0 F JavaScript\n0 1 F JavaScript\n"
+    counts = "2 2 1 1 0" if blank else "2 2 0 0 0"
+    assert capsys.readouterr().out == (
+        f"{counts}\n0 0 K JavaScript\n0 0 F JavaScript\n0 1 F JavaScript\n"
+    )
+    assert names["preview"].width == 200
+
+
+def test_static_copy_example_with_separate_field_owner(capsys):
+    from test_static_pipeline import nested
+
+    objects = nested()
+    objects[1] = objects[1].replace(b"/OpenAction 23 0 R", b"")
+    del objects[23]
+    names = continued(block_with(STATIC), build(objects, 1))
+    assert capsys.readouterr().out == (
+        "2 3 2 1 3\n12 0 K JavaScript\n12 0 F JavaScript\n0 0 K JavaScript\n"
+    )
     assert names["preview"].width == 200
 
 

@@ -50,6 +50,7 @@ from pdfacts.backends.protocols import (
     PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
+    StaticNavigation,
     TextChange,
     TextPaint,
     TextStyle,
@@ -298,7 +299,9 @@ class FeatureAccess:
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> StaticNavigation | None:
         writer: FormWriter = self._qpdf_ready()
         return _translated(
             lambda: writer.verify_flattened(pages, written),

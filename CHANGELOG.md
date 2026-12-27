@@ -111,6 +111,22 @@ may break callers.
   The copy loses tooltips and field accessibility labels. Alternate
   field names never become page text.
 
+- Static snapshots support nested fields, radio and choice appearances,
+  verified empty comb text, shared field triggers and local opening
+  views (#390). Existing page tags can remain when all widgets lack
+  logical links. `Edited.static_loss` reports lost features and separate
+  field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
+  triggers still use `Edited.removed_actions`. Other modes are unchanged.
+
+- Static copies verify supported incremental saves and use only the
+  current field appearances and action bindings (#392). Keep the
+  original to retain its history.
+
+- Static snapshots can keep checked bookmarks, page links and linked
+  widget positions in the reading order (#393). Web links remain
+  clickable. `StaticLoss` counts retained links and bookmarks and
+  separately reports obsolete bookmark entries omitted on save.
+
 ## Unreleased
 
 ### Added

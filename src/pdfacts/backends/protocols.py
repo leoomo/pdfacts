@@ -235,11 +235,38 @@ class FlatPage:
 class RemovedTrigger(NamedTuple):
     """Input positions and both ends of a written field binding."""
 
-    page: int
-    annotation: int
-    widget: tuple[int, int]
+    page: int | None
+    annotation: int | None
+    owner: tuple[int, int]
     event: bytes
     action: tuple[int, int]
+
+
+class NavigationAction(NamedTuple):
+    """Where one preserved action is bound in this particular file."""
+
+    place: ActionPlace
+    owner: tuple[int, int]
+    page: int | None
+    annotation: int | None
+    action: tuple[int, int]
+    kind: bytes
+
+
+class StaticNavigation(NamedTuple):
+    """The live inventory and any separate, unreferenced local definitions."""
+
+    bindings: tuple[NavigationAction, ...]
+    detached: frozenset[tuple[int, int]]
+    links: int
+    bookmarks: int
+
+
+@dataclass(frozen=True, slots=True)
+class StaticEvidence:
+    alternate_names: int
+    unlinked: bool
+    navigation: StaticNavigation
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +282,7 @@ class Flattened:
     removed: tuple[RemovedTrigger, ...] | None = None
     # Includes definitions proven to have no incoming references.
     action_objects: frozenset[tuple[int, int]] = frozenset()
+    static: StaticEvidence | None = None
 
 
 class FormWriter(Protocol):
@@ -264,7 +292,9 @@ class FormWriter(Protocol):
 
     def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened: ...
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None: ...
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> StaticNavigation | None: ...
 
     def subset_tags(self) -> frozenset[str]: ...
 

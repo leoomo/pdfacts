@@ -378,7 +378,7 @@ def test_reopen_checks_the_complete_plan(monkeypatch, change):
     def changed(*args):
         written = original(*args)
         if change == "receipt":
-            return replace(written, removed=tuple(t for t in written.removed if t.widget != (6, 0)))
+            return replace(written, removed=tuple(t for t in written.removed if t.owner != (6, 0)))
         with q.open(io.BytesIO(written.data)) as pdf:
             page = pdf.pages[0]
             if change == "hidden":

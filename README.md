@@ -535,14 +535,19 @@ and its closed popup. They stay outside the page annotation lists. The
 copy retains their metadata and drawing even though you cannot see them
 in a page preview. Flattening does not sanitize a file.
 
-For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/flatten-static/docs/conventions.md#static-form-copies)
-of a supported untagged form, you can explicitly discard text-field
+For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
+of a supported form, you can explicitly discard text-field
 keystroke and format actions. Inspect the receipt and preview the copy
 before sharing it. Here `data` still holds the interactive original.
 
 ```python
 operation = pdfacts.FlattenForms(mode="static")
 result = pdfacts.EditSession(data).add(operation).apply()
+loss = result.static_loss
+assert loss is not None
+print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.unlinked_widgets)
+for binding in loss.field_actions:
+    print(binding.field.object_number, binding.field.generation, binding.event, binding.kind)
 for action in result.removed_actions:
     ref = action.widget
     print(ref.page_index, ref.annotation_index, action.event, action.kind)
@@ -550,7 +555,11 @@ with pdfacts.open(result.data) as copy:
     preview = copy.pages[0].render(scale=2)
 ```
 
-The positions refer to the input. `K` means keystroke and `F` means
+The counts cover terminal fields, widgets, verified blanks, alternate
+names and widgets without logical links on tagged pages. The first
+loop reports triggers owned by separate fields. The second reports
+widget triggers by page and position. Both refer to the input.
+`K` means keystroke and `F` means
 format. No script runs. The painted text may differ from the stored
 value or the display after a viewer runs a formatter.
 
@@ -561,9 +570,26 @@ visible. Its removed actions still appear in the receipt. A missing
 checkbox drawing or an unverified text field stops the entire operation.
 
 **Static copies lose tooltips and field accessibility labels.** Alternate
-names (`/TU`) never supply page text and are absent from the receipt.
-Keep the interactive original if you need these labels or behaviour.
+names (`/TU`) contribute only a count. Keep the interactive original
+for field values, defaults, choices, labels and behaviour. On supported
+tagged pages, the copy keeps the page's reading order. Widget artwork
+without a logical link stays outside that order. A verified local
+opening view can remain. Review the copy for accessibility and appearance.
 A static copy offers no redaction or sanitization.
+
+For a form saved several times, static mode checks supported
+cross-reference streams against the current object table. It uses
+the latest saved artwork and reports the current form actions it
+removes. The copy has no revision history. Keep the original.
+
+**Web links can still be clicked in a static copy.** No link is
+followed while making it. Check `loss.retained_links` for the number
+of remaining link annotations and `loss.retained_bookmarks` for the
+number of live bookmarks. The counts do not disclose the targets.
+`loss.discarded_bookmarks` counts obsolete entries that the input
+outline tree no longer reaches. On fully linked forms the artwork
+takes the widget's place in the reading order. An existing figure
+outside the reading order stays outside it.
 
 ## Two engines, one answer
 
