@@ -972,6 +972,34 @@ action-free controls used the same defaults, one without an appearance
 and one with a saved text marker. Each had zero changed pixels inside
 and outside widgets at 1, 1.5, 2 and 3 times scale.
 
+### DeviceRGB page groups in static copies (#402)
+
+On all 104 original inputs #400 kept the results of #399 with one
+changed static refusal. At #402 this file passed. Static now covers 22
+of the fixed 62, and the union rose from 31 to 32. Default and strict
+each kept 20 successes and compatible kept 21. Every other outcome,
+including the successful bytes and refusal details, matched #400.
+
+The additional page kept its original group, page stream, structure
+and 16 selected normal Forms. The 20 widgets lost their alternate
+names. Four were blank and 11 had empty text markers. Five used saved
+black and white path artwork. After confirming the absence of actions
+on both sides, the original was rendered with forms enabled. The
+copy also matched the public RGB renderer at every scale.
+
+| Scale | RGB pixels | Changes inside path artwork | In blanks or markers | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 501,832 | 2 | 0 | 0 | 1 |
+| 1.5 | 1,127,859 | 0 | 0 | 0 | 0 |
+| 2 | 2,005,644 | 33 | 0 | 0 | 1 |
+| 3 | 4,511,436 | 0 | 0 | 0 | 0 |
+
+Separately, a constructed page left a red stroke and a translated
+coordinate system in effect before the widgets. The black stroke and
+white fill of the original checkbox stayed in place. There were no
+changed pixels at any of the four scales. These comparisons do not
+establish colour fidelity on other devices or a printer.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

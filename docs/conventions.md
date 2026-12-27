@@ -3297,6 +3297,31 @@ if the document still uses it elsewhere.
 - Preserve the full object, resource, action and saved-copy checks.
   The three ordinary calls retain their rules.
 
+### Static copies on DeviceRGB group pages
+
+In the post-1.0 draft (#402), static mode also accepts a page
+transparency group with the explicit name `/DeviceRGB`. Check the
+written and resolved entries. Isolation and knockout must be absent
+or false. Keep the original group and page content. Exclude device
+colour overrides, nested groups and generated appearances. The
+existing ICC and ordinary mode rules remain unchanged.
+
+- The original page content runs inside a graphics save and restore.
+  Require balanced scopes. Each placement starts from the restored
+  state, with initial black fill and stroke. Verify a plain saved Form
+  with empty resources or just `/ProcSet [/PDF]`. Permit opaque path
+  painting with the initial black or explicit black or white in
+  DeviceGray. Track fill and stroke through saves and restores.
+  Exclude other colour selections, blend or opacity changes, shading,
+  text, images and nested calls in the placed artwork.
+- An empty text marker is a separate case. Require the exact nonpainting
+  sequence and the empty text and decoration checks of the preceding
+  section for each widget. Preserve the stream. Never infer blankness
+  from an unused font or a procedure set.
+- Repeat the group and artwork checks against the actual placement
+  names in the saved copy. Compare the complete group, resources and
+  content with the plan. No colour conversion or rasterization occurs.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

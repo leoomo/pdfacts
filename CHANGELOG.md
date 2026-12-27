@@ -135,6 +135,10 @@ may break callers.
   on verified empty text fields. A saved normal text marker retains
   its own resources and placement (#400).
 
+- Static snapshots can retain saved black and white paths and empty
+  text markers on supported DeviceRGB transparency group pages (#402).
+  The page group, artwork and colour declarations stay in the copy.
+
 ## Unreleased
 
 ### Added
