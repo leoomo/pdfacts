@@ -1262,8 +1262,9 @@ class QpdfDocument:
 
     def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened:
         with self._own_view() as pdf:
-            _check_form_write(pdf)
-            _flat_tree(pdf, pages)
+            local_view = isinstance(pdf.Root.get("/OpenAction"), pikepdf.Dictionary)
+            _check_form_write(pdf, local_view=local_view)
+            _flat_tree(pdf, pages, local_view=local_view)
             graph = _FlatGraph(tuple(p.page for p in pages))
             tags = None
             if "/StructTreeRoot" in pdf.Root:
@@ -1271,6 +1272,7 @@ class QpdfDocument:
                 tags.plan(pages)
                 graph.replacements = tags.replacements
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
+            graph.opening(pdf.Root, syntax.raw)
             changes = []
             for plan in pages:
                 page = pdf.get_object(plan.page)
@@ -1320,6 +1322,9 @@ class QpdfDocument:
                 # the IDs the actual page streams declare after the rewrite.
                 tags = _FlatTags(pdf, graph.positions)
                 syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
+            graph.opening(
+                pdf.Root, syntax.raw if syntax else _RawObjects(pdf, self._data, self._compressed())
+            )
             for ref in pages:
                 page = pdf.get_object(ref)
                 if syntax is not None:
@@ -2784,7 +2789,9 @@ def _reads_as_written(data: bytes, password: str | None) -> bool:
     return True
 
 
-def _check_form_write(pdf: pikepdf.Pdf, *, tags: set[str] | None = None) -> None:
+def _check_form_write(
+    pdf: pikepdf.Pdf, *, tags: set[str] | None = None, local_view: bool = False
+) -> None:
     """A full rewrite is unsuitable even for a signature outside /Fields.
 
     Look in direct dictionaries too, including those inside arrays. Each
@@ -2814,6 +2821,15 @@ def _check_form_write(pdf: pikepdf.Pdf, *, tags: set[str] | None = None) -> None
                     or _subtype_is(obj.get("/FT"), b"Sig")
                 ):
                     raise EngineFailure(FailureKind.FORMAT, signed)
+                if local_view and (
+                    "/AA" in obj
+                    or "/JS" in obj
+                    or "/JavaScript" in obj
+                    or _subtype_is(obj.get("/S"), b"JavaScript")
+                ):
+                    raise EngineFailure(
+                        FailureKind.FORMAT, "additional action or script with opening view"
+                    )
                 if tags is not None:
                     for key in ("/BaseFont", "/FontName"):
                         name = obj.get(key)
@@ -2947,6 +2963,20 @@ class _FormResources:
             raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
 
 
+def _opening_check(condition):
+    if not condition:
+        raise EngineFailure(FailureKind.FORMAT, "unverified local opening destination")
+
+
+def _opening_ref(value, obj):
+    _opening_check(
+        isinstance(value, _RawRef)
+        and max(value.n_len, value.g_len) <= 10
+        and obj.is_indirect
+        and value == obj.objgen
+    )
+
+
 class _FlatGraph(_FormResources):
     """Fingerprint planned and actual page entries, with /P keyed by page index."""
 
@@ -2968,6 +2998,66 @@ class _FlatGraph(_FormResources):
             return obj.items()
         key, value = change
         return ((k, value if k == key else v) for k, v in obj.items())
+
+    def opening(self, root, raw):
+        """Validate without following actions. Fingerprint the actual page by index."""
+        action = root.get("/OpenAction")
+        if action is None:
+            # items() includes even null or unresolved entries, unlike keys().
+            _opening_check(all(k != "/OpenAction" for k, _ in root.items()))
+            return
+        if isinstance(action, (pikepdf.Array, pikepdf.Name, pikepdf.String)):
+            return  # Existing non-action destinations are outside this exception.
+        _opening_check(isinstance(action, pikepdf.Dictionary))
+        raw.precheck_objstm_containers()
+        catalog = raw.dict_at(root.objgen)
+        entry = catalog.get(b"/OpenAction")
+        if isinstance(entry, tuple):
+            _opening_ref(entry, action)
+        written = _unwrap_dict(entry, action, raw)
+        _opening_check(
+            b"/AA" not in catalog
+            and isinstance(written, dict)
+            and written.keys() in ({b"/S", b"/D"}, {b"/Type", b"/S", b"/D"})
+            and written.keys() == {_pdf_name_key_bytes(k) for k in action.keys()}
+            and written.get(b"/Type", b"/Action") == b"/Action"
+            and written[b"/S"] == b"/GoTo"
+            and _name_or_none(action.get("/S")) == b"GoTo"
+            and ("/Type" not in action or _name_or_none(action.Type) == b"Action")
+            and isinstance(action.get("/D"), pikepdf.Array)
+        )
+        dest = action.D
+        items = written[b"/D"]
+        if isinstance(items, tuple):
+            _opening_ref(items, dest)
+            items = raw.value_at(items)
+        _opening_check(
+            isinstance(items, list)
+            and 2 <= len(items) == len(dest) <= 5
+            and isinstance(dest[0], pikepdf.Dictionary)
+            and dest[0].objgen in self.positions
+            and _name_or_none(dest[0].get("/Type")) == b"Page"
+            and isinstance(dest[1], pikepdf.Name)
+            and items[1] == bytes(dest[1])
+            and {b"/Fit": 2, b"/FitV": 3, b"/XYZ": 5}.get(items[1]) == len(items)
+        )
+        _opening_ref(items[0], dest[0])
+        for i in range(2, len(items)):
+            # Only literal null means "unchanged". A missing reference can
+            # also resolve to None, and must never acquire that meaning.
+            value = dest[i]
+            if items[i] is None:
+                _opening_check(value is None)
+            else:
+                _opening_check(
+                    isinstance(items[i], _RawNumber)
+                    and items[i].length <= 20
+                    and _number(value) is not None
+                    and -1_000_000 <= value <= 1_000_000
+                    and (i != 4 or value >= 0)
+                )
+        self.digest.update(b"Opening")
+        self.add(action)
 
     def structure(self, catalog):
         if "/StructTreeRoot" in catalog:
@@ -3005,7 +3095,7 @@ class _FlatGraph(_FormResources):
             self.add(entry)
 
 
-def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
+def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
     """Consume the exact set of page widgets once from the original field tree."""
     form = pdf.Root.AcroForm
     if "/OCProperties" in pdf.Root or "/CO" in form:
@@ -3013,7 +3103,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
     names = pdf.Root.get("/Names", pikepdf.Dictionary())
     if (
         "/AA" in pdf.Root
-        or isinstance(pdf.Root.get("/OpenAction"), pikepdf.Dictionary)
+        or (local_view and "/A" in form)
         or not isinstance(names, pikepdf.Dictionary)
         or "/JavaScript" in names
     ):
@@ -3031,6 +3121,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...]) -> None:
             or not node.is_indirect
             or node.objgen in seen
             or "/AA" in node
+            or (local_view and "/A" in node)
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported form field or action")
         seen.add(node.objgen)

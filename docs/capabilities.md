@@ -496,6 +496,29 @@ both disabled on output gave 9, 15, 15 and 23 different RGB pixels.
 All were inside painted widgets. No channel changed by more than one
 level. Ordinary RGB `Page.render()` matched the output at each scale.
 
+## Local opening views in form flattening
+
+The #369 tests construct two-page forms with direct and indirect
+destinations, tagged controls and changed output. Switching the saved
+target, replacing null with zero, altering a parameter, changing the
+view or removing the action fails verification. Synthetic `Fit`, `FitV`
+and `XYZ` controls matched pixel for pixel at scales 1, 1.5, 2 and 3.
+
+All 104 original forms matched their manifest hashes. Compared with
+#368, 11 earlier copies were byte-identical. Of 13 document action
+refusals, seven became verified copies, five had further action or
+script exclusions and one failed page resource or layering checks.
+The other 80 files kept their refusal reasons.
+
+The seven new tagged copies preserved six `XYZ` views and one `FitV`
+view. All seven target page objects were renumbered. Across 26 pages
+with 422 fields, the copies retained 13 other annotations and had
+483 marked content references for 483 widgets. At the four scales above,
+form-enabled PDFium on the original and ordinary rendering on the copy
+differed at 4, 129, 225 and 285 pixels. All were inside painted widgets,
+with a maximum channel difference of one. Public RGB `Page.render()`
+matched PDFium with annotations and widgets disabled on every copy.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

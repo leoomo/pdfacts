@@ -2646,6 +2646,46 @@ on the first four bytes. The 64-entry restriction still applies to
 tagged states without a mask. Untagged states without a mask keep their
 previous size limits. No state is removed or rewritten by this check.
 
+### Local opening views in form flattening
+
+On the development branch after 1.0, #369 supersedes only the catalog
+action dictionary exclusion in [Flattening forms](#flattening-forms).
+An `/OpenAction` dictionary can request a single explicit destination
+in this PDF. The writer preserves it without executing it. Previously
+supported non-dictionary destinations keep their existing treatment.
+
+The dictionary must contain `/S /GoTo`, `/D` and at most the optional
+`/Type /Action`. The two names must be direct. The dictionary and
+destination array can each be direct or indirect. Their written keys
+and references must agree with the resolved objects. There is no
+`/Next`, external file, named target or other action entry, even
+one hidden by a null or missing reference. A written but unresolved
+opening action fails.
+
+The first item of the destination must reference a page in the document.
+The remaining items have exactly one of these forms.
+
+| View | Arguments after the direct view name |
+| --- | --- |
+| `/Fit` | none |
+| `/FitV` | left |
+| `/XYZ` | left, top, zoom |
+
+Each argument must be a literal null or a direct number with at most
+20 token bytes and magnitude at most 1,000,000. Zoom cannot be negative.
+References in this check permit up to ten bytes each for object and
+generation numbers. The saved dictionary is validated again and compared
+as part of the page fingerprint. The comparison uses the target's page
+index, so renumbering preserves identity and a null stays distinct from
+zero.
+
+For this exception the full-rewrite dictionary walk also refuses
+`/AA`, `/JS`, `/JavaScript` and JavaScript action types, even outside
+the form. An `/A` entry in the form or field tree is unsupported.
+Existing signature, calculation, visibility, structure, resource,
+warning and limit checks still apply. The copy may retain unrelated
+interactive features.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

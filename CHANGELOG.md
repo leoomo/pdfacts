@@ -62,6 +62,10 @@ may break callers.
   untagged forms under the bounded graphics state checks (#368).
   Active masks and ambiguous declarations remain unsupported.
 
+- `FlattenForms()` can preserve one local opening page view specified
+  by a verified `GoTo` action (#369). It rechecks the target page,
+  view and arguments after saving without executing the action.
+
 ## Unreleased
 
 ### Added
