@@ -3200,6 +3200,49 @@ bounded sequence of saves. Only static copies use these rules.
   contains the current snapshot and does not preserve revision history.
   Keep the original for that history. A failure returns no copy.
 
+### Navigation and marked content in static copies
+
+The post-1.0 draft (#393) extends the [static field and page
+plans](#static-field-and-page-plans) to retained links, outlines
+and linked widgets. It leaves the opening view rules and the three
+ordinary calls unchanged.
+
+- The remaining page annotations must be indirect links with known
+  owners and no additional events. Keep an existing link without a
+  target inert. Permit one destination or one separately owned action.
+  Keep a web action only on a link, with a direct printable ASCII HTTP
+  or HTTPS address of at most 4,096 bytes and no image map. Never
+  fetch or follow it. **The link can still be clicked in the copy.**
+- For local navigation require the actual page in this document, a
+  supported view (`Fit`, `FitH`, `FitV` or `XYZ`) and literal parameters.
+  Names must be unique strings in a single sorted destination leaf.
+  Verify both directions of the outline tree, each count and the order
+  of siblings. Limit the walk to 4,096 entries and depth 24. A separate
+  obsolete subtree must point back to the same outline root without
+  any incoming edge from outside the subtree. Only local jumps are
+  permitted there. Verify that none survive.
+- Check every retained action against the independent action inventory
+  before and after the rewrite, including the new annotation positions.
+  Compare destinations by page position across renumbering. Compare the
+  actual links, names, bookmarks, opening view and viewer preferences.
+  `StaticLoss.retained_links` counts link annotations, including inert
+  ones. `retained_bookmarks` counts reachable entries, including children
+  of closed nodes. `discarded_bookmarks` counts removed obsolete entries.
+  No receipt contains a title, target or script.
+- If the widgets have logical associations, require one verified object
+  reference for each. Replace each reference with a marked placement at
+  the same logical position. A page parent array may also identify a
+  figure outside the logical order. Require a unique owner and slot,
+  matching physical figure mark, page, alternate and actual text and
+  layout attribute. Preserve the existing omission from the reading
+  order. Do not repair or infer a relationship.
+- On a page with a verified ICC transparency group a text appearance
+  with empty resources can consist solely of a `/Tx BMC EMC` marker
+  pair in at most 256 bytes. Require absent or empty values and defaults
+  throughout that field's ancestry. Preserve the stream and placement.
+  Artwork still requires the colour and graphics-state checks. A button
+  highlight mode never selects a pressed drawing for the copy.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

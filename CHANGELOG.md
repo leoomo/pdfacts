@@ -122,6 +122,11 @@ may break callers.
   current field appearances and action bindings (#392). Keep the
   original to retain its history.
 
+- Static snapshots can keep checked bookmarks, page links and linked
+  widget positions in the reading order (#393). Web links remain
+  clickable. `StaticLoss` counts retained links and bookmarks and
+  separately reports obsolete bookmark entries omitted on save.
+
 ## Unreleased
 
 ### Added

@@ -582,6 +582,15 @@ cross-reference streams against the current object table. It uses
 the latest saved artwork and reports the current form actions it
 removes. The copy has no revision history. Keep the original.
 
+**Web links can still be clicked in a static copy.** No link is
+followed while making it. Check `loss.retained_links` for the number
+of remaining link annotations and `loss.retained_bookmarks` for the
+number of live bookmarks. The counts do not disclose the targets.
+`loss.discarded_bookmarks` counts obsolete entries that the input
+outline tree no longer reaches. On fully linked forms the artwork
+takes the widget's place in the reading order. An existing figure
+outside the reading order stays outside it.
+
 ## Two engines, one answer
 
 | Engine | Binding | Used for |

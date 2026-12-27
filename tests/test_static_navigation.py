@@ -244,3 +244,51 @@ def test_inert_link_retains_its_rectangle_without_inventing_a_target():
     o[18] = o[18].replace(b"/Rect", b"/A null /Rect")
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("change", ["index", "owner", "event"])
+def test_verify_every_link_binding_before_and_after_removal(monkeypatch, saved, change):
+    read = QpdfDocument.active_content
+
+    def changed(self):
+        facts = read(self)
+        triggers = list(facts.triggers)
+        for i, t in enumerate(triggers):
+            if t.event == b"A" and t.annotation is not None and (t.annotation == 0) == saved:
+                triggers[i] = replace(
+                    t,
+                    **{
+                        "index": {"annotation": 9},
+                        "owner": {"owner": (999, 0)},
+                        "event": {"event": b"U"},
+                    }[change],
+                )
+        return replace(facts, triggers=tuple(triggers))
+
+    monkeypatch.setattr(QpdfDocument, "active_content", changed)
+    with pytest.raises(p.FlattenFailedError, match="unverified static copy actions"):
+        snapshot(build(navigation(), 1))
+
+
+@pytest.mark.parametrize("mode", [b"/N", b"/I", b"/O", b"/P", b"/T"])
+def test_button_highlight_never_selects_pressed_art(mode):
+    o = form(False)
+    o[6] = (
+        b"<< /T (off) /FT /Btn /F 4 /Subtype /Widget /Rect [50 10 70 30] /H "
+        + mode
+        + b" /AS /Off /AP << /N << /Off 8 0 R /On 7 0 R >> /D << /Off 7 0 R /On 8 0 R >> >> >>"
+    )
+    with q.open(io.BytesIO(snapshot(build(o, 1)).data)) as doc:
+        assert doc.pages[0].Resources.XObject.PdfactsW1.read_bytes() == b"q Q"
+    o[6] = o[6].replace(b"/H " + mode, b"/H /Other")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_a_catalog_view_does_not_authorize_an_unrelated_action_key():
+    o = navigation()
+    o[1] = o[1].replace(b"/Pages", b"/OpenAction 30 0 R /A << /O /Layout >> /Pages")
+    o[30] = b"<< /S /GoTo /D [3 0 R /Fit] >>"
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))

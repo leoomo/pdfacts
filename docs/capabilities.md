@@ -44,6 +44,7 @@ on. Three states are used throughout:
 | Drawing a missing unchecked checkbox (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
 | Retaining a structure-only strikeout (`FLATTEN_FORMS`, development branch after 1.0) | proven for the [compatible strikeout case](conventions.md#structure-only-strikeout) | `tests/test_flatten_strikeout.py` and the [strikeout checks](#structure-only-strikeout-checks) below |
 | Static copies with separate fields and unlinked widgets (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [static plan rules](conventions.md#static-field-and-page-plans) | `tests/test_static_pipeline.py` and the [static plan checks](#static-plan-checks) below |
+| Static navigation and linked widgets (development branch after 1.0) | within the [navigation rules](conventions.md#navigation-and-marked-content-in-static-copies) | `tests/test_static_navigation.py` and the [navigation checks](#static-navigation-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -893,6 +894,45 @@ on the output control. Public RGB `Page.render()` matched the ordinary
 output control exactly. Enabling forms changed no pixel in the blank
 rectangles. No script ran. This measures saved appearance fidelity
 and says nothing about scripted formatting or accessibility.
+
+## Static navigation checks
+
+The synthetic PDFs in `tests/test_static_navigation.py` exercise renamed
+page objects, a link between two widgets, nested and obsolete bookmarks,
+literal and named destinations and linked widgets. Negative controls
+change a title, target, trigger or mark independently. These cases are
+separate from the measurements below.
+
+The #392 revision walk added one static success to the seven reported
+for #390. On the same 104 originals, #393 then raised static from 8 to
+20. The eight earlier static outputs kept their hashes. Thirteen static
+refusals changed detail. Default and strict each kept 20 successes and
+compatible kept 21. All three kept the same successful bytes and refusal
+details as #389. Nine of the twelve additional static successes were
+already covered by another mode. The union rose from 28 to 31 of the
+fixed 62 eligible files. The other 42 originals still participated in
+the comparison.
+
+The twelve new static copies covered 45 pages, 961 fields and 1,062
+widgets. They lost 961 alternate names and five unreachable bookmark
+entries. They retained 117 live bookmarks, 21 web links and five local
+opening actions. Reopening checked page geometry, widget and field
+removal, saved placements, structure and resources. The independent
+navigation comparison checked actual destinations by page index.
+
+| Scale | RGB pixels | Changed inside widgets | Changed outside | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 22,582,440 | 4 | 0 | 1 |
+| 1.5 | 50,753,655 | 133 | 0 | 1 |
+| 2 | 90,253,980 | 815 | 0 | 1 |
+| 3 | 203,014,620 | 371 | 0 | 1 |
+
+Only verified action-free controls were rendered. Both sides retained
+the link annotations and their rectangles. The viewer drew form widgets
+on the input side. The output control's graph also matched the graph
+made by flattening the input control. No action was followed. The
+measurement covers these saved appearances, without testing a viewer's
+response to a click, an accessibility tool or a printer.
 
 ## Milestone M0: install gate
 
