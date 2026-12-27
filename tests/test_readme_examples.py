@@ -378,6 +378,17 @@ def test_static_copy_example(capsys, blank):
     assert names["preview"].width == 200
 
 
+def test_static_copy_example_with_empty_marker(capsys):
+    from test_flatten_static import form
+    from test_static_appearances import marker
+
+    objects = form(False)
+    objects[8] = marker(resources=b"/Resources << >>")
+    names = continued(block_with(STATIC), build(objects, 1))
+    assert capsys.readouterr().out == "2 2 0 0 0\nmarker 0 1\n"
+    assert names["preview"].width == 200
+
+
 def test_static_copy_example_with_separate_field_owner(capsys):
     from test_static_pipeline import nested
 

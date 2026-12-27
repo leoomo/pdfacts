@@ -3243,6 +3243,55 @@ ordinary calls unchanged.
   Artwork still requires the colour and graphics-state checks. A button
   highlight mode never selects a pressed drawing for the copy.
 
+### Static appearance selection
+
+On the development branch after 1.0 (#396), static snapshots allow one
+exception to the requirement for a saved Form subtype. The exception
+applies only to an empty text marker on a page without a transparency
+group. Default, strict and compatible calls keep their existing rules.
+
+Select the normal appearance against the verified field owner and the
+widget's position in the page annotations. A saved Form keeps its
+drawing. A [verified blank without artwork](#blank-text-in-static-copies)
+has no placement and counts towards `StaticLoss.blank_widgets`. A saved
+marker **has** a placement, even though it paints nothing. Preserve the
+same coordinates, page resources and any established reading position.
+Do not assign a position to an independently unlinked widget.
+
+For a normal stream without `/Subtype` require all the following.
+
+- Use the static text field and blank declaration checks, allowing the
+  marker binding and an independently verified structure association.
+  Check every level of the field chain. Require absent or byte-empty
+  current and default values, supported flags and no decoration. Keep
+  the checks for alternate names, triggers, visibility and geometry.
+- The widget has a direct `/AP` with just `/N`, an indirect stream with
+  exactly one incoming reference. Reject null or unresolved subtypes,
+  state selectors, aliases and alternative appearances. The stream
+  dictionary has a direct bounding box, optional direct matrix and
+  optional `/Type /XObject`. Its direct resources may contain only
+  `/ProcSet [/PDF]` and a direct font dictionary with at most 16
+  indirect Type1 or TrueType font dictionaries. The marker uses none.
+- Require a direct length of 1 to 4,096 bytes. Accept unfiltered data
+  or a single complete Flate stream without parameters. The entire
+  decoded content is at most 256 bytes and consists of `/Tx BMC EMC`
+  with only spaces, tabs, CR or LF as whitespace. Apply the existing
+  content, resource and document budgets.
+
+Bind a private copy under a fresh page resource name. Add only
+`/Subtype /Form` to the stream dictionary. Preserve the original stored
+bytes, including compression. On reopening, resolve the saved binding,
+repeat the marker and ownership checks, and compare the actual
+placement, contents, resources, structure and navigation with the plan.
+`StaticLoss.normalized_markers` is a tuple of input `AnnotationRef`
+values in page and annotation order, empty by default. These widgets
+do not count as omitted blanks or generated artwork.
+
+A missing normal Off state still stops a static copy. A pressed or
+rollover drawing cannot establish the normal outline. Only the explicit
+[compatible mode](#compatible-flattening) offers a generated outline,
+which can differ from a viewer's display.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

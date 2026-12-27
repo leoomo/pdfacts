@@ -53,8 +53,9 @@ class Edited:
       page and annotation order, keystroke before format. Empty by default.
       Review these before sharing the copy. They are separate from warnings
       and generated artwork and do not describe the effects of running code.
-    - `static_loss`: Counts of discarded form features and triggers owned by
-      separate fields. Present on every static copy, even without events.
+    - `static_loss`: Counts of discarded form features, triggers owned by
+      separate fields and input widgets with normalized text markers.
+      Present on every static copy, even without events.
       None for all other operations.
     """
 
@@ -113,6 +114,7 @@ class Edited:
             prior = action
         if self.static_loss is not None and (
             len(seen) > self.static_loss.widgets
+            or any(ref.page_index >= self.page_count for ref in self.static_loss.normalized_markers)
             or any(
                 (item.field.object_number, item.field.generation) in seen
                 for item in self.static_loss.field_actions

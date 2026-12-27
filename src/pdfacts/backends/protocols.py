@@ -269,6 +269,15 @@ class StaticEvidence:
     navigation: StaticNavigation
 
 
+class NormalizedMarker(NamedTuple):
+    """The input widget and the output resource binding on the same page."""
+
+    page: int
+    annotation: int
+    widget: tuple[int, int]
+    key: str
+
+
 @dataclass(frozen=True, slots=True)
 class Flattened:
     data: bytes = field(repr=False)
@@ -283,6 +292,7 @@ class Flattened:
     # Includes definitions proven to have no incoming references.
     action_objects: frozenset[tuple[int, int]] = frozenset()
     static: StaticEvidence | None = None
+    normalized: tuple[NormalizedMarker, ...] = ()
 
 
 class FormWriter(Protocol):

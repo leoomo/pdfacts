@@ -934,6 +934,75 @@ made by flattening the input control. No action was followed. The
 measurement covers these saved appearances, without testing a viewer's
 response to a click, an accessibility tool or a printer.
 
+## Static appearance checks
+
+The synthetic cases in `tests/test_static_appearances.py` cover empty
+markers in conventional, packed and incremental inputs, inherited values
+and defaults, two children in reverse logical order, a saved page jump
+and visible background controls. The tests reject other operators,
+extra compressed data, aliases, changed resources, changed output bytes,
+misplaced artwork and incorrect receipts.
+
+On the same 104 originals, the #396 static pass preserved the 20 outputs
+from #397 and added one. Default and strict each kept 20 successes and
+compatible kept 21. Across the four calls, 32 of the 62 eligible files
+worked in at least one mode, up from 31 at #397 and 24 at #389. The 28
+files without fields and 14 encrypted files stayed in the comparison.
+Every successful output from both earlier revisions kept its hash and
+previous receipt entries. The three ordinary modes kept their refusal
+details as well. Of the 100 static refusals at #389, 17 now succeed,
+64 have the same detail and 19 have a different detail. All 83 remaining
+static refusals match #397. All 21 static rewrites repeated exactly.
+
+The additional copy covered four tagged pages with 79 fields and 83
+independently unlinked widgets. It kept the local opening view, page
+tags, four original page streams and 14 normal drawings. It preserved
+the stored bytes and placement of two empty markers and omitted 67
+verified blanks. The receipt reported both markers, 79 lost alternate
+names and 102 removed widget triggers. Reopening confirmed geometry,
+resources, page contents, navigation and removal of fields and widgets.
+
+For pixel comparisons, separate in-memory controls on both sides
+excluded actions and navigation. The comparison checked the surviving
+graphs and the absence of actions before enabling PDFium forms on the
+input control. The output control used ordinary rendering with widgets
+and annotations disabled. `Page.render` agreed with that output at
+every scale. The blank and marker areas also matched the input control
+with widgets disabled. Areas use outward-rounded widget rectangles.
+
+| Scale | RGB pixels | Blank area | Marker area | Changed inside widgets | Changed outside |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,007,328 | 120,981 | 2,223 | 0 | 0 |
+| 1.5 | 4,511,436 | 267,570 | 4,915 | 0 | 0 |
+| 2 | 8,022,576 | 468,484 | 8,661 | 0 | 0 |
+| 3 | 18,045,744 | 1,044,662 | 18,940 | 0 | 0 |
+
+**Why missing normal Off still fails in static mode**
+
+Of the 31 previously uncovered files, 19 lacked signature indicators
+and visibility restrictions. In this diagnostic group, five files had
+ten untyped appearances, nine of which were empty text markers. Six
+files had 388 unchecked buttons with one normal On state and a pressed
+Off stream. One file belonged to both groups. The comparison used
+verified action-free controls with the original state dictionaries and
+separate copies given a nonpainting normal Off. At every scale, pixels
+changed in 387 of 388 rectangles. No change extended two pixels into
+the interior. Changes also occurred **outside** the rectangles.
+
+| Scale | Changed inside | Changed outside | Synthetic viewer vs compatible |
+| --- | ---: | ---: | ---: |
+| 1 | 26,054 | 10,951 | 160 |
+| 1.5 | 40,620 | 14,850 | 348 |
+| 2 | 53,489 | 20,369 | 468 |
+| 3 | 82,770 | 28,853 | 928 |
+
+The last column is a separate synthetic 20 by 20 point checkbox on
+cyan. PDFium drew an edge across the boundary even when only a check
+caption was present. The compatible vector outline differs at each
+scale. Neither a blank nor that outline reproduces this display
+reliably. These measurements do not identify a normal drawing from
+pressed artwork or predict results for other viewers.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

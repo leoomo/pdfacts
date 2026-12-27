@@ -127,6 +127,12 @@ may break callers.
   clickable. `StaticLoss` counts retained links and bookmarks and
   separately reports obsolete bookmark entries omitted on save.
 
+- Static snapshots preserve a verified empty text marker without a Form
+  subtype, including its original stream bytes and placement (#396).
+  `StaticLoss.normalized_markers` identifies the input widgets whose
+  markers gained the subtype. Missing normal checkbox states still
+  prevent a static copy.
+
 ## Unreleased
 
 ### Added

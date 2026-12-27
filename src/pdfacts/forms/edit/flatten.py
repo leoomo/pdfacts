@@ -45,7 +45,10 @@ class FlattenForms:
 
     Inspect `Edited.static_loss` and `Edited.removed_actions` before
     sharing a static copy. The former counts lost form features and
-    lists separate field triggers. The latter lists widget triggers. Only
+    lists separate field triggers and normalized text markers. A verified
+    empty text marker without a subtype keeps its bytes and placement
+    as a Form. Static mode never draws a missing checkbox Off state.
+    `Edited.removed_actions` lists widget triggers. Only
     the saved appearance is painted. It can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
@@ -68,9 +71,9 @@ class FlattenForms:
 
     Strict and compatible modes require verified widget associations
     on tagged forms. Existing Form elements keep their logical order.
-    Static mode supports tagged pages only when all widgets are
-    independently unlinked. It preserves page tags without assigning
-    a reading position or accessibility text to the widget artwork.
+    Static mode also supports tagged pages where all widgets are
+    independently unlinked. In that case it preserves page tags without
+    assigning a reading position or accessibility text to the artwork.
     See "Flattening tagged forms" in docs/conventions.md.
     This operation does not redact data, prevent editing or establish
     PDF/UA or PDF/A conformance.
@@ -144,7 +147,7 @@ class StaticLoss:
 
     - `fields`: Number of terminal fields, including their editable values.
     - `widgets`: Number of removed widgets.
-    - `blank_widgets`: Verified empty text widgets that leave no paint.
+    - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
     - `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
     - `unlinked_widgets`: Widgets on tagged pages without a logical association.
       The copy introduces no reading position for them.
@@ -153,6 +156,10 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `normalized_markers`: Input widgets whose nonpainting text appearance
+      received a Form subtype in the copy, in page and annotation order.
+      The placement and stored bytes survive. These are separate from
+      omitted blank drawings and generated checkbox artwork.
     """
 
     fields: int
@@ -164,6 +171,7 @@ class StaticLoss:
     retained_links: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
+    normalized_markers: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (
@@ -186,6 +194,27 @@ class StaticLoss:
             or self.alternate_names > self.fields + self.widgets
         ):
             raise ValueError("inconsistent static loss counts")
+        if type(self.normalized_markers) is not tuple:
+            raise TypeError("normalized_markers must be a tuple")
+        if len(self.normalized_markers) > self.widgets - self.blank_widgets:
+            raise ValueError("too many normalized appearances")
+        position = (-1, -1)
+        marked = set()
+        for ref in self.normalized_markers:
+            if not isinstance(ref, AnnotationRef):
+                raise TypeError("expected an input widget reference")
+            slot = (ref.page_index, ref.annotation_index)
+            obj = (ref.object_number, ref.generation)
+            if (
+                ref.kind != "Widget"
+                or type(ref.object_number) is not int
+                or type(ref.generation) is not int
+                or slot <= position
+                or obj in marked
+            ):
+                raise ValueError("expected unique indirect widgets in page and annotation order")
+            position = slot
+            marked.add(obj)
         previous = (0, 0, False)
         owners = set()
         for item in self.field_actions:
@@ -194,7 +223,7 @@ class StaticLoss:
             owner = _ref(item.field)
             owners.add(owner)
             order = (*owner, item.event == "F")
-            if order <= previous or len(owners) > self.fields:
+            if order <= previous or len(owners) > self.fields or owner in marked:
                 raise ValueError("expected unique field triggers in input object and event order")
             previous = order
 
@@ -695,7 +724,30 @@ def flattened(
                     written.static.navigation,
                 )
                 placements = [w for page in pages for w in page.widgets]
+                slots = {
+                    (i, w.index, w.widget)
+                    for i, page in enumerate(pages)
+                    for w in page.widgets
+                    if w.stream is not None
+                }
+                normalized = []
+                previous = (-1, -1)
+                for item in written.normalized:
+                    position = (item.page, item.annotation)
+                    if position <= previous or (*position, item.widget) not in slots:
+                        raise FlattenFailedError(detail="changed static marker owner")
+                    previous = position
+                    normalized.append(
+                        AnnotationRef(
+                            page_index=item.page,
+                            annotation_index=item.annotation,
+                            kind="Widget",
+                            object_number=item.widget[0],
+                            generation=item.widget[1],
+                        )
+                    )
                 loss = StaticLoss(
+                    normalized_markers=tuple(normalized),
                     fields=len({w.owner for w in placements}),
                     widgets=len(placements),
                     blank_widgets=sum(w.stream is None for w in placements),
