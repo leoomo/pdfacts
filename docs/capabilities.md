@@ -934,6 +934,28 @@ made by flattening the input control. No action was followed. The
 measurement covers these saved appearances, without testing a viewer's
 response to a click, an accessibility tool or a printer.
 
+### Reading positions in static copies (#399)
+
+Constructed tests cover page, field and logical orders that differ,
+two pages sharing a Form element, and a swap of two saved references
+that still resolve to the same parent. A separate action-free synthetic
+control with two blank widgets and a painted choice had zero changed
+pixels inside or outside the widgets at 1, 1.5, 2 and 3 times scale.
+
+Across 104 original inputs the additional layout attributes let one
+more file use static mode, taking it from 20 to 21. This file already
+passed strict mode. The union stayed at 31 of 62 eligible originals.
+Default, strict and compatible retained 20, 20 and 21 successes with
+identical bytes and refusals. The previous 20 static copies kept their
+hashes. Two remaining static refusals changed detail. No new real
+conversion is attributed to the handling of linked blanks.
+
+The additional two-page copy removed 14 fields, 19 widgets and 14
+alternate names. It retained eight bookmarks and two web links.
+Verified inert controls gave 0, 0, 6 and 9 changed pixels inside
+widgets at the four scales, with a largest channel difference of
+one and no differences outside. No link was followed.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

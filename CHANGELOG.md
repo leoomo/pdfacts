@@ -127,6 +127,10 @@ may break callers.
   clickable. `StaticLoss` counts retained links and bookmarks and
   separately reports obsolete bookmark entries omitted on save.
 
+- Static form copies keep linked widgets in their original reading
+  positions, including shared Form elements and verified blanks.
+  Supported passive layout attributes survive the rewrite (#399).
+
 ## Unreleased
 
 ### Added

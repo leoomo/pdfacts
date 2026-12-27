@@ -3495,7 +3495,7 @@ class _StaticCopy:
         self.widgets = {}
         self.linked = set(tags.widgets) if tags is not None else set()
         self.form_elements = (
-            {elem.objgen for elem, _ in tags.widgets.values()} if self.linked else set()
+            {elem.objgen for elem, _, _ in tags.widgets.values()} if self.linked else set()
         )
         self.fields = {}
         self.terminals = {w.owner for page in pages or () for w in page.widgets}
@@ -4150,6 +4150,44 @@ class _StaticCopy:
             )
             self.definitions.add(ref)
 
+    @staticmethod
+    def _layout(attr, keys):
+        # Only the structure owner gives these entries layout semantics.
+        # The object walk and graph digest cover their complete stored values.
+        for key in keys:
+            if key in {
+                "/O",
+                "/LineHeight",
+                "/BBox",
+                "/Placement",
+                "/TextAlign",
+                "/StartIndent",
+                "/SpaceBefore",
+                "/SpaceAfter",
+                "/TextDecorationType",
+            }:
+                continue
+            value = attr.get(key)
+            if key == "/WritingMode":
+                if _name_or_none(value) not in (b"LrTb", b"RlTb", b"TbRl"):
+                    return False
+            elif key in ("/TextIndent", "/EndIndent", "/BaselineShift"):
+                if _number(value) is None:
+                    return False
+            elif key in ("/Width", "/Height", "/TextDecorationThickness"):
+                if (size := _number(value)) is None or size < 0:
+                    return False
+            elif key == "/TextDecorationColor":
+                if not (
+                    isinstance(value, pikepdf.Array)
+                    and len(value) == 3
+                    and all((v := _number(c)) is not None and 0 <= v <= 1 for c in value)
+                ):
+                    return False
+            else:
+                return False
+        return True
+
     def _attributes(self, attributes):
         # Structure attributes use /A as well, but have no action semantics.
         if isinstance(attributes, pikepdf.Array):
@@ -4163,18 +4201,7 @@ class _StaticCopy:
             keys = _static_keys(attr)
             _static_check(
                 attr.get("/O") == pikepdf.Name.Layout
-                and keys
-                <= {
-                    "/O",
-                    "/LineHeight",
-                    "/BBox",
-                    "/Placement",
-                    "/TextAlign",
-                    "/StartIndent",
-                    "/SpaceBefore",
-                    "/SpaceAfter",
-                    "/TextDecorationType",
-                }
+                and self._layout(attr, keys)
                 or attr.get("/O") == pikepdf.Name.Table
                 and keys == {"/O", "/Summary"}
                 and isinstance(attr.get("/Summary"), pikepdf.String)
@@ -4720,6 +4747,7 @@ class _FlatTags:
 
     def __init__(self, pdf, pages, compatible, *, static=False):
         self.pdf = pdf
+        self.static = static
         self.detached = set()
         self.detached_marks = {}
         self.tree = tree = pdf.Root.StructTreeRoot
@@ -4928,7 +4956,7 @@ class _FlatTags:
             return
         kids = elem.K if isinstance(elem.K, pikepdf.Array) else (elem.K,)
         self._spend(len(kids))
-        for kid in kids:
+        for slot, kid in enumerate(kids):
             if isinstance(kid, pikepdf.Dictionary) and "/S" in kid:
                 parent = kid.get("/P")
                 _tag_check(
@@ -4950,9 +4978,9 @@ class _FlatTags:
                 self._walk(kid, depth + 1)
             else:
                 _tag_check(depth > 0, "invalid child of structure root")
-                self._content_item(elem, kid, len(kids))
+                self._content_item(elem, kid, len(kids), slot)
 
-    def _content_item(self, elem, kid, count):
+    def _content_item(self, elem, kid, count, slot):
         page = elem.get("/Pg")
         if isinstance(kid, pikepdf.Dictionary) and "/Pg" in kid:
             _tag_check(
@@ -4978,13 +5006,14 @@ class _FlatTags:
             if target.get("/Subtype") == pikepdf.Name.Widget:
                 _tag_check(
                     elem.S == pikepdf.Name.Form
-                    and count == 1
+                    and (count == 1 or self.static and not elem.K.is_indirect)
                     and "/NS" not in elem
                     and len(kid) <= 3
-                    and set(kid.keys()) <= {"/Type", "/Pg", "/Obj"},
+                    and set(kid.keys()) <= {"/Type", "/Pg", "/Obj"}
+                    and (not self.static or _static_keys(kid) <= {"/Type", "/Pg", "/Obj"}),
                     "unsupported widget structure association",
                 )
-                self.widgets[target.objgen] = (elem, match[1])
+                self.widgets[target.objgen] = (elem, match[1], slot)
             return
         if isinstance(kid, pikepdf.Dictionary):
             _tag_check(
@@ -5009,19 +5038,26 @@ class _FlatTags:
             self._spend(len(plan.widgets))
             for w in plan.widgets:
                 _tag_check(
-                    w.stream is not None or w.generated is not None,
+                    self.static or w.stream is not None or w.generated is not None,
                     "no painting for a tagged text widget",
                 )
                 link = self.widgets.pop(w.widget, None)
                 _tag_check(link is not None, "missing tagged widget association")
-                elem, old = link
+                elem, old, slot = link
                 del self.entries[old]
                 mcid = len(row)
                 self.mcids[w.widget] = mcid
                 row.append(elem)
                 ref = pikepdf.Dictionary(Type=pikepdf.Name.MCR, Pg=page, MCID=mcid)
-                child = pikepdf.Array([ref]) if isinstance(elem.K, pikepdf.Array) else ref
-                self.replacements[elem.objgen] = ("/K", child)
+                # Paint order assigns MCIDs. Only the original logical slot
+                # tells us where to put the reference. Copy each array once,
+                # leaving the input intact until the plan is fingerprinted.
+                if isinstance(elem.K, pikepdf.Array):
+                    if elem.objgen not in self.replacements:
+                        self.replacements[elem.objgen] = ("/K", pikepdf.Array(list(elem.K)))
+                    self.replacements[elem.objgen][1][slot] = ref
+                else:
+                    self.replacements[elem.objgen] = ("/K", ref)
             self.entries[key] = self.pdf.make_indirect(row)
         _tag_check(not self.widgets, "unplanned tagged widget")
         # No new number-tree key is needed. Retain the high water mark and
@@ -5683,6 +5719,8 @@ class _FlatContent:
                 # The field plan already checked event ownership, direct
                 # labels and effective comb length along this parent chain.
                 keys = keys | {"/TU", "/AA", "/DA"}
+                if node is widget and self.tags is not None and widget.objgen in self.tags.mcids:
+                    keys = keys | {"/StructParent"}
             _blank_keys(node, written, keys)
             if "/MK" in node and (
                 not isinstance(node.MK, pikepdf.Dictionary)
@@ -6259,11 +6297,18 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             syntax.tags is None and "/StructParent" in annot
         ):
             raise EngineFailure(FailureKind.FORMAT, unsupported)
+        marked = syntax.tags is not None and not syntax.tags.unlinked
+        if marked:
+            mcid = syntax.tags.mcids[placement.widget]
+            commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
         if placement.generated is not None:
             _off_check(profile is None, "generated checkbox on a transparency group page")
             stream = syntax.draw_off(placement.generated)
         elif placement.stream is None:
             syntax.blank_text(annot, placement.owner)
+            if marked:
+                # The verified empty widget keeps its place but paints nothing.
+                commands.extend(b"EMC\n")
             continue
         else:
             stream = _selected_appearance(annot)
@@ -6283,10 +6328,6 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if placement.generated is not None:
             syntax.generated.append((page_index, key, placement.generated))
         added[key] = stream
-        marked = syntax.tags is not None and not syntax.tags.unlinked
-        if marked:
-            mcid = syntax.tags.mcids[placement.widget]
-            commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
         commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
         if marked:
             commands.extend(b"EMC\n")

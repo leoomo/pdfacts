@@ -3243,6 +3243,33 @@ ordinary calls unchanged.
   Artwork still requires the colour and graphics-state checks. A button
   highlight mode never selects a pressed drawing for the copy.
 
+### Reading positions in static form copies
+
+In the post-1.0 draft (#399), keep the position of each verified
+widget in its Form structure element. Page order determines the new
+marked content IDs. The original slot in the logical children determines
+where each reference belongs, including when several widgets share
+a direct array of children. Preserve other children and their order.
+Each widget still needs a unique annotation slot, parent key, object
+reference and matching page. Reject partial widget linkage, non-Form
+associations, indirect arrays with multiple children to replace and
+ambiguous owners. Leave unrelated marks and the existing role map alone.
+
+A linked text widget without an appearance must pass the same blank
+proof as an unlinked one, including its ancestors. Give it an empty
+marked sequence with no paint or replacement text. Include it in
+`StaticLoss.blank_widgets`. Keep the original structure label if present.
+The form's own tooltip and alternate name still disappear. Neither the
+empty sequence nor the retained tag guarantees what a screen reader says.
+
+Layout attributes on verified elements can also retain a writing mode
+(`LrTb`, `RlTb` or `TbRl`), numeric text and end indents and baseline
+shift, nonnegative width, height or text decoration thickness, and
+a three-component text decoration colour with each component in
+[0, 1]. Keep these attributes in the saved structure. Reopen and
+check logical order, page marks, parent arrays and the stored graph.
+Default, strict and compatible calls keep their existing rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

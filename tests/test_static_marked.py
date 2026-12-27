@@ -159,3 +159,63 @@ def test_changed_saved_order_or_label_fails(monkeypatch, old, new):
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(linked(), 1))
+
+
+def test_one_form_can_keep_two_pages_in_reverse_order():
+    from test_static_navigation import linked_form
+
+    o = linked_form()
+    o[21] = o[21].replace(b" 25 0 R", b"")
+    o[24] = o[24].replace(b">>]", b">> << /Type /OBJR /Pg 3 0 R /Obj 11 0 R >>]")
+    del o[25]
+    o[30] = o[30].replace(b"8 25 0 R", b"8 24 0 R")
+    result = snapshot(build(o, 1))
+    with q.open(io.BytesIO(result.data)) as doc:
+        tree = doc.Root.StructTreeRoot
+        second, first = tree.K.K[1].K
+        assert second.Pg.objgen == doc.pages[1].obj.objgen and second.MCID == 3
+        assert first.Pg.objgen == doc.pages[0].obj.objgen and first.MCID == 3
+        for row in (tree.ParentTree.Nums[1], tree.ParentTree.Nums[3]):
+            assert row[3].objgen == tree.K.K[1].objgen
+
+
+def test_reopen_rejects_reordered_marks_even_if_the_parent_stays_the_same(monkeypatch):
+    writer = QpdfDocument.write_flattened
+    swapped = False
+
+    def changed(*args):
+        nonlocal swapped
+        answer = writer(*args)
+        data = answer.data
+        # Both belong to the same parent. The two edges still resolve,
+        # but their roles as blank and painted placements have changed.
+        assert data.count(b"/MCID 2 /Pg") == data.count(b"/MCID 3 /Pg") == 1
+        data = data.replace(b"/MCID 2 /Pg", b"/MCID x /Pg")
+        data = data.replace(b"/MCID 3 /Pg", b"/MCID 2 /Pg")
+        swapped = True
+        return replace(answer, data=data.replace(b"/MCID x /Pg", b"/MCID 3 /Pg"))
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(linked(), 1))
+    assert swapped
+
+
+def test_multi_item_child_array_cannot_be_an_indirect_alias():
+    o = linked()
+    start = o[21].index(b"[")
+    o[26] = o[21][start : o[21].index(b"]") + 1]
+    o[21] = o[21].replace(o[26], b"26 0 R")
+    with pytest.raises(p.FlattenFailedError, match="unsupported widget structure association"):
+        snapshot(build(o, 1))
+
+
+def test_ordinary_modes_keep_rejecting_multiple_content_items():
+    from test_static_navigation import linked_form
+
+    o = linked_form()
+    o[25] = o[25].replace(b"/K <<", b"/K [0 <<").replace(b">> >>", b">>] >>")
+    o[31] = o[31].replace(b"null", b"25 0 R")
+    for mode in ("strict", "compatible"):
+        with pytest.raises(p.FlattenFailedError, match="unsupported widget structure association"):
+            p.EditSession(build(o, 1)).add(p.FlattenForms(mode=mode)).apply()
