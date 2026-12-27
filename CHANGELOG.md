@@ -131,6 +131,10 @@ may break callers.
   positions, including shared Form elements and verified blanks.
   Supported passive layout attributes survive the rewrite (#399).
 
+- Static snapshots can discard checked widget-local editing defaults
+  on verified empty text fields. A saved normal text marker retains
+  its own resources and placement (#400).
+
 ## Unreleased
 
 ### Added

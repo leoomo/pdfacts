@@ -956,6 +956,22 @@ Verified inert controls gave 0, 0, 6 and 9 changed pixels inside
 widgets at the four scales, with a largest channel difference of
 one and no differences outside. No link was followed.
 
+### Editing defaults on text widgets (#400)
+
+In a read-only inventory of the 62 eligible originals, 13 had local
+editing defaults on 480 widgets. Of these, 464 had typed text markers
+with only a PDF procedure set in the appearance resources. The rest
+included missing, untyped or other appearances. These counts describe
+the declarations, not the number of files that can be flattened.
+A document can fail a separate check, including the colour space of
+a transparency group or the normal state of another widget.
+
+Separately, constructed tests cover shared fonts and encodings, packed
+inputs, shadowed values and malformed resource bindings. Two synthetic
+action-free controls used the same defaults, one without an appearance
+and one with a saved text marker. Each had zero changed pixels inside
+and outside widgets at 1, 1.5, 2 and 3 times scale.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

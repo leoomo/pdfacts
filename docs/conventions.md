@@ -3270,6 +3270,33 @@ a three-component text decoration colour with each component in
 check logical order, page marks, parent arrays and the stored graph.
 Default, strict and compatible calls keep their existing rules.
 
+### Text editing resources in static copies
+
+A static snapshot (#400, post-1.0 draft) can remove local editing
+resources (`/DR`) with an empty text widget. These defaults disappear
+with the field. Its saved appearance, if any, keeps its own resources.
+Do not promote editing resources to the page, substitute a font or
+generate a value. Removing a reference does not erase the resource
+if the document still uses it elsewhere.
+
+- Accept a direct dictionary of font and encoding maps with 1 to 16
+  bindings in each present map. Each entry must resolve to the checked
+  indirect object. Limit fonts to Type 1 declarations with a base name,
+  optional name and optional named encoding or a reference to an
+  encoding in that widget's map. Check that binding for each widget.
+  A separate encoding has only its type and a direct Differences array
+  of up to 512 items. Each range starts at a byte code and contains
+  at least one name, without exceeding code 255.
+- Require the same ancestor, value, event and decoration checks as
+  for a verified blank. Without an appearance the widget contributes
+  to `StaticLoss.blank_widgets`. With an appearance require a single
+  saved normal Form containing only a `/Tx BMC EMC` sequence and
+  whitespace in at most 256 decoded bytes. Keep the stream and
+  placement, including when several verified widgets use it. It is
+  neither an omitted drawing nor newly generated artwork.
+- Preserve the full object, resource, action and saved-copy checks.
+  The three ordinary calls retain their rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
