@@ -3465,7 +3465,7 @@ class _FlatContent:
         if len(data) > 8 * 1024 * 1024:
             raise EngineFailure(FailureKind.FORMAT, "excessive page content")
         expected = self.tags.marked[page.objgen] if self.tags is not None else None
-        self.check(data, resources, expected)
+        self.check(data, resources, expected, raw_res=raw_res)
         return streams
 
     def read(self, stream):
@@ -3505,7 +3505,7 @@ class _FlatContent:
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported Form XObject")
         self.active.add(stream.objgen)
-        height = 1 + self.check(self.read(stream), stream.get("/Resources"))
+        height = 1 + self.check(self.read(stream), stream.get("/Resources"), form=stream)
         self.active.remove(stream.objgen)
         self.heights[stream.objgen] = height
         return height
@@ -3523,7 +3523,7 @@ class _FlatContent:
                     raise EngineFailure(FailureKind.FORMAT, "unverified annotation appearance")
                 self.form(stream)
 
-    def check(self, data, resources, expected=None) -> int:
+    def check(self, data, resources, expected=None, *, raw_res=None, form=None) -> int:
         if resources is None:
             resources = pikepdf.Dictionary()
         if not isinstance(resources, pikepdf.Dictionary):
@@ -3539,8 +3539,11 @@ class _FlatContent:
         fonts = [False]
         nested = []
         marked = set()
+        states = None
+        checked_states = set()
 
         def read(op, values, count):
+            nonlocal states
             self.work -= 1
             if (
                 self.work < 0
@@ -3648,8 +3651,19 @@ class _FlatContent:
                     ):
                         raise EngineFailure(FailureKind.FORMAT, "unsupported font selection")
                     fonts[-1] = True
-                elif op == "gs" and not self._graphics_state(obj):
-                    raise EngineFailure(FailureKind.FORMAT, "unsupported graphics state")
+                elif op == "gs" and bytes(name) not in checked_states:
+                    if states is None:
+                        written = raw_res
+                        if form is not None:
+                            ref = self.raw.dict_at(form.objgen).get(b"/Resources")
+                            written = _unwrap_dict(ref, resources, self.raw)
+                        if isinstance(written, dict):
+                            states = _unwrap_dict(written.get(b"/ExtGState"), group, self.raw)
+                    if not isinstance(states, dict) or not self._graphics_state(
+                        obj, states.get(bytes(name))
+                    ):
+                        raise EngineFailure(FailureKind.FORMAT, "unsupported graphics state")
+                    checked_states.add(bytes(name))
 
         end = []
         long = []
@@ -3670,17 +3684,25 @@ class _FlatContent:
             raise EngineFailure(FailureKind.FORMAT, "missing marked page content")
         return max((self.form(child) for child in nested), default=0)
 
-    def _graphics_state(self, obj):
-        if not isinstance(obj, pikepdf.Dictionary) or "/Font" in obj:
+    def _graphics_state(self, obj, entry):
+        if not isinstance(obj, pikepdf.Dictionary):
             return False
-        if self.tags is None:
-            return "/SMask" not in obj
-        # /None explicitly disables a soft mask. PDFium dispatches on the
-        # first four bytes (#271), so an alias could still install one.
+        written = _unwrap_dict(entry, obj, self.raw)
+        if not isinstance(written, dict):
+            return False
+        # QPDF hides nulls and dangling references. PDFium dispatches on
+        # four bytes (#271), so check the original keys including aliases.
+        if any(k != b"/SMask" and k.startswith((b"/SMas", b"/Font")) for k in written):
+            return False
+        if b"/SMask" not in written:
+            return "/SMask" not in obj and (self.tags is None or len(written) <= 64)
         return (
-            len(obj) <= 64
-            and all(k == "/SMask" or not k.startswith(("/SMas", "/Font")) for k in obj.keys())
-            and ("/SMask" not in obj or obj.SMask == pikepdf.Name("/None"))
+            len(written) <= 64
+            and written.keys() == {_pdf_name_key_bytes(key) for key in obj.keys()}
+            and written.get(b"/Type", b"/ExtGState") == b"/ExtGState"
+            and written[b"/SMask"] == b"/None"
+            and isinstance(obj.get("/SMask"), pikepdf.Name)
+            and obj.SMask == pikepdf.Name("/None")
         )
 
 

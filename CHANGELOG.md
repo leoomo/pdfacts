@@ -58,6 +58,10 @@ may break callers.
   or decoration (#365). The writer checks the original declarations
   and inherited values. Missing button states still block the copy.
 
+- `FlattenForms()` accepts an explicitly disabled soft mask on
+  untagged forms under the bounded graphics state checks (#368).
+  Active masks and ambiguous declarations remain unsupported.
+
 ## Unreleased
 
 ### Added

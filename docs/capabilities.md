@@ -479,6 +479,23 @@ At scale 1 the before and after comparison differed at 344 of
 Ordinary `Page.render()` matched PDFium with annotations and widgets
 disabled on every output page.
 
+## Disabled soft masks in form flattening
+
+The #368 tests cover inherited resources, nested Form streams, tagged
+and untagged pages, blank text, ambiguous keys and changed output.
+On constructed inputs, the nested artwork and the separate blank-text
+and button example rendered identically before and after flattening at
+scales 1, 1.5, 2 and 3.
+
+All 104 original forms matched their manifest hashes. Compared with
+#367, 10 successful copies were byte-identical and 93 refusals kept
+their reasons. The new success has two pages with 63 blank text
+widgets and 11 painted button appearances. At the same four scales,
+comparing PDFium with widgets and annotations enabled on input and
+both disabled on output gave 9, 15, 15 and 23 different RGB pixels.
+All were inside painted widgets. No channel changed by more than one
+level. Ordinary RGB `Page.render()` matched the output at each scale.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

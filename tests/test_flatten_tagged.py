@@ -206,12 +206,14 @@ def test_unclaimed_marks_in_appearance_are_not_page_marks():
         _flat(build(o, 1))
 
 
-def test_no_change_to_untagged_graphics_state_scope():
+def test_untagged_inherited_disabled_mask():
     o = _objects()
     o[5] = tagged()[5]
     o[6] = stream(FIRST + b" /NoMask gs")
-    with pytest.raises(p.FlattenFailedError, match="graphics state"):
-        _flat(build(o, 1))
+    with q.open(io.BytesIO(_flat(build(o, 1)))) as doc:
+        for page in doc.pages:
+            assert page.Resources.ExtGState.NoMask.SMask == q.Name("/None")
+            assert page.Contents[1].read_bytes() == FIRST + b" /NoMask gs"
 
 
 def test_missing_structure_root_cannot_turn_a_marked_document_into_an_untagged_one():

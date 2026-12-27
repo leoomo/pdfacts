@@ -2628,6 +2628,24 @@ An `/AS /Off` checkbox with only an on stream stays unsupported.
 PDFium can show an outline even when the appearance reader finds
 no selected stream. A real selected `Off` stream is painted as before.
 
+### Disabled soft masks in form flattening
+
+On the development branch after 1.0, #368 extends the disabled-mask
+exception in [Flattening tagged forms](#flattening-tagged-forms) to
+untagged forms. This supersedes only the untagged exclusion of an
+explicitly disabled mask. It applies to graphics states called by
+`gs` in checked page content and Form streams, including nested artwork.
+
+The resource path and graphics state dictionary must resolve as written.
+When `/SMask` is present the value must be the direct name `/None`,
+the state must have at most 64 entries with matching raw and resolved
+keys, and a written `/Type` must be `/ExtGState`. Both kinds of document
+refuse actual masks, null or dangling mask entries, graphics state
+fonts and other keys beginning with `/SMas` or `/Font`. PDFium dispatches
+on the first four bytes. The 64-entry restriction still applies to
+tagged states without a mask. Untagged states without a mask keep their
+previous size limits. No state is removed or rewritten by this check.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

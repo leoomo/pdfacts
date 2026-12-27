@@ -285,14 +285,18 @@ def test_indirect_null_appearance_is_distinct_from_an_omitted_key():
         _flat(build(o, 1))
 
 
-def test_untagged_graphics_state_restrictions_still_apply_to_blank_text():
+def test_disabled_mask_with_blank_text_and_painted_button():
     o = paper()
     o[3] = o[3].replace(
         b"/Resources << >>", b"/Resources << /ExtGState << /G << /SMask /None >> >> >>"
     )
     o[4] = stream(b"/G gs " + PAPER)
-    with pytest.raises(p.FlattenFailedError, match="unsupported graphics state"):
-        _flat(build(o, 1))
+    data = build(o, 1)
+    with p.open(_flat(data)) as doc:
+        page = doc.pages[0].render(pixel_format="rgb")
+        assert _pixel(page, 40, 25) == (0, 255, 255)
+        assert _pixel(page, 90, 20) == (255, 0, 0)
+        assert page.data == _shown(data).tobytes()
 
 
 def test_verification_still_checks_the_blank_area(monkeypatch):
