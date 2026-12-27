@@ -353,8 +353,8 @@ users of libjpeg-turbo in that process.
 
 ### The form snapshot acceptance gate
 
-An offline acceptance gate for the flattening of forms (`#391`), run from a
-clean checkout with a corpus of its own:
+An offline acceptance gate for the flattening of forms (`#391`, `#397`), run
+from a clean checkout with a corpus of its own:
 
 ```bash
 uv run --locked python bench/gates/static_acceptance.py --commit "$(git rev-parse HEAD)" \
@@ -366,34 +366,48 @@ It verifies all 104 manifest files against their SHA-256 — missing, changed
 or duplicated inputs are refused — classifies them with the library into the
 pinned 62 unencrypted files with fields and widgets, 28 without fields and 14
 encrypted, and refuses a classification that differs from the pinned
-baseline. It then runs the default, the explicit strict, the compatible and
+baseline, a dirty working tree, or a commit that is not the checked-out head
+(`#397`). It then runs the default, the explicit strict, the compatible and
 the static flattening on every input, and records each result by input hash,
 refusal class, output hash, action and loss receipts, counts and the union of
 inputs that complete in at least one mode. Every copy is written again and
 compared for determinism, reopened, and checked for page count, geometry, an
-empty form and widget inventory, and its retained non-widget annotations.
+empty form and widget inventory, its retained non-widget annotations, the
+surviving navigation digest with pages keyed by position, and — for a static
+copy — its `StaticLoss` against counts read independently of it: fields,
+widgets, blanks, tooltips, retained links, live and discarded bookmarks.
 
-A copy is also compared with a rendering at 1, 1.5, 2 and 3 times scale.
-Only a verified action-free input, or the action-free in-memory control of a
-static copy, is rendered interactively: the control is the input with the
-receipt's verified widget triggers removed, proven to reopen as it was
-written and to copy to the same bytes. Changes outside widgets, inside blank
-rectangles, against the library's own render, or contradicting a blank
+A copy is compared with a rendering at 1, 1.5, 2 and 3 times scale between
+two independently verified inert in-memory controls, one built on each side:
+the original rendered with forms enabled against the copy, other annotations
+enabled on both sides. A control is the file with the receipt's verified
+widget triggers and its navigation actions removed in memory, proven to
+reopen as it was written, to keep everything a rendering sees, and to hold
+nothing an action or a script can hang on; marked-content attributes are
+inert structure and are verified as preserved, distinctly from actions. For
+a static copy, flattening the original-side control is proven to give the
+copy-side control's graph. The library's own render of the copy is verified
+separately against the same direct rendering. Changes outside widgets,
+inside blank rectangles, against the public render, or contradicting a blank
 rectangle, fail the run; changes where the compatible mode drew artwork or
 where saved artwork is painted are recorded and never silently passed, and
-so is every input whose control cannot be verified. Nothing is executed: no
-script, no action, no link. Originals, copies and renders live in memory
-only.
+so is every success whose controls cannot be verified. Nothing is executed:
+no script, no action, no link is followed. Originals, copies and renders
+live in memory only.
 
-The receipt goes to `proof/` in the repository's git directory, which
-version control ignores, and holds no filename, manifest position, value or
-document text; what the gate prints is an aggregate. `--baseline` compares
-the run with the pinned matrix: on the pinned commit every recorded output
-hash has to reproduce, and on a later commit the transitions are reported —
-new static coverage is legitimate, a lost success is a degradation, and
-neither decides the exit status, which is 2 for a refused run and 1 for any
-failed check. Exit status 0 means every input was read, every check held and
-the default and the explicit strict call agreed on every input.
+The receipt goes to `proof/static-acceptance-<head>.json` in the
+repository's git directory, which version control ignores, and holds no
+filename, manifest position, value or document text; what the gate prints is
+an aggregate. `--baseline` compares the run with the pinned matrix: on the
+pinned commit every recorded output hash has to reproduce, and on a later
+commit the transitions are reported — new static coverage is legitimate, a
+lost success or a changed output is a regression. A previous run
+(`--previous`) is regression evidence, never a correctness oracle, and a
+skipped visual is never counted as a pass. Exit status 2 means the run was
+refused; 1 means it is not a full acceptance — a failed check, a gap, or a
+reported regression; 0 is a full acceptance: every input read, every check
+held, every success verified, and the default and the explicit strict call
+alike on every input.
 
 ### The general gate
 

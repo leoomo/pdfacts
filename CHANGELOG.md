@@ -194,11 +194,16 @@ may break callers.
   and 14 encrypted, and runs the default, explicit strict, compatible and
   static flattening on each, recording refusal classes, output hashes,
   action and loss receipts, determinism, reopened copies, retained
-  annotations, and a rendering comparison of a verified action-free input
-  or control at four scales. Receipts go to `proof/` in the git directory
-  and hold no filename, value or document text. A pinned baseline is
-  compared by input hash; a previous run is regression evidence, never a
-  correctness oracle. No public interface changes.
+  annotations, the surviving navigation by page position, and a `StaticLoss`
+  verified against counts read independently of it. Copies are compared
+  with a rendering at four scales between two independently verified inert
+  in-memory controls, one built on each side, with the public render
+  verified separately; marked-content attributes are handled as inert
+  structure, distinctly from actions. Receipts go to `proof/` in the git
+  directory and hold no filename, value or document text. A pinned baseline
+  is compared by input hash; a previous run is regression evidence, never a
+  correctness oracle; gaps withhold a full acceptance. No public interface
+  changes.
 
 ### Changed
 

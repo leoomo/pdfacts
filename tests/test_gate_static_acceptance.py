@@ -31,6 +31,7 @@ from synthetic.encryption import encrypt  # noqa: E402
 from test_flatten_forms import _objects  # noqa: E402
 from test_flatten_static import form as action_form  # noqa: E402
 from test_flatten_static_blank import objects as blank_form  # noqa: E402
+from test_static_navigation import navigation  # noqa: E402
 
 
 def sha(data: bytes) -> str:
@@ -185,10 +186,14 @@ def test_an_inventory_counts_widgets_and_tooltips():
             9: b"<< /S /GoTo /D [3 0 R /Fit] >>",
         },
         {2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Names << >> >>"},
+        {
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [4 0 R] >>",
+            4: b"<< /Subtype /Link /Rect [0 0 1 1] /A << /S /URI /URI (https://a.invalid) >> >>",
+        },
     ],
-    ids=["a widget trigger", "an opening action", "a name tree"],
+    ids=["a widget trigger", "an opening action", "a name tree", "a web link"],
 )
-def test_a_file_that_carries_an_action_is_not_action_free(entry):
+def test_a_file_that_carries_an_action_is_not_inert(entry):
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
         2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -196,22 +201,29 @@ def test_a_file_that_carries_an_action_is_not_action_free(entry):
         9: b"<< >>",
     }
     objects.update(entry)
-    with pytest.raises(gate.VerificationError, match="action"):
-        gate.action_free(build(objects, 1))
-    gate.action_free(cases.three_pages().data)
+    with pytest.raises(gate.VerificationError, match="inert|action"):
+        gate.inert_walk(build(objects, 1))
+    gate.inert_walk(cases.three_pages().data)
 
 
-def test_the_control_is_the_input_without_the_receipts_triggers():
-    data = build(action_form(), 1)
+def test_the_control_is_inert_on_both_sides_and_keeps_the_rendering():
+    data = build(navigation(), 1)
     record = gate.run_mode(data, "static")
-    control = gate.build_control(data, record)
-    gate.action_free(control)
-    # The soundness anchor: flattening the control gives the same copy. The
-    # synthetic input has no trailer ID, and the extra save gives the control
-    # one, so the copies agree as a graph and the receipts says so.
-    copied = p.EditSession(control).add(p.FlattenForms(mode="static")).apply()
-    assert gate.same_copy(copied.data, record["_data"]) == "graph"
-    with q.open(io.BytesIO(control)) as pdf:
+    assert record["outcome"] == "success"
+    original = gate.inert_control(data, record)
+    copy = gate.inert_control(record["_data"], {"actions": []})
+    gate.inert_walk(original)
+    gate.inert_walk(copy)
+    # Nothing a rendering sees was touched by the inerting, on either side.
+    gate.rendering_untouched(data, original)
+    gate.rendering_untouched(record["_data"], copy)
+    # The soundness anchor: flattening the original-side control gives the
+    # copy-side control's graph — both sides carry the same inerting. The
+    # synthetic input has no trailer ID, so the copies agree as a graph.
+    copied = p.EditSession(original).add(p.FlattenForms(mode="static")).apply()
+    assert gate.same_copy(copied.data, copy) == "graph"
+    with q.open(io.BytesIO(copy)) as pdf:
+        assert "/Outlines" not in pdf.Root and "/Names" not in pdf.Root
         for obj in pdf.objects:
             if isinstance(obj, q.Dictionary):
                 assert "/AA" not in obj
@@ -222,7 +234,32 @@ def test_the_control_refuses_triggers_the_receipt_does_not_hold():
     record = gate.run_mode(data, "static")
     record["actions"] = []
     with pytest.raises(gate.VerificationError, match="receipt"):
-        gate.build_control(data, record)
+        gate.inert_control(data, record)
+
+
+def test_navigation_is_counted_and_digested():
+    data = build(navigation(), 1)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    loss = record["loss"]
+    assert loss["retained_links"] == 1 and loss["retained_bookmarks"] == 3
+    assert loss["discarded_bookmarks"] == 0 and loss["widgets"] == 2
+    assert record["navigation"] == gate.navigation_digest(data)
+    assert gate.outline_entries(data) == 3 and gate.link_count(data) == 1
+    inventory = gate.action_inventory(data)
+    assert inventory["triggers"] == {
+        ("outline item", "GoTo"): 2,
+        ("annotation", "URI"): 1,
+        ("field", "JavaScript"): 3,
+    }
+    assert inventory["unbound"] == 0
+    # The copy keeps the navigation triggers; the script triggers are gone.
+    after = gate.action_inventory(record["_data"])
+    assert after["triggers"] == {
+        ("outline item", "GoTo"): 2,
+        ("annotation", "URI"): 1,
+    }
+    assert after["unbound"] == 0
 
 
 def test_the_masks_separate_blank_saved_and_drawn_regions():
@@ -246,9 +283,12 @@ def test_the_comparison_holds_a_copy_to_its_control():
     runtime.start()
     data = build(blank_form(), 1)
     record = gate.run_mode(data, "static")
-    control = gate.build_control(data, record)
-    facts = gate.page_facts(control)
-    visual = gate.compare_visual(control, record["_data"], facts, [set() for _ in facts], [1.0])
+    original = gate.inert_control(data, record)
+    copy = gate.inert_control(record["_data"], {"actions": []})
+    facts = gate.page_facts(original)
+    visual = gate.compare_visual(
+        original, copy, record["_data"], facts, [set() for _ in facts], [1.0]
+    )
     assert visual["failures"] == []
     counts = visual["scales"]["1.0"]
     # The blank contributes no ink and the saved artwork is painted twice
@@ -257,18 +297,19 @@ def test_the_comparison_holds_a_copy_to_its_control():
     assert counts["blank region"] > 0 and counts["saved"] == 0
 
 
-def test_a_copy_that_differs_outside_the_widgets_fails(monkeypatch):
+def test_a_copy_that_differs_outside_the_widgets_fails():
     runtime.start()
     data = build(blank_form(), 1)
     record = gate.run_mode(data, "static")
-    control = gate.build_control(data, record)
+    original = gate.inert_control(data, record)
     # A page whose own content paints in another colour than the control's.
     other = blank_form()
     other[4] = other[4].replace(b"0 1 1 rg", b"1 1 0 rg")
     changed = p.EditSession(build(other, 1)).add(p.FlattenForms(mode="static")).apply()
-    assert changed.data != p.EditSession(data).add(p.FlattenForms(mode="static")).apply().data
-    facts = gate.page_facts(control)
-    visual = gate.compare_visual(control, changed.data, facts, [set() for _ in facts], [1.0])
+    assert changed.data != record["_data"]
+    copy = gate.inert_control(changed.data, {"actions": []})
+    facts = gate.page_facts(original)
+    visual = gate.compare_visual(original, copy, changed.data, facts, [set() for _ in facts], [1.0])
     assert any("outside" in one for one in visual["failures"])
 
 
@@ -326,6 +367,7 @@ def test_a_pinned_matrix_is_read_as_a_reference():
 
 def end_to_end(tmp_path, monkeypatch, files, **options):
     corpus = pinned(monkeypatch, tmp_path, files)
+    monkeypatch.setattr(gate, "git_state", lambda: ("a" * 40, False))
     given = [
         "--commit",
         "a" * 40,
@@ -356,9 +398,10 @@ def test_a_run_over_a_small_corpus(tmp_path, monkeypatch, capsys):
     assert receipt["default strict identical"] is True
     # The static success has its action and loss receipts, and its visual.
     static = receipt["inputs"][sha(files["a"])]["modes"]["static"]
-    assert static["outcome"] == "success" and static["losses"]["tooltips"] == 1
-    assert static["visual"].startswith("constructed:") and static["control copy"] == "graph"
+    assert static["outcome"] == "success" and static["loss"]["alternate_names"] == 1
+    assert static["control copy"] == "graph"
     visual = receipt["visuals"][static["visual"]]
+    assert visual["control"] == "constructed"
     assert visual["control"] == "constructed" and visual["scales"]["1.0"]["changed"] == 0
     assert visual["scales"]["1.0"]["blank region"] > 0
     # The encrypted input is refused in every mode and never read further.
