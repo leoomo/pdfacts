@@ -93,7 +93,11 @@ def test_no_triggers_and_detached_definitions_do_not_create_receipts():
     plain = form(False)
     result = static(plain)
     assert result.removed_actions == ()
-    assert result == p.EditSession(build(plain, 1)).add(p.FlattenForms()).apply()
+    assert result.static_loss.fields == 2
+    assert (
+        replace(result, static_loss=None)
+        == p.EditSession(build(plain, 1)).add(p.FlattenForms()).apply()
+    )
     assert static({**plain, 13: ACTION}).removed_actions == ()
     assert p.Edited(data=b"pdf", page_count=1, warnings=()).removed_actions == ()
 
@@ -269,14 +273,19 @@ def test_limits_and_encryption():
             static(form(), limits=p.Limits(**{name: 1}))
 
 
-def test_compressed_action_outside_the_static_graph_scope():
+def test_compressed_action_on_a_fully_painted_form():
     o = form()
     o[17], o[18] = o.pop(7), o.pop(8)
     o[5] = o[5].replace(b"/N 7 0 R", b"/N 17 0 R")
     o[6] = o[6].replace(b"/N 8 0 R", b"/N 18 0 R")
     data = build_with_object_stream(o, [(10, o.pop(10))], {10: 0}, 1, deflate=True)
-    with pytest.raises(p.FlattenFailedError, match="compressed objects"):
-        p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+    assert result.static_loss.blank_widgets == 0
+    assert [(a.widget, a.event) for a in result.removed_actions] == [
+        (FIRST, "K"),
+        (FIRST, "F"),
+        (SECOND, "F"),
+    ]
 
 
 def test_referenced_body_and_orphan_alias_are_not_opaque_direct_strings():

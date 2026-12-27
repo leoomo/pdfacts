@@ -42,6 +42,7 @@ from pdfacts.backends.protocols import (
     FlatPage,
     Flattened,
     FormWriter,
+    OpeningAction,
     OtherAnnotation,
     PageAnnotations,
     PageObject,
@@ -298,7 +299,9 @@ class FeatureAccess:
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> OpeningAction | None:
         writer: FormWriter = self._qpdf_ready()
         return _translated(
             lambda: writer.verify_flattened(pages, written),

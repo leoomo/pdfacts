@@ -235,11 +235,25 @@ class FlatPage:
 class RemovedTrigger(NamedTuple):
     """Input positions and both ends of a written field binding."""
 
-    page: int
-    annotation: int
-    widget: tuple[int, int]
+    page: int | None
+    annotation: int | None
+    owner: tuple[int, int]
     event: bytes
     action: tuple[int, int]
+
+
+class OpeningAction(NamedTuple):
+    """Both ends of a retained local view in the current revision."""
+
+    catalog: tuple[int, int]
+    action: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class StaticEvidence:
+    alternate_names: int
+    tagged: bool
+    opening: OpeningAction | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +269,7 @@ class Flattened:
     removed: tuple[RemovedTrigger, ...] | None = None
     # Includes definitions proven to have no incoming references.
     action_objects: frozenset[tuple[int, int]] = frozenset()
+    static: StaticEvidence | None = None
 
 
 class FormWriter(Protocol):
@@ -264,7 +279,9 @@ class FormWriter(Protocol):
 
     def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened: ...
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None: ...
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> OpeningAction | None: ...
 
     def subset_tags(self) -> frozenset[str]: ...
 

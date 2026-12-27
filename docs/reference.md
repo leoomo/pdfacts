@@ -2034,16 +2034,19 @@ Paint a supported AcroForm into a new PDF.
 - `mode`: `"strict"` (the default) uses only existing normal appearances.
   `"compatible"` also permits drawing a missing normal Off state for
   a verified unchecked checkbox. The outline can differ from a viewer's.
-  `"static"` snapshots saved artwork on a narrower set of untagged
-  forms. It removes supported text-field actions without running them.
+  `"static"` snapshots saved artwork on supported forms and removes
+  verified text-field actions without running them. A verified
+  local opening view can remain in the copy.
 
-Inspect `Edited.removed_actions` before sharing a static copy. Only
+Inspect `Edited.static_loss` and `Edited.removed_actions` before
+sharing a static copy. The former counts lost form features and
+lists separate field triggers. The latter lists widget triggers. Only
 the saved appearance is painted. It can disagree with the field value
 or with what a viewer would show after formatting. A verified blank
 text widget without artwork leaves the page beneath it visible, even
 on supported packed inputs. Static copies lose interactive tooltips
 and field accessibility labels. Alternate names never supply text.
-See "Blank text in static copies" in docs/conventions.md.
+See "Static field and page plans" in docs/conventions.md.
 
 See "Compatible flattening" in docs/conventions.md and inspect
 `Edited.generated_appearances` for the affected input widgets.
@@ -2058,10 +2061,12 @@ to have no appearance on any of its widgets. See "Flattening blank
 text fields" in docs/conventions.md.
 The result has no AcroForm or widgets. The input remains interactive.
 
-On supported tagged forms, existing Form elements keep their logical
-order and refer to marked page content in the copy. Every widget must
-have a verified structure association. No accessibility text is
-inferred. See "Flattening tagged forms" in docs/conventions.md.
+Strict and compatible modes require verified widget associations
+on tagged forms. Existing Form elements keep their logical order.
+Static mode supports tagged pages only when all widgets are
+independently unlinked. It preserves page tags without assigning
+a reading position or accessibility text to the widget artwork.
+See "Flattening tagged forms" in docs/conventions.md.
 This operation does not redact data, prevent editing or establish
 PDF/UA or PDF/A conformance.
 
@@ -2081,6 +2086,46 @@ One trigger removed from a static copy. Contains no action payload.
 - `event`: `"K"` for keystroke or `"F"` for format.
 - `kind`: `"JavaScript"`, the only supported action kind.
 
+### RemovedFieldAction
+
+```python
+class RemovedFieldAction:
+    _: KW_ONLY
+    field: FieldRef
+    event: str
+    kind: str
+```
+
+A trigger on a separate input field that a static copy discards.
+
+- `field`: Its indirect field owner in the original file.
+- `event`: `"K"` for keystroke or `"F"` for format.
+- `kind`: `"JavaScript"`. No payload or field text is included.
+
+### StaticLoss
+
+```python
+class StaticLoss:
+    _: KW_ONLY
+    fields: int
+    widgets: int
+    blank_widgets: int
+    alternate_names: int
+    unlinked_widgets: int
+    field_actions: tuple[RemovedFieldAction, ...]
+```
+
+What disappears from the input form when making a static snapshot.
+
+- `fields`: Number of terminal fields, including their editable values.
+- `widgets`: Number of removed widgets.
+- `blank_widgets`: Verified empty text widgets that leave no paint.
+- `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
+- `unlinked_widgets`: Widgets on tagged pages without a logical association.
+  The copy introduces no reading position for them.
+- `field_actions`: Triggers on separate fields in input object order,
+  keystroke before format. See also `Edited.removed_actions` for widgets.
+
 ### Edited
 
 ```python
@@ -2091,6 +2136,7 @@ class Edited:
     warnings: tuple[str, ...]
     generated_appearances: tuple[AnnotationRef, ...] = ()
     removed_actions: tuple[RemovedAction, ...] = ()
+    static_loss: StaticLoss | None = None
 ```
 
 A file written by the edit session, checked against its operations.
@@ -2105,6 +2151,9 @@ A file written by the edit session, checked against its operations.
   page and annotation order, keystroke before format. Empty by default.
   Review these before sharing the copy. They are separate from warnings
   and generated artwork and do not describe the effects of running code.
+- `static_loss`: Counts of discarded form features and triggers owned by
+  separate fields. Present on every static copy, even without events.
+  None for all other operations.
 
 ## Limits
 
