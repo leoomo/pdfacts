@@ -2064,9 +2064,10 @@ The result has no AcroForm or widgets. The input remains interactive.
 
 Strict and compatible modes require verified widget associations
 on tagged forms. Existing Form elements keep their logical order.
-Static mode supports tagged pages only when all widgets are
-independently unlinked. It preserves page tags without assigning
-a reading position or accessibility text to the widget artwork.
+Static mode accepts either fully linked or independently unlinked
+widgets. Each linked widget keeps its slot, even a verified blank
+that paints nothing. Unlinked widgets get no reading position.
+No mode invents accessibility text.
 See "Flattening tagged forms" in docs/conventions.md.
 This operation does not redact data, prevent editing or establish
 PDF/UA or PDF/A conformance.
