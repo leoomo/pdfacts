@@ -38,7 +38,7 @@ from pdfacts.core.runtime import FontPolicy, configure
 from pdfacts.core.strings import Name, NameEncoding
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
-from pdfacts.edit import Decrypt, Edited, EditSession, FlattenForms, Rewrite
+from pdfacts.edit import Decrypt, Edited, EditSession, FlattenForms, RemovedAction, Rewrite
 from pdfacts.forms.edit import Fill
 from pdfacts.forms.model import (
     BorderStyle,
@@ -173,6 +173,7 @@ __all__ = [
     "Recovery",
     "RecoveryFailedError",
     "Rect",
+    "RemovedAction",
     "Rewrite",
     "Script",
     "Segment",

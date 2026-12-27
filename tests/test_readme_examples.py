@@ -193,6 +193,7 @@ RADIO = "pdfacts.Fill(route.ref, choice)"
 CHOICES = "pdfacts.Fill(palette.ref, picks)"
 FLATTENING = "pdfacts.FlattenForms()"
 COMPATIBLE = 'pdfacts.FlattenForms(mode="compatible")'
+STATIC = 'pdfacts.FlattenForms(mode="static")'
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -226,6 +227,7 @@ def test_every_block_has_its_test():
         CHOICES,
         FLATTENING,
         COMPATIBLE,
+        STATIC,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -360,6 +362,14 @@ def test_the_choice_example():
         colour, palette = pdfacts.fields(document)[-2:]
         assert colour.value == ("b",)
         assert palette.value == ("r", "b")
+
+
+def test_static_copy_example(capsys):
+    from test_flatten_static import form
+
+    names = continued(block_with(STATIC), build(form(), 1))
+    assert capsys.readouterr().out == "0 0 K JavaScript\n0 0 F JavaScript\n0 1 F JavaScript\n"
+    assert names["preview"].width == 200
 
 
 def test_compatible_flattening_example(capsys):

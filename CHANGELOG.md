@@ -99,6 +99,12 @@ may break callers.
   and their data remains in the copy. Strict mode keeps its refusal
   and the generation receipt is unchanged (#384).
 
+- `FlattenForms(mode="static")` paints saved artwork on supported
+  untagged forms and discards verified keystroke and format bindings
+  without running JavaScript (#386). `Edited.removed_actions` defaults
+  to an empty tuple. Each `RemovedAction` identifies the input widget,
+  event and kind. Strict and compatible modes keep their action refusals.
+
 ## Unreleased
 
 ### Added

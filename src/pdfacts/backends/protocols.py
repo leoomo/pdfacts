@@ -232,6 +232,16 @@ class FlatPage:
     widgets: tuple[FlatWidget, ...]
 
 
+class RemovedTrigger(NamedTuple):
+    """Input positions and both ends of a written field binding."""
+
+    page: int
+    annotation: int
+    widget: tuple[int, int]
+    event: bytes
+    action: tuple[int, int]
+
+
 @dataclass(frozen=True, slots=True)
 class Flattened:
     data: bytes = field(repr=False)
@@ -241,6 +251,10 @@ class Flattened:
     generated: tuple[tuple[int, str, OffAppearance], ...] = ()
     # Structure-only annotation key, page index and original marked-content ID.
     retained: tuple[int, int, int] | None = None
+    # None outside static mode. An empty static plan still requires verification.
+    removed: tuple[RemovedTrigger, ...] | None = None
+    # Includes definitions proven to have no incoming references.
+    action_objects: frozenset[tuple[int, int]] = frozenset()
 
 
 class FormWriter(Protocol):
@@ -248,7 +262,7 @@ class FormWriter(Protocol):
 
     incremental_save: bool
 
-    def write_flattened(self, pages: tuple[FlatPage, ...], compatible: bool) -> Flattened: ...
+    def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened: ...
 
     def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None: ...
 

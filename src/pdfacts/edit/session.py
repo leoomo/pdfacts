@@ -19,9 +19,9 @@ from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.refs import AnnotationRef
 from pdfacts.core.values import _check_str_tuple
 from pdfacts.forms.edit import Fill, filled
-from pdfacts.forms.edit.flatten import FlattenForms, flattened
+from pdfacts.forms.edit.flatten import FlattenForms, RemovedAction, flattened
 
-__all__ = ["Decrypt", "EditSession", "Edited", "FlattenForms", "Rewrite"]
+__all__ = ["Decrypt", "EditSession", "Edited", "FlattenForms", "RemovedAction", "Rewrite"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -34,12 +34,17 @@ class Edited:
     - `generated_appearances`: Input widgets for which compatible flattening
       drew new artwork, in page and annotation order. Empty by default.
       These references identify the original widgets, absent from the copy.
+    - `removed_actions`: Triggers discarded by static flattening, in input
+      page and annotation order, keystroke before format. Empty by default.
+      Review these before sharing the copy. They are separate from warnings
+      and generated artwork and do not describe the effects of running code.
     """
 
     data: bytes = field(repr=False)
     page_count: int
     warnings: tuple[str, ...]
     generated_appearances: tuple[AnnotationRef, ...] = ()
+    removed_actions: tuple[RemovedAction, ...] = ()
 
     def __post_init__(self) -> None:
         _check_file(self.data, self.page_count)
@@ -66,6 +71,25 @@ class Edited:
                 )
             previous = position
             seen.add(obj)
+        if type(self.removed_actions) is not tuple:
+            raise TypeError("removed_actions must be a tuple")
+        if self.removed_actions and self.generated_appearances:
+            raise ValueError("a static copy cannot generate appearances")
+        prior = None
+        for action in self.removed_actions:
+            if not isinstance(action, RemovedAction):
+                raise TypeError("removed_actions holds RemovedAction values")
+            ref = action.widget
+            position = (ref.page_index, ref.annotation_index)
+            obj = (ref.object_number, ref.generation)
+            if position == previous and prior is not None:
+                if ref != prior.widget or prior.event != "K" or action.event != "F":
+                    raise ValueError("expected one widget and keystroke before format")
+            elif ref.page_index >= self.page_count or position <= previous or obj in seen:
+                raise ValueError("expected unique input widgets in page and annotation order")
+            previous = position
+            seen.add(obj)
+            prior = action
 
 
 class EditSession:
@@ -133,11 +157,17 @@ class EditSession:
             modes = {op.mode for op in operations if isinstance(op, FlattenForms)}
             if len(modes) != 1:
                 raise FlattenFailedError(detail="conflicting FlattenForms modes")
-            data, pages, generated = flattened(
-                self._data, self._password, limits, deadline, compatible="compatible" in modes
+            data, pages, generated, removed = flattened(
+                self._data, self._password, limits, deadline, mode=modes.pop()
             )
             deadline()
-            return Edited(data=data, page_count=pages, warnings=(), generated_appearances=generated)
+            return Edited(
+                data=data,
+                page_count=pages,
+                warnings=(),
+                generated_appearances=generated,
+                removed_actions=removed,
+            )
         fills = tuple(op for op in operations if isinstance(op, Fill))
         if fills:
             if len(fills) != len(operations):

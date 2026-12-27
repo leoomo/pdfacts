@@ -2034,6 +2034,13 @@ Paint a supported AcroForm into a new PDF.
 - `mode`: `"strict"` (the default) uses only existing normal appearances.
   `"compatible"` also permits drawing a missing normal Off state for
   a verified unchecked checkbox. The outline can differ from a viewer's.
+  `"static"` snapshots saved artwork on a narrower set of untagged
+  forms. It removes supported text-field actions without running them.
+
+Inspect `Edited.removed_actions` before sharing a static copy. Only
+the saved appearance is painted. It can disagree with the field value
+or with what a viewer would show after formatting. Static mode requires
+normal artwork even for empty fields and cannot sanitize a document.
 
 See "Compatible flattening" in docs/conventions.md and inspect
 `Edited.generated_appearances` for the affected input widgets.
@@ -2042,9 +2049,10 @@ and its closed popup. They remain outside page annotation lists and
 produce no generation receipt. The copy can still contain their data.
 
 Use alone in an EditSession, after saving any fills. Every field must
-have visible, printable widgets with verifiable artwork. A plain empty
-text field on an untagged form can instead have no appearance on any
-of its widgets. See "Flattening blank text fields" in docs/conventions.md.
+have visible, printable widgets with verifiable artwork. Strict and
+compatible modes allow a plain empty text field on an untagged form
+to have no appearance on any of its widgets. See "Flattening blank
+text fields" in docs/conventions.md.
 The result has no AcroForm or widgets. The input remains interactive.
 
 On supported tagged forms, existing Form elements keep their logical
@@ -2053,6 +2061,22 @@ have a verified structure association. No accessibility text is
 inferred. See "Flattening tagged forms" in docs/conventions.md.
 This operation does not redact data, prevent editing or establish
 PDF/UA or PDF/A conformance.
+
+### RemovedAction
+
+```python
+class RemovedAction:
+    _: KW_ONLY
+    widget: AnnotationRef
+    event: str
+    kind: str
+```
+
+One trigger removed from a static copy. Contains no action payload.
+
+- `widget`: The indirect widget in the input, before flattening.
+- `event`: `"K"` for keystroke or `"F"` for format.
+- `kind`: `"JavaScript"`, the only supported action kind.
 
 ### Edited
 
@@ -2063,6 +2087,7 @@ class Edited:
     page_count: int
     warnings: tuple[str, ...]
     generated_appearances: tuple[AnnotationRef, ...] = ()
+    removed_actions: tuple[RemovedAction, ...] = ()
 ```
 
 A file written by the edit session, checked against its operations.
@@ -2073,6 +2098,10 @@ A file written by the edit session, checked against its operations.
 - `generated_appearances`: Input widgets for which compatible flattening
   drew new artwork, in page and annotation order. Empty by default.
   These references identify the original widgets, absent from the copy.
+- `removed_actions`: Triggers discarded by static flattening, in input
+  page and annotation order, keystroke before format. Empty by default.
+  Review these before sharing the copy. They are separate from warnings
+  and generated artwork and do not describe the effects of running code.
 
 ## Limits
 
@@ -2573,6 +2602,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
   supported AcroForm. Strict mode uses saved printable artwork.
   Compatible mode can draw a missing unchecked checkbox appearance.
+  Static mode paints saved artwork and reports removed keystroke
+  and format actions on supported text widgets.
 
 ### configure
 

@@ -9,7 +9,14 @@ from dataclasses import dataclass
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
-from pdfacts.backends.protocols import FlatPage, FlatWidget, OffAppearance
+from pdfacts.backends.protocols import (
+    ActionPlace,
+    ActiveContent,
+    FlatPage,
+    FlatWidget,
+    OffAppearance,
+    RemovedTrigger,
+)
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequiredError
 from pdfacts.core.geometry import Matrix, Rect
@@ -29,6 +36,13 @@ class FlattenForms:
     - `mode`: `"strict"` (the default) uses only existing normal appearances.
       `"compatible"` also permits drawing a missing normal Off state for
       a verified unchecked checkbox. The outline can differ from a viewer's.
+      `"static"` snapshots saved artwork on a narrower set of untagged
+      forms. It removes supported text-field actions without running them.
+
+    Inspect `Edited.removed_actions` before sharing a static copy. Only
+    the saved appearance is painted. It can disagree with the field value
+    or with what a viewer would show after formatting. Static mode requires
+    normal artwork even for empty fields and cannot sanitize a document.
 
     See "Compatible flattening" in docs/conventions.md and inspect
     `Edited.generated_appearances` for the affected input widgets.
@@ -37,9 +51,10 @@ class FlattenForms:
     produce no generation receipt. The copy can still contain their data.
 
     Use alone in an EditSession, after saving any fills. Every field must
-    have visible, printable widgets with verifiable artwork. A plain empty
-    text field on an untagged form can instead have no appearance on any
-    of its widgets. See "Flattening blank text fields" in docs/conventions.md.
+    have visible, printable widgets with verifiable artwork. Strict and
+    compatible modes allow a plain empty text field on an untagged form
+    to have no appearance on any of its widgets. See "Flattening blank
+    text fields" in docs/conventions.md.
     The result has no AcroForm or widgets. The input remains interactive.
 
     On supported tagged forms, existing Form elements keep their logical
@@ -55,8 +70,36 @@ class FlattenForms:
     def __post_init__(self) -> None:
         if type(self.mode) is not str:
             raise TypeError("mode must be a string")
-        if self.mode not in ("strict", "compatible"):
-            raise ValueError("mode must be 'strict' or 'compatible'")
+        if self.mode not in ("strict", "compatible", "static"):
+            raise ValueError("mode must be 'strict', 'compatible' or 'static'")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RemovedAction:
+    """One trigger removed from a static copy. Contains no action payload.
+
+    - `widget`: The indirect widget in the input, before flattening.
+    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `kind`: `"JavaScript"`, the only supported action kind.
+    """
+
+    widget: AnnotationRef
+    event: str
+    kind: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.widget, AnnotationRef):
+            raise TypeError("widget must be an AnnotationRef")
+        if (
+            self.widget.kind != "Widget"
+            or type(self.widget.object_number) is not int
+            or type(self.widget.generation) is not int
+        ):
+            raise ValueError("expected an indirect input widget")
+        if type(self.event) is not str or type(self.kind) is not str:
+            raise TypeError("event and kind must be strings")
+        if self.event not in ("K", "F") or self.kind != "JavaScript":
+            raise ValueError("expected a JavaScript keystroke or format action")
 
 
 def _ref(obj: ObjectRef | PageRef | AnnotationRef | FieldRef) -> tuple[int, int]:
@@ -359,7 +402,9 @@ def _page(
     return FlatPage(_ref(page.ref), count, tuple(result))
 
 
-def _plan(doc: Document, generated: list[AnnotationRef] | None) -> tuple[FlatPage, ...]:
+def _plan(
+    doc: Document, generated: list[AnnotationRef] | None, *, static: bool
+) -> tuple[FlatPage, ...]:
     _ready(doc)
     found = fields(doc)
     if not isinstance(found, tuple) or not found:
@@ -392,10 +437,12 @@ def _plan(doc: Document, generated: list[AnnotationRef] | None) -> tuple[FlatPag
     blank = {
         w.owner for page in pages for w in page.widgets if w.stream is None and w.generated is None
     }
+    if static and blank:
+        raise FlattenFailedError(detail="static copy requires saved normal artwork")
     if blank:
         if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
             raise FlattenFailedError(detail="mixed present and absent text appearances")
-    if blank or drawing:
+    if blank or drawing or static:
         # PDFium can source a value from another field with the same name.
         # In particular it drops invalid UTF-8 bytes that we report as U+FFFD.
         distinct = set()
@@ -408,6 +455,8 @@ def _plan(doc: Document, generated: list[AnnotationRef] | None) -> tuple[FlatPag
                 or "\ufffd" in name
                 or name in distinct
             ):
+                if static:
+                    raise FlattenFailedError(detail="ambiguous names in static copy")
                 reason = "with blank text" if blank else "requiring checkbox artwork"
                 raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
             distinct.add(name)
@@ -431,23 +480,92 @@ def _plan(doc: Document, generated: list[AnnotationRef] | None) -> tuple[FlatPag
     return pages
 
 
+def _receipt(
+    active: ActiveContent,
+    pages: tuple[FlatPage, ...],
+    removed: tuple[RemovedTrigger, ...],
+    definitions: frozenset[tuple[int, int]],
+) -> tuple[RemovedAction, ...]:
+    """Match the independent action walk to the exact written bindings."""
+    failure = "unverified static copy actions"
+    if (
+        active.misread
+        or active.warnings
+        or active.actions is None
+        or active.triggers is None
+        or active.sequences != ()
+        or active.xfa is not None
+        or active.embedded_files != ()
+        or active.embedded_streams != ()
+        or len(active.actions) != len(definitions)
+        or {a.written_in for a in active.actions} != definitions
+        or any(a.kind != b"JavaScript" or a.next is not None for a in active.actions)
+        or len(active.triggers) != len(removed)
+    ):
+        raise FlattenFailedError(detail=failure)
+    expected = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
+    found = set()
+    for trigger in active.triggers:
+        if (
+            trigger.place != ActionPlace.FIELD
+            or trigger.event not in (b"K", b"F")
+            or (trigger.page, trigger.annotation, trigger.owner) not in expected
+            or not 0 <= trigger.action < len(active.actions)
+        ):
+            raise FlattenFailedError(detail=failure)
+        found.add(
+            (
+                trigger.page,
+                trigger.annotation,
+                trigger.owner,
+                trigger.event,
+                active.actions[trigger.action].written_in,
+            )
+        )
+    if len(found) != len(removed) or found != set(removed):
+        raise FlattenFailedError(detail=failure)
+    return tuple(
+        RemovedAction(
+            widget=AnnotationRef(
+                page_index=i,
+                annotation_index=index,
+                kind="Widget",
+                object_number=ref[0],
+                generation=ref[1],
+            ),
+            event=event.decode("ascii"),
+            kind="JavaScript",
+        )
+        for i, index, ref, event, _ in sorted(
+            removed, key=lambda r: (r.page, r.annotation, r.event == b"F")
+        )
+    )
+
+
 def flattened(
     data: bytes,
     password: str | None,
     limits: Limits,
     deadline: Callable[[], None],
     *,
-    compatible: bool,
-) -> tuple[bytes, int, tuple[AnnotationRef, ...]]:
+    mode: str,
+) -> tuple[bytes, int, tuple[AnnotationRef, ...], tuple[RemovedAction, ...]]:
     generated: list[AnnotationRef] = []
+    removed: tuple[RemovedAction, ...] = ()
     with _open(data, password, limits, deadline) as source:
-        pages = _plan(source, generated if compatible else None)
+        pages = _plan(source, generated if mode == "compatible" else None, static=mode == "static")
         geometry = tuple(page.geometry for page in source.pages)
         if any(isinstance(page.user_unit, Unknown) for page in geometry):
             raise FlattenFailedError(detail="unknown page unit")
         _clean(source)
         with source._access() as access:
-            written = access.write_flattened(pages, compatible)
+            written = access.write_flattened(pages, mode)
+            if mode == "static":
+                if written.removed is None:
+                    raise FlattenFailedError(detail="missing static copy plan")
+                removed = _receipt(
+                    access.active_content(), pages, written.removed, written.action_objects
+                )
         if tuple(
             (i, w.generated)
             for i, page in enumerate(pages)
@@ -477,5 +595,7 @@ def flattened(
             refs.append(_ref(page.ref))
         with result._access() as access:
             access.verify_flattened(tuple(refs), written)
+            if mode == "static":
+                _receipt(access.active_content(), (), (), frozenset())
         _clean(result)
-    return written.data, len(pages), tuple(generated)
+    return written.data, len(pages), tuple(generated), removed

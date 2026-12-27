@@ -756,6 +756,52 @@ Neither the strikeout nor the popup rectangle contained a changed
 pixel. Enabling annotations and forms on the saved copy changed no
 pixels on any page at any of the four scales.
 
+## Static form copy checks
+
+On the development branch after 1.0 (#386), byte-built forms exercise
+filled and empty fields, reversed field and page order, checkbox siblings
+and deterministic per-trigger receipts. Tests cover ambiguous ownership,
+unsupported events, hidden references, chained actions, inconsistent
+declarations, limits, changed saves and disagreement with the independent
+action walk. The README example prints the original widget positions,
+events and action kinds before previewing the copy.
+
+All 104 forms matched the original manifest hashes. Compared with #385,
+default and explicit strict calls each kept all 20 successful output
+hashes and all 84 refusal details. Compatible mode kept 21 successful
+hashes and 83 refusal details. Static mode has separate, narrower
+requirements. One of 104 files completed and 103 were refused.
+
+Of the 14 forms whose first compatible refusal concerned actions, one
+completed. Eleven lacked saved text artwork, including nine with an
+opening view and additional actions. Two lacked a matching normal
+checkbox Off state. Pressed artwork was never substituted. The successful
+eight-page copy preserved 233 selected drawings and reported 21
+keystroke and 21 format bindings on 21 widgets. Another 32 action
+definitions had no incoming references. The copy contained no widgets,
+fields, triggers or action definitions.
+
+For comparison, only the field action dictionaries were removed from
+the interactive form in memory. The reachable catalog graph, including
+all surviving widget data, page resources and stored appearance bytes,
+was checked across renumbering. Strict flattening of this action-free
+control yielded the same bytes as the static copy. All selected streams
+in the copy matched the originals in both stored and decoded form.
+
+| Scale | RGB pixels compared | Changed within widgets | Changed elsewhere | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 4,014,656 | 0 | 0 | 0 |
+| 1.5 | 9,022,872 | 35 | 0 | 1 |
+| 2 | 16,045,152 | 55 | 0 | 1 |
+| 3 | 36,091,488 | 70 | 0 | 1 |
+
+PDFium rendered the verified action-free control with forms and
+annotations enabled and the static copy with both disabled. Public
+`Page.render()` agreed exactly with ordinary output on every page at
+all four scales. No action ran. This measures the saved artwork only.
+It cannot establish how a viewer would format a value after running
+a script.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

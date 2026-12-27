@@ -2956,6 +2956,71 @@ across object renumbering. This retention adds nothing to
 `Edited.generated_appearances`. The copy retains data that ordinary
 page display does not show. Flattening does not sanitize or redact it.
 
+### Static form copies
+
+On the development branch after 1.0 (#386), `FlattenForms(mode="static")`
+is a separate choice for a snapshot of saved normal appearances. It
+supersedes the field action refusal only for the bindings below. It is
+never a fallback. The default, explicit strict and compatible modes keep
+their rules. Identical operations collapse. Different modes or combining
+flattening with another operation fail in either order. The interactive
+input stays unchanged.
+
+**What the copy shows**
+
+Every widget needs printable, visible, selected normal artwork, even
+for an empty text field. The operation paints that artwork without
+evaluating scripts, formatting values or drawing missing states.
+Painted text need not match a field value or a viewer's display after
+processing a keystroke or format event. Review the saved appearance
+before sharing it. Flattening cannot sanitize or redact a document.
+
+**Which interactions may be removed**
+
+- Only untagged forms containing uniquely named, indirect, merged text
+  fields and checkboxes are supported. Each widget must occur once in
+  the top-level field array and once on its declared or verified page.
+  The form and those arrays cannot be shared. No other annotations are
+  supported. The ordinary field flags are allowed, plus Multiline,
+  DoNotSpellCheck and DoNotScroll for text. Passwords, file selection,
+  rich text and split field trees are excluded.
+- Only a text widget's direct `/AA` dictionary can bind actions. Its
+  nonempty set of events is limited to `/K` and `/F`. Each value must
+  reference a different indirect dictionary containing `/S /JavaScript`,
+  a direct `/JS` string and optionally `/Type /Action`. The string is
+  opaque. Each action must have exactly one incoming reference from
+  that event. A matching plain definition with **zero** incoming
+  references has no trigger and can disappear in the full rewrite.
+  It adds no receipt entry. Shared definitions, chains, script streams,
+  extra events, ambiguous declarations and other actions fail the copy.
+- Check the written and resolved object graphs, including unlisted
+  objects and references from the trailer. Match the complete set of
+  action objects and the event, owner, page, position and target of each
+  binding against an independent action walk. Opening views, name trees,
+  outlines, embedded files and additional page or document actions are
+  excluded. Conservative key checks can reject unrelated uses of the
+  same names. The existing signature, encryption, XFA, visibility,
+  layering, warning, placement and resource restrictions still apply.
+- On each read require a conventional trailer and at most 4,096 active
+  cross-reference entries with no compressed objects. Allow 131,072
+  visits to written values and references, nesting at most 32 levels.
+  Existing document, appearance, content and deadline limits also apply.
+  On reopen, verify removal of the form, widgets, action objects and
+  script bindings, including detached definitions. Verify page geometry,
+  placement commands, appearance bytes and resources against the plan
+  across renumbering. Any failure discards the entire result.
+
+**Receipt**
+
+`Edited.removed_actions` is an immutable tuple, empty by default.
+Each `RemovedAction` identifies one input `widget` by `AnnotationRef`,
+its `event` (`"K"` for keystroke or `"F"` for format) and `kind`
+(`"JavaScript"`). Order is by input page and annotation, then keystroke
+before format. Nothing points to an action index in the copy. The
+receipt includes no script, URL, field name or value. Check it before
+sharing. It is independent of warnings and `generated_appearances`,
+which remains empty in this mode.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
