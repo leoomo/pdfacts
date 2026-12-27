@@ -66,6 +66,10 @@ may break callers.
   by a verified `GoTo` action (#369). It rechecks the target page,
   view and arguments after saving without executing the action.
 
+- `FlattenForms()` permits intersecting text widgets on untagged forms
+  when both are verified blank (#370). A widget still cannot overlap
+  a painted widget or a retained annotation.
+
 ## Unreleased
 
 ### Added

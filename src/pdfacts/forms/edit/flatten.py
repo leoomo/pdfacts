@@ -159,7 +159,7 @@ def _page(
     for other in others:
         if not isinstance(other.rect, Rect):
             raise FlattenFailedError(detail="unknown neighbouring annotation rectangle")
-        boxes.append(other.rect)
+        boxes.append((other.rect, False))
     result = []
     for widget in group:
         owner = widget.field
@@ -181,13 +181,21 @@ def _page(
         rect = widget.rect
         if not isinstance(rect, Rect):
             raise FlattenFailedError(detail="unknown widget rectangle")
-        if any(
-            rect.x0 < b.x1 and b.x0 < rect.x1 and rect.y0 < b.y1 and b.y0 < rect.y1 for b in boxes
-        ):
-            raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
-        boxes.append(rect)
         _check_bounds(rect)
         art = _selected(widget, normal[widget.ref], owner, names[owner.ref])
+        # A pair may proceed only if both still require the writer's
+        # blank-text proof. Keep every box for later painted neighbours.
+        blank = art is None
+        if any(
+            not (blank and earlier_blank)
+            and rect.x0 < b.x1
+            and b.x0 < rect.x1
+            and rect.y0 < b.y1
+            and b.y0 < rect.y1
+            for b, earlier_blank in boxes
+        ):
+            raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
+        boxes.append((rect, blank))
         result.append(
             FlatWidget(
                 widget.ref.annotation_index,

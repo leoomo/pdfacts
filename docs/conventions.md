@@ -2686,6 +2686,28 @@ Existing signature, calculation, visibility, structure, resource,
 warning and limit checks still apply. The copy may retain unrelated
 interactive features.
 
+### Overlapping blank text widgets
+
+On the development branch after 1.0, #370 supersedes the overlap
+prohibition in [Flattening forms](#flattening-forms) only for a pair
+of text widgets that both pass the complete
+[blank field checks](#flattening-blank-text-fields) in an untagged
+document. Their rectangles may intersect or coincide.
+Either widget can belong to a field with several widgets.
+
+The planner keeps every rectangle, including those awaiting the
+writer's blank text checks. Each new widget is checked against every
+earlier widget and every retained annotation. An intersection with
+a painted widget or retained annotation still fails in either order.
+An unchecked button missing a stream cannot qualify. Touching edges
+alone remain allowed.
+
+Before saving, the writer must prove both widgets blank, including
+their original dictionaries, field ancestry and group consistency.
+All syntax budgets, document restrictions and saved-copy checks apply.
+The pair adds no drawing. Existing page artwork stays underneath and
+painted widgets keep their relative annotation order.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

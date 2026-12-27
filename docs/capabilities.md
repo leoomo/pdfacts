@@ -519,6 +519,35 @@ differed at 4, 129, 225 and 285 pixels. All were inside painted widgets,
 with a maximum channel difference of one. Public RGB `Page.render()`
 matched PDFium with annotations and widgets disabled on every copy.
 
+## Overlapping blank text widgets
+
+The #370 tests construct two blank text widgets over coloured page
+art with a black stripe, two painted controls and a retained link.
+They check both annotation orders, identical and intersecting rectangles,
+a shared field, the syntax budget and changed output. Four constructed
+examples rendered exactly like an independent control without the blank
+widgets at scales 1, 1.5, 2 and 3. Their ordinary flattened renderings
+also matched the interactive originals at all four scales.
+
+All 104 original forms matched their manifest hashes. Compared with
+#369, the same 18 files succeeded with byte-identical copies. Of the
+seven earlier overlap refusals, one still had overlaps between painted
+widgets. Four stopped at additional actions, one at an unverified normal
+appearance and one at incompatible checkbox states. The other 79
+refusals kept their reasons.
+
+The six files with overlaps only between text widgets lacking `/AP`
+had 86 intersecting pairs involving 94 widgets. Switching forms and
+annotations on in the originals changed no pixels in the union of those
+rectangles at any of the four scales. This observation does not establish
+the blank field proof or remove other restrictions.
+
+Across all 60 pages of the 18 existing successes, the same four scales
+gave 357, 1,148, 1,448 and 2,834 changed RGB pixels between interactive
+input and ordinary output, all inside painted widgets. The largest
+channel difference was 84. Public RGB `Page.render()` matched PDFium
+with forms and annotations disabled on every copy.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
