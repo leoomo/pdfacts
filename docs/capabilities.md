@@ -41,6 +41,7 @@ on. Three states are used throughout:
 | Whole-form flattening (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
 | Retaining tagged widget associations (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
 | Flattening blank text fields (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
+| Drawing a missing unchecked checkbox (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -659,6 +660,61 @@ widget rectangles intersected a changed pixel. The comparison rounds
 display rectangles outwards to bitmap pixels. All substitutions were
 made together, so intersection alone cannot establish the cause of an
 individual difference.
+
+## Compatible flattening checks
+
+On the development branch after 1.0 (#382), constructed tests cover
+both modes, ordered references to input widgets, reversed child order
+across tagged pages, existing and generated drawings together, an
+absent field value, explicit decoration and malformed declarations.
+They also check byte limits and damage to the drawing before and
+after the writer fingerprints the planned resources.
+
+On a synthetic cyan page a 20 by 20 unchecked square without normal
+Off artwork showed a faint outline in PDFium with widgets enabled.
+Compared with the bare page, 160, 240, 320 and 480 pixels changed at
+scales 1, 1.5, 2 and 3. The outline straddled the rectangle edge.
+A string caption for the on state gave the same result. The generated
+frame stays inside the box and scales with the page.
+
+A separate synthetic page had a saved tick, a plain unchecked box and
+an unchecked box with an explicit border and background. A coloured
+line crossed each square. PDFium showed two faint frames on the input.
+In the copy the line still crossed the plain centre and the declared
+background covered the line in the third square. Comparing interactive
+input with ordinary output gave the following RGB pixel counts.
+
+| Scale | Changed | Inside saved tick | Outside rounded widget rectangles | More than one pixel outside |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,568 | 0 | 280 | 0 |
+| 1.5 | 3,309 | 0 | 312 | 0 |
+| 2 | 5,704 | 0 | 552 | 0 |
+| 3 | 12,416 | 0 | 824 | 0 |
+
+All 104 original forms matched their manifest hashes. The default and
+explicit strict calls reproduced all 20 successful output hashes and
+all 84 refusal details from #379. Compatible mode kept every successful
+hash, generated no artwork on those 20 files and converted no additional
+file. Of the 84 refusals, 77 kept the same reason. The seven forms with
+428 missing Off states each reached a different first obstacle.
+
+| First obstacle in compatible mode | Forms |
+| --- | ---: |
+| Overlapping annotations | 1 |
+| Mixed present and absent text appearances | 1 |
+| Signature restriction | 1 |
+| Unlinked tagged widget | 1 |
+| Widget `/A` entry | 1 |
+| Field `/AA` entry | 1 |
+| On name of 120 bytes, above the 85-byte limit | 1 |
+
+The 70 successful pages kept their geometry, 32 other annotations,
+1,179 marked content references and seven local opening views.
+Interactive input and ordinary copies differed by 359, 1,387, 1,461
+and 3,348 pixels at those scales, all within painted widgets. The
+largest channel difference was 84. On both the synthetic comparison
+and these copies, public RGB rendering matched PDFium with forms and
+annotations disabled at every scale.
 
 ## Milestone M0: install gate
 

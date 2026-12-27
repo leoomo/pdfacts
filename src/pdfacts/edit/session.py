@@ -16,6 +16,7 @@ from pdfacts.core.document import _deadline, _open, _start, classified
 from pdfacts.core.errors import DamagedFileError, FillFailedError, FlattenFailedError, PdfactsError
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
+from pdfacts.core.refs import AnnotationRef
 from pdfacts.core.values import _check_str_tuple
 from pdfacts.forms.edit import Fill, filled
 from pdfacts.forms.edit.flatten import FlattenForms, flattened
@@ -30,15 +31,41 @@ class Edited:
     - `data`: The written file.
     - `page_count`: Pages in the written file.
     - `warnings`: What QPDF reported while it read and wrote.
+    - `generated_appearances`: Input widgets for which compatible flattening
+      drew new artwork, in page and annotation order. Empty by default.
+      These references identify the original widgets, absent from the copy.
     """
 
     data: bytes = field(repr=False)
     page_count: int
     warnings: tuple[str, ...]
+    generated_appearances: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         _check_file(self.data, self.page_count)
         _check_str_tuple("warnings", self.warnings)
+        if type(self.generated_appearances) is not tuple:
+            raise TypeError("generated_appearances must be a tuple")
+        previous = (-1, -1)
+        seen = set()
+        for ref in self.generated_appearances:
+            if not isinstance(ref, AnnotationRef):
+                raise TypeError("generated_appearances holds AnnotationRef values")
+            position = (ref.page_index, ref.annotation_index)
+            obj = (ref.object_number, ref.generation)
+            if (
+                ref.kind != "Widget"
+                or not isinstance(ref.object_number, int)
+                or not isinstance(ref.generation, int)
+                or ref.page_index >= self.page_count
+                or position <= previous
+                or obj in seen
+            ):
+                raise ValueError(
+                    "expected unique indirect input widgets in page and annotation order"
+                )
+            previous = position
+            seen.add(obj)
 
 
 class EditSession:
@@ -92,7 +119,8 @@ class EditSession:
         "Filling combo boxes and lists".
 
         For `FlattenForms`, opening, reading and limit errors still apply.
-        Raises FlattenFailedError on a mixed session, unsupported form or
+        Identical modes collapse. Raises FlattenFailedError on conflicting
+        modes, a mixed session, an unsupported form or
         failed verification. See "Flattening forms" in docs/conventions.md.
         """
         operations = tuple(self._operations) or (Rewrite(),)
@@ -102,9 +130,14 @@ class EditSession:
         if any(isinstance(op, FlattenForms) for op in operations):
             if not all(isinstance(op, FlattenForms) for op in operations):
                 raise FlattenFailedError(detail="FlattenForms requires its own session")
-            data, pages = flattened(self._data, self._password, limits, deadline)
+            modes = {op.mode for op in operations if isinstance(op, FlattenForms)}
+            if len(modes) != 1:
+                raise FlattenFailedError(detail="conflicting FlattenForms modes")
+            data, pages, generated = flattened(
+                self._data, self._password, limits, deadline, compatible="compatible" in modes
+            )
             deadline()
-            return Edited(data=data, page_count=pages, warnings=())
+            return Edited(data=data, page_count=pages, warnings=(), generated_appearances=generated)
         fills = tuple(op for op in operations if isinstance(op, Fill))
         if fills:
             if len(fills) != len(operations):

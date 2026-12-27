@@ -1272,6 +1272,8 @@ class QpdfDocument:
                 tags.plan(pages)
                 graph.replacements = tags.replacements
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
+            if any(w.generated is not None for page in pages for w in page.widgets):
+                syntax.off_containers(pages)
             for field, members, different in buttons:
                 syntax.buttons(field, members, different)
             graph.opening(pdf.Root, syntax.raw)
@@ -1307,7 +1309,9 @@ class QpdfDocument:
             )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned flattening the form")
-            return Flattened(written.getvalue(), expected, tuple(syntax.grouped.items()))
+            return Flattened(
+                written.getvalue(), expected, tuple(syntax.grouped.items()), tuple(syntax.generated)
+            )
 
     def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
         with self._own_view() as pdf:
@@ -1319,24 +1323,28 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
             graph = _FlatGraph(pages)
             groups = dict(written.grouped)
+            drawn = {index for index, _, _ in written.generated}
             tags = None
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
                 # the IDs the actual page streams declare after the rewrite.
                 tags = _FlatTags(pdf, graph.positions)
             syntax = None
-            if tags is not None or groups:
+            if tags is not None or groups or drawn:
                 syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
             graph.opening(
                 pdf.Root, syntax.raw if syntax else _RawObjects(pdf, self._data, self._compressed())
             )
             for index, ref in enumerate(pages):
                 page = pdf.get_object(ref)
-                if syntax is not None and (tags is not None or index in groups):
+                if syntax is not None and (tags is not None or index in groups or index in drawn):
                     syntax.page(page, _resources_of(page)[0], saved=groups.get(index))
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
+            for index, key, art in written.generated:
+                page = pdf.get_object(pages[index])
+                _saved_off(_resources_of(page)[0], key, art)
             graph.structure(pdf.Root)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
@@ -3162,6 +3170,8 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool):
         if kids is None:
             if wanted != {node.objgen} or node.get("/Subtype") != pikepdf.Name.Widget:
                 raise EngineFailure(FailureKind.FORMAT, "field without its page widget")
+            if members[node.objgen].generated is not None:
+                buttons.append((node, members, False))
             return
         if not isinstance(kids, pikepdf.Array) or not len(kids) or "/Subtype" in node:
             raise EngineFailure(FailureKind.FORMAT, "unsupported field children")
@@ -3187,7 +3197,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool):
             raise EngineFailure(FailureKind.FORMAT, "incomplete field /Kids")
         if members:
             different = len({w.checkbox_on for w in members.values()}) > 1
-            if repeated or different:
+            if repeated or different or any(w.generated is not None for w in members.values()):
                 buttons.append((node, members, different))
 
     if not isinstance(form.get("/Fields"), pikepdf.Array):
@@ -3465,7 +3475,10 @@ class _FlatTags:
             row = pikepdf.Array(list(self.entries[key]))
             self._spend(len(plan.widgets))
             for w in plan.widgets:
-                _tag_check(w.stream is not None, "no painting for a tagged text widget")
+                _tag_check(
+                    w.stream is not None or w.generated is not None,
+                    "no painting for a tagged text widget",
+                )
                 link = self.widgets.pop(w.widget, None)
                 _tag_check(link is not None, "missing tagged widget association")
                 elem, old = link
@@ -3538,6 +3551,115 @@ def _repeated_button_entries(field, parent, child, written):
             isinstance(d.get(b"/Ff"), _RawNumber) and d[b"/Ff"].length <= 10
             for d in (parent, written)
         )
+    )
+
+
+_OFF_FIELD = {b"/FT", b"/Ff", b"/T", b"/TU", b"/V", b"/DV", b"/DA"}
+_OFF_WIDGET = {
+    b"/Type",
+    b"/Subtype",
+    b"/F",
+    b"/Rect",
+    b"/P",
+    b"/AP",
+    b"/AS",
+    b"/MK",
+    b"/BS",
+    b"/StructParent",
+    b"/DA",
+    b"/TU",
+}
+
+
+def _off_check(ok, detail="unverified unchecked checkbox declarations"):
+    if not ok:
+        raise EngineFailure(FailureKind.FORMAT, detail)
+
+
+def _off_keys(obj, written, allowed):
+    _off_check(isinstance(written, dict))
+    for action in (b"/A", b"/AA"):
+        if action in written:
+            raise EngineFailure(FailureKind.FORMAT, f"unsupported action ({action.decode()} entry)")
+    _off_check(written.keys() <= allowed)
+    _off_check(written.keys() == {_pdf_name_key_bytes(k) for k in obj.keys()})
+    for key in ("/T", "/TU", "/DA"):
+        if key in obj:
+            _off_check(isinstance(obj[key], pikepdf.String) and written[key.encode()] is _RAW_OTHER)
+
+
+def _off_array(raw, written, values):
+    if isinstance(written, tuple):
+        _off_check(_strict_ref_pair(written) == values.objgen)
+        written = raw.value_at(written)
+    _off_check(isinstance(written, list) and len(written) == len(values))
+    return written
+
+
+def _off_numbers(written, values, expected):
+    _off_check(
+        isinstance(written, list)
+        and len(written) == len(expected)
+        and all(isinstance(n, _RawNumber) and n.length <= 32 for n in written)
+        and _numbers_of(values) == expected
+    )
+
+
+def _off_decoration(child, written, raw, art):
+    """Reconcile the drawing plan with the written /Rect, /MK and /BS."""
+    _off_numbers(written.get(b"/Rect"), child.get("/Rect"), art.rect)
+    if "/MK" in child:
+        mk = child.MK
+        _off_check(isinstance(mk, pikepdf.Dictionary))
+        entries = _unwrap_dict(written[b"/MK"], mk, raw)
+        _off_keys(mk, entries, {b"/R", b"/CA", b"/BC", b"/BG"})
+        if "/R" in mk:
+            _off_check(isinstance(entries[b"/R"], _RawNumber) and _integer(mk.R) == 0)
+        if "/CA" in mk:
+            _off_check(entries[b"/CA"] is _RAW_OTHER and isinstance(mk.CA, pikepdf.String))
+        for key, value in (("/BC", art.stroke), ("/BG", art.fill)):
+            _off_check((key in mk) == (value is not None))
+            if value is not None:
+                _off_numbers(entries[key.encode()], mk[key], value)
+    else:
+        _off_check(art.stroke is None and art.fill is None)
+    if "/BS" in child:
+        bs = child.BS
+        _off_check(isinstance(bs, pikepdf.Dictionary))
+        entries = _unwrap_dict(written[b"/BS"], bs, raw)
+        _off_keys(bs, entries, {b"/Type", b"/W", b"/S"})
+        _off_check(
+            entries.get(b"/Type", b"/Border") == b"/Border" and entries.get(b"/S", b"/S") == b"/S"
+        )
+        if "/W" in bs:
+            n = entries[b"/W"]
+            _off_check(
+                isinstance(n, _RawNumber)
+                and n.length <= 32
+                and art.border is not None
+                and _number(bs.W) == art.border
+            )
+        else:
+            _off_check(art.border is None)
+    else:
+        _off_check(art.border is None)
+
+
+def _saved_off(resources, key, art):
+    """Check the actual saved binding against the independent feature plan."""
+    objects = resources.get("/XObject")
+    stream = objects.get(key) if isinstance(objects, pikepdf.Dictionary) else None
+    _off_check(
+        isinstance(stream, pikepdf.Stream)
+        and set(stream.keys()) == {"/Type", "/Subtype", "/Resources", "/BBox", "/Length"}
+        and stream.Type == pikepdf.Name.XObject
+        and stream.Subtype == pikepdf.Name.Form
+        and _numbers_of(stream.BBox) == (0, 0, *art.size)
+        and isinstance(stream.Resources, pikepdf.Dictionary)
+        and not len(stream.Resources)
+        and _integer(stream.Length) == len(art.data)
+        and stream.read_raw_bytes() == art.data,
+        "generated checkbox artwork differs from plan",
     )
 
 
@@ -3669,6 +3791,7 @@ class _FlatContent:
         self.work = 250000
         self.blank_nodes = set()
         self.grouped = {}
+        self.generated = []
         self.profiles = set()
 
     def _profile(self, space, entry):
@@ -3789,6 +3912,9 @@ class _FlatContent:
 
     def buttons(self, field, members, different):
         """Check written declarations only after exact page/tree membership."""
+        if any(w.generated is not None for w in members.values()):
+            self.unchecked(field, members, different)
+            return
         failure = "inconsistent field widget ownership"
         parent = self.raw.dict_at(field.objgen)
         kids = parent.get(b"/Kids")
@@ -3827,6 +3953,104 @@ class _FlatContent:
             if different:
                 self._off(child, written, member)
 
+    def off_containers(self, pages):
+        """Check written membership once, including indirect arrays and hidden entries."""
+        root = self.pdf.Root
+        form = root.AcroForm
+        catalog = self.raw.dict_at(root.objgen)
+        written = _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw)
+        _off_keys(form, written, {k.encode() for k in _BLANK_FORM})
+        roots = _off_array(self.raw, written.get(b"/Fields"), form.Fields)
+        _off_check([_strict_ref_pair(r) for r in roots] == [f.objgen for f in form.Fields])
+        owners = {w.owner for p in pages for w in p.widgets if w.generated is not None}
+        _off_check(owners <= set(roots))
+        for plan in pages:
+            affected = [w for w in plan.widgets if w.owner in owners]
+            if not affected:
+                continue
+            page = self.pdf.get_object(plan.page)
+            annots = _off_array(self.raw, self.raw.dict_at(plan.page).get(b"/Annots"), page.Annots)
+            _off_check(all(_strict_ref_pair(annots[w.index]) == w.widget for w in affected))
+
+    def unchecked(self, field, members, different):
+        """A top-level button and every sibling must independently agree on Off."""
+        if different:
+            _off_check(
+                len({w.checkbox_on for w in members.values()}) == len(members),
+                "incompatible checkbox states",
+            )
+        merged = field.objgen in members
+        if merged:
+            on = members[field.objgen].checkbox_on
+            parent = self.raw.value_at(field.objgen, off_path=(b"/AP", b"/N", on))
+            _off_keys(field, parent, _OFF_FIELD | _OFF_WIDGET)
+            children = (field,)
+        else:
+            parent = self.raw.dict_at(field.objgen)
+            _off_keys(field, parent, _OFF_FIELD | {b"/Kids"})
+            children = field.Kids
+            kids = _off_array(self.raw, parent.get(b"/Kids"), children)
+            _off_check([_strict_ref_pair(k) for k in kids] == [child.objgen for child in children])
+        _off_check(
+            parent.get(b"/FT") == b"/Btn"
+            and _name_or_none(field.get("/FT")) == b"Btn"
+            and b"/T" in parent
+        )
+        if b"/Ff" in parent:
+            n = parent[b"/Ff"]
+            _off_check(
+                isinstance(n, _RawNumber) and n.length <= 10 and _integer(field.Ff) in range(8)
+            )
+        for key in ("/V", "/DV"):
+            if key in field:
+                _off_check(parent[key.encode()] == b"/Off" and _name_or_none(field[key]) == b"Off")
+        for child in children:
+            self.work -= 1
+            _off_check(self.work >= 0)
+            member = members[child.objgen]
+            written = parent
+            if not merged:
+                path = (b"/AP", b"/N", member.checkbox_on)
+                written = self.raw.value_at(child.objgen, off_path=path)
+                _off_keys(child, written, _OFF_WIDGET | {b"/Parent", b"/FT", b"/Ff", b"/V"})
+                _off_check(
+                    _strict_ref_pair(written.get(b"/Parent")) == field.objgen
+                    and _repeated_button_entries(field, parent, child, written)
+                )
+            _off_check(
+                written.get(b"/Subtype") == b"/Widget"
+                and written.get(b"/Type", b"/Annot") == b"/Annot"
+                and isinstance(written.get(b"/F"), _RawNumber)
+                and _integer(child.F) in (4, 68)
+            )
+            if "/P" in child:
+                _off_check(_strict_ref_pair(written[b"/P"]) == child.P.objgen)
+            if member.generated is not None:
+                _off_decoration(child, written, self.raw, member.generated)
+            self._off(child, written, member)
+
+    def _other_bindings(self, ap, raw_ap):
+        _off_keys(ap, raw_ap, {b"/N", b"/D", b"/R"})
+        # A hidden null or dangling reference is damage. Check only
+        # bindings here. No alternate drawing supplies the normal state.
+        for key in ("/D", "/R"):
+            if key not in ap:
+                continue
+            entry, obj = raw_ap[key.encode()], ap[key]
+            if isinstance(obj, pikepdf.Stream):
+                _off_check(_strict_ref_pair(entry) == obj.objgen)
+                continue
+            _off_check(isinstance(obj, pikepdf.Dictionary))
+            entries = _unwrap_dict(entry, obj, self.raw)
+            _off_check(isinstance(entries, dict) and len(entries) == len(obj))
+            self.work -= len(entries)
+            _off_check(self.work >= 0)
+            for name, stream in obj.items():
+                _off_check(
+                    isinstance(stream, pikepdf.Stream)
+                    and _strict_ref_pair(entries.get(_pdf_name_key_bytes(name))) == stream.objgen
+                )
+
     def _off(self, child, written, member):
         failure = "incompatible checkbox states"
         ap = child.get("/AP")
@@ -3838,14 +4062,19 @@ class _FlatContent:
         states = (
             _unwrap_dict(raw_ap.get(b"/N"), ap.N, self.raw) if isinstance(raw_ap, dict) else None
         )
+        expected = {b"/" + (member.checkbox_on or b""): member.on_stream}
+        if member.generated is None:
+            expected[b"/Off"] = member.stream
+        else:
+            self._other_bindings(ap, raw_ap)
         if (
             written.get(b"/AS") != b"/Off"
             or _name_or_none(child.get("/AS")) != b"Off"
             or not member.checkbox_on
             or member.on_stream is None
             or member.on_stream == member.stream
-            or states != {b"/Off": member.stream, b"/" + member.checkbox_on: member.on_stream}
-            or len(ap.N) != 2
+            or states != expected
+            or len(ap.N) != len(expected)
         ):
             raise EngineFailure(FailureKind.FORMAT, failure)
         for key, stream in ap.N.items():
@@ -3854,8 +4083,36 @@ class _FlatContent:
                 or states.get(_pdf_name_key_bytes(key)) != stream.objgen
             ):
                 raise EngineFailure(FailureKind.FORMAT, failure)
+            if member.generated is not None:
+                _off_check(_strict_ref_pair(states[_pdf_name_key_bytes(key)]) == stream.objgen)
+                _off_keys(
+                    stream,
+                    self.raw.dict_at(stream.objgen),
+                    {
+                        b"/Type",
+                        b"/Subtype",
+                        b"/FormType",
+                        b"/BBox",
+                        b"/Matrix",
+                        b"/Resources",
+                        b"/Length",
+                        b"/Filter",
+                        b"/DecodeParms",
+                    },
+                )
             # The selected stream is also checked against the page plan.
             self.form(stream)
+
+    def draw_off(self, art):
+        self.remaining -= len(art.data)
+        _off_check(self.remaining >= 0, "excessive generated checkbox content")
+        form = self.pdf.make_stream(art.data)
+        form.Type = pikepdf.Name.XObject
+        form.Subtype = pikepdf.Name.Form
+        form.Resources = pikepdf.Dictionary()
+        form.BBox = pikepdf.Array([0, 0, *art.size])
+        self.check(art.data, form.Resources, form=form)
+        return form
 
     def blank_text(self, widget, owner):
         """Check the original dictionaries, even values shadowed by a nearer field.
@@ -4419,20 +4676,27 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int)
             syntax.tags is None and "/StructParent" in annot
         ):
             raise EngineFailure(FailureKind.FORMAT, unsupported)
-        if placement.stream is None:
+        if placement.generated is not None:
+            _off_check(profile is None, "generated checkbox on a transparency group page")
+            stream = syntax.draw_off(placement.generated)
+        elif placement.stream is None:
             syntax.blank_text(annot, placement.owner)
             continue
-        stream = _selected_appearance(annot)
-        if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
-            raise EngineFailure(
-                FailureKind.FORMAT,
-                f"unverified selected normal stream at input page {page_index}, annotation {index}",
-            )
-        syntax.form(stream, appearance=profile)
+        else:
+            stream = _selected_appearance(annot)
+            if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
+                raise EngineFailure(
+                    FailureKind.FORMAT,
+                    f"unverified selected normal stream at input page {page_index}, "
+                    f"annotation {index}",
+                )
+            syntax.form(stream, appearance=profile)
         while (key := f"/PdfactsW{number}") in added:
             number += 1
         if profile is not None:
             placed.append(key)
+        if placement.generated is not None:
+            syntax.generated.append((page_index, key, placement.generated))
         added[key] = stream
         if syntax.tags is not None:
             mcid = syntax.tags.mcids[placement.widget]

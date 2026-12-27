@@ -192,6 +192,7 @@ MULTILINE = "pdfacts.Fill(notes.ref,"
 RADIO = "pdfacts.Fill(route.ref, choice)"
 CHOICES = "pdfacts.Fill(palette.ref, picks)"
 FLATTENING = "pdfacts.FlattenForms()"
+COMPATIBLE = 'pdfacts.FlattenForms(mode="compatible")'
 
 
 def run(block: str, given: dict | None = None) -> dict:
@@ -224,6 +225,7 @@ def test_every_block_has_its_test():
         RADIO,
         CHOICES,
         FLATTENING,
+        COMPATIBLE,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
 
@@ -358,6 +360,15 @@ def test_the_choice_example():
         colour, palette = pdfacts.fields(document)[-2:]
         assert colour.value == ("b",)
         assert palette.value == ("r", "b")
+
+
+def test_compatible_flattening_example(capsys):
+    from test_flatten_compatible import REF, missing
+
+    names = continued(block_with(COMPATIBLE), build(missing(), 1))
+    assert names["result"].generated_appearances == (REF,)
+    assert capsys.readouterr().out == "0 2\n"
+    assert names["preview"].width == 280
 
 
 @pytest.mark.parametrize("tagged,blank", [(False, False), (True, False), (False, True)])

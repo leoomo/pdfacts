@@ -508,6 +508,27 @@ for the exact checks. A damaged appearance or a checkbox missing its
 `Off` stream still blocks flattening. Even an unchecked box can show
 an outline.
 
+If you accept a newly drawn outline for a missing normal `Off` state,
+choose [compatible flattening](https://github.com/leoomo/pdfacts/blob/forms/flatten-compatible/docs/conventions.md#compatible-flattening)
+explicitly. For example, on a saved form in `data` with an unchecked box:
+
+```python
+operation = pdfacts.FlattenForms(mode="compatible")
+result = pdfacts.EditSession(data).add(operation).apply()
+for ref in result.generated_appearances:
+    print(ref.page_index, ref.annotation_index)
+with pdfacts.open(result.data) as copy:
+    preview = copy.pages[0].render(scale=2)
+```
+
+The printed positions identify widgets in the input. Check the preview
+before sharing. The default generated frame is grey with a transparent
+centre. A supported explicit border or background takes precedence.
+The result can look different from a viewer's outline. Pressed and
+rollover drawings never supply the missing state. Other restrictions
+still apply to the entire form. Omit the mode or use `mode="strict"`
+to require saved artwork.
+
 ## Two engines, one answer
 
 | Engine | Binding | Used for |

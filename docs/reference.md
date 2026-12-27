@@ -1961,7 +1961,8 @@ docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling combo boxes and lists".
 
 For `FlattenForms`, opening, reading and limit errors still apply.
-Raises FlattenFailedError on a mixed session, unsupported form or
+Identical modes collapse. Raises FlattenFailedError on conflicting
+modes, a mixed session, an unsupported form or
 failed verification. See "Flattening forms" in docs/conventions.md.
 
 ### Rewrite
@@ -2024,10 +2025,18 @@ written file for its references. A full rewrite can renumber objects.
 
 ```python
 class FlattenForms:
-    pass
+    _: KW_ONLY
+    mode: str = "strict"
 ```
 
-Paint a supported AcroForm's existing normal appearances into a new PDF.
+Paint a supported AcroForm into a new PDF.
+
+- `mode`: `"strict"` (the default) uses only existing normal appearances.
+  `"compatible"` also permits drawing a missing normal Off state for
+  a verified unchecked checkbox. The outline can differ from a viewer's.
+
+See "Compatible flattening" in docs/conventions.md and inspect
+`Edited.generated_appearances` for the affected input widgets.
 
 Use alone in an EditSession, after saving any fills. Every field must
 have visible, printable widgets with verifiable artwork. A plain empty
@@ -2050,6 +2059,7 @@ class Edited:
     data: bytes
     page_count: int
     warnings: tuple[str, ...]
+    generated_appearances: tuple[AnnotationRef, ...] = ()
 ```
 
 A file written by the edit session, checked against its operations.
@@ -2057,6 +2067,9 @@ A file written by the edit session, checked against its operations.
 - `data`: The written file.
 - `page_count`: Pages in the written file.
 - `warnings`: What QPDF reported while it read and wrote.
+- `generated_appearances`: Input widgets for which compatible flattening
+  drew new artwork, in page and annotation order. Empty by default.
+  These references identify the original widgets, absent from the copy.
 
 ## Limits
 
@@ -2555,7 +2568,8 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
   combo boxes and lists, including multiple selections and clearing.
 - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
-  supported AcroForm with existing printable widget appearances.
+  supported AcroForm. Strict mode uses saved printable artwork.
+  Compatible mode can draw a missing unchecked checkbox appearance.
 
 ### configure
 

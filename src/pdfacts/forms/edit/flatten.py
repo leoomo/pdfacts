@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
-from pdfacts.backends.protocols import FlatPage, FlatWidget
+from pdfacts.backends.protocols import FlatPage, FlatWidget, OffAppearance
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequiredError
 from pdfacts.core.geometry import Matrix, Rect
@@ -17,13 +17,21 @@ from pdfacts.core.limits import Limits
 from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef, PageRef
 from pdfacts.core.strings import Name
 from pdfacts.core.values import Unknown
+from pdfacts.forms.edit.text import _colour, _numbers
 from pdfacts.forms.model import Field, FieldType, Widget
 from pdfacts.forms.reader import fields, widgets
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FlattenForms:
-    """Paint a supported AcroForm's existing normal appearances into a new PDF.
+    """Paint a supported AcroForm into a new PDF.
+
+    - `mode`: `"strict"` (the default) uses only existing normal appearances.
+      `"compatible"` also permits drawing a missing normal Off state for
+      a verified unchecked checkbox. The outline can differ from a viewer's.
+
+    See "Compatible flattening" in docs/conventions.md and inspect
+    `Edited.generated_appearances` for the affected input widgets.
 
     Use alone in an EditSession, after saving any fills. Every field must
     have visible, printable widgets with verifiable artwork. A plain empty
@@ -38,6 +46,14 @@ class FlattenForms:
     This operation does not redact data, prevent editing or establish
     PDF/UA or PDF/A conformance.
     """
+
+    mode: str = "strict"
+
+    def __post_init__(self) -> None:
+        if type(self.mode) is not str:
+            raise TypeError("mode must be a string")
+        if self.mode not in ("strict", "compatible"):
+            raise ValueError("mode must be 'strict' or 'compatible'")
 
 
 def _ref(obj: ObjectRef | PageRef | AnnotationRef | FieldRef) -> tuple[int, int]:
@@ -93,6 +109,34 @@ def _artwork_error(widget: Widget, reason: str, suffix: str = "") -> FlattenFail
     )
 
 
+def _unchecked(widget: Widget, rect: Rect) -> OffAppearance:
+    """A local, unrotated frame. Keep the whole stroke inside the Form box."""
+    bs, bc, bg = widget.border, widget.border_colour, widget.background_colour
+    if (
+        isinstance(bs, Unknown)
+        or isinstance(bc, Unknown)
+        or isinstance(bg, Unknown)
+        or (bs and bs.style and bs.style.raw != b"S")
+        or (bc and not bc.components)
+    ):
+        raise _artwork_error(widget, "unsupported unchecked checkbox decoration")
+    border = bs.width if bs else None
+    stroke = bc.components if bc else None
+    fill = bg.components if bg else None
+    line = border if border is not None else 1.0
+    width, height = round(rect.width, 6), round(rect.height, 6)
+    if not 0.001 <= line < min(width, height) / 2:
+        raise _artwork_error(widget, "unusable unchecked checkbox border")
+    data = b""
+    if fill:
+        data += b"q " + _colour(fill) + b" 0 0 " + _numbers(width, height) + b" re f Q\n"
+    data += b"q " + _colour(stroke or (0.5,), stroke=True) + b" " + _numbers(line) + b" w "
+    data += _numbers(line / 2, line / 2, width - line, height - line) + b" re S Q\n"
+    return OffAppearance(
+        (rect.x0, rect.y0, rect.x1, rect.y1), (width, height), border, stroke, fill, data
+    )
+
+
 def _selected(
     widget: Widget,
     normal: list[AppearanceStream],
@@ -100,7 +144,9 @@ def _selected(
     names: set[Name],
     *,
     pressed_off: bool,
-) -> AnnotationAppearance | None:
+    compatible: bool,
+    rect: Rect,
+) -> AnnotationAppearance | OffAppearance | None:
     art = widget.appearance
     # Absence here is only a candidate. The writer must also prove absence
     # in the original syntax, including every declaration above this field.
@@ -127,6 +173,24 @@ def _selected(
             and widget.state not in widget.states
             and all(row.state != widget.state for row in normal)
         ):
+            if compatible and len(widget.states) == 1 and not 1 <= len(widget.states[0].raw) <= 85:
+                raise _artwork_error(widget, "unsupported checkbox on name")
+            if (
+                compatible
+                and len(widget.states) == len(normal) == 1
+                and normal[0].state == widget.states[0]
+                and isinstance(normal[0].data, bytes)
+                and isinstance(normal[0].ref, ObjectRef)
+                and owner.value in (None, widget.state)
+                and owner.default_value in (None, widget.state)
+                and not owner.field_flags & ~7
+                and widget.export_value is None
+            ):
+                # The sole On state must be a usable Form, never the source of ink.
+                row = normal[0]
+                _place(rect, AnnotationAppearance(ref=row.ref, bbox=row.bbox, matrix=row.matrix))
+                names.add(widget.states[0])
+                return _unchecked(widget, rect)
             suffix = " (checkbox /AS /Off has no matching normal state)"
             if pressed_off:
                 suffix += " (the readable pressed Off stream cannot replace normal artwork)"
@@ -164,6 +228,7 @@ def _page(
     owners: dict[FieldRef, Field],
     names: dict[FieldRef, set[Name]],
     seen: set,
+    generated: list[AnnotationRef] | None,
 ) -> FlatPage:
     page = doc.pages[index]
     group = widgets(doc, index)
@@ -225,6 +290,8 @@ def _page(
             owner,
             names[owner.ref],
             pressed_off=widget.ref in pressed_off,
+            compatible=generated is not None,
+            rect=rect,
         )
         # A pair may proceed only if both still require the writer's
         # blank-text proof. Keep every box for later painted neighbours.
@@ -245,7 +312,7 @@ def _page(
         if owner.type is FieldType.CHECKBOX and isinstance(widget.states, tuple):
             on = next(s for s in widget.states if s.raw != b"Off")
             rows = normal[widget.ref]
-            if len(rows) == 2:
+            if len(rows) == (1 if isinstance(art, OffAppearance) else 2):
                 for row in rows:
                     if (
                         row.state == on
@@ -256,8 +323,14 @@ def _page(
                     ):
                         on_stream = _ref(row.ref)
         try:
-            stream = _ref(art.ref) if art is not None else None
-            placement = _place(rect, art) if art is not None else b""
+            if isinstance(art, OffAppearance):
+                assert generated is not None
+                generated.append(widget.ref)
+                stream = None
+                placement = b"1 0 0 1 " + _numbers(rect.x0, rect.y0)
+            else:
+                stream = _ref(art.ref) if art is not None else None
+                placement = _place(rect, art) if art is not None else b""
         except FlattenFailedError as exc:
             raise _artwork_error(widget, exc.detail) from exc
         result.append(
@@ -269,12 +342,21 @@ def _page(
                 placement,
                 on.raw if on is not None else None,
                 on_stream,
+                art if isinstance(art, OffAppearance) else None,
             )
         )
+    added = sum(len(w.generated.data) for w in result if w.generated is not None)
+    if added:
+        # The appearance reader charges each shared input stream once on this page.
+        if any(not isinstance(r.data, bytes) for r in all_rows):
+            raise FlattenFailedError(detail="unreadable appearance on a page requiring artwork")
+        used = {r.ref: len(r.data) for r in all_rows if isinstance(r.data, bytes)}
+        if sum(used.values()) + added > 8 * 1024 * 1024:
+            raise FlattenFailedError(detail="excessive page appearance bytes")
     return FlatPage(_ref(page.ref), count, tuple(result))
 
 
-def _plan(doc: Document) -> tuple[FlatPage, ...]:
+def _plan(doc: Document, generated: list[AnnotationRef] | None) -> tuple[FlatPage, ...]:
     _ready(doc)
     found = fields(doc)
     if not isinstance(found, tuple) or not found:
@@ -302,12 +384,16 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
         owners[owner.ref] = owner
     names = defaultdict(set)
     seen = set()
-    pages = tuple(_page(doc, i, owners, names, seen) for i in range(doc.page_count))
-    blank = {w.owner for page in pages for w in page.widgets if w.stream is None}
+    pages = tuple(_page(doc, i, owners, names, seen, generated) for i in range(doc.page_count))
+    drawing = {w.owner for page in pages for w in page.widgets if w.generated is not None}
+    blank = {
+        w.owner for page in pages for w in page.widgets if w.stream is None and w.generated is None
+    }
     if blank:
         if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
             raise FlattenFailedError(detail="mixed present and absent text appearances")
-        # PDFium can source text from another field with the same name.
+    if blank or drawing:
+        # PDFium can source a value from another field with the same name.
         # In particular it drops invalid UTF-8 bytes that we report as U+FFFD.
         distinct = set()
         for field in found:
@@ -319,7 +405,8 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
                 or "\ufffd" in name
                 or name in distinct
             ):
-                raise FlattenFailedError(detail="ambiguous names on a form with blank text")
+                reason = "with blank text" if blank else "requiring checkbox artwork"
+                raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
             distinct.add(name)
     for ref, owner in owners.items():
         if ref not in names:
@@ -328,6 +415,7 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
             if (
                 owner.type is FieldType.CHECKBOX
                 and len(names[ref]) != 1
+                and _ref(ref) not in drawing
                 and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
             ):
                 raise FlattenFailedError(detail="incompatible checkbox states")
@@ -341,16 +429,29 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
 
 
 def flattened(
-    data: bytes, password: str | None, limits: Limits, deadline: Callable[[], None]
-) -> tuple[bytes, int]:
+    data: bytes,
+    password: str | None,
+    limits: Limits,
+    deadline: Callable[[], None],
+    *,
+    compatible: bool,
+) -> tuple[bytes, int, tuple[AnnotationRef, ...]]:
+    generated: list[AnnotationRef] = []
     with _open(data, password, limits, deadline) as source:
-        pages = _plan(source)
+        pages = _plan(source, generated if compatible else None)
         geometry = tuple(page.geometry for page in source.pages)
         if any(isinstance(page.user_unit, Unknown) for page in geometry):
             raise FlattenFailedError(detail="unknown page unit")
         _clean(source)
         with source._access() as access:
             written = access.write_flattened(pages)
+        if tuple(
+            (i, w.generated)
+            for i, page in enumerate(pages)
+            for w in page.widgets
+            if w.generated is not None
+        ) != tuple((i, art) for i, _, art in written.generated):
+            raise FlattenFailedError(detail="generated checkbox plan changed")
     deadline()
     try:
         result = _open(written.data, None, limits, deadline)
@@ -374,4 +475,4 @@ def flattened(
         with result._access() as access:
             access.verify_flattened(tuple(refs), written)
         _clean(result)
-    return written.data, len(pages)
+    return written.data, len(pages), tuple(generated)

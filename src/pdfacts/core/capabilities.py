@@ -37,7 +37,8 @@ class Capability(StrEnum):
     - `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
       combo boxes and lists, including multiple selections and clearing.
     - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
-      supported AcroForm with existing printable widget appearances.
+      supported AcroForm. Strict mode uses saved printable artwork.
+      Compatible mode can draw a missing unchecked checkbox appearance.
     """
 
     PAGE_GEOMETRY = "page-geometry"

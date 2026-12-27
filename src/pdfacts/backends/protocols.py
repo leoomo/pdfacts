@@ -200,8 +200,20 @@ class TextChange:
 
 
 @dataclass(frozen=True, slots=True)
+class OffAppearance:
+    """Proposed ink and source declarations for a missing normal Off state."""
+
+    rect: tuple[float, float, float, float]
+    size: tuple[float, float]
+    border: float | None
+    stroke: tuple[float, ...] | None
+    fill: tuple[float, ...] | None
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class FlatWidget:
-    """Selected stream and placement, or None and empty bytes pending blank checks."""
+    """A selected stream, a proposed drawing, or neither pending blank checks."""
 
     index: int
     widget: tuple[int, int]
@@ -210,6 +222,7 @@ class FlatWidget:
     placement: bytes
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
+    generated: OffAppearance | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +238,7 @@ class Flattened:
     expected: bytes
     # Page index and placement names, independent of save-time object numbers.
     grouped: tuple[tuple[int, tuple[str, ...]], ...]
+    generated: tuple[tuple[int, str, OffAppearance], ...] = ()
 
 
 class FormWriter(Protocol):

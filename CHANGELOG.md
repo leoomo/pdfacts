@@ -89,6 +89,11 @@ may break callers.
   now explains when a readable pressed Off stream cannot substitute
   for the required artwork (#379). The form remains unsupported.
 
+- `FlattenForms(mode="compatible")` can draw a missing normal Off state
+  for a verified unchecked checkbox. `Edited.generated_appearances` lists
+  the affected input widgets in order and defaults to an empty tuple.
+  `FlattenForms()` keeps the strict behaviour of `mode="strict"` (#382).
+
 ## Unreleased
 
 ### Added
