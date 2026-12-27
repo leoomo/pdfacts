@@ -69,8 +69,8 @@ from pdfacts.backends.protocols import (
     Flattened,
     KidEntry,
     Kids,
+    NavigationAction,
     ObjectCounts,
-    OpeningAction,
     OtherAnnotation,
     PageAnnotations,
     PageContents,
@@ -83,6 +83,7 @@ from pdfacts.backends.protocols import (
     SelectedAppearance,
     StateKeys,
     StaticEvidence,
+    StaticNavigation,
     StrokeResources,
     TextChange,
     TextStyle,
@@ -1275,7 +1276,7 @@ class QpdfDocument:
             graph = _FlatGraph(tuple(p.page for p in pages))
             tags = None
             if "/StructTreeRoot" in pdf.Root:
-                tags = _FlatTags(pdf, graph.positions, mode == "compatible", unlinked=static)
+                tags = _FlatTags(pdf, graph.positions, mode == "compatible", static=static)
                 if not static:
                     tags.plan(pages)
                     graph.replacements = tags.replacements
@@ -1287,7 +1288,12 @@ class QpdfDocument:
                 removed = tuple(snapshot.bindings)
                 action_objects = frozenset(snapshot.definitions)
                 bound = snapshot.bound
-                evidence = StaticEvidence(snapshot.labels, tags is not None, snapshot.opening)
+                if tags is not None and tags.widgets:
+                    tags.plan(pages)
+                    graph.replacements = tags.replacements
+                evidence = StaticEvidence(
+                    snapshot.labels, tags is not None and tags.unlinked, snapshot.nav.evidence
+                )
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
             if any(w.generated is not None for page in pages for w in page.widgets):
                 syntax.off_containers(pages)
@@ -1344,7 +1350,7 @@ class QpdfDocument:
 
     def verify_flattened(
         self, pages: tuple[tuple[int, int], ...], written: Flattened
-    ) -> OpeningAction | None:
+    ) -> StaticNavigation | None:
         with self._own_view() as pdf:
             if (
                 any(k in pdf.Root for k in ("/AcroForm", "/Perms", "/OCProperties"))
@@ -1359,7 +1365,12 @@ class QpdfDocument:
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
                 # the IDs the actual page streams declare after the rewrite.
-                tags = _FlatTags(pdf, graph.positions, written.retained is not None)
+                tags = _FlatTags(
+                    pdf,
+                    graph.positions,
+                    written.retained is not None,
+                    static=written.static is not None,
+                )
             _tag_check(
                 (tags.retained if tags else None) == written.retained,
                 "changed structure-only annotation association",
@@ -1398,7 +1409,7 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "retained field or widget dictionary")
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned verifying form removal")
-            return snapshot.opening if snapshot is not None else None
+            return snapshot.nav.evidence if snapshot is not None else None
 
     def subset_tags(self) -> frozenset[str]:
         tags: set[str] = set()
@@ -3031,12 +3042,50 @@ def _opening_check(condition, reason=""):
 
 
 def _opening_ref(value, obj):
-    _opening_check(
+    _opening_check(_destination_ref(value, obj))
+
+
+def _destination_ref(value, obj):
+    return (
         isinstance(value, _RawRef)
         and max(value.n_len, value.g_len) <= 10
         and obj.is_indirect
         and value == obj.objgen
     )
+
+
+def _destination_array(dest, items, positions, *, opening=False):
+    """Page identity, arity and literal coordinates must agree before and after a save."""
+    sizes = {b"/Fit": 2, b"/FitV": 3, b"/XYZ": 5}
+    if not opening:
+        sizes[b"/FitH"] = 3
+    check = _opening_check if opening else _nav_check
+    check(
+        isinstance(items, list)
+        and 2 <= len(items) == len(dest) <= 5
+        and isinstance(dest[0], pikepdf.Dictionary)
+        and dest[0].objgen in positions
+        and _name_or_none(dest[0].get("/Type")) == b"Page"
+        and isinstance(dest[1], pikepdf.Name)
+        and items[1] == bytes(dest[1])
+        and (sizes.get(items[1]) == len(items)),
+        "unsupported destination array",
+    )
+    check(_destination_ref(items[0], dest[0]))
+    for i in range(2, len(items)):
+        # Only literal null means "unchanged". A missing reference can
+        # also resolve to None, and must never acquire that meaning.
+        value = dest[i]
+        if items[i] is None:
+            check(value is None)
+        else:
+            check(
+                isinstance(items[i], _RawNumber)
+                and items[i].length <= 20
+                and _number(value) is not None
+                and -1_000_000 <= value <= 1_000_000
+                and (i != 4 or value >= 0)
+            )
 
 
 class _FlatGraph(_FormResources):
@@ -3094,32 +3143,7 @@ class _FlatGraph(_FormResources):
         if isinstance(items, tuple):
             _opening_ref(items, dest)
             items = raw.value_at(items)
-        _opening_check(
-            isinstance(items, list)
-            and 2 <= len(items) == len(dest) <= 5
-            and isinstance(dest[0], pikepdf.Dictionary)
-            and dest[0].objgen in self.positions
-            and _name_or_none(dest[0].get("/Type")) == b"Page"
-            and isinstance(dest[1], pikepdf.Name)
-            and items[1] == bytes(dest[1])
-            and {b"/Fit": 2, b"/FitV": 3, b"/XYZ": 5}.get(items[1]) == len(items),
-            "unsupported destination array",
-        )
-        _opening_ref(items[0], dest[0])
-        for i in range(2, len(items)):
-            # Only literal null means "unchanged". A missing reference can
-            # also resolve to None, and must never acquire that meaning.
-            value = dest[i]
-            if items[i] is None:
-                _opening_check(value is None)
-            else:
-                _opening_check(
-                    isinstance(items[i], _RawNumber)
-                    and items[i].length <= 20
-                    and _number(value) is not None
-                    and -1_000_000 <= value <= 1_000_000
-                    and (i != 4 or value >= 0)
-                )
+        _destination_array(dest, items, self.positions, opening=True)
         self.digest.update(b"Opening")
         self.add(action)
 
@@ -3191,6 +3215,265 @@ def _static_numbers(obj, written, key, count):
     return list(values)
 
 
+def _nav_check(ok, reason=""):
+    if not ok:
+        detail = "unverified static navigation"
+        raise EngineFailure(FailureKind.FORMAT, f"{detail} ({reason})" if reason else detail)
+
+
+def _nav_ref(obj):
+    _nav_check(isinstance(obj, pikepdf.Dictionary) and obj.is_indirect)
+    return obj.objgen
+
+
+def _static_keys(obj):
+    # Include null and unresolved entries, which keys() alone would hide.
+    return {key for key, _ in obj.items()}
+
+
+class _StaticNavigation:
+    """Bind the saved navigation to pages and reject unaccounted incoming edges.
+
+    Validate destinations against both the resolved page tree and the written
+    slots. The graph digest covers the surviving content across renumbering.
+    The active content reader independently checks trigger locations, which
+    change when preceding widgets disappear.
+    """
+
+    def __init__(self, pdf, graph, saved, tags):
+        self.pages = graph.positions
+        root = pdf.Root
+        self.catalog = root.objgen
+        self.names = set()
+        self.leaf = None
+        self.links = set()
+        self.items = set()
+        self.owners = set()
+        self.actions = {}
+        self.expected = Counter()
+        self.detached = set()
+        self.bindings = []
+        self.opening_ref = None
+        if "/OpenAction" in root:
+            self._action(root, ActionPlace.DOCUMENT)
+            self.opening_ref = root.OpenAction.objgen
+        _nav_check("/Dests" not in root)
+        if "/Names" in root:
+            tree = root.Names
+            _nav_ref(tree)
+            _nav_check(_static_keys(tree) == {"/Dests"})
+            leaf = tree.get("/Dests")
+            self.leaf = _nav_ref(leaf)
+            _nav_check(_static_keys(leaf) == {"/Names"})
+            self.expected[tree.objgen] = self.expected[self.leaf] = 1
+            pairs = leaf.get("/Names")
+            _nav_check(
+                isinstance(pairs, pikepdf.Array)
+                and not pairs.is_indirect
+                and 0 < len(pairs) <= 8192
+                and len(pairs) % 2 == 0
+            )
+            last = b""
+            for i in range(0, len(pairs), 2):
+                key = pairs[i]
+                _nav_check(isinstance(key, pikepdf.String) and not key.is_indirect)
+                value = bytes(key)
+                _nav_check(last < value and len(value) <= 4096)
+                self.names.add(value)
+                last = value
+        if "/Outlines" in root:
+            outlines = root.Outlines
+            top = _nav_ref(outlines)
+            self.expected[top] += 1
+            _nav_check(
+                _static_keys(outlines) <= {"/Type", "/Count", "/First", "/Last"}
+                and outlines.get("/Type") == pikepdf.Name.Outlines
+            )
+            self._children(outlines, 0, False)
+            if not saved:
+                # Earlier saves may leave an entire old subtree. Its top
+                # must have no sibling edge and the same catalog outline
+                # parent. Only internal incoming edges are permitted.
+                for obj in pdf.objects:
+                    if (
+                        isinstance(obj, pikepdf.Dictionary)
+                        and obj.objgen not in self.items
+                        and isinstance(obj.get("/Parent"), pikepdf.Dictionary)
+                        and obj.Parent.objgen == top
+                    ):
+                        _nav_check("/Next" not in obj and "/Prev" not in obj)
+                        self._item(obj, top, 1, True)
+        graph.digest.update(b"Navigation")
+        for key in ("/Names", "/Outlines", "/PageMode", "/PageLayout", "/ViewerPreferences"):
+            graph.add(root.get(key))
+        remaining = 131072
+        for ref, index in self.pages.items():
+            annots = pdf.get_object(ref).get("/Annots")
+            if annots is None:
+                continue
+            _nav_check(isinstance(annots, pikepdf.Array) and len(annots) <= min(remaining, 4096))
+            remaining -= len(annots)
+            for slot, obj in enumerate(annots):
+                _nav_check(isinstance(obj, pikepdf.Dictionary))
+                if not saved and obj.get("/Subtype") == pikepdf.Name.Widget:
+                    continue
+                link = _nav_ref(obj)
+                _static_check(
+                    obj.get("/Subtype") == pikepdf.Name.Link, "other annotations in static copy"
+                )
+                _nav_check(
+                    link not in self.links
+                    and ("/P" not in obj or _nav_ref(obj.P) == ref)
+                    and obj.get("/Type", pikepdf.Name.Annot) == pikepdf.Name.Annot
+                    and _static_keys(obj)
+                    <= {
+                        "/Type",
+                        "/Subtype",
+                        "/Rect",
+                        "/P",
+                        "/StructParent",
+                        "/F",
+                        "/A",
+                        "/Dest",
+                        "/Border",
+                        "/C",
+                        "/H",
+                        "/BS",
+                        "/Contents",
+                        "/QuadPoints",
+                    }
+                )
+                self.links.add(link)
+                tagged = "/StructParent" in obj
+                _nav_check(not tagged or tags is not None)
+                self.expected[link] = 1 + int(tagged)
+                # A Link without either entry remains an inert annotation.
+                if _static_keys(obj) & {"/A", "/Dest"}:
+                    self._target(obj, ActionPlace.ANNOTATION, index, slot)
+        self.evidence = StaticNavigation(
+            tuple(self.bindings),
+            frozenset(self.detached),
+            len(self.links),
+            len(self.items) - len(self.detached),
+        )
+
+    def _children(self, parent, depth, detached):
+        count = _integer(parent.get("/Count", 0))
+        _nav_check(count is not None and depth <= 24)
+        if "/First" not in parent:
+            _nav_check("/Last" not in parent and count == 0)
+            return 0
+        last = _nav_ref(parent.get("/Last"))
+        item = parent.First
+        self.expected[_nav_ref(item)] += 1
+        self.expected[last] += 1
+        prev = None
+        visible = 0
+        while True:
+            ref = _nav_ref(item)
+            if prev is None:
+                _nav_check("/Prev" not in item)
+            else:
+                _nav_check(_nav_ref(item.get("/Prev")) == prev)
+                self.expected[prev] += 1
+            visible += self._item(item, parent.objgen, depth + 1, detached)
+            if "/Next" not in item:
+                _nav_check(ref == last)
+                break
+            prev, item = ref, item.Next
+            self.expected[_nav_ref(item)] += 1
+        _nav_check(abs(count) == visible and (depth or count >= 0))
+        return visible if count > 0 else 0
+
+    def _item(self, item, parent, depth, detached):
+        ref = _nav_ref(item)
+        _nav_check(
+            ref not in self.items
+            and len(self.items) < 4096
+            and _nav_ref(item.get("/Parent")) == parent
+            and isinstance(item.get("/Title"), pikepdf.String)
+            and _static_keys(item)
+            <= {"/Parent", "/Title", "/A", "/Dest", "/First", "/Last", "/Count", "/Prev", "/Next"}
+        )
+        self.items.add(ref)
+        self.expected.setdefault(ref, 0)
+        self.expected[parent] += 1
+        self._target(item, ActionPlace.OUTLINE_ITEM, detached=detached)
+        return 1 + self._children(item, depth, detached)
+
+    def _target(self, obj, place, page=None, slot=None, detached=False):
+        _nav_check(("/A" in obj) != ("/Dest" in obj))
+        if "/A" in obj:
+            self._action(obj, place, page, slot, detached)
+        else:
+            _nav_check(not detached)
+
+    def _action(self, obj, place, page=None, slot=None, detached=False):
+        action = obj.get("/OpenAction" if place == ActionPlace.DOCUMENT else "/A")
+        ref = _nav_ref(action)
+        _nav_check(
+            ref not in self.actions
+            and action.get("/Type", pikepdf.Name.Action) == pikepdf.Name.Action
+        )
+        kind = _name_or_none(action.get("/S"))
+        keys = _static_keys(action)
+        if kind == b"GoTo":
+            _nav_check(keys <= {"/Type", "/S", "/D"} and "/D" in action)
+        else:
+            _nav_check(
+                place == ActionPlace.ANNOTATION
+                and kind == b"URI"
+                and keys <= {"/Type", "/S", "/URI", "/IsMap"}
+                and action.get("/IsMap", False) is False
+                and isinstance(action.get("/URI"), pikepdf.String)
+                and not action.URI.is_indirect
+            )
+            value = bytes(action.URI)
+            _nav_check(
+                len(value) <= 4096
+                and value.startswith((b"http://", b"https://"))
+                and value.split(b"/", 3)[2]
+                and all(32 < c < 127 for c in value)
+            )
+        if place != ActionPlace.DOCUMENT:
+            self.owners.add(obj.objgen)
+        self.actions[ref] = kind
+        self.expected[ref] = 1
+        if detached:
+            self.detached.add(ref)
+        else:
+            self.bindings.append(NavigationAction(place, obj.objgen, page, slot, ref, kind))
+
+    def _destination(self, dest, written, *, named=True):
+        if named and isinstance(dest, pikepdf.String):
+            _nav_check(written is _RAW_OTHER and not dest.is_indirect and bytes(dest) in self.names)
+            return
+        _nav_check(isinstance(dest, pikepdf.Array))
+        _destination_array(dest, written, self.pages)
+
+    def dictionary(self, written, obj):
+        ref = obj.objgen
+        if b"/Names" in written:
+            if ref == self.leaf:
+                pairs = written[b"/Names"]
+                _nav_check(isinstance(pairs, list) and len(pairs) == len(obj.Names))
+                for i in range(1, len(pairs), 2):
+                    self._destination(obj.Names[i], pairs[i], named=False)
+            else:
+                _nav_check(ref == self.catalog and self.leaf is not None)
+        if b"/Next" in written:
+            _nav_check(ref in self.items)
+        if b"/Dest" in written:
+            _nav_check(ref in self.items or ref in self.links)
+            self._destination(obj.get("/Dest"), written[b"/Dest"])
+        if ref not in self.actions:
+            return False
+        _nav_check(written.get(b"/S") == b"/" + self.actions[ref])
+        if self.actions[ref] == b"GoTo" and ref != self.opening_ref:
+            self._destination(obj.D, written[b"/D"])
+        return True
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -3210,6 +3493,10 @@ class _StaticCopy:
         self.raw = _RawObjects(pdf, data, compressed)
         self.work = 131072
         self.widgets = {}
+        self.linked = set(tags.widgets) if tags is not None else set()
+        self.form_elements = (
+            {elem.objgen for elem, _ in tags.widgets.values()} if self.linked else set()
+        )
         self.fields = {}
         self.terminals = {w.owner for page in pages or () for w in page.widgets}
         self.bound = set()
@@ -3223,9 +3510,8 @@ class _StaticCopy:
         self.tags = tags
         self.off_paths = {}
         self.roles = None
-        self.opening = None
         self.form_count = self.fields_count = 0
-        self.page_refs = {page.page for page in pages} if pages is not None else set()
+        self.page_refs = graph.positions
         self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
         table = pdf.get_xref_table()
         self.remaining = 32 * 1024 * 1024
@@ -3250,16 +3536,15 @@ class _StaticCopy:
             self._exclusive(form)
             self._exclusive(form.Fields)
             for i, page in enumerate(pages):
-                _static_check(
-                    page.annotations == len(page.widgets), "other annotations in static copy"
-                )
                 annots = pdf.get_object(page.page).get("/Annots")
                 if annots is not None:
                     self._exclusive(annots)
                 for widget in page.widgets:
                     self.widgets[widget.widget] = (i, widget.index, page.page)
                     self._unused_state(widget)
-            self.buttons = _flat_tree(pdf, pages, local_view=self.opening is not None, static=self)
+            self.buttons = _flat_tree(
+                pdf, pages, local_view=self.nav.opening_ref is not None, static=self
+            )
         if self.packed:
             self._packed(table)
         for ref, entry in table.items():
@@ -3287,6 +3572,11 @@ class _StaticCopy:
             and all(self.incoming[r] == 1 for r in self.containers),
             "unverified static field ownership",
         )
+        _nav_check(all(self.incoming[r] == count for r, count in self.nav.expected.items()))
+        if tags is not None:
+            _tag_check(
+                all(self.incoming[r] == 1 for r in tags.detached), "shared detached page mark"
+            )
         uses = Counter(row.action for row in self.bindings)
         _static_check(
             uses.keys() <= self.definitions
@@ -3296,29 +3586,7 @@ class _StaticCopy:
         )
 
     def _retained(self, graph):
-        root = self.pdf.Root
-        if "/OpenAction" in root:
-            action = root.OpenAction
-            _static_check(
-                isinstance(action, pikepdf.Dictionary) and action.is_indirect,
-                "unsupported static opening view",
-            )
-            self.opening = OpeningAction(root.objgen, action.objgen)
-            self._exclusive(action)
-            # _FlatGraph.opening validates and fingerprints the destination.
-        if "/Outlines" in root:
-            outlines = root.Outlines
-            _static_check(
-                isinstance(outlines, pikepdf.Dictionary)
-                and outlines.is_indirect
-                and {k for k, _ in outlines.items()} == {"/Type", "/Count"}
-                and outlines.Type == pikepdf.Name.Outlines
-                and _integer(outlines.Count) == 0,
-                "nonempty or ambiguous static outlines",
-            )
-            self._exclusive(outlines)
-            graph.digest.update(b"EmptyOutlines")
-            graph.add(outlines)
+        self.nav = _StaticNavigation(self.pdf, graph, self.saved, self.tags)
         if self.tags is not None:
             roles = self.tags.tree.get("/RoleMap")
             if roles is not None:
@@ -3369,7 +3637,12 @@ class _StaticCopy:
         _static_check(kids is None or isinstance(kids, pikepdf.Array))
         if kids is not None:
             self._exclusive(kids)
-        self.expected[ref] = 1 + (len(kids) if kids is not None else 0) + int(ref in self.widgets)
+        self.expected[ref] = (
+            1
+            + (len(kids) if kids is not None else 0)
+            + int(ref in self.widgets)
+            + int(ref in self.linked)
+        )
         ft, flags, length = self.fields[parent] if parent is not None else (None, 0, None)
         if ft is not None and "/FT" in node:
             _static_check(node.FT == ft, "conflicting static field types")
@@ -3793,7 +4066,7 @@ class _StaticCopy:
             name = written.get(b"/S")
             _static_check(
                 isinstance(name, bytes)
-                and name != b"/Form"
+                and (name != b"/Form" or self.saved or ref in self.form_elements)
                 and (
                     name.isascii()
                     or self.roles is not None
@@ -3801,41 +4074,22 @@ class _StaticCopy:
                 ),
                 "unverified static structure role",
             )
-        if b"/A" in written:
-            attr = written[b"/A"]
-            _static_check(
-                self._role(ref) == "element"
-                and isinstance(attr, dict)
-                and attr.get(b"/O") == b"/Layout"
-                and attr.keys()
-                <= {
-                    b"/O",
-                    b"/LineHeight",
-                    b"/BBox",
-                    b"/Placement",
-                    b"/TextAlign",
-                    b"/StartIndent",
-                    b"/SpaceBefore",
-                    b"/SpaceAfter",
-                },
-                "unverified static structure attribute",
-            )
+        navigation_action = self.nav.dictionary(written, obj)
+        if b"/A" in written and ref not in self.nav.owners:
+            _static_check(self._role(ref) == "element", "unverified static structure attribute")
+            self._attributes(obj.get("/A"))
         _static_check(
             not written.keys()
             & {
                 b"/JavaScript",
-                b"/Next",
-                b"/Names",
                 b"/XFA",
                 b"/CO",
-                b"/StructParent",
                 b"/OCProperties",
                 b"/EmbeddedFiles",
                 b"/EF",
                 b"/AF",
                 b"/Perms",
                 b"/ByteRange",
-                b"/Dest",
             }
             and (
                 b"/StructParents" not in written
@@ -3847,7 +4101,13 @@ class _StaticCopy:
                 or catalog
                 and self.tags is not None
             )
-            and (b"/OpenAction" not in written or catalog and self.opening is not None)
+            and (
+                b"/StructParent" not in written
+                or ref in self.linked
+                or ref in self.nav.links
+                and self.tags is not None
+            )
+            and (b"/OpenAction" not in written or catalog and self.nav.opening_ref is not None)
             and (b"/Outlines" not in written or catalog and "/Outlines" in obj),
             "unsupported interaction or structure in static copy",
         )
@@ -3868,8 +4128,7 @@ class _StaticCopy:
                 and not _subtype_is(obj.get("/Subtype"), b"Widget"),
                 "unaccounted field or action in static copy",
             )
-        if self.opening is not None and ref == self.opening.action:
-            _static_check(written.get(b"/S") == b"/GoTo", "unsupported static opening action")
+        if navigation_action:
             return
         if (
             b"/JS" in written
@@ -3891,6 +4150,43 @@ class _StaticCopy:
             )
             self.definitions.add(ref)
 
+    def _attributes(self, attributes):
+        # Structure attributes use /A as well, but have no action semantics.
+        if isinstance(attributes, pikepdf.Array):
+            _static_check(0 < len(attributes) <= 16 and not attributes.is_indirect)
+        else:
+            attributes = (attributes,)
+        for attr in attributes:
+            _static_check(
+                isinstance(attr, pikepdf.Dictionary), "unverified static structure attribute"
+            )
+            keys = _static_keys(attr)
+            _static_check(
+                attr.get("/O") == pikepdf.Name.Layout
+                and keys
+                <= {
+                    "/O",
+                    "/LineHeight",
+                    "/BBox",
+                    "/Placement",
+                    "/TextAlign",
+                    "/StartIndent",
+                    "/SpaceBefore",
+                    "/SpaceAfter",
+                    "/TextDecorationType",
+                }
+                or attr.get("/O") == pikepdf.Name.Table
+                and keys == {"/O", "/Summary"}
+                and isinstance(attr.get("/Summary"), pikepdf.String)
+                or attr.get("/O") == pikepdf.Name.Table
+                and keys <= {"/O", "/Scope", "/RowSpan", "/ColSpan"}
+                and attr.get("/Scope") in (pikepdf.Name.Row, pikepdf.Name.Column, pikepdf.Name.Both)
+                and all(
+                    0 < (_integer(attr.get(k, 1)) or 0) <= 4096 for k in ("/RowSpan", "/ColSpan")
+                ),
+                "unverified static structure attribute",
+            )
+
     def _field(self, written, obj):
         ref = obj.objgen
         self.visited.add(ref)
@@ -3902,6 +4198,10 @@ class _StaticCopy:
         if widget:
             page, index, page_ref = self.widgets[ref]
             allowed |= _OFF_WIDGET | {b"/Border", b"/AA"}
+            if ref in self.linked:
+                allowed.add(b"/StructParent")
+            if kind == b"Btn" and written.get(b"/H") in (b"/N", b"/I", b"/O", b"/P", b"/T"):
+                allowed.add(b"/H")
             _static_check(
                 written.get(b"/Type", b"/Annot") == b"/Annot"
                 and written.get(b"/Subtype") == b"/Widget"
@@ -4418,9 +4718,10 @@ class _FlatTags:
     proven structure-only pair in compatible mode.
     """
 
-    def __init__(self, pdf, pages, compatible, *, unlinked=False):
+    def __init__(self, pdf, pages, compatible, *, static=False):
         self.pdf = pdf
-        self.unlinked = unlinked
+        self.detached = set()
+        self.detached_marks = {}
         self.tree = tree = pdf.Root.StructTreeRoot
         info = pdf.Root.get("/MarkInfo")
         _tag_check(
@@ -4485,7 +4786,7 @@ class _FlatTags:
             for index, obj in enumerate(annots):
                 _tag_check(isinstance(obj, pikepdf.Dictionary), "invalid tagged annotation")
                 if "/StructParent" not in obj:
-                    if obj.get("/Subtype") == pikepdf.Name.Widget and not unlinked:
+                    if obj.get("/Subtype") == pikepdf.Name.Widget and not static:
                         raise EngineFailure(
                             FailureKind.FORMAT,
                             f"unlinked tagged widget at page {pages[ref]}, annotation {index}",
@@ -4527,6 +4828,9 @@ class _FlatTags:
             # original MCID under the very same element. Never add a page entry.
             self.objects[self.strike.mark.objgen] = (page, key, elem.objgen, None)
         self._walk(tree, 0)
+        self.unlinked = static and not self.widgets
+        if static and self.owners and "/Figure" not in roles:
+            self._figures()
         # Leftovers retain page and slot order even when /K visits them
         # out of order. Report a physical slot, never a presumed owner.
         missing = "missing structure child or object reference"
@@ -4544,6 +4848,29 @@ class _FlatTags:
                 f"{missing} (unmatched annotation /OBJR at page {pages[ref]}, "
                 f"annotation {index}, parent key {key})",
             )
+
+    def _figures(self):
+        # A page may mark a figure without giving it a place in the
+        # logical order. Keep the existing slot and never attach it.
+        for (page, mcid), ref in self.owners.items():
+            obj = self.pdf.get_object(ref)
+            _tag_check(
+                ref not in self.seen
+                and _static_keys(obj) == {"/S", "/Pg", "/K", "/Alt", "/ActualText", "/A"}
+                and obj.get("/S") == pikepdf.Name.Figure
+                and _integer(obj.get("/K")) == mcid
+                and isinstance(obj.get("/Pg"), pikepdf.Dictionary)
+                and obj.Pg.objgen == page
+                and all(isinstance(obj.get(k), pikepdf.String) for k in ("/Alt", "/ActualText"))
+                and isinstance(obj.get("/A"), pikepdf.Dictionary)
+                and obj.A.get("/O") == pikepdf.Name.Layout,
+                "unverified detached page mark",
+            )
+            self.seen.add(ref)
+            self.elements.add(ref)
+            self.detached.add(ref)
+            self.detached_marks.setdefault(page, set()).add(mcid)
+        self.owners.clear()
 
     def _spend(self, count):
         self.remaining -= count
@@ -4991,6 +5318,8 @@ class _FlatContent:
         self.raw = snapshot.raw if snapshot else _RawObjects(pdf, data, compressed)
         self.remaining = snapshot.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.blanks if snapshot else set()
+        self.static = snapshot is not None
+        self.markers = set()
         self.filters = _Filters()
         self.heights = {}
         self.active = set()
@@ -5414,7 +5743,16 @@ class _FlatContent:
         if len(data) > 8 * 1024 * 1024:
             raise EngineFailure(FailureKind.FORMAT, "excessive page content")
         expected = self.tags.marked[page.objgen] if self.tags is not None else None
-        self.check(data, resources, expected, raw_res=raw_res, page_profile=profile, saved=saved)
+        detached = self.tags.detached_marks.get(page.objgen, ()) if self.tags else ()
+        self.check(
+            data,
+            resources,
+            expected,
+            raw_res=raw_res,
+            page_profile=profile,
+            saved=saved,
+            detached=detached,
+        )
         return streams, profile
 
     def read(self, stream):
@@ -5456,6 +5794,7 @@ class _FlatContent:
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported Form XObject")
         paint = None
+        marker = False
         resources = stream.get("/Resources")
         if empty or appearance is not None:
             written = self.raw.dict_at(stream.objgen)
@@ -5474,6 +5813,9 @@ class _FlatContent:
                 _group_check(self._group(stream, written) == page_group)
                 res = _group_dict(resources, written.get(b"/Resources"), self.raw)
                 _group_check(not res and not len(resources))
+            elif self.static and isinstance(resources, pikepdf.Dictionary) and not len(resources):
+                _group_check(not _group_dict(resources, written.get(b"/Resources"), self.raw))
+                marker = True
             else:
                 paint = self._paint(resources, written, appearance)
             _group_keys(stream, written, allowed)
@@ -5488,10 +5830,34 @@ class _FlatContent:
                         and all(isinstance(v, _RawNumber) and v.length <= 32 for v in written[key])
                     )
         self.active.add(stream.objgen)
-        height = 1 + self.check(self.read(stream), resources, form=stream, paint=paint, empty=empty)
+        data = self.read(stream)
+        if marker:
+            _group_check(
+                len(data) <= 256
+                and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data)
+            )
+            self.markers.add(stream.objgen)
+        height = 1 + self.check(data, resources, form=stream, paint=paint, empty=empty)
         self.active.remove(stream.objgen)
         self.heights[cache_key] = height
         return height
+
+    def empty_marker(self, annot):
+        # Validate each use even when a shared stream was already parsed.
+        text = False
+        for _ in range(33):
+            if "/FT" in annot:
+                _group_check(annot.FT == pikepdf.Name.Tx)
+                text = True
+            for key in ("/V", "/DV"):
+                if key in annot:
+                    value = annot[key]
+                    _group_check(isinstance(value, pikepdf.String) and not bytes(value))
+            if "/Parent" not in annot:
+                _group_check(text)
+                return
+            annot = annot.Parent
+        _group_check(False)
 
     def preserved(self, annot):
         """A new page name must not satisfy a missing call in another annotation."""
@@ -5518,6 +5884,7 @@ class _FlatContent:
         saved=None,
         paint=None,
         empty=False,
+        detached=(),
     ) -> int:
         if resources is None:
             resources = pikepdf.Dictionary()
@@ -5589,6 +5956,7 @@ class _FlatContent:
                         expected is not None
                         and mcid in expected
                         and mcid not in marked
+                        and (mcid not in detached or values[0] == pikepdf.Name.Figure)
                         and values[0] != pikepdf.Name.Artifact,
                         "unexpected or repeated marked content ID",
                     )
@@ -5906,6 +6274,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
                     f"annotation {index}",
                 )
             syntax.form(stream, appearance=profile)
+            if stream.objgen in syntax.markers:
+                syntax.empty_marker(annot)
         while (key := f"/PdfactsW{number}") in added:
             number += 1
         if profile is not None:

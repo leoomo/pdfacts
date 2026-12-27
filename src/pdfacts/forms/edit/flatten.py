@@ -14,9 +14,10 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     FlatPage,
     FlatWidget,
+    NavigationAction,
     OffAppearance,
-    OpeningAction,
     RemovedTrigger,
+    StaticNavigation,
 )
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequiredError
@@ -39,7 +40,8 @@ class FlattenForms:
       a verified unchecked checkbox. The outline can differ from a viewer's.
       `"static"` snapshots saved artwork on supported forms and removes
       verified text-field actions without running them. A verified
-      local opening view can remain in the copy.
+      local opening view, bookmarks and links can remain in the copy.
+      Web links are still clickable. No link is followed.
 
     Inspect `Edited.static_loss` and `Edited.removed_actions` before
     sharing a static copy. The former counts lost form features and
@@ -138,7 +140,7 @@ class RemovedFieldAction:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StaticLoss:
-    """What disappears from the input form when making a static snapshot.
+    """What a static snapshot removes and which navigation it preserves.
 
     - `fields`: Number of terminal fields, including their editable values.
     - `widgets`: Number of removed widgets.
@@ -148,6 +150,9 @@ class StaticLoss:
       The copy introduces no reading position for them.
     - `field_actions`: Triggers on separate fields in input object order,
       keystroke before format. See also `Edited.removed_actions` for widgets.
+    - `retained_links`: Number of links left on the pages, including web links.
+    - `retained_bookmarks`: Number of entries in the surviving outline tree.
+    - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
     """
 
     fields: int
@@ -156,6 +161,9 @@ class StaticLoss:
     alternate_names: int
     unlinked_widgets: int
     field_actions: tuple[RemovedFieldAction, ...]
+    retained_links: int = 0
+    retained_bookmarks: int = 0
+    discarded_bookmarks: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -164,6 +172,9 @@ class StaticLoss:
             self.blank_widgets,
             self.alternate_names,
             self.unlinked_widgets,
+            self.retained_links,
+            self.retained_bookmarks,
+            self.discarded_bookmarks,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -569,10 +580,14 @@ def _receipt(
     pages: tuple[FlatPage, ...],
     removed: tuple[RemovedTrigger, ...],
     definitions: frozenset[tuple[int, int]],
-    opening: OpeningAction | None,
+    navigation: StaticNavigation,
 ) -> tuple[tuple[RemovedAction, ...], tuple[RemovedFieldAction, ...]]:
     """Match both ends of each binding. Navigation has no removal receipt."""
     failure = "unverified static copy actions"
+    retained = set(navigation.bindings)
+    actions = {(row.action, row.kind) for row in retained}
+    actions.update((ref, b"GoTo") for ref in navigation.detached)
+    actions.update((ref, b"JavaScript") for ref in definitions)
     if (
         active.misread
         or active.warnings
@@ -582,10 +597,10 @@ def _receipt(
         or active.xfa is not None
         or active.embedded_files != ()
         or active.embedded_streams != ()
-        or len(active.actions) != len(definitions) + int(opening is not None)
-        or {a.written_in for a in active.actions if a.kind == b"JavaScript"} != definitions
+        or len(active.actions) != len(actions)
+        or {(a.written_in, a.kind) for a in active.actions} != actions
         or any(a.next is not None for a in active.actions)
-        or len(active.triggers) != len(removed) + int(opening is not None)
+        or len(active.triggers) != len(removed) + len(retained)
     ):
         raise FlattenFailedError(detail=failure)
     widgets = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
@@ -596,21 +611,24 @@ def _receipt(
         if not 0 <= trigger.action < len(active.actions):
             raise FlattenFailedError(detail=failure)
         action = active.actions[trigger.action]
-        if (
-            opening is not None
-            and trigger.owner == opening.catalog
-            and action.written_in == opening.action
-            and trigger.place == ActionPlace.DOCUMENT
-            and trigger.event == b"OpenAction"
-            and trigger.page is None
-            and trigger.annotation is None
-            and action.kind == b"GoTo"
-        ):
-            opening = None
+        if trigger.place != ActionPlace.FIELD:
+            event = b"OpenAction" if trigger.place == ActionPlace.DOCUMENT else b"A"
+            if trigger.event != event or not isinstance(action.kind, bytes):
+                raise FlattenFailedError(detail=failure)
+            binding = NavigationAction(
+                trigger.place,
+                trigger.owner,
+                trigger.page,
+                trigger.annotation,
+                action.written_in,
+                action.kind,
+            )
+            if binding not in retained:
+                raise FlattenFailedError(detail=failure)
+            retained.remove(binding)
             continue
         if (
-            trigger.place != ActionPlace.FIELD
-            or trigger.event not in (b"K", b"F")
+            trigger.event not in (b"K", b"F")
             or action.kind != b"JavaScript"
             or (trigger.page, trigger.annotation, trigger.owner) not in expected
         ):
@@ -618,7 +636,7 @@ def _receipt(
         found.add(
             (trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in)
         )
-    if opening or len(found) != len(removed) or found != set(removed):
+    if retained or len(found) != len(removed) or found != set(removed):
         raise FlattenFailedError(detail=failure)
     on_widgets = []
     on_fields = []
@@ -674,7 +692,7 @@ def flattened(
                     pages,
                     written.removed,
                     written.action_objects,
-                    written.static.opening,
+                    written.static.navigation,
                 )
                 placements = [w for page in pages for w in page.widgets]
                 loss = StaticLoss(
@@ -682,8 +700,11 @@ def flattened(
                     widgets=len(placements),
                     blank_widgets=sum(w.stream is None for w in placements),
                     alternate_names=written.static.alternate_names,
-                    unlinked_widgets=len(placements) if written.static.tagged else 0,
+                    unlinked_widgets=len(placements) if written.static.unlinked else 0,
                     field_actions=field_actions,
+                    retained_links=written.static.navigation.links,
+                    retained_bookmarks=written.static.navigation.bookmarks,
+                    discarded_bookmarks=len(written.static.navigation.detached),
                 )
         if tuple(
             (i, w.generated)
@@ -713,10 +734,18 @@ def flattened(
                 raise FlattenFailedError(detail="changed geometry or annotation list")
             refs.append(_ref(page.ref))
         with result._access() as access:
-            opening = access.verify_flattened(tuple(refs), written)
+            navigation = access.verify_flattened(tuple(refs), written)
             if mode == "static":
-                if written.static is None or (opening is None) != (written.static.opening is None):
-                    raise FlattenFailedError(detail="changed static opening view")
-                _receipt(access.active_content(), (), (), frozenset(), opening)
+                if written.static is None or navigation is None:
+                    raise FlattenFailedError(detail="missing static navigation")
+                before = written.static.navigation
+                if (
+                    navigation.detached
+                    or navigation.links != before.links
+                    or navigation.bookmarks != before.bookmarks
+                    or len(navigation.bindings) != len(before.bindings)
+                ):
+                    raise FlattenFailedError(detail="changed static navigation")
+                _receipt(access.active_content(), (), (), frozenset(), navigation)
         _clean(result)
     return written.data, len(pages), tuple(generated), removed, loss

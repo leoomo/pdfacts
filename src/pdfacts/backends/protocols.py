@@ -242,18 +242,31 @@ class RemovedTrigger(NamedTuple):
     action: tuple[int, int]
 
 
-class OpeningAction(NamedTuple):
-    """Both ends of a retained local view in the current revision."""
+class NavigationAction(NamedTuple):
+    """Where one preserved action is bound in this particular file."""
 
-    catalog: tuple[int, int]
+    place: ActionPlace
+    owner: tuple[int, int]
+    page: int | None
+    annotation: int | None
     action: tuple[int, int]
+    kind: bytes
+
+
+class StaticNavigation(NamedTuple):
+    """The live inventory and any separate, unreferenced local definitions."""
+
+    bindings: tuple[NavigationAction, ...]
+    detached: frozenset[tuple[int, int]]
+    links: int
+    bookmarks: int
 
 
 @dataclass(frozen=True, slots=True)
 class StaticEvidence:
     alternate_names: int
-    tagged: bool
-    opening: OpeningAction | None
+    unlinked: bool
+    navigation: StaticNavigation
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +294,7 @@ class FormWriter(Protocol):
 
     def verify_flattened(
         self, pages: tuple[tuple[int, int], ...], written: Flattened
-    ) -> OpeningAction | None: ...
+    ) -> StaticNavigation | None: ...
 
     def subset_tags(self) -> frozenset[str]: ...
 

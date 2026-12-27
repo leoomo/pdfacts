@@ -2036,7 +2036,8 @@ Paint a supported AcroForm into a new PDF.
   a verified unchecked checkbox. The outline can differ from a viewer's.
   `"static"` snapshots saved artwork on supported forms and removes
   verified text-field actions without running them. A verified
-  local opening view can remain in the copy.
+  local opening view, bookmarks and links can remain in the copy.
+  Web links are still clickable. No link is followed.
 
 Inspect `Edited.static_loss` and `Edited.removed_actions` before
 sharing a static copy. The former counts lost form features and
@@ -2113,9 +2114,12 @@ class StaticLoss:
     alternate_names: int
     unlinked_widgets: int
     field_actions: tuple[RemovedFieldAction, ...]
+    retained_links: int = 0
+    retained_bookmarks: int = 0
+    discarded_bookmarks: int = 0
 ```
 
-What disappears from the input form when making a static snapshot.
+What a static snapshot removes and which navigation it preserves.
 
 - `fields`: Number of terminal fields, including their editable values.
 - `widgets`: Number of removed widgets.
@@ -2125,6 +2129,9 @@ What disappears from the input form when making a static snapshot.
   The copy introduces no reading position for them.
 - `field_actions`: Triggers on separate fields in input object order,
   keystroke before format. See also `Edited.removed_actions` for widgets.
+- `retained_links`: Number of links left on the pages, including web links.
+- `retained_bookmarks`: Number of entries in the surviving outline tree.
+- `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
 
 ### Edited
 
