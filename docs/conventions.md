@@ -2708,6 +2708,40 @@ All syntax budgets, document restrictions and saved-copy checks apply.
 The pair adds no drawing. Existing page artwork stays underneath and
 painted widgets keep their relative annotation order.
 
+### Explicitly off checkboxes and page shading
+
+On the development branch after 1.0, #374 adds three independent
+exceptions to [Flattening forms](#flattening-forms).
+
+- Checkboxes with different on names require a separate field that
+  itself declares `/FT /Btn` and `/V /Off`. Every child must explicitly
+  select `/AS /Off`. Each normal state dictionary must bind `Off` and
+  exactly one other name to distinct, readable Form streams. The on
+  names must be distinct across the entire group. The raw check permits
+  escaped spaces in the known unused name key of an inline `/AP /N`
+  dictionary. Only the selected Off streams are placed. A missing
+  state, a default or an inherited Off value cannot supply this proof.
+  Uniform checkboxes, radio selection and interactive filling keep
+  their previous state rules.
+- A button widget may repeat its immediate field's own `/FT`, `/Ff`
+  or `/V`. The parent must declare `/FT /Btn`. Each repeated entry must
+  match in both type and value, using direct names for type and value
+  and direct integers for flags. The written child list and parent
+  links must agree with the complete group found on the pages.
+  Other ownership exclusions still apply.
+- Page content outside text objects may contain `BX /name sh EX`
+  with exactly those operators and operands. The name must resolve
+  locally to an axial shading dictionary with four coordinates,
+  DeviceRGB or a three-component ICC profile, and an RGB exponential
+  function or a stitching function with up to 64 sampled parts.
+  Checks cover the resource binding and shape. The writer preserves
+  the original content and resources without evaluating functions or
+  validating profile data. Nested, incomplete and extended sections
+  and sections in Form streams remain unsupported.
+
+The usual visibility, action, structure, work, stream and saved-copy
+checks apply to all three cases.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

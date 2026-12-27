@@ -208,6 +208,8 @@ class FlatWidget:
     owner: tuple[int, int]
     stream: tuple[int, int] | None
     placement: bytes
+    checkbox_on: bytes | None
+    on_stream: tuple[int, int] | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -548,6 +548,28 @@ input and ordinary output, all inside painted widgets. The largest
 channel difference was 84. Public RGB `Page.render()` matched PDFium
 with forms and annotations disabled on every copy.
 
+**Explicit Off and compatibility sections (#374, after 1.0)**
+
+The constructed two-page case checks distinct coloured Off streams,
+repeated declarations on children in reverse page order, inherited
+shading resources and tagged placements. Tests also isolate the three
+exceptions, reject conflicting or incomplete evidence, and detect
+changed shading coordinates in the saved copy. Both synthetic pages
+matched exactly at scales 1, 1.5, 2 and 3.
+
+All 104 original forms matched their manifest hashes. Compared with
+#373, 18 existing successes kept identical output hashes and 85 refusals
+kept their first reasons. One previous incompatible checkbox refusal
+succeeded. Its five pages kept their geometry and one other annotation.
+All 69 fields and 94 widgets were absent on reopen. Each placement had
+its expected marked content reference and parent slot.
+
+At scales 1, 1.5, 2 and 3 respectively, 2, 239, 13 and 490 RGB pixels
+differed between that interactive original and the ordinary flattened
+copy. All differences were inside painted widgets, with a maximum
+channel change of one. Public RGB `Page.render()` agreed exactly with
+PDFium with forms and annotations disabled.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

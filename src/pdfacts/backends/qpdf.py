@@ -1264,7 +1264,7 @@ class QpdfDocument:
         with self._own_view() as pdf:
             local_view = isinstance(pdf.Root.get("/OpenAction"), pikepdf.Dictionary)
             _check_form_write(pdf, local_view=local_view)
-            _flat_tree(pdf, pages, local_view=local_view)
+            buttons = _flat_tree(pdf, pages, local_view=local_view)
             graph = _FlatGraph(tuple(p.page for p in pages))
             tags = None
             if "/StructTreeRoot" in pdf.Root:
@@ -1272,6 +1272,8 @@ class QpdfDocument:
                 tags.plan(pages)
                 graph.replacements = tags.replacements
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
+            for field, members, different in buttons:
+                syntax.buttons(field, members, different)
             graph.opening(pdf.Root, syntax.raw)
             changes = []
             for plan in pages:
@@ -3095,7 +3097,7 @@ class _FlatGraph(_FormResources):
             self.add(entry)
 
 
-def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
+def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool):
     """Consume the exact set of page widgets once from the original field tree."""
     form = pdf.Root.AcroForm
     if "/OCProperties" in pdf.Root or "/CO" in form:
@@ -3111,8 +3113,9 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
     by_owner = {}
     for plan in pages:
         for widget in plan.widgets:
-            by_owner.setdefault(widget.owner, set()).add(widget.widget)
+            by_owner.setdefault(widget.owner, {})[widget.widget] = widget
     seen = set()
+    buttons = []
 
     def visit(node, parent, depth):
         if (
@@ -3130,7 +3133,8 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
             raise EngineFailure(FailureKind.FORMAT, "invalid field parent")
         if (above.objgen if above is not None else None) != parent:
             raise EngineFailure(FailureKind.FORMAT, "inconsistent field parent")
-        wanted = by_owner.pop(node.objgen, None)
+        members = by_owner.pop(node.objgen, None)
+        wanted = set(members) if members is not None else None
         kids = node.get("/Kids")
         if kids is None:
             if wanted != {node.objgen} or node.get("/Subtype") != pikepdf.Name.Widget:
@@ -3138,6 +3142,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
             return
         if not isinstance(kids, pikepdf.Array) or not len(kids) or "/Subtype" in node:
             raise EngineFailure(FailureKind.FORMAT, "unsupported field children")
+        repeated = False
         for child in kids:
             if wanted is None:
                 visit(child, node.objgen, depth + 1)
@@ -3147,16 +3152,20 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
                 or child.get("/Subtype") != pikepdf.Name.Widget
                 or not isinstance(child.get("/Parent"), pikepdf.Dictionary)
                 or child.Parent.objgen != node.objgen
-                or any(
-                    k in child
-                    for k in ("/Kids", "/FT", "/Ff", "/T", "/V", "/DV", "/Opt", "/TI", "/I")
-                )
+                or any(k in child for k in ("/Kids", "/T", "/DV", "/Opt", "/TI", "/I"))
             ):
                 raise EngineFailure(FailureKind.FORMAT, "inconsistent field widget ownership")
             else:
+                repeated |= any(k in child for k in ("/FT", "/Ff", "/V"))
+                if repeated and _name_or_none(node.get("/FT")) != b"Btn":
+                    raise EngineFailure(FailureKind.FORMAT, "inconsistent field widget ownership")
                 wanted.remove(child.objgen)
         if wanted:
             raise EngineFailure(FailureKind.FORMAT, "incomplete field /Kids")
+        if members:
+            different = len({w.checkbox_on for w in members.values()}) > 1
+            if repeated or different:
+                buttons.append((node, members, different))
 
     if not isinstance(form.get("/Fields"), pikepdf.Array):
         raise EngineFailure(FailureKind.FORMAT, "missing field tree")
@@ -3164,6 +3173,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool) -> None:
         visit(root, None, 0)
     if by_owner:
         raise EngineFailure(FailureKind.FORMAT, "widget missing from field tree")
+    return buttons
 
 
 def _tag_check(condition, detail):
@@ -3459,6 +3469,32 @@ def _blank_keys(node, written, allowed):
         raise EngineFailure(FailureKind.FORMAT, "invalid blank text alignment")
 
 
+def _repeated_button_entries(field, parent, child, written):
+    """Direct names and integers only, with no inherited or defaulted copies."""
+    for key in (b"/FT", b"/V"):
+        if key in written:
+            value = _name_or_none(child.get(key.decode()))
+            if (
+                not value
+                or len(value) > 85
+                or value != _name_or_none(field.get(key.decode()))
+                or written[key] != b"/" + value
+                or parent.get(key) != written[key]
+            ):
+                return False
+    if b"/Ff" not in written:
+        return True
+    flags = _integer(child.get("/Ff"))
+    return (
+        flags is not None
+        and flags == _integer(field.get("/Ff"))
+        and all(
+            isinstance(d.get(b"/Ff"), _RawNumber) and d[b"/Ff"].length <= 10
+            for d in (parent, written)
+        )
+    )
+
+
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
@@ -3473,6 +3509,72 @@ class _FlatContent:
         self.active = set()
         self.work = 250000
         self.blank_nodes = set()
+
+    def buttons(self, field, members, different):
+        """Check written declarations only after exact page/tree membership."""
+        failure = "inconsistent field widget ownership"
+        parent = self.raw.dict_at(field.objgen)
+        kids = parent.get(b"/Kids")
+        if isinstance(kids, tuple) and kids == field.Kids.objgen:
+            kids = self.raw.value_at(kids)
+        if (
+            parent.get(b"/FT") != b"/Btn"
+            or _name_or_none(field.get("/FT")) != b"Btn"
+            or kids != [child.objgen for child in field.Kids]
+        ):
+            raise EngineFailure(FailureKind.FORMAT, failure)
+        off = parent.get(b"/V") == b"/Off" and _name_or_none(field.get("/V")) == b"Off"
+        if different and (
+            not off or len({w.checkbox_on for w in members.values()}) != len(members)
+        ):
+            raise EngineFailure(FailureKind.FORMAT, "incompatible checkbox states")
+        for child in field.Kids:
+            self.work -= 1
+            member = members[child.objgen]
+            on = member.checkbox_on
+            path = (b"/AP", b"/N", on) if off and on and b" " in on else ()
+            written = self.raw.value_at(child.objgen, off_path=path)
+            if (
+                self.work < 0
+                or not isinstance(written, dict)
+                or written.get(b"/Parent") != field.objgen
+                or written.get(b"/Subtype") != b"/Widget"
+                or written.keys() & {b"/Kids", b"/T", b"/DV", b"/Opt", b"/TI", b"/I", b"/A", b"/AA"}
+                or not _repeated_button_entries(field, parent, child, written)
+            ):
+                raise EngineFailure(FailureKind.FORMAT, failure)
+            if different:
+                self._off(child, written, member)
+
+    def _off(self, child, written, member):
+        failure = "incompatible checkbox states"
+        ap = child.get("/AP")
+        if not isinstance(ap, pikepdf.Dictionary) or not isinstance(
+            ap.get("/N"), pikepdf.Dictionary
+        ):
+            raise EngineFailure(FailureKind.FORMAT, failure)
+        raw_ap = _unwrap_dict(written.get(b"/AP"), ap, self.raw)
+        states = (
+            _unwrap_dict(raw_ap.get(b"/N"), ap.N, self.raw) if isinstance(raw_ap, dict) else None
+        )
+        if (
+            written.get(b"/AS") != b"/Off"
+            or _name_or_none(child.get("/AS")) != b"Off"
+            or not member.checkbox_on
+            or member.on_stream is None
+            or member.on_stream == member.stream
+            or states != {b"/Off": member.stream, b"/" + member.checkbox_on: member.on_stream}
+            or len(ap.N) != 2
+        ):
+            raise EngineFailure(FailureKind.FORMAT, failure)
+        for key, stream in ap.N.items():
+            if (
+                not isinstance(stream, pikepdf.Stream)
+                or states.get(_pdf_name_key_bytes(key)) != stream.objgen
+            ):
+                raise EngineFailure(FailureKind.FORMAT, failure)
+            # The selected stream is also checked against the page plan.
+            self.form(stream)
 
     def blank_text(self, widget, owner):
         """Check the original dictionaries, even values shadowed by a nearer field.
@@ -3632,18 +3734,34 @@ class _FlatContent:
         marked = set()
         states = None
         checked_states = set()
+        compatibility = None
+        shadings = None
+        checked_shadings = set()
 
         def read(op, values, count):
-            nonlocal states
+            nonlocal states, compatibility, shadings
             self.work -= 1
             if (
                 self.work < 0
                 or op not in _OPERATORS
-                or op in ("BI", "ID", "EI", "BX", "EX", "DP", "d0", "d1")
+                or op in ("BI", "ID", "EI", "DP", "d0", "d1")
+                or (compatibility is not None and op != compatibility)
                 or count != len(values)
                 or not _well_formed(op, values, count)
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unsupported graphics content")
+            # Never skip operators in a compatibility section. The one
+            # permitted call still goes through the normal resource checks.
+            if op == "BX":
+                if count or form is not None or balance["BT"] or sum(balance.values()) >= 64:
+                    raise EngineFailure(FailureKind.FORMAT, "unsupported compatibility section")
+                compatibility = "sh"
+                return
+            if op == "EX":
+                if count or compatibility != "EX":
+                    raise EngineFailure(FailureKind.FORMAT, "unbalanced compatibility section")
+                compatibility = None
+                return
             if op == "BDC":
                 props = values[1] if count == 2 else None
                 if isinstance(props, pikepdf.Name):
@@ -3728,7 +3846,19 @@ class _FlatContent:
                     raise EngineFailure(
                         FailureKind.FORMAT, "missing or unsupported resource binding"
                     )
-                if op == "Do":
+                if op == "sh" and compatibility == "sh":
+                    if bytes(name) not in checked_shadings:
+                        if shadings is None and isinstance(raw_res, dict):
+                            shadings = _unwrap_dict(raw_res.get(b"/Shading"), group, self.raw)
+                        if (
+                            not isinstance(shadings, dict)
+                            or not 1 <= len(bytes(name)) - 1 <= 85
+                            or not self._axial_shading(obj, shadings.get(bytes(name)))
+                        ):
+                            raise EngineFailure(FailureKind.FORMAT, "unverified shading binding")
+                        checked_shadings.add(bytes(name))
+                    compatibility = "EX"
+                elif op == "Do":
                     if not isinstance(obj, pikepdf.Stream) or "/OC" in obj:
                         raise EngineFailure(FailureKind.FORMAT, "invalid XObject")
                     if obj.get("/Subtype") != pikepdf.Name.Image:
@@ -3769,11 +3899,79 @@ class _FlatContent:
                 long_flag=long,
                 lookups=_PARSE_LOOKUPS | _PATTERN_LOOKUPS | {"sh", "BDC"},
             )
-        if fault or caught or any(balance.values()) or images or any(end) or any(long):
+        if (
+            fault
+            or caught
+            or compatibility
+            or any(balance.values())
+            or images
+            or any(end)
+            or any(long)
+        ):
             raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
         if expected is not None and marked != expected:
             raise EngineFailure(FailureKind.FORMAT, "missing marked page content")
         return max((self.form(child) for child in nested), default=0)
+
+    def _axial_shading(self, obj, entry):
+        """Verify the binding and resource kind. Preserve the shading verbatim."""
+        if not isinstance(obj, pikepdf.Dictionary):
+            return False
+        written = _unwrap_dict(entry, obj, self.raw)
+        if (
+            not isinstance(written, dict)
+            or written.keys() != {_pdf_name_key_bytes(key) for key in obj.keys()}
+            or b"/OC" in written
+            or _integer(obj.get("/ShadingType")) != 2
+            or not isinstance(obj.get("/Coords"), pikepdf.Array)
+            or not _numbers(obj.Coords, 4)
+            or (
+                "/Extend" in obj
+                and (
+                    not isinstance(obj.Extend, pikepdf.Array)
+                    or len(obj.Extend) != 2
+                    or not all(isinstance(v, bool) for v in obj.Extend)
+                )
+            )
+        ):
+            return False
+        space = obj.get("/ColorSpace")
+        function = obj.get("/Function")
+        if not (
+            _name_or_none(space) == b"DeviceRGB"
+            or (
+                isinstance(space, pikepdf.Array)
+                and len(space) == 2
+                and _name_or_none(space[0]) == b"ICCBased"
+                and isinstance(space[1], pikepdf.Stream)
+                and _integer(space[1].get("/N")) == 3
+            )
+        ) or not (
+            isinstance(function, pikepdf.Dictionary)
+            and isinstance(function.get("/Domain"), pikepdf.Array)
+            and _numbers(function.Domain, 2)
+        ):
+            return False
+        kind = _integer(function.get("/FunctionType"))
+        if kind == 2:
+            return _number(function.get("/N")) is not None and all(
+                isinstance(function.get(k), pikepdf.Array) and _numbers(function[k], 3)
+                for k in ("/C0", "/C1")
+            )
+        parts = function.get("/Functions")
+        return (
+            kind == 3
+            and isinstance(parts, pikepdf.Array)
+            and 1 <= len(parts) <= 64
+            and isinstance(function.get("/Bounds"), pikepdf.Array)
+            and _numbers(function.Bounds, len(parts) - 1)
+            and isinstance(function.get("/Encode"), pikepdf.Array)
+            and _numbers(function.Encode, 2 * len(parts))
+            and all(
+                isinstance(f, pikepdf.Stream) and _integer(f.get("/FunctionType")) == 0
+                for f in parts
+            )
+        )
 
     def _graphics_state(self, obj, entry):
         if not isinstance(obj, pikepdf.Dictionary):
@@ -10310,14 +10508,14 @@ def _rawskip(buf: bytes, pos: int) -> int:
     return _RAW_SKIP_RE.match(buf, pos).end()
 
 
-def _rawname(buf: bytes, pos: int) -> tuple[bytes, int]:
+def _rawname(buf: bytes, pos: int, *, off_key: bytes | None = None) -> tuple[bytes, int]:
     """A PDF name with its leading slash, '#XX' decoded to the byte it spells
     (so it equals bytes(pikepdf.Name) for the same name).
 
     Refuses a name holding any byte outside printable ASCII 0x21..0x7E once
     '#XX' escapes are decoded, whether that byte was written literally or as an
-    escape (round 5 rule (1)): PDFium and QPDF read such names otherwise, and
-    telling literal bytes from escapes is not attempted."""
+    escape (round 5 rule (1)). Only the unused button key in the explicit
+    Off check may contain escaped spaces. It never selects artwork."""
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
     end = m.end() if m is not None else pos + 1
@@ -10334,7 +10532,9 @@ def _rawname(buf: bytes, pos: int) -> tuple[bytes, int]:
             last = hm.end()
         out += body[last:]
         body = bytes(out)
-    if _RAW_BAD_NAME_BYTE_RE.search(body) is not None:
+    if _RAW_BAD_NAME_BYTE_RE.search(body) is not None and not (
+        off_key == body and all(32 <= c <= 126 for c in body)
+    ):
         raise _CannotCount("a byte outside 0x21..0x7E in a name of the raw syntax")
     return b"/" + body, end
 
@@ -10380,7 +10580,9 @@ def _strict_uint(buf: bytes, pos: int, end: int | None = None) -> tuple[int, int
     return int(m.group()), e
 
 
-def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
+def _rawvalue(
+    buf: bytes, pos: int, depth: int, *, off_path: tuple[bytes, ...] = ()
+) -> tuple[object, int]:
     """One value from raw PDF syntax and the position after it. Values come
     back in a small alphabet: a reference as a (number, generation) tuple
     (_RawRef carrying token lengths), a name as
@@ -10409,10 +10611,11 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
                     return out, p + 2
                 if p >= n or buf[p] != 0x2F:
                     raise _CannotCount("raw dictionary entry does not start with a name")
-                key, p = _rawname(buf, p)
+                key, p = _rawname(buf, p, off_key=off_path[0] if len(off_path) == 1 else None)
                 if key in out:
                     raise _CannotCount("duplicate key in a raw dictionary")
-                value, p = _rawvalue(buf, p, depth + 1)
+                path = off_path[1:] if len(off_path) > 1 and off_path[0] == key else ()
+                value, p = _rawvalue(buf, p, depth + 1, off_path=path)
                 out[key] = value
                 if len(out) > 4096:
                     raise _CannotCount("raw dictionary has more than 4096 entries")
@@ -10478,7 +10681,9 @@ def _rawvalue(buf: bytes, pos: int, depth: int) -> tuple[object, int]:
     return (None if buf[pos:p] == b"null" else _RAW_OTHER), p
 
 
-def _raw_object_after_header(buf: bytes, offset: int, num: int, gen: int) -> tuple[object, int]:
+def _raw_object_after_header(
+    buf: bytes, offset: int, num: int, gen: int, *, off_path: tuple[bytes, ...] = ()
+) -> tuple[object, int]:
     p = _rawskip(buf, offset)
     onum, p = _rawint_token(buf, p)
     p = _rawskip(buf, p)
@@ -10492,7 +10697,7 @@ def _raw_object_after_header(buf: bytes, offset: int, num: int, gen: int) -> tup
         or (p + 3 < n and not _raw_boundary(buf[p + 3]))
     ):
         raise _CannotCount("xref offset does not begin the object the reference names")
-    return _rawvalue(buf, p + 3, 0)
+    return _rawvalue(buf, p + 3, 0, off_path=off_path)
 
 
 class _RawObjects:
@@ -10534,11 +10739,13 @@ class _RawObjects:
             )
         return value
 
-    def value_at(self, objgen: tuple[int, int]) -> object:
+    def value_at(self, objgen: tuple[int, int], *, off_path: tuple[bytes, ...] = ()) -> object:
         """The raw parsed value of an object (dictionary, array or scalar), so
         indirect `/Contents` array bodies can be checked before QPDF resolves
         their members (#169 round 9). Cached per clean view like `dict_at`."""
-        if objgen in self._dicts:
+        # A narrowly permitted unused state key must never enter or
+        # consult the cache for the general raw syntax checks.
+        if not off_path and objgen in self._dicts:
             return self._dicts[objgen]
         if self._table is None:
             self._table = self.view.get_xref_table()
@@ -10549,12 +10756,14 @@ class _RawObjects:
             )
         num, gen = objgen
         if entry.type == 1 and entry.offset is not None:
-            value, _ = _raw_object_after_header(self.data, entry.offset, num, gen)
+            value, _ = _raw_object_after_header(
+                self.data, entry.offset, num, gen, off_path=off_path
+            )
         elif entry.type == 2:
-            value = self._from_objstm(entry, num)
+            value = self._from_objstm(entry, num, off_path=off_path)
         else:
             raise _CannotCount("reference names an object the xref does not hold directly")
-        if len(self._dicts) < 4096:
+        if not off_path and len(self._dicts) < 4096:
             self._dicts[objgen] = value
         return value
 
@@ -10609,7 +10818,7 @@ class _RawObjects:
             self._check_objstm_container(stm_num)
         self._objstm_prechecked = True
 
-    def _from_objstm(self, entry, num: int) -> object:
+    def _from_objstm(self, entry, num: int, *, off_path: tuple[bytes, ...] = ()) -> object:
         stm_num = entry.obj_stream_number
         index = entry.obj_stream_index
         if not isinstance(stm_num, int) or not isinstance(index, int):
@@ -10641,7 +10850,7 @@ class _RawObjects:
         offset = first + rels[index]
         if not (0 <= offset < len(body)):
             raise _CannotCount("an object stream entry's offset is outside its data")
-        value, end = _rawvalue(body, offset, 0)
+        value, end = _rawvalue(body, offset, 0, off_path=off_path)
         if isinstance(value, dict):
             # As _read_otherwise: an object stream holds no stream objects.
             after = _rawskip(body, end)

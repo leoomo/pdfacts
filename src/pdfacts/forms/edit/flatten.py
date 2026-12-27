@@ -196,6 +196,22 @@ def _page(
         ):
             raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
         boxes.append((rect, blank))
+        # A non-uniform checkbox group also needs evidence for the
+        # unselected state. Reuse this page's bounded appearance read.
+        on = on_stream = None
+        if owner.type is FieldType.CHECKBOX and isinstance(widget.states, tuple):
+            on = next(s for s in widget.states if s.raw != b"Off")
+            rows = normal[widget.ref]
+            if len(rows) == 2:
+                for row in rows:
+                    if (
+                        row.state == on
+                        and isinstance(row.data, bytes)
+                        and isinstance(row.ref, ObjectRef)
+                        and isinstance(row.bbox, Rect)
+                        and not isinstance(row.matrix, Unknown)
+                    ):
+                        on_stream = _ref(row.ref)
         result.append(
             FlatWidget(
                 widget.ref.annotation_index,
@@ -203,6 +219,8 @@ def _page(
                 _ref(owner.ref),
                 _ref(art.ref) if art is not None else None,
                 _place(rect, art) if art is not None else b"",
+                on.raw if on is not None else None,
+                on_stream,
             )
         )
     return FlatPage(_ref(page.ref), count, tuple(result))
@@ -259,7 +277,11 @@ def _plan(doc: Document) -> tuple[FlatPage, ...]:
         if ref not in names:
             raise FlattenFailedError(detail="field without a page widget")
         if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
-            if owner.type is FieldType.CHECKBOX and len(names[ref]) != 1:
+            if (
+                owner.type is FieldType.CHECKBOX
+                and len(names[ref]) != 1
+                and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
+            ):
                 raise FlattenFailedError(detail="incompatible checkbox states")
             if owner.value is not None and (
                 not isinstance(owner.value, Name)

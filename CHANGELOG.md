@@ -70,6 +70,11 @@ may break callers.
   when both are verified blank (#370). A widget still cannot overlap
   a painted widget or a retained annotation.
 
+- `FlattenForms()` accepts distinct checkbox on names when every
+  widget explicitly selects verified Off artwork, matching button
+  declarations repeated on widgets, and a single verified axial
+  shading call inside a page compatibility section (#374).
+
 ## Unreleased
 
 ### Added
