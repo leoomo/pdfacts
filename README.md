@@ -529,6 +529,12 @@ rollover drawings never supply the missing state. Other restrictions
 still apply to the entire form. Omit the mode or use `mode="strict"`
 to require saved artwork.
 
+On a tagged form, compatible mode can also keep a
+[structure-only strikeout](https://github.com/leoomo/pdfacts/blob/forms/flatten-structure-strikeout/docs/conventions.md#structure-only-strikeout)
+and its closed popup. They stay outside the page annotation lists. The
+copy retains their metadata and drawing even though you cannot see them
+in a page preview. Flattening does not sanitize a file.
+
 ## Two engines, one answer
 
 | Engine | Binding | Used for |

@@ -239,6 +239,8 @@ class Flattened:
     # Page index and placement names, independent of save-time object numbers.
     grouped: tuple[tuple[int, tuple[str, ...]], ...]
     generated: tuple[tuple[int, str, OffAppearance], ...] = ()
+    # Structure-only annotation key, page index and original marked-content ID.
+    retained: tuple[int, int, int] | None = None
 
 
 class FormWriter(Protocol):
@@ -246,7 +248,7 @@ class FormWriter(Protocol):
 
     incremental_save: bool
 
-    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened: ...
+    def write_flattened(self, pages: tuple[FlatPage, ...], compatible: bool) -> Flattened: ...
 
     def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None: ...
 

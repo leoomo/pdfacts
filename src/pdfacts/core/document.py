@@ -291,10 +291,10 @@ class FeatureAccess:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
 
-    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened:
+    def write_flattened(self, pages: tuple[FlatPage, ...], compatible: bool) -> Flattened:
         writer: FormWriter = self._qpdf_ready()
         return _translated(
-            lambda: writer.write_flattened(pages),
+            lambda: writer.write_flattened(pages, compatible),
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 

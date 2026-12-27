@@ -270,8 +270,8 @@ def test_planned_paint_and_placement_are_verified_after_save(monkeypatch, old, n
 
     write = QpdfDocument.write_flattened
 
-    def corrupt(self, pages):
-        written = write(self, pages)
+    def corrupt(*args):
+        written = write(*args)
         assert written.data.count(old) == 1
         return replace(written, data=written.data.replace(old, new))
 

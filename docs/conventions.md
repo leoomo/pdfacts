@@ -2904,6 +2904,58 @@ order, each once. It is empty for strict flattening, compatible
 flattening without generation and other operations. The receipt belongs
 to the checked edit result. Input facts and QPDF warnings stay unchanged.
 
+### Structure-only strikeout
+
+On the development branch after 1.0, #384 adds a second case for
+`FlattenForms(mode="compatible")`. It qualifies only the requirement in
+[Flattening tagged forms](#flattening-tagged-forms) that every annotation
+key belong to a page annotation. The default and explicit strict calls
+still refuse an unclaimed key.
+
+- There may be exactly one additional parent-tree key. Its indirect
+  standard `/Annot` element must occur once in the logical tree, with a
+  matching parent and an explicit page. Its direct `/K` array holds a
+  direct `/OBJR` followed by one integer MCID. The object reference
+  contains only its type and target. The original indirect page parent
+  array at that MCID must identify the same element. The existing
+  content on that page must declare the ID exactly once.
+- The target is an indirect `/StrikeOut` with that `/StructParent`,
+  flags 4, one rectangular quadrilateral and an RGB colour. Its sole
+  normal appearance is a self-contained Form with the same box,
+  translated to the origin, and one horizontal RGB stroke. Only
+  the optional PDF procedure set is supported in its resources. The
+  annotation can have direct string author, subject, name, contents,
+  creation date and modification date entries.
+- The indirect `/Popup` has flags 28, an explicit `/Open false` and
+  a reciprocal parent link. Both objects have bounded positive
+  rectangles. Neither has a page pointer or appears in any page's
+  annotation array. No new annotation, page call or logical child
+  is made for either. Both remain reachable through their existing
+  structure links, including metadata and stored drawing bytes.
+- Verify written references and resolved objects across the active
+  cross-reference table, including objects outside the logical tree.
+  Check reference counts for the element, original page array, number
+  tree nodes, pair and appearance. Refuse extra owners, unsupported
+  entries, unlinked widgets, action dictionaries and script indicators.
+  A direct layout attribute dictionary on a structure element may
+  contain only its owner, box, placement and line height. Opening
+  actions are outside this exception.
+- Limit this extra check to 4,096 cross-reference entries. Direct
+  values may nest 32 levels. Their visits, the trailer and the
+  repeated page membership checks share the 131,072 structure visits.
+  Charge each referenced object stream once and the retained appearance
+  against the existing 32 MiB decoded budget. Each is limited to 8 MiB
+  stored and decoded, with at most 4,096 entries per object stream.
+  The simple stroke program is limited to 1,024 decoded bytes.
+  All other placement, warning, document and resource checks still apply.
+
+On reopen, reconstruct the association and repeat these checks.
+Compare the key, page and MCID, and verify the full structure
+fingerprint including logical order, shared identities and artwork
+across object renumbering. This retention adds nothing to
+`Edited.generated_appearances`. The copy retains data that ordinary
+page display does not show. Flattening does not sanitize or redact it.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

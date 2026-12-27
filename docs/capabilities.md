@@ -42,6 +42,7 @@ on. Three states are used throughout:
 | Retaining tagged widget associations (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
 | Flattening blank text fields (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
 | Drawing a missing unchecked checkbox (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
+| Retaining a structure-only strikeout (`FLATTEN_FORMS`, development branch after 1.0) | proven for the [compatible strikeout case](conventions.md#structure-only-strikeout) | `tests/test_flatten_strikeout.py` and the [strikeout checks](#structure-only-strikeout-checks) below |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
@@ -715,6 +716,45 @@ and 3,348 pixels at those scales, all within painted widgets. The
 largest channel difference was 84. On both the synthetic comparison
 and these copies, public RGB rendering matched PDFium with forms and
 annotations disabled at every scale.
+
+## Structure-only strikeout checks
+
+On the development branch after 1.0 (#384), constructed tagged forms
+exercise direct and branching number trees, compressed objects,
+an existing marked span, the reciprocal popup, unrelated page links
+and saved drawing bytes. Tests also cover hidden entries, actions,
+extra references, changed logical order, a popup added to a page after
+writing, and graph and stream limits. Both pages of a synthetic example
+matched pixel for pixel at scales 1, 1.5, 2 and 3.
+
+All 104 original forms matched their manifest hashes. Compared with
+#383, the default and explicit strict calls kept all 20 successful
+hashes and all 84 refusal details. Compatible mode kept the 20 hashes
+and 83 refusal details. One additional form completed, bringing the
+total to 21. No generated appearances were reported.
+
+The six new pages kept their geometry. All 121 widget references became
+marked content at their original logical positions, with unchanged
+stored and decoded appearance bytes. An independent comparison checked
+535 structure nodes including the root, 331 original integer children
+and 1,291 original parent array slots. The 128 parent keys became seven,
+one per page and one for the strikeout. Its metadata, original marked
+span, drawing and closed popup survived object renumbering. Neither
+annotation occurred in any page annotation array before or after.
+
+| Scale | RGB pixels compared | Changed within widgets | Changed elsewhere | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 3,010,992 | 0 | 0 | 0 |
+| 1.5 | 6,767,154 | 9 | 0 | 1 |
+| 2 | 12,033,864 | 3 | 0 | 1 |
+| 3 | 27,068,616 | 43 | 0 | 1 |
+
+These counts compare PDFium with widgets and annotations enabled on
+the input against ordinary output with both disabled. Public RGB
+`Page.render()` agreed exactly with that ordinary output throughout.
+Neither the strikeout nor the popup rectangle contained a changed
+pixel. Enabling annotations and forms on the saved copy changed no
+pixels on any page at any of the four scales.
 
 ## Milestone M0: install gate
 

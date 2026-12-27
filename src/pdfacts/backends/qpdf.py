@@ -1260,7 +1260,7 @@ class QpdfDocument:
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
 
-    def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened:
+    def write_flattened(self, pages: tuple[FlatPage, ...], compatible: bool) -> Flattened:
         with self._own_view() as pdf:
             local_view = isinstance(pdf.Root.get("/OpenAction"), pikepdf.Dictionary)
             _check_form_write(pdf, local_view=local_view)
@@ -1268,7 +1268,7 @@ class QpdfDocument:
             graph = _FlatGraph(tuple(p.page for p in pages))
             tags = None
             if "/StructTreeRoot" in pdf.Root:
-                tags = _FlatTags(pdf, graph.positions)
+                tags = _FlatTags(pdf, graph.positions, compatible)
                 tags.plan(pages)
                 graph.replacements = tags.replacements
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
@@ -1310,7 +1310,11 @@ class QpdfDocument:
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned flattening the form")
             return Flattened(
-                written.getvalue(), expected, tuple(syntax.grouped.items()), tuple(syntax.generated)
+                written.getvalue(),
+                expected,
+                tuple(syntax.grouped.items()),
+                tuple(syntax.generated),
+                tags.retained if tags else None,
             )
 
     def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
@@ -1328,7 +1332,11 @@ class QpdfDocument:
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
                 # the IDs the actual page streams declare after the rewrite.
-                tags = _FlatTags(pdf, graph.positions)
+                tags = _FlatTags(pdf, graph.positions, written.retained is not None)
+            _tag_check(
+                (tags.retained if tags else None) == written.retained,
+                "changed structure-only annotation association",
+            )
             syntax = None
             if tags is not None or groups or drawn:
                 syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
@@ -3220,15 +3228,318 @@ def _tag_key(value):
     return key
 
 
+def _strike_check(ok):
+    _tag_check(ok, "unverified structure-only strikeout")
+
+
+def _strike_dict(obj, required, optional=()):
+    """Keys including any nulls QPDF's lookup would otherwise skip."""
+    _strike_check(isinstance(obj, pikepdf.Dictionary))
+    keys = set(obj.keys())
+    _strike_check(set(required) <= keys <= set(required).union(optional))
+    _strike_check(keys == {key for key, _ in obj.items()})
+
+
+def _strike_vector(obj, length):
+    _strike_check(isinstance(obj, pikepdf.Array) and not obj.is_indirect and len(obj) == length)
+    values = _numbers_of(obj)
+    _strike_check(values is not None and all(abs(v) <= 1e6 for v in values))
+    return values
+
+
+def _strike_rect(obj):
+    rect = _strike_vector(obj, 4)
+    _strike_check(min(rect[2] - rect[0], rect[3] - rect[1]) >= 0.001)
+    return rect
+
+
+class _StructureStrike:
+    """One closed, unlisted annotation pair. Check again on the saved graph."""
+
+    def __init__(self, tags, key, elem):
+        self.owner = elem.objgen
+        _strike_dict(elem, {"/S", "/K", "/Pg", "/P"}, {"/Type"})
+        _strike_check(
+            elem.is_indirect
+            and isinstance(elem.Pg, pikepdf.Dictionary)
+            and elem.Pg.objgen in tags.page_keys
+            and isinstance(elem.P, pikepdf.Dictionary)
+            and ("/Pg" not in elem.P or elem.P.Pg.objgen == elem.Pg.objgen)
+            and isinstance(elem.K, pikepdf.Array)
+            and not elem.K.is_indirect
+            and len(elem.K) == 2
+        )
+        objr, mcid = elem.K
+        _strike_dict(objr, {"/Type", "/Obj"})
+        _strike_check(
+            not objr.is_indirect
+            and objr.Type == pikepdf.Name.OBJR
+            and tags.owners.get((elem.Pg.objgen, _tag_key(mcid))) == elem.objgen
+            and all(
+                k != "/Annot" for k, _ in tags.tree.get("/RoleMap", pikepdf.Dictionary()).items()
+            )
+        )
+        # Keep the original row even when plan() builds the extended page array.
+        self.row = tags.entries[tags.page_keys[elem.Pg.objgen]]
+        _strike_check(self.row.is_indirect)
+        self.mark = a = objr.Obj
+        strings = {"/CreationDate", "/M", "/NM", "/T", "/Subj", "/Contents"}
+        _strike_dict(
+            a,
+            {
+                "/Type",
+                "/Subtype",
+                "/F",
+                "/Rect",
+                "/C",
+                "/QuadPoints",
+                "/AP",
+                "/Popup",
+                "/StructParent",
+            },
+            strings,
+        )
+        _strike_check(
+            a.is_indirect
+            and a.objgen not in tags.objects
+            and a.Type == pikepdf.Name.Annot
+            and a.Subtype == pikepdf.Name.StrikeOut
+            and _integer(a.F) == 4
+            and _tag_key(a.StructParent) == key
+            and all(
+                isinstance(a[k], pikepdf.String) and not a[k].is_indirect for k in strings if k in a
+            )
+        )
+        self.rect = x0, y0, x1, y1 = _strike_rect(a.Rect)
+        left, top, right, top2, left2, bottom, right2, bottom2 = _strike_vector(a.QuadPoints, 8)
+        _strike_check(
+            (left, top, right, bottom) == (left2, top2, right2, bottom2)
+            and x0 <= left < right <= x1
+            and y0 <= bottom < top <= y1
+            and all(0 <= c <= 1 for c in _strike_vector(a.C, 3))
+        )
+        pop = a.Popup
+        _strike_dict(pop, {"/Type", "/Subtype", "/F", "/Rect", "/Parent", "/Open"})
+        _strike_check(
+            pop.is_indirect
+            and pop.Type == pikepdf.Name.Annot
+            and pop.Subtype == pikepdf.Name.Popup
+            and _integer(pop.F) == 28
+            and pop.Open is False
+            and isinstance(pop.Parent, pikepdf.Dictionary)
+            and pop.Parent.objgen == a.objgen
+        )
+        _strike_rect(pop.Rect)
+        _strike_dict(a.AP, {"/N"})
+        _strike_check(not a.AP.is_indirect and isinstance(a.AP.N, pikepdf.Stream))
+        # References in the current xref, including unlisted objects. The
+        # element occurs in logical /K, annotation /Nums and one MCID slot.
+        # At this point only the structure root and number tree have
+        # been visited. No other owner may retain a stale number tree.
+        self.incoming = {ref: 1 for ref in tags.seen if ref != tags.tree.objgen}
+        self.incoming.update(
+            {
+                elem.objgen: 3,
+                self.row.objgen: 1,
+                a.objgen: 2,
+                pop.objgen: 1,
+                a.AP.N.objgen: 1,
+            }
+        )
+        self.annotation_keys = {ref: info[1] for ref, info in tags.objects.items()}
+        self.annotation_keys[a.objgen] = key
+
+    def _visit(self, tags, original, obj, depth=0):
+        """One pass over direct values. Count references without following cycles."""
+        tags._spend(1)
+        _strike_check(depth <= 32)
+        if isinstance(original, tuple):
+            ref = _strict_ref_pair(original)
+            _strike_check(isinstance(obj, pikepdf.Object) and obj.objgen == ref)
+            if ref in self.incoming:
+                self.incoming[ref] -= 1
+            return
+        if depth and isinstance(obj, pikepdf.Object):
+            _strike_check(not obj.is_indirect)
+        if isinstance(original, list):
+            _strike_check(isinstance(obj, pikepdf.Array) and len(original) == len(obj))
+            for part, value in zip(original, obj, strict=True):
+                self._visit(tags, part, value, depth + 1)
+        elif isinstance(original, dict):
+            _strike_check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
+            entries = {_pdf_name_key_bytes(k): v for k, v in obj.items()}
+            _strike_check(entries.keys() == original.keys())
+            if obj.objgen in tags.page_keys and b"/Annots" in original:
+                # Check every page, including pages without widgets. Even a
+                # closed popup cannot be retained as a page annotation here.
+                annots = entries[b"/Annots"]
+                _strike_check(isinstance(annots, pikepdf.Array))
+                tags._spend(len(annots))
+                pair = (self.mark.objgen, self.mark.Popup.objgen)
+                _strike_check(all(item.objgen not in pair for item in annots))
+            if obj.objgen == self.owner:
+                mcid = original[b"/K"][1]
+                _strike_check(isinstance(mcid, _RawNumber) and mcid.length <= 10)
+            if obj.objgen in (self.mark.objgen, self.mark.Popup.objgen):
+                flags = original[b"/F"]
+                _strike_check(isinstance(flags, _RawNumber) and flags.length <= 10)
+            # Layout attributes in a logical element are not action dictionaries.
+            if b"/A" in original:
+                attr = original[b"/A"]
+                _strike_check(
+                    obj.objgen in tags.seen
+                    and b"/S" in original
+                    and isinstance(attr, dict)
+                    and attr.get(b"/O") == b"/Layout"
+                    and attr.keys() <= {b"/O", b"/BBox", b"/Placement", b"/LineHeight"}
+                )
+            _strike_check(
+                not original.keys() & {b"/AA", b"/JS", b"/JavaScript", b"/OpenAction"}
+                and not _subtype_is(obj.get("/Type"), b"Action")
+                and not isinstance(obj.get("/S"), pikepdf.String)
+                and _name_or_none(obj.get("/S")) not in _ACTION_KINDS
+            )
+            if _subtype_is(obj.get("/Subtype"), b"Widget"):
+                _strike_check(obj.objgen in self.annotation_keys)
+            for key, part in original.items():
+                value = entries[key]
+                if key in (b"/StructParent", b"/StructParents"):
+                    _strike_check(isinstance(part, _RawNumber) and part.length <= 10)
+                    owners = self.annotation_keys if key == b"/StructParent" else tags.page_keys
+                    _strike_check(_tag_key(value) == owners.get(obj.objgen))
+                self._visit(tags, part, value, depth + 1)
+        elif isinstance(original, bytes):
+            _strike_check(isinstance(obj, pikepdf.Name) and bytes(obj) == original)
+        elif isinstance(original, _RawNumber):
+            _strike_check(original.length <= 32 and _number(obj) is not None)
+        elif original is None:
+            _strike_check(obj is None)
+        else:
+            _strike_check(isinstance(obj, (bool, pikepdf.String)))
+
+    def _trailer(self, tags, obj, depth=0):
+        tags._spend(1)
+        _strike_check(depth <= 32)
+        if isinstance(obj, pikepdf.Object) and obj.is_indirect:
+            _strike_check(obj.objgen not in self.incoming)
+        elif isinstance(obj, pikepdf.Dictionary):
+            for key, value in obj.items():
+                _strike_check(key not in ("/A", "/AA", "/JS", "/JavaScript", "/OpenAction", "/S"))
+                self._trailer(tags, value, depth + 1)
+        elif isinstance(obj, pikepdf.Array):
+            for value in obj:
+                self._trailer(tags, value, depth + 1)
+
+    def verify(self, syntax):
+        pdf = syntax.pdf
+        table = pdf.get_xref_table()
+        _tag_check(len(table) <= 4096, "excessive structure-only annotation graph")
+        # Charge each compressed container once. Visit its entries together
+        # to stay within the raw reader's one-container cache.
+        containers = {e.obj_stream_number for e in table.values() if e.type == 2}
+        for number in containers:
+            stream = pdf.get_object((number, 0))
+            _strike_check(
+                isinstance(stream, pikepdf.Stream)
+                and _integer(stream.get("/N")) in range(1, 4097)
+                and _integer(stream.get("/Length")) in range(1, 8 * 1024 * 1024 + 1)
+            )
+            data, _, _ = _stream_under_bound(
+                stream, min(8 * 1024 * 1024, syntax.remaining), syntax.filters
+            )
+            _tag_check(data is not None, "unsupported or excessive strikeout object stream")
+            syntax.remaining -= len(data)
+        syntax.raw.precheck_objstm_containers()
+        for ref, entry in sorted(
+            table.items(), key=lambda item: item[1].obj_stream_number if item[1].type == 2 else -1
+        ):
+            if entry.type:
+                self._visit(syntax.tags, syntax.raw.value_at(ref), pdf.get_object(ref))
+        # A traditional trailer is outside the indirect-object walk.
+        _strike_check(
+            set(pdf.trailer.keys())
+            <= {
+                "/Size",
+                "/Root",
+                "/Info",
+                "/ID",
+                "/Prev",
+                "/XRefStm",
+                "/Type",
+                "/W",
+                "/Length",
+                "/Index",
+                "/Filter",
+                "/DecodeParms",
+            }
+        )
+        self._trailer(syntax.tags, pdf.trailer)
+        _strike_check(not any(self.incoming.values()))
+        self._appearance(syntax)
+
+    def _appearance(self, syntax):
+        stream = self.mark.AP.N
+        _strike_dict(
+            stream.stream_dict,
+            {"/Type", "/Subtype", "/FormType", "/BBox", "/Matrix", "/Resources", "/Length"},
+            {"/Filter"},
+        )
+        x0, y0, x1, y1 = self.rect
+        _strike_check(
+            stream.Type == pikepdf.Name.XObject
+            and stream.Subtype == pikepdf.Name.Form
+            and _integer(stream.FormType) == 1
+            and _strike_rect(stream.BBox) == self.rect
+            and _strike_vector(stream.Matrix, 6) == (1, 0, 0, 1, -x0, -y0)
+            and _integer(stream.Length) is not None
+            and 0 < stream.Length <= 8 * 1024 * 1024
+            and ("/Filter" not in stream or stream.Filter == pikepdf.Name.FlateDecode)
+        )
+        res = stream.Resources
+        _strike_dict(res, set(), {"/ProcSet"})
+        _strike_check(not res.is_indirect)
+        if "/ProcSet" in res:
+            _strike_check(
+                isinstance(res.ProcSet, pikepdf.Array)
+                and not res.ProcSet.is_indirect
+                and list(res.ProcSet) == [pikepdf.Name.PDF]
+            )
+        # Preserve a self-contained single line only. It must not depend
+        # on any resource that becomes available when the widgets are placed.
+        data = syntax.read(stream)
+        _strike_check(len(data) <= 1024)
+        parts = data.split()
+        _strike_check(
+            len(parts) == 13
+            and [parts[i] for i in (3, 5, 8, 11, 12)] == [b"RG", b"w", b"m", b"l", b"S"]
+        )
+        nums = [parts[i] for i in (0, 1, 2, 4, 6, 7, 9, 10)]
+        _strike_check(
+            all(
+                len(v) <= 32 and re.fullmatch(rb"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", v)
+                for v in nums
+            )
+        )
+        red, green, blue, width, left, y, right, last = map(float, nums)
+        _strike_check(
+            (red, green, blue) == _numbers_of(self.mark.C)
+            and 0 < width <= y1 - y0
+            and x0 <= left < right <= x1
+            and y0 <= y == last <= y1
+        )
+        syntax.check(data, res, form=stream)
+
+
 class _FlatTags:
     """Bind the two directions of each structural link before assigning any IDs.
 
     Every page array slot used in the number tree must have one logical
     child in /K and one physical mark in that page's content. Annotation
-    keys instead bind exactly one /OBJR to its actual page annotation.
+    keys bind exactly one /OBJR to a page annotation or the separately
+    proven structure-only pair in compatible mode.
     """
 
-    def __init__(self, pdf, pages):
+    def __init__(self, pdf, pages, compatible):
         self.pdf = pdf
         self.tree = tree = pdf.Root.StructTreeRoot
         info = pdf.Root.get("/MarkInfo")
@@ -3248,6 +3559,8 @@ class _FlatTags:
             "ambiguous Form structure role",
         )
         self.remaining = 131072
+        self.retained = None
+        self.strike = None
         self.seen = {tree.objgen}
         self.entries = {}
         _, last = self._numbers(tree.get("/ParentTree"), 0)
@@ -3318,9 +3631,20 @@ class _FlatTags:
         if len(claimed) != len(self.entries):
             # The number tree was already checked in increasing key order.
             key = next(k for k in self.entries if k not in claimed)
-            raise EngineFailure(
-                FailureKind.FORMAT, f"unclaimed structure parent entry at parent key {key}"
+            elem = self.entries[key]
+            _tag_check(
+                compatible
+                and len(self.entries) == len(claimed) + 1
+                and isinstance(elem, pikepdf.Dictionary)
+                and elem.get("/S") == pikepdf.Name.Annot,
+                f"unclaimed structure parent entry at parent key {key}",
             )
+            self.strike = _StructureStrike(self, key, elem)
+            page = elem.Pg.objgen
+            self.retained = (key, pages[page], elem.K[1])
+            # The normal logical walk must consume this reference and the
+            # original MCID under the very same element. Never add a page entry.
+            self.objects[self.strike.mark.objgen] = (page, key, elem.objgen, None)
         self._walk(tree, 0)
         # Leftovers retain page and slot order even when /K visits them
         # out of order. Report a physical slot, never a presumed owner.
@@ -3783,7 +4107,6 @@ class _FlatContent:
         self.pdf = pdf
         self.tags = tags
         self.raw = _RawObjects(pdf, data, compressed)
-        self.raw.precheck_objstm_containers()
         self.remaining = 32 * 1024 * 1024
         self.filters = _Filters()
         self.heights = {}
@@ -3793,6 +4116,10 @@ class _FlatContent:
         self.grouped = {}
         self.generated = []
         self.profiles = set()
+        if tags is not None and tags.strike is not None:
+            tags.strike.verify(self)
+        else:
+            self.raw.precheck_objstm_containers()
 
     def _profile(self, space, entry):
         if isinstance(entry, tuple):

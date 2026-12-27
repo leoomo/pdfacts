@@ -2037,6 +2037,9 @@ Paint a supported AcroForm into a new PDF.
 
 See "Compatible flattening" in docs/conventions.md and inspect
 `Edited.generated_appearances` for the affected input widgets.
+Compatible mode can also retain a verified structure-only strikeout
+and its closed popup. They remain outside page annotation lists and
+produce no generation receipt. The copy can still contain their data.
 
 Use alone in an EditSession, after saving any fills. Every field must
 have visible, printable widgets with verifiable artwork. A plain empty

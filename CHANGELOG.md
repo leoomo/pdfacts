@@ -94,6 +94,11 @@ may break callers.
   the affected input widgets in order and defaults to an empty tuple.
   `FlattenForms()` keeps the strict behaviour of `mode="strict"` (#382).
 
+- Compatible flattening can retain one verified strikeout and closed
+  popup linked only through the structure tree. Both stay off the page
+  and their data remains in the copy. Strict mode keeps its refusal
+  and the generation receipt is unchanged (#384).
+
 ## Unreleased
 
 ### Added
