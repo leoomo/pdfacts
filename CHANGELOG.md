@@ -153,6 +153,10 @@ may break callers.
 - Static copies can omit unreferenced duplicates of complete page
   widget lists. `StaticLoss.discarded_widget_lists` counts them (#405).
 
+- Static copies can preserve explicit normal Off appearances when
+  the unused state names contain high bytes or when siblings have
+  distinct On names and the field has no value or default (#408).
+
 ## Unreleased
 
 ### Added

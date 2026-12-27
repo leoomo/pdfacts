@@ -1155,6 +1155,39 @@ matched the page background at all four scales.
 A separate constructed page with two widgets and a duplicate list
 had zero changed pixels at all four scales.
 
+### Stored Off appearances in static copies (#408)
+
+Across 104 original files, 62 were unencrypted with widgets.
+Of those 62, default and strict each converted 20, compatible
+converted 21 and static rose from 25 to 26. The combined count
+remained 34. All earlier copies were byte-identical to their
+counterparts before this change. Earlier static loss reports and
+all refusal details in the other modes matched as well.
+
+One four-page original already supported in ordinary modes also
+worked in static mode. The copy preserved all four page streams,
+77 saved normal appearances and their original reading positions,
+eight bookmarks, two links and a local opening view. Its 68 terminal
+fields, 77 widgets and 68 alternate names no longer serve as form
+data. There were no field or widget actions to remove. The test
+disabled navigation on both controls before rendering.
+
+| Scale | RGB pixels | Changes inside artwork | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,007,328 | 0 | 0 | 0 |
+| 1.5 | 4,511,436 | 2 | 0 | 1 |
+| 2 | 8,022,576 | 0 | 0 | 0 |
+| 3 | 18,045,744 | 2 | 0 | 1 |
+
+Two other originals still failed. One has an unsupported action
+definition and the other has a name tree for appearances. Neither
+entered the success count. A nonpainting fallback for missing Off
+artwork remains outside this rule.
+
+Separately, four constructed checkbox and radio examples matched
+pixel for pixel at every scale. The down appearance in each case
+used different artwork from the selected normal appearance.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

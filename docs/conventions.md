@@ -3408,6 +3408,33 @@ flattening modes keep their rules.
   existing limits and verify the saved graph without any widgets.
   No appearance, field value or action is inferred from a duplicate.
 
+### Stored Off appearances in static copies
+
+On the post-1.0 development branch (#408), a static copy uses
+the widget's actual normal Off drawing under two further conditions.
+
+- A top-level checkbox field with distinct On names across its
+  children can have no value or default. Require no parent, value,
+  default or options on the field. Each child must explicitly
+  select Off and have exactly two distinct verified normal streams,
+  one for Off and one for its unique On name. Require exact agreement
+  on the field, its children and all selected streams. This rule
+  supplies no field value.
+- When a button explicitly selects Off, the unused name in a direct
+  normal state dictionary may contain high bytes. Require a direct
+  appearance dictionary containing only normal, down and rollover
+  maps. All present maps must be direct, with the same two names
+  and distinct stream targets within each map. Compare the unused
+  name as PDF name bytes after decoding escapes, without interpreting
+  it as text. Bound this spelling to 254 bytes after the slash and
+  the decoded name to 85 bytes. Exclude bytes below 32 and byte 127.
+  This allowance applies only to the matching unused dictionary
+  key. Other names keep their existing checks.
+
+Neither condition permits a missing normal Off stream, down or rollover
+artwork in its place, or a generated outline. Default, strict and
+compatible copies keep their previous rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
