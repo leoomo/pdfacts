@@ -139,3 +139,33 @@ def test_saved_colour_and_artwork_are_checked(monkeypatch, old, new):
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(rgb_page(), 1))
     assert changed_copy
+
+
+@pytest.mark.parametrize(
+    "extra", [b"/MK << /BG [1] >>", b"/BS << /W 1 >>", b"/V (x)", b"/DV (x)", b"/Border [0 0 1]"]
+)
+def test_a_marker_does_not_prove_a_blank_widget(extra):
+    o = rgb_page()
+    o[6] = o[6].replace(b"/Rect", extra + b" /Rect")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_an_override_on_the_page_cannot_supply_a_new_gray():
+    o = rgb_page()
+    o[3] = o[3].replace(
+        b"/Resources << >>", b"/Resources << /ColorSpace << /DefaultGray /DeviceRGB >> >>"
+    )
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_saved_and_restored_channels_remain_independent():
+    o = rgb_page()
+    o[7] = stream(b"1 g 0 G q 1 G 0 g Q 4 w 2 2 16 16 re B", FORM)
+    data = build(o, 1)
+    original = _shown(data)
+    with p.open(snapshot(data).data) as doc:
+        bitmap = doc.pages[0].render(pixel_format="rgb")
+        assert _pixel(bitmap, 12, 20) == original.getpixel((12, 29)) == (0, 0, 0)
+        assert _pixel(bitmap, 20, 20) == original.getpixel((20, 29)) == (255, 255, 255)

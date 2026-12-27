@@ -5362,9 +5362,11 @@ class _GroupPaint:
     def __init__(self, ink, states):
         self.ink = ink
         self.states = states
-        # Fill and stroke start unknown. A selection resets that
-        # channel until an explicit three-component colour is set.
-        self.stack = [[None, None]]
+        # ICC artwork must select the matching profile explicitly.
+        # A device placement starts after the page's enclosing Q. Both
+        # channels are then initial DeviceGray black, without overrides.
+        initial = True if ink is None else None
+        self.stack = [[initial, initial]]
         self.painted = False
 
     def read(self, op, values):
@@ -5374,13 +5376,17 @@ class _GroupPaint:
         elif op == "Q":
             _group_check(len(self.stack) > 1)
             self.stack.pop()
+        elif op in ("g", "G"):
+            _group_check(self.ink is None and _numbers(values, 1) and values[0] in (0, 1))
+            current[op == "G"] = True
         elif op in ("cs", "CS"):
             _group_check(bytes(values[0]) == self.ink)
             current[op == "CS"] = False
         elif op in ("scn", "SCN", "sc", "SC"):
             index = op.isupper()
             _group_check(
-                current[index] is not None
+                self.ink is not None
+                and current[index] is not None
                 and _numbers(values, 3)
                 and all(0 <= v <= 1 for v in values)
             )
@@ -5412,8 +5418,10 @@ class _GroupPaint:
             )
         elif op == "h":
             _group_check(not values)
+        elif op in ("BMC", "EMC"):
+            _group_check(self.ink is not None)
         else:
-            _group_check(op in ("m", "l", "c", "v", "y", "re", "cm", "BMC", "EMC"))
+            _group_check(op in ("m", "l", "c", "v", "y", "re", "cm"))
 
 
 class _FlatContent:
@@ -5493,6 +5501,9 @@ class _FlatContent:
                 for k in ("/I", "/K")
             )
         )
+        if self.static and raw.get(b"/CS") == b"/DeviceRGB":
+            _group_check(_name_or_none(group.get("/CS")) == b"DeviceRGB")
+            return b"/DeviceRGB"
         return self._profile(group.get("/CS"), raw.get(b"/CS"))
 
     def _paint_state(self, obj, entry):
@@ -5928,10 +5939,16 @@ class _FlatContent:
                 b"/Length",
             }
             if empty:
+                _group_check(page_group != b"/DeviceRGB")
                 allowed.add(b"/Group")
                 _group_check(self._group(stream, written) == page_group)
                 res = _group_dict(resources, written.get(b"/Resources"), self.raw)
                 _group_check(not res and not len(resources))
+            elif appearance == b"/DeviceRGB":
+                res = _group_dict(resources, written.get(b"/Resources"), self.raw)
+                _group_keys(resources, res, {b"/ProcSet"})
+                _group_check(res.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"])
+                paint = _GroupPaint(None, set())
             elif self.static and isinstance(resources, pikepdf.Dictionary) and not len(resources):
                 _group_check(not _group_dict(resources, written.get(b"/Resources"), self.raw))
                 marker = True
@@ -5956,6 +5973,9 @@ class _FlatContent:
             and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data)
         ):
             self.empty_streams.add(stream.objgen)
+        if appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
+            marker = True
+            paint = None
         if marker:
             _group_check(stream.objgen in self.empty_streams)
             self.markers.add(stream.objgen)
@@ -6403,7 +6423,9 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
                     f"annotation {index}",
                 )
             syntax.form(stream, appearance=profile)
-            if syntax.static and "/DR" in annot:
+            if syntax.static and (
+                "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in syntax.markers
+            ):
                 _static_check(
                     stream.objgen in syntax.empty_streams
                     and isinstance(annot.get("/AP"), pikepdf.Dictionary)
