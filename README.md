@@ -565,6 +565,11 @@ names (`/TU`) never supply page text and are absent from the receipt.
 Keep the interactive original if you need these labels or behaviour.
 A static copy offers no redaction or sanitization.
 
+For a form saved several times, static mode checks supported
+cross-reference streams against the current object table. It uses
+the latest saved artwork and reports the current form actions it
+removes. The copy has no revision history. Keep the original.
+
 ## Two engines, one answer
 
 | Engine | Binding | Used for |

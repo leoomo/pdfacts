@@ -97,3 +97,89 @@ def test_a_hidden_slot_is_not_a_superseded_slot():
     data = packed({**objects(), 16: stream(GREEN, BOX)}, extra=[(5, changed())])
     with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
         snapshot(update(data, changed()))
+
+
+def test_revision_id_can_change_but_the_permanent_id_cannot():
+    identity = b"/ID [(permanent)(first)]"
+    source = sections(initial(), split=True, change=identity, secondary=identity)
+    assert snapshot(update(source, changed(), trailer=b"/ID [(permanent)(second)]")).data
+    for value in [b"[(changed)(first)]", b"[1 2]", b"[]", b"false", b"[(permanent) 1]"]:
+        with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+            snapshot(update(source, changed(), trailer=b"/ID " + value))
+    other = sections(initial(), split=True, change=identity, secondary=b"/ID [(permanent)(other)]")
+    with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+        snapshot(update(other, changed(), trailer=b"/ID [(permanent)(second)]"))
+
+
+@pytest.mark.parametrize("old", [b"/Type /Sig", b"/FT /Sig", b"/ByteRange []", b"/Perms << >>"])
+def test_a_signature_marker_in_an_old_slot_still_stops_the_write(old):
+    o = objects()
+    o[5] = b"<< /Retired << " + old + b" >> >>"
+    data = packed({**o, 16: stream(GREEN, BOX)})
+    with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+        snapshot(update(data, changed()))
+
+
+def test_new_info_reference_requires_ordinary_metadata():
+    data = packed(
+        {
+            **objects(),
+            14: b"<< /Title (initial) >>",
+            15: b"<< /Title (last) >>",
+            16: stream(GREEN, BOX),
+        }
+    )
+    source = sections(data, change=b"/Info 14 0 R")
+    result = snapshot(update(source, changed(), trailer=b"/Info 15 0 R"))
+    with q.open(io.BytesIO(result.data)) as doc:
+        assert str(doc.docinfo.Title) == "last"
+    bad = sections(data, change=b"/Info 10 0 R")
+    with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+        snapshot(update(bad, changed(), trailer=b"/Info 15 0 R"))
+
+
+def test_revision_history_is_bounded():
+    data = initial()
+    for i in range(15):
+        data = update(data, changed(), 18 + i * 2)
+    assert snapshot(data).data
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(update(data, changed(), 48))
+
+
+def direct_update(data, ref, contents):
+    prev = int(data.rsplit(b"startxref", 1)[1].split()[0])
+    base = data + b"%d 0 obj\n%s\nendobj\n" % (ref, contents)
+    rows = b"".join(b"\1" + off.to_bytes(4, "big") for off in (len(data), len(base)))
+    xref = stream(
+        rows,
+        b"/Type /XRef /Size 19 /Root 1 0 R /Prev %d /Index [%d 1 18 1] /W [1 4 0]" % (prev, ref),
+    )
+    return base + b"18 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (xref, len(base))
+
+
+def test_latest_direct_appearance_supplies_the_paint():
+    result = snapshot(direct_update(initial(), 17, stream(GREEN, BOX)))
+    with p.open(result.data) as doc:
+        assert _pixel(doc.pages[0].render(pixel_format="rgb"), 20, 20) == (0, 255, 0)
+
+
+def test_no_superseded_signature_in_a_direct_object():
+    source = packed({**objects(), 16: b"<< /Type /Sig >>"})
+    with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+        snapshot(direct_update(source, 16, b"<< >>"))
+
+
+def test_a_free_row_can_only_link_to_another_free_row():
+    data = initial()
+    header, rows = data.split(b"8 0 obj\n", 1)
+    prefix, rows = rows.split(b"stream\n", 1)
+    assert rows[:7] == b"\0" * 5 + b"\xff\xff"
+
+    def free(target):
+        return header + b"8 0 obj\n" + prefix + b"stream\n\0" + target.to_bytes(4, "big") + rows[5:]
+
+    assert snapshot(free(9)).data
+    for target in [5, 7, 8, 18]:
+        with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
+            snapshot(free(target))

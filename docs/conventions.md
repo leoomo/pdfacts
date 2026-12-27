@@ -3081,6 +3081,36 @@ existing rules.
   placements and geometry against the plan, including pages on which
   no widget contributed a drawing. A failure returns no copy.
 
+### Revisions in static copies
+
+The post-1.0 development branch (#392) extends the packed input rules
+of [Blank text in static copies](#blank-text-in-static-copies) to a
+bounded sequence of saves. Only static copies use these rules.
+
+- Accept up to 16 complete revisions with cross-reference streams.
+  The first can have two disjoint sections. Each later revision names
+  the immediately preceding one. Sparse index ranges must be ordered
+  and disjoint. The combined table covers every position at every
+  revision. Free rows can point only to other free rows or zero.
+  Active generations remain zero. A replacement keeps its storage
+  kind. A free object number cannot be reused.
+- Require the same catalog reference throughout. Where file identifiers
+  exist, the permanent one stays fixed. The second can change between
+  saves. Both parts of a split section must agree. A superseded
+  document information reference must still identify ordinary metadata.
+- Every compressed slot must belong to a record from the revision
+  that introduced its container. An extension can refer only to a
+  verified earlier object stream. Match the final table to QPDF in
+  both directions, including each compressed object's slot. An older
+  value needs a later replacement to cease owning its references.
+  Check superseded values for protection markers. Never follow their
+  old field or action references when planning the current copy.
+- Retain the 4,096-position bound. Charge decoded rows and superseded
+  values to the existing work budget. Keep the existing stream,
+  declaration, signature and deadline checks. The independent copy
+  contains the current snapshot and does not preserve revision history.
+  Keep the original for that history. A failure returns no copy.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

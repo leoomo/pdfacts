@@ -3210,6 +3210,7 @@ class _StaticCopy:
             or pdf.trailer.get("/Type") == pikepdf.Name.XRef
         )
         self.infrastructure = set()
+        self.extensions = Counter()
         _static_check(
             len(table) <= 4096 and (self.blanks or not self.packed),
             "more than 4096 xref entries in static copy"
@@ -3248,7 +3249,7 @@ class _StaticCopy:
             # The active xref dictionary *is* the trailer. Its references
             # were counted in the indirect-object walk above.
             _static_check(
-                all(not self.incoming[r] for r in self.infrastructure),
+                all(self.incoming[r] == self.extensions[r] for r in self.infrastructure),
                 "shared static object or cross-reference stream",
             )
         else:
@@ -3268,33 +3269,103 @@ class _StaticCopy:
         )
 
     def _packed(self, table):
-        """One xref stream or two disjoint sections with a forward /Prev.
+        """Reconstruct the table from oldest to newest before using any slot.
 
-        Compare every row to the engine table, then prove the reverse
-        mapping from every object stream slot. A stale, unindexed slot
-        cannot be skipped, even if the engine never resolves its contents.
+        Each revision must name its predecessor. The first can have a
+        second, forward section covering precisely its lower range.
         """
         _static_check(all(g == 0 and e.type in (1, 2) for (_, g), e in table.items()))
         offsets = {e.offset: r for r, e in table.items() if e.type == 1}
         packed = {n for (n, _), e in table.items() if e.type == 2}
         _static_check(packed == self.raw.compressed and len(offsets) + len(packed) == len(table))
         revisions = _revisions(self.raw.data)
-        _static_check(len(revisions) == 1 and self.raw.data.startswith(b"%PDF-"))
-        first = revisions[0][1]
-        trailer = self.pdf.trailer
-        size = _integer(trailer.get("/Size"))
-        _static_check(size in range(1, 4097) and trailer.get("/Type") == pikepdf.Name.XRef)
-        lower, prev = self._section(table, offsets.get(first), size, primary=True)
-        if prev is not None:
-            _static_check(first < prev and lower > 0)
-            lower, prev = self._section(table, offsets.get(prev), lower, primary=False)
-        _static_check(lower == 0 and prev is None and all(0 < n < size for n, _ in table))
-        containers = {e.obj_stream_number for e in table.values() if e.type == 2}
+        _static_check(1 <= len(revisions) <= 16 and self.raw.data.startswith(b"%PDF-"))
+        size = _integer(self.pdf.trailer.get("/Size"))
+        _static_check(size in range(1, 4097) and self.pdf.trailer.get("/Type") == pikepdf.Name.XRef)
+        active = {}
+        self.slots = {}
+        previous = None
+        start = 0
+        for index, (end, offset) in enumerate(revisions):
+            latest = index + 1 == len(revisions)
+            limit, prev, rows, identity = self._section(offsets.get(offset), latest=latest)
+            _static_check(len(active) <= limit <= size)
+            if index == 0 and prev is not None:
+                _static_check(offset < prev < end)
+                lower, prev, prefix, same = self._section(offsets.get(prev), latest=False)
+                _static_check(identity == same)
+                _static_check(lower == min(rows) and len(prefix) == lower)
+                rows.update(prefix)
+            _static_check(prev == previous and offset < end)
+            prior_size = len(active)
+            for n, row in rows.items():
+                kind, value, slot = row
+                old = active.get(n)
+                if old is not None:
+                    # No reuse of a free number or resurrection of an older object.
+                    _static_check(kind == old[0])
+                    if kind and old == row:
+                        continue
+                    if kind == 1:
+                        obj, _ = _raw_object_after_header(self.raw.data, old[1], n, 0)
+                        self._superseded(obj)
+                if kind == 1:
+                    _static_check(start <= value < end)
+                elif kind == 2:
+                    # A new claim on a slot in an old stream would make
+                    # unindexed bytes in the original revision live.
+                    _static_check(value >= prior_size and (value, slot) not in self.slots)
+                    self.slots[value, slot] = n
+                active[n] = row
+            _static_check(len(active) == limit)
+            for kind, value, _ in rows.values():
+                if kind == 2:
+                    _static_check(active.get(value, (None,))[0] == 1)
+                if kind == 0 and value:
+                    _static_check(active.get(value, (None,))[0] == 0)
+            start, previous = end, offset
+        _static_check(len(active) == size and all(0 < n < size for n, _ in table))
+        self._match_rows(table, active)
+        containers = {number for number, _ in self.slots}
         for n in containers:
             ref = (n, 0)
             _static_check(ref in table and table[ref].type == 1)
-            self._members(ref, table)
-        _static_check(self.members == packed)
+            self._members(ref, table, containers)
+        _static_check(not self.slots and self.members == packed)
+
+    @staticmethod
+    def _match_rows(table, active):
+        """Check effective free, regular and compressed rows against QPDF."""
+        for n, (kind, value, slot) in active.items():
+            entry = table.get((n, 0))
+            if kind == 0:
+                _static_check(entry is None)
+            else:
+                _static_check(entry is not None and kind == entry.type)
+                if kind == 1:
+                    _static_check(value == entry.offset)
+                else:
+                    _static_check(
+                        value == entry.obj_stream_number and slot == entry.obj_stream_index
+                    )
+
+    def _superseded(self, obj):
+        """Old values have no live edges. Never ignore protection markers."""
+        pending = [obj]
+        while pending:
+            value = pending.pop()
+            self.work -= 1
+            _static_check(self.work >= 0, "excessive static object graph")
+            if isinstance(value, dict):
+                _static_check(
+                    not value.keys() & {b"/ByteRange", b"/Perms", b"/Encrypt", b"/SigFlags"}
+                    and all(isinstance(value.get(key, b""), bytes) for key in (b"/FT", b"/Type"))
+                    and value.get(b"/FT") != b"/Sig"
+                    and value.get(b"/Type") not in (b"/Sig", b"/DocTimeStamp", b"/ObjStm", b"/XRef")
+                )
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
 
     def _container(self, ref, kind, keys):
         _static_check(ref is not None and ref not in self.infrastructure)
@@ -3330,7 +3401,7 @@ class _StaticCopy:
         self.remaining -= len(body)
         return written, stream, body
 
-    def _section(self, table, ref, limit, *, primary):
+    def _section(self, ref, *, latest):
         written, xref, rows = self._container(
             ref,
             b"/XRef",
@@ -3346,30 +3417,36 @@ class _StaticCopy:
             },
         )
         trailer = self.pdf.trailer
-        _static_check(_static_integer(xref, written, "/Size") == limit)
+        limit = _static_integer(xref, written, "/Size")
+        _static_check(1 <= limit <= 4096)
         _static_check(_strict_ref_pair(written.get(b"/Root")) == self.pdf.Root.objgen)
         _static_check(
             (b"/Info" in written) == ("/Info" in trailer)
             and (b"/ID" in written) == ("/ID" in trailer)
         )
-        if b"/Info" in written:
-            _static_check(
-                isinstance(trailer.get("/Info"), pikepdf.Dictionary)
-                and _strict_ref_pair(written[b"/Info"]) == trailer.Info.objgen
-            )
-        if b"/ID" in written:
-            _static_check(
-                written[b"/ID"] == [_RAW_OTHER, _RAW_OTHER]
-                and all(isinstance(v, pikepdf.String) for v in xref.ID)
-                and xref.ID == trailer.ID
-            )
+        identity = self._identity(xref, written, latest)
         previous = _static_integer(xref, written, "/Prev") if b"/Prev" in written else None
-        start, count = (
-            _static_numbers(xref, written, "/Index", 2) if b"/Index" in written else (0, limit)
-        )
-        _static_check(start >= 0 and count > 0 and start + count == limit)
+        ranges = [0, limit]
+        if b"/Index" in written:
+            index = written[b"/Index"]
+            _static_check(
+                isinstance(index, list) and 2 <= len(index) <= 2 * limit and len(index) % 2 == 0
+            )
+            ranges = _static_numbers(xref, written, "/Index", len(index))
+        numbers = []
+        for start, count in zip(ranges[::2], ranges[1::2], strict=True):
+            _static_check(
+                start >= 0
+                and count > 0
+                and start + count <= limit
+                and (not numbers or start > numbers[-1])
+            )
+            numbers.extend(range(start, start + count))
+        count = len(numbers)
+        self.work -= count
+        _static_check(self.work >= 0, "excessive static object graph")
         t, a, b = _static_numbers(xref, written, "/W", 3)
-        _static_check(t == 1 and 1 <= a <= 4 and 1 <= b <= 2)
+        _static_check(t == 1 and 1 <= a <= 4 and 0 <= b <= 2)
         width = t + a + b
         if b"/DecodeParms" in written:
             params = written[b"/DecodeParms"]
@@ -3390,7 +3467,7 @@ class _StaticCopy:
                 )
                 output.extend(prior)
             rows = bytes(output)
-        if primary:
+        if latest:
             _static_check(
                 set(trailer.keys()) == set(xref.keys())
                 and all(
@@ -3398,26 +3475,88 @@ class _StaticCopy:
                 )
             )
         _static_check(len(rows) == count * width and rows == xref.read_bytes())
-        for n in range(start, limit):
-            i = (n - start) * width
+        result = {}
+        for j, n in enumerate(numbers):
+            i = j * width
             kind = rows[i]
             value = int.from_bytes(rows[i + 1 : i + 1 + a])
             gen = int.from_bytes(rows[i + 1 + a : i + width])
-            entry = table.get((n, 0))
             if kind == 0:
-                _static_check(entry is None and value == 0 and gen in (0, 65535))
+                _static_check(value < limit and (n != 0 or gen in (0, 65535)))
+            elif kind == 1:
+                _static_check(n > 0 and gen == 0)
             else:
-                _static_check(entry is not None and kind == entry.type)
-                if kind == 1:
-                    _static_check(value == entry.offset and gen == 0)
-                else:
-                    _static_check(
-                        value == entry.obj_stream_number and gen == entry.obj_stream_index
-                    )
-        return start, previous
+                _static_check(n > 0 and kind == 2 and 0 < value < limit)
+            result[n] = kind, value, gen
+        return limit, previous, result, identity
 
-    def _members(self, ref, table):
-        written, stream, body = self._container(ref, b"/ObjStm", {b"/N", b"/First"})
+    def _identity(self, xref, written, latest):
+        """A split revision has one identity. Later saves may update metadata
+        and the second identifier but must keep the original file identifier.
+        """
+        trailer = self.pdf.trailer
+        info = identifier = None
+        if b"/Info" in written:
+            info = _strict_ref_pair(written[b"/Info"])
+            _static_check(
+                isinstance(trailer.get("/Info"), pikepdf.Dictionary)
+                and isinstance(xref.get("/Info"), pikepdf.Dictionary)
+                and info == xref.Info.objgen
+            )
+            if info != trailer.Info.objgen:
+                # A new /Info object can replace an older metadata dictionary.
+                # Its reference is still charged by the normal graph walk.
+                _static_check(
+                    not latest
+                    and all(
+                        (key == "/Trapped" and isinstance(value, pikepdf.Name))
+                        or (
+                            key
+                            in {
+                                "/Title",
+                                "/Author",
+                                "/Subject",
+                                "/Keywords",
+                                "/Creator",
+                                "/Producer",
+                                "/CreationDate",
+                                "/ModDate",
+                            }
+                            and isinstance(value, pikepdf.String)
+                            and not value.is_indirect
+                        )
+                        for key, value in xref.Info.items()
+                    )
+                )
+        if b"/ID" in written:
+            _static_check(
+                written[b"/ID"] == [_RAW_OTHER, _RAW_OTHER]
+                and all(
+                    isinstance(pair, pikepdf.Array)
+                    and len(pair) == 2
+                    and all(isinstance(v, pikepdf.String) and not v.is_indirect for v in pair)
+                    for pair in (xref.ID, trailer.ID)
+                )
+                and xref.ID[0] == trailer.ID[0]
+                and (not latest or xref.ID == trailer.ID)
+            )
+            identifier = tuple(bytes(v) for v in xref.ID)
+        return info, identifier
+
+    def _members(self, ref, table, containers):
+        written, stream, body = self._container(ref, b"/ObjStm", {b"/N", b"/First", b"/Extends"})
+        if b"/Extends" in written:
+            parent = _strict_ref_pair(written[b"/Extends"])
+            _static_check(
+                parent[0] in containers
+                and parent in table
+                and table[parent].type == 1
+                and table[parent].offset < table[ref].offset
+                and isinstance(stream.get("/Extends"), pikepdf.Stream)
+                and stream.Extends.objgen == parent
+            )
+            # Match these edges against the independent dictionary walk.
+            self.extensions[parent] += 1
         count = _static_integer(stream, written, "/N")
         first = _static_integer(stream, written, "/First")
         _static_check(1 <= count <= 4096 and 0 < first < len(body) and body == stream.read_bytes())
@@ -3435,20 +3574,25 @@ class _StaticCopy:
             n = int(number)
             entry = table.get((n, 0))
             _static_check(
-                entry is not None
+                self.slots.pop((ref[0], i), None) == n
+                and entry is not None
                 and entry.type == 2
-                and entry.obj_stream_number == ref[0]
-                and entry.obj_stream_index == i
-                and n not in self.members
                 and starts[i] < starts[i + 1] <= len(body),
                 "unverified static object stream membership",
             )
-            self.members.add(n)
             if i + 1 < count:
                 # The slice alone must not manufacture a token boundary.
                 end = starts[i + 1]
                 _static_check(_raw_boundary(body[end - 1]) or _raw_boundary(body[end]))
-            value = self.raw.packed_member((n, 0), body[starts[i] : starts[i + 1]])
+            slot = body[starts[i] : starts[i + 1]]
+            if entry.obj_stream_number != ref[0] or entry.obj_stream_index != i:
+                old, end = _rawvalue(slot, 0, 0)
+                _static_check(not isinstance(old, tuple) and not slot[end:].strip(b"\0\t\n\f\r "))
+                self._superseded(old)
+                continue
+            _static_check(n not in self.members)
+            self.members.add(n)
+            value = self.raw.packed_member((n, 0), slot)
             self._visit(value, self.pdf.get_object((n, 0)))
 
     def _trailer(self):

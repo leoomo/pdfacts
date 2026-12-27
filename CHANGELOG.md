@@ -111,6 +111,10 @@ may break callers.
   The copy loses tooltips and field accessibility labels. Alternate
   field names never become page text.
 
+- Static copies verify supported incremental saves and use only the
+  current field appearances and action bindings (#392). Keep the
+  original to retain its history.
+
 ## Unreleased
 
 ### Added
