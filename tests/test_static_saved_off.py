@@ -6,9 +6,10 @@ import pikepdf as q
 import pytest
 
 import pdfacts as p
-from synthetic.builder import build
-from test_flatten_explicit_off import BLUE, RED, buttons
+from synthetic.builder import build, stream
+from test_flatten_explicit_off import ART, BLUE, RED, buttons
 from test_flatten_static import static
+from test_flatten_static_blank import objects, packed, snapshot
 
 
 def unselected(*, radio=False, key=b"Light#20blue"):
@@ -101,3 +102,50 @@ def test_only_the_same_unused_key_in_checked_state_maps(n, old, new):
     o[n] = o[n].replace(old, new)
     with pytest.raises((p.FlattenFailedError, p.DamagedFileError)):
         static(o)
+
+
+def test_unselected_state_name_bounds_apply_before_and_after_decoding():
+    o = unselected(radio=True, key=b"#E9" * 84 + b"A")
+    assert static(o).static_loss is not None
+    with pytest.raises(p.FlattenFailedError):
+        static(unselected(radio=True, key=b"#E9" * 85))
+
+
+@pytest.mark.parametrize("extra", [b"", b"/V /Off", b"/DV /Off", b"/V /Light#20blue"])
+def test_a_parent_prevents_the_local_absence_proof(extra):
+    o = unselected()
+    o[1] = o[1].replace(b"[10 0 R]", b"[45 0 R]")
+    o[45] = b"<< /T (root) /Kids [10 0 R] " + extra + b" >>"
+    o[10] = o[10].replace(b"/T (colour)", b"/Parent 45 0 R /T (colour)")
+    with pytest.raises(p.FlattenFailedError):
+        static(o)
+
+
+@pytest.mark.parametrize("role", [b"/N", b"/D", b"/R"])
+def test_inconsistent_target_or_indirect_dictionary_is_not_a_checked_key(role):
+    o = unselected(radio=True, key=b"Bl#E9")
+    o[45] = b"<< /Off 40 0 R /Bl#E9 42 0 R >>"
+    if role == b"/R":
+        o[11] = o[11].replace(b"/AP <<", b"/AP << /R 45 0 R")
+    else:
+        start = o[11].index(role + b" <<")
+        end = o[11].index(b">>", start) + 2
+        o[11] = o[11][:start] + role + b" 45 0 R" + o[11][end:]
+    with pytest.raises(p.FlattenFailedError):
+        static(o)
+
+
+def test_packed_normal_keys_match_by_bytes_in_each_map():
+    o = objects()
+    o[16] = stream(RED, ART)
+    o[6] = (
+        b"<< /T (colour) /FT /Btn /F 4 /Subtype /Widget /Rect [50 10 70 30] /AS /Off "
+        b"/AP << /N << /Off 16 0 R /Bl#E9 17 0 R >> "
+        b"/R << /Off 17 0 R /Bl\xe9 16 0 R >> >> >>"
+    )
+    result = snapshot(packed(o))
+    with q.open(io.BytesIO(result.data)) as copy:
+        assert copy.pages[0].Resources.XObject.PdfactsW1.read_bytes() == RED
+    o[6] = o[6].replace(b"/Bl\xe9", b"/Bl#C3#A9")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(packed(o))

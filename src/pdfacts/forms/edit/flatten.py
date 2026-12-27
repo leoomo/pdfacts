@@ -571,6 +571,7 @@ def _plan(
                 owner.type is FieldType.CHECKBOX
                 and len(names[ref]) != 1
                 and _ref(ref) not in drawing
+                and not (static and owner.value is None and owner.default_value is None)
                 and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
             ):
                 raise FlattenFailedError(detail="incompatible checkbox states")

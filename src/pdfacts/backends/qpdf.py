@@ -3229,6 +3229,12 @@ def _nav_ref(obj):
     return obj.objgen
 
 
+def _static_key(key: str) -> bytes:
+    raw = _key_bytes(key)
+    _static_check(raw is not None, "invalid static dictionary key")
+    return b"/" + raw
+
+
 def _static_keys(obj):
     # Include null and unresolved entries, which keys() alone would hide.
     return {key for key, _ in obj.items()}
@@ -3620,7 +3626,8 @@ class _StaticCopy:
 
     def _unused_state(self, widget):
         # The placement reader has already selected /Off and required two
-        # named normal states. Only the unused key may have escaped spaces.
+        # named normal states. Only the unused key may have escaped spaces
+        # or opaque bytes. Never use a display string to match those bytes.
         obj = self.pdf.get_object(widget.widget)
         if obj.get("/AS") != pikepdf.Name.Off or widget.stream is None:
             return
@@ -3630,13 +3637,32 @@ class _StaticCopy:
         normal = ap.get("/N")
         if not isinstance(normal, pikepdf.Dictionary) or normal.is_indirect or len(normal) != 2:
             return
+        error = "unverified static button state name"
         for key, value in normal.items():
             name = _key_bytes(key)
-            _static_check(
-                name is not None and name.isascii(), "unverified static button state name"
-            )
-            if b" " in name and 1 <= len(name) <= 85 and isinstance(value, pikepdf.Stream):
-                self.off_paths[widget.widget] = (b"/AP", _STATIC_STATES, name)
+            _static_check(name is not None, error)
+            if not name.isascii():
+                _static_check(
+                    1 <= len(name) <= 85
+                    and _static_keys(ap) <= {"/N", "/D", "/R"}
+                    and isinstance(normal.get("/Off"), pikepdf.Stream)
+                    and normal.Off.objgen == widget.stream,
+                    error,
+                )
+                for _, states in ap.items():
+                    _static_check(
+                        isinstance(states, pikepdf.Dictionary)
+                        and not states.is_indirect
+                        and len(states) == 2
+                        and {_key_bytes(k) for k, _ in states.items()} == {b"Off", name}
+                        and all(isinstance(v, pikepdf.Stream) for _, v in states.items())
+                        and len({v.objgen for _, v in states.items()}) == 2,
+                        error,
+                    )
+                name = _StaticStateKey(name)
+            elif not (b" " in name and 1 <= len(name) <= 85 and isinstance(value, pikepdf.Stream)):
+                continue
+            self.off_paths[widget.widget] = (b"/AP", _STATIC_STATES, name)
 
     def _role(self, ref):
         if ref == self.roles:
@@ -4076,7 +4102,9 @@ class _StaticCopy:
                     self.detached_lists[members] = obj.objgen
         elif isinstance(original, dict):
             _static_check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
-            entries = {_pdf_name_key_bytes(k): v for k, v in obj.items()}
+            # Restore even non-UTF-8 dictionary keys before comparing them
+            # with their independently parsed, slot-specific spellings.
+            entries = {_static_key(k): v for k, v in obj.items()}
             _static_check(entries.keys() == original.keys())
             self._dictionary(original, obj)
             for key, part in original.items():
@@ -5463,6 +5491,7 @@ class _FlatContent:
         self.raw = snapshot.raw if snapshot else _RawObjects(pdf, data, compressed)
         self.remaining = snapshot.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.blanks if snapshot else set()
+        self.static_off_paths = snapshot.off_paths if snapshot else {}
         self.static = snapshot is not None
         self.markers = set()
         self.empty_streams = set()
@@ -5615,8 +5644,13 @@ class _FlatContent:
         ):
             raise EngineFailure(FailureKind.FORMAT, failure)
         off = parent.get(b"/V") == b"/Off" and _name_or_none(field.get("/V")) == b"Off"
+        # With no value or default anywhere, every sibling must still
+        # explicitly select its own verified normal Off stream below.
+        absent = (
+            self.static and different and not (parent.keys() & {b"/Parent", b"/V", b"/DV", b"/Opt"})
+        )
         if different and (
-            not off or len({w.checkbox_on for w in members.values()}) != len(members)
+            not (off or absent) or len({w.checkbox_on for w in members.values()}) != len(members)
         ):
             raise EngineFailure(FailureKind.FORMAT, "incompatible checkbox states")
         for child in field.Kids:
@@ -5624,7 +5658,9 @@ class _FlatContent:
             member = members[child.objgen]
             on = member.checkbox_on
             path = (b"/AP", b"/N", on) if off and on and b" " in on else ()
-            written = self.raw.value_at(child.objgen, off_path=path)
+            written = self.raw.value_at(
+                child.objgen, off_path=self.static_off_paths.get(child.objgen, path)
+            )
             if (
                 self.work < 0
                 or not isinstance(written, dict)
@@ -5766,13 +5802,11 @@ class _FlatContent:
         ):
             raise EngineFailure(FailureKind.FORMAT, failure)
         for key, stream in ap.N.items():
-            if (
-                not isinstance(stream, pikepdf.Stream)
-                or states.get(_pdf_name_key_bytes(key)) != stream.objgen
-            ):
+            raw_key = _static_key(key) if self.static else _pdf_name_key_bytes(key)
+            if not isinstance(stream, pikepdf.Stream) or states.get(raw_key) != stream.objgen:
                 raise EngineFailure(FailureKind.FORMAT, failure)
             if member.generated is not None:
-                _off_check(_strict_ref_pair(states[_pdf_name_key_bytes(key)]) == stream.objgen)
+                _off_check(_strict_ref_pair(states[raw_key]) == stream.objgen)
                 _off_keys(
                     stream,
                     self.raw.dict_at(stream.objgen),
@@ -12915,6 +12949,10 @@ def _rawskip(buf: bytes, pos: int) -> int:
     return _RAW_SKIP_RE.match(buf, pos).end()
 
 
+class _StaticStateKey(bytes):
+    """The unused key of an independently checked set of direct button maps."""
+
+
 def _rawname(
     buf: bytes, pos: int, *, off_key: bytes | None = None, role: bool = False
 ) -> tuple[bytes, int]:
@@ -12924,7 +12962,8 @@ def _rawname(
     Refuses a name holding any byte outside printable ASCII 0x21..0x7E once
     '#XX' escapes are decoded, whether that byte was written literally or as an
     escape (round 5 rule (1)). Only the unused button key in the explicit
-    Off check may contain escaped spaces. It never selects artwork.
+    Off check may contain escaped spaces. The exact unused key in a
+    verified static state map can also have high bytes. It never selects artwork.
     Static structure role names have a separate, exact UTF-8 comparison."""
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
@@ -12950,6 +12989,14 @@ def _rawname(
         else:
             if label.isprintable() and " " not in label:
                 return b"/" + body, end
+    if (
+        isinstance(off_key, _StaticStateKey)
+        and off_key == body
+        and end - pos - 1 <= 254
+        and 1 <= len(body) <= 85
+        and all(c >= 32 and c != 127 for c in body)
+    ):
+        return b"/" + body, end
     if _RAW_BAD_NAME_BYTE_RE.search(body) is not None and not (
         off_key == body and all(32 <= c <= 126 for c in body)
     ):
