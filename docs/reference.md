@@ -2120,6 +2120,7 @@ class StaticLoss:
     retained_links: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
+    discarded_widget_lists: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2135,6 +2136,8 @@ What a static snapshot removes and which navigation it preserves.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `discarded_widget_lists`: Unreferenced copies of complete page widget
+  lists omitted on save. The widgets themselves count only once.
 
 ### Edited
 

@@ -1292,7 +1292,10 @@ class QpdfDocument:
                     tags.plan(pages)
                     graph.replacements = tags.replacements
                 evidence = StaticEvidence(
-                    snapshot.labels, tags is not None and tags.unlinked, snapshot.nav.evidence
+                    snapshot.labels,
+                    tags is not None and tags.unlinked,
+                    snapshot.nav.evidence,
+                    discarded_widget_lists=len(snapshot.detached_lists),
                 )
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
             if any(w.generated is not None for page in pages for w in page.widgets):
@@ -3505,6 +3508,12 @@ class _StaticCopy:
         self.bindings = []
         self.incoming = Counter()
         self.containers = set()
+        self.widget_lists = {
+            tuple(w.widget for w in page.widgets)
+            for page in pages or ()
+            if page.widgets and len(page.widgets) == page.annotations
+        }
+        self.detached_lists = {}
         self.expected = {}
         self.visited = set()
         self.tags = tags
@@ -3566,10 +3575,16 @@ class _StaticCopy:
         else:
             _static_check(all(e.type in (0, 1) for e in table.values()))
             self._trailer()
+        # Only now are all incoming edges known, including references from
+        # objects outside the catalog. Keep the live ownership counts intact.
+        detached = {w for members in self.detached_lists for w in members}
         _static_check(
-            self.form_count == self.fields_count == int(not self.saved)
+            all(not self.incoming[r] for r in self.detached_lists.values())
+            and self.form_count == self.fields_count == int(not self.saved)
             and self.visited == self.expected.keys()
-            and all(self.incoming[r] == count for r, count in self.expected.items())
+            and all(
+                self.incoming[r] == count + int(r in detached) for r, count in self.expected.items()
+            )
             and all(self.incoming[r] == 1 for r in self.containers),
             "unverified static field ownership",
         )
@@ -4044,6 +4059,21 @@ class _StaticCopy:
             _static_check(isinstance(obj, pikepdf.Array) and len(original) == len(obj))
             for part, value in zip(original, obj, strict=True):
                 self._visit(part, value, depth + 1)
+            # Every raw reference above already matched the resolved slot.
+            # A nested array, live container or partial page never qualifies.
+            if (
+                depth == 0
+                and self.widget_lists
+                and obj.is_indirect
+                and obj.objgen not in self.containers
+                and all(isinstance(part, _RawRef) for part in original)
+            ):
+                members = tuple(original)
+                if members in self.widget_lists:
+                    _static_check(
+                        members not in self.detached_lists, "duplicate static widget list"
+                    )
+                    self.detached_lists[members] = obj.objgen
         elif isinstance(original, dict):
             _static_check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
             entries = {_pdf_name_key_bytes(k): v for k, v in obj.items()}

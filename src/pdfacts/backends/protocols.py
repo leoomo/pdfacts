@@ -267,6 +267,7 @@ class StaticEvidence:
     alternate_names: int
     unlinked: bool
     navigation: StaticNavigation
+    discarded_widget_lists: int = 0
 
 
 @dataclass(frozen=True, slots=True)

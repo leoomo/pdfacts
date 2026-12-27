@@ -156,6 +156,8 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `discarded_widget_lists`: Unreferenced copies of complete page widget
+      lists omitted on save. The widgets themselves count only once.
     """
 
     fields: int
@@ -167,6 +169,7 @@ class StaticLoss:
     retained_links: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
+    discarded_widget_lists: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -178,6 +181,7 @@ class StaticLoss:
             self.retained_links,
             self.retained_bookmarks,
             self.discarded_bookmarks,
+            self.discarded_widget_lists,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -185,6 +189,7 @@ class StaticLoss:
             min(counts) < 0
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
+            or self.discarded_widget_lists > self.widgets
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
         ):
@@ -708,6 +713,7 @@ def flattened(
                     retained_links=written.static.navigation.links,
                     retained_bookmarks=written.static.navigation.bookmarks,
                     discarded_bookmarks=len(written.static.navigation.detached),
+                    discarded_widget_lists=written.static.discarded_widget_lists,
                 )
         if tuple(
             (i, w.generated)
