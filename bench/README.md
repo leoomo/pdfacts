@@ -351,6 +351,50 @@ usual. Set `JSIMD_FORCENONE=1` before starting the process that **reads**
 the resulting file. This can slow down JPEG decoding and affects other
 users of libjpeg-turbo in that process.
 
+### The form snapshot acceptance gate
+
+An offline acceptance gate for the flattening of forms (`#391`), run from a
+clean checkout with a corpus of its own:
+
+```bash
+uv run --locked python bench/gates/static_acceptance.py --commit "$(git rev-parse HEAD)" \
+    --corpus /path/to/bench/corpus/files \
+    --baseline /path/to/baseline.json [--previous PATH] [--out PATH] [--scales 1,1.5,2,3]
+```
+
+It verifies all 104 manifest files against their SHA-256 — missing, changed
+or duplicated inputs are refused — classifies them with the library into the
+pinned 62 unencrypted files with fields and widgets, 28 without fields and 14
+encrypted, and refuses a classification that differs from the pinned
+baseline. It then runs the default, the explicit strict, the compatible and
+the static flattening on every input, and records each result by input hash,
+refusal class, output hash, action and loss receipts, counts and the union of
+inputs that complete in at least one mode. Every copy is written again and
+compared for determinism, reopened, and checked for page count, geometry, an
+empty form and widget inventory, and its retained non-widget annotations.
+
+A copy is also compared with a rendering at 1, 1.5, 2 and 3 times scale.
+Only a verified action-free input, or the action-free in-memory control of a
+static copy, is rendered interactively: the control is the input with the
+receipt's verified widget triggers removed, proven to reopen as it was
+written and to copy to the same bytes. Changes outside widgets, inside blank
+rectangles, against the library's own render, or contradicting a blank
+rectangle, fail the run; changes where the compatible mode drew artwork or
+where saved artwork is painted are recorded and never silently passed, and
+so is every input whose control cannot be verified. Nothing is executed: no
+script, no action, no link. Originals, copies and renders live in memory
+only.
+
+The receipt goes to `proof/` in the repository's git directory, which
+version control ignores, and holds no filename, manifest position, value or
+document text; what the gate prints is an aggregate. `--baseline` compares
+the run with the pinned matrix: on the pinned commit every recorded output
+hash has to reproduce, and on a later commit the transitions are reported —
+new static coverage is legitimate, a lost success is a degradation, and
+neither decides the exit status, which is 2 for a refused run and 1 for any
+failed check. Exit status 0 means every input was read, every check held and
+the default and the explicit strict call agreed on every input.
+
 ### The general gate
 
 The general gate measures what pdfacts gives for files beyond official

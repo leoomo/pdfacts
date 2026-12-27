@@ -172,6 +172,17 @@ may break callers.
   Scalar receipts go to `bench/out/jpeg-scalar/`. Both modes now record
   `jpeg_simd`. The comparison refuses mixed modes and older damage
   receipts without that field.
+- `bench/gates/static_acceptance.py` (#391): an offline acceptance gate for
+  form flattening snapshots. It verifies the 104 manifest inputs by their
+  SHA-256, classifies them into the pinned 62 eligible, 28 without fields
+  and 14 encrypted, and runs the default, explicit strict, compatible and
+  static flattening on each, recording refusal classes, output hashes,
+  action and loss receipts, determinism, reopened copies, retained
+  annotations, and a rendering comparison of a verified action-free input
+  or control at four scales. Receipts go to `proof/` in the git directory
+  and hold no filename, value or document text. A pinned baseline is
+  compared by input hash; a previous run is regression evidence, never a
+  correctness oracle. No public interface changes.
 
 ### Changed
 
