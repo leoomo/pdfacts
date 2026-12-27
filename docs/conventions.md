@@ -3081,6 +3081,95 @@ existing rules.
   placements and geometry against the plan, including pages on which
   no widget contributed a drawing. A failure returns no copy.
 
+### Static field and page plans
+
+On the development branch after 1.0 (#390), the following rules extend
+[static form copies](#static-form-copies) and [blank text in static
+copies](#blank-text-in-static-copies). They supersede only the draft
+restrictions on field shape and flags, exclusive action targets, absent
+links, opening views, empty outlines and packed inputs described below.
+Default, strict and compatible calls keep their rules and refusal order.
+
+**What a caller loses**
+
+Every successful static snapshot has an immutable `Edited.static_loss`.
+Other operations leave it at `None`. `StaticLoss` reports the number of
+terminal fields and widgets removed, verified blank widgets left without
+paint, direct alternate names (`/TU`) lost and widgets without logical
+links on tagged pages. Count each declaration once, including a label
+on a parent field with multiple widgets. The form's names, values,
+defaults, options, tooltips, accessibility labels and editing behaviour
+are no longer available as form data. The copy can still contain that
+information elsewhere. Keep the original.
+
+`Edited.removed_actions` retains its input widget references and event
+order. `StaticLoss.field_actions` lists each separate terminal field's
+triggers as `RemovedFieldAction` with its input `FieldRef`, event and
+kind, in object and generation order, keystroke before format. Count
+each binding even if targets coincide. No event is inferred for a child
+from its parent. Neither receipt includes field text or action payloads.
+A retained opening view has no removal entry.
+
+**Ownership and appearance**
+
+- Join the checked page placements to the complete indirect field tree.
+  Each child occurs once with the exact parent. Require one incoming
+  field-tree edge per node, one backlink per child and one annotation
+  slot per widget. Verify every edge in the written and resolved graphs,
+  including indirect arrays. Additional paths from retained objects or
+  unlisted dictionaries fail. Separate field and annotation arrays cannot
+  be shared. Other page annotations remain outside this static subset.
+- Accept ordinary text fields, checkboxes, radio buttons, combos and lists
+  with verified selected normal appearances. Check inherited type, flags
+  and length, actual child membership and button state. Use the existing
+  placement and resource checks. A saved appearance can differ from its
+  stored value or a viewer's formatted display. Never infer text or use
+  pressed or rollover paint. A direct, unused On key with escaped spaces
+  may recur in direct appearance state dictionaries when Off is selected.
+- Apply the blank proof through every ancestor even when a nearer value
+  shadows it. A blank text widget may have a checked default appearance
+  declaration. A comb field needs a positive effective integer maximum
+  length at most 65,535 and cannot also be multiline. No nonempty value
+  or default, decoration, state, malformed appearance or mixed presence
+  within one field qualifies for omission.
+- A merged text widget, separate terminal text field or its widget may
+  own the direct keystroke and format bindings of #386. An empty direct
+  event dictionary on a separate widget is allowed only alongside the
+  parent's checked bindings. Definitions can be shared for the same
+  event only if every incoming reference is accounted for. Compare every
+  owner, event and target against the independent action walk. Reject
+  other bindings, chains, execution requests and unresolved declarations.
+
+**What the copy preserves**
+
+- A separately owned indirect catalog opening action may specify the
+  previously supported explicit local GoTo page view. Verify both ends
+  of this edge and fingerprint the destination by page position on both
+  reads. An indirect empty outline dictionary with only its type and
+  zero count may remain. No script runs and no destination is followed.
+  Nonempty outlines, name trees and general navigation remain excluded.
+- Accept tagged pages only with a verified page tree of marks and
+  **no** widget associations. Check all page parent keys, logical
+  children, physical marked content and number-tree slots in both
+  directions. Require absence of widget structure keys, object links
+  and competing Form roles. A layout attribute on a verified structure
+  element is distinct from an action. Compare printable UTF-8 role
+  names of at most 127 bytes against their indirect role map by exact
+  bytes. This exception does not apply to resource or operator names.
+  Keep the original structure, marks and order without creating a
+  position for the new paint. The result can lose accessible information
+  and makes no PDF/UA claim.
+- The packed proof of #388 also applies to fully painted forms. An
+  object stream may extend another verified active object stream at
+  an earlier byte offset. Count exactly those references. Check every
+  slot independently, with the same single-revision, size, nesting,
+  work and decoding limits. Reject unproved histories or aliases.
+- Reopen the conventional result. Reconstruct the surviving graph,
+  compare structure, page geometry, commands, streams and resources,
+  and repeat the action and form removal checks. Signature, encryption,
+  visibility, overlap, warning, budget and deadline rules still apply.
+  Any disagreement discards the whole result.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
