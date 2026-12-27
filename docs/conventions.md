@@ -3021,6 +3021,66 @@ receipt includes no script, URL, field name or value. Check it before
 sharing. It is independent of warnings and `generated_appearances`,
 which remains empty in this mode.
 
+### Blank text in static copies
+
+The separate development branch after 1.0 (#388) extends
+[Static form copies](#static-form-copies) in two places. Static mode
+can omit a proven blank text widget's drawing, and a form with such
+a widget can use the packed representation below. All other #386
+requirements remain. Default, strict and compatible calls keep their
+existing rules.
+
+**What disappears**
+
+- Apply the checks in [Flattening blank text fields](#flattening-blank-text-fields)
+  to the merged, indirect, uniquely named text widget and form defaults.
+  The widget must be visible and printable. Both the original syntax
+  and the resolved values must establish absence of `/AP` and `/AS`.
+  Each of `/V` and `/DV` must be absent or a direct string of zero
+  bytes. A null, dangling reference, byte order mark, whitespace, rich
+  text, border, background or other decoration fails this proof.
+  `/MK` can be an empty dictionary. Use the existing selected artwork
+  whenever present. Missing checkbox artwork still fails.
+- A blank widget can also carry the verified `/AA` entries of #386.
+  Count each removed keystroke or format binding in input order,
+  even on an entirely blank form. Never run an action. Paint nothing
+  and add no appearance call for a blank widget. Retain the page
+  underneath, including where two independently verified blanks overlap.
+- On these forms a written `/TU` must be a direct string. It is
+  non-painted metadata. **A static copy loses the interactive tooltips
+  and field accessibility labels**, including those of painted siblings.
+  Never infer a field value from a label or put it in a diagnostic
+  or removal receipt. This is a visual snapshot, without any guarantee
+  of redaction, sanitization or preservation of form accessibility.
+
+**Packed inputs**
+
+- Require one revision, generation zero for active objects and an
+  active cross-reference stream at `startxref`. A forward `/Prev` can
+  identify one additional stream for the lower range. Require complete,
+  disjoint coverage, one contiguous range per section, at most 4,096
+  positions including free entries. Compare each decoded record with
+  the engine table, including object offsets, container numbers and
+  slot indices. Count references from each section once. The active
+  section also supplies the trailer and adds no second set of edges.
+- For each object stream, verify its direct header declarations,
+  strictly ordered offsets, exact slot boundaries and both directions
+  of membership. Every slot holds one complete value and has one
+  matching active record. Walk every written and resolved value,
+  including detached definitions. Reject extra containers, shared
+  references to the containers, unsupported filters and ambiguous
+  or stale slots.
+- Streams in this check may be unfiltered or use one direct
+  `/FlateDecode`. A cross-reference stream can also use PNG Up
+  prediction with one record per row. Limit each container to 8 MiB
+  stored and decoded. Charge each once against the 32 MiB syntax
+  budget, including the row filter bytes before undoing prediction.
+  The existing graph, declaration, document and deadline limits apply.
+  Save a conventional copy and repeat the form and action removal
+  checks on reopen. Compare the actual page contents, resources,
+  placements and geometry against the plan, including pages on which
+  no widget contributed a drawing. A failure returns no copy.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

@@ -40,7 +40,9 @@ class Capability(StrEnum):
       supported AcroForm. Strict mode uses saved printable artwork.
       Compatible mode can draw a missing unchecked checkbox appearance.
       Static mode paints saved artwork and reports removed keystroke
-      and format actions on supported text widgets.
+      and format actions on supported text widgets. Proven blank text
+      widgets without artwork add no drawing, including on supported
+      packed forms. Static copies lose tooltips and field labels.
     """
 
     PAGE_GEOMETRY = "page-geometry"

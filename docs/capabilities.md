@@ -802,6 +802,50 @@ all four scales. No action ran. This measures the saved artwork only.
 It cannot establish how a viewer would format a value after running
 a script.
 
+## Blank text in static copies
+
+On the development branch after 1.0 (#388), constructed examples cover
+blank and painted neighbours, all-blank pages, direct alternate names,
+nonempty values and defaults, action ownership, decoded limits, changed
+saves and membership in ordinary and split cross-reference streams.
+The executable static example runs with both saved and absent artwork.
+
+All 104 original forms matched their manifest hashes. Compared with
+#387, default and explicit strict calls each kept 20 successful output
+hashes and 84 refusal details. Compatible mode kept 21 hashes and 83
+refusals. Static mode kept the previous successful bytes and all 42
+receipt entries. Three more files completed, bringing the static total
+to four. Of the 15 previous missing-text-artwork refusals, nine still
+failed on additional actions with an opening view. One each failed on
+ambiguous names, separate fields and widgets, and checkbox states.
+The other 88 static outcomes were unchanged.
+
+The three new copies cover ten pages. They omitted 137 blank text
+drawings and preserved all 64 selected checkbox appearances, including
+their stored and decoded bytes. The conventional form contributed 63
+blanks and 11 checkboxes without actions. The two packed forms added
+68 and six blanks, 51 and two checkboxes, and 46 and two removed
+triggers respectively. All 48 bindings belonged to blank widgets.
+All 127 widgets in the packed forms had alternate names. The copies
+lose these tooltips and field accessibility labels.
+
+| Scale | RGB pixels | Within blank rectangles | Changed there | Changed on saved artwork | Changed elsewhere | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,019,512 | 418,750 | 0 | 9 | 0 | 1 |
+| 1.5 | 11,282,904 | 925,454 | 0 | 15 | 0 | 1 |
+| 2 | 20,062,192 | 1,627,325 | 0 | 34 | 0 | 1 |
+| 3 | 45,122,986 | 3,626,480 | 0 | 23 | 0 | 1 |
+
+These counts compare PDFium with widgets and annotations enabled on
+verified action-free controls against ordinary output with both disabled.
+The in-memory controls removed only field action bindings from the
+reachable catalog graph. Checks covered the surviving graph and artwork
+across renumbering. Static copies from these controls matched the three
+outputs byte for byte. Enabling forms on the controls changed no pixel
+inside the blank rectangles. Public RGB `Page.render()` matched ordinary
+output exactly. No script ran. This comparison says nothing about a
+viewer's formatting after executing an action.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

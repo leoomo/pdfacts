@@ -1268,10 +1268,11 @@ class QpdfDocument:
             removed = None
             action_objects = frozenset()
             bound = frozenset()
+            snapshot = None
             if mode == "static":
-                removed, action_objects = _static_actions(
-                    pdf, self._data, self._compressed(), pages
-                )
+                snapshot = _static_actions(pdf, self._data, self._compressed(), pages)
+                removed = tuple(snapshot.bindings.values())
+                action_objects = frozenset(snapshot.definitions)
                 bound = frozenset(row.widget for row in removed)
             buttons = _flat_tree(pdf, pages, local_view=local_view, bound=bound)
             graph = _FlatGraph(tuple(p.page for p in pages))
@@ -1280,7 +1281,7 @@ class QpdfDocument:
                 tags = _FlatTags(pdf, graph.positions, mode == "compatible")
                 tags.plan(pages)
                 graph.replacements = tags.replacements
-            syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
+            syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
             if any(w.generated is not None for page in pages for w in page.widgets):
                 syntax.off_containers(pages)
             for field, members, different in buttons:
@@ -1309,12 +1310,17 @@ class QpdfDocument:
                     page.Annots = kept
             del pdf.Root["/AcroForm"]
             written = io.BytesIO()
+            # Keep the saved-copy proof conventional even for a packed input.
+            options = {}
+            if snapshot is not None and snapshot.packed:
+                options["object_stream_mode"] = pikepdf.ObjectStreamMode.disable
             pdf._save(
                 written,
                 deterministic_id=True,
                 fix_metadata_version=False,
                 compress_streams=False,
                 stream_decode_level=pikepdf.StreamDecodeLevel.none,
+                **options,
             )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned flattening the form")
@@ -3148,10 +3154,29 @@ def _static_check(ok, detail="unverified static copy declarations"):
 
 def _static_actions(pdf, data, compressed, pages):
     try:
-        graph = _StaticCopy(pdf, data, compressed, pages)
+        return _StaticCopy(pdf, data, compressed, pages)
     except _CannotCount:
         raise EngineFailure(FailureKind.FORMAT, "unverified static object syntax") from None
-    return tuple(graph.bindings.values()), frozenset(graph.definitions)
+
+
+def _static_integer(obj, written, key):
+    token = written.get(key.encode())
+    value = _integer(obj.get(key))
+    _static_check(isinstance(token, _RawNumber) and token.length <= 10 and value is not None)
+    return value
+
+
+def _static_numbers(obj, written, key, count):
+    tokens = written.get(key.encode())
+    values = obj.get(key)
+    _static_check(
+        isinstance(tokens, list)
+        and isinstance(values, pikepdf.Array)
+        and len(tokens) == len(values) == count
+        and all(isinstance(t, _RawNumber) and t.length <= 10 for t in tokens)
+        and all(_integer(v) is not None for v in values)
+    )
+    return list(values)
 
 
 class _StaticCopy:
@@ -3176,11 +3201,22 @@ class _StaticCopy:
         self.containers = set()
         self.form_count = self.fields_count = 0
         self.page_refs = {page.page for page in pages} if pages is not None else set()
+        self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
         table = pdf.get_xref_table()
-        _static_check(
-            len(table) <= 4096 and not compressed and all(e.type in (0, 1) for e in table.values()),
-            "static copies require at most 4096 xref entries and no compressed objects",
+        self.remaining = 32 * 1024 * 1024
+        self.packed = (
+            bool(compressed)
+            or any(entry.type == 2 for entry in table.values())
+            or pdf.trailer.get("/Type") == pikepdf.Name.XRef
         )
+        self.infrastructure = set()
+        _static_check(
+            len(table) <= 4096 and (self.blanks or not self.packed),
+            "more than 4096 xref entries in static copy"
+            if self.blanks
+            else "static copies require at most 4096 xref entries and no compressed objects",
+        )
+        self.members = set()
         if not self.saved:
             form = pdf.Root.AcroForm
             _static_check(
@@ -3202,16 +3238,223 @@ class _StaticCopy:
                     _static_check(
                         widget.widget == widget.owner, "static copy requires merged widgets"
                     )
-                    _static_check(
-                        widget.stream is not None, "static copy requires saved normal artwork"
-                    )
                     self.widgets[widget.widget] = (i, widget.index, page.page)
+        if self.packed:
+            self._packed(table)
         for ref, entry in table.items():
-            if entry.type:
+            if entry.type == 1:
                 self._visit(self.raw.value_at(ref), pdf.get_object(ref))
+        if self.packed:
+            # The active xref dictionary *is* the trailer. Its references
+            # were counted in the indirect-object walk above.
+            _static_check(
+                all(not self.incoming[r] for r in self.infrastructure),
+                "shared static object or cross-reference stream",
+            )
+        else:
+            _static_check(all(e.type in (0, 1) for e in table.values()))
+            self._trailer()
+        _static_check(
+            self.form_count == self.fields_count == int(not self.saved)
+            and self.owners == self.widgets.keys()
+            and all(self.incoming[r] == 2 for r in self.owners)
+            and all(self.incoming[r] == 1 for r in self.containers),
+            "unverified static field ownership",
+        )
+        _static_check(
+            self.bindings.keys() <= self.definitions
+            and all(self.incoming[r] == int(r in self.bindings) for r in self.definitions),
+            "shared or unverified static action",
+        )
+
+    def _packed(self, table):
+        """One xref stream or two disjoint sections with a forward /Prev.
+
+        Compare every row to the engine table, then prove the reverse
+        mapping from every object stream slot. A stale, unindexed slot
+        cannot be skipped, even if the engine never resolves its contents.
+        """
+        _static_check(all(g == 0 and e.type in (1, 2) for (_, g), e in table.items()))
+        offsets = {e.offset: r for r, e in table.items() if e.type == 1}
+        packed = {n for (n, _), e in table.items() if e.type == 2}
+        _static_check(packed == self.raw.compressed and len(offsets) + len(packed) == len(table))
+        revisions = _revisions(self.raw.data)
+        _static_check(len(revisions) == 1 and self.raw.data.startswith(b"%PDF-"))
+        first = revisions[0][1]
+        trailer = self.pdf.trailer
+        size = _integer(trailer.get("/Size"))
+        _static_check(size in range(1, 4097) and trailer.get("/Type") == pikepdf.Name.XRef)
+        lower, prev = self._section(table, offsets.get(first), size, primary=True)
+        if prev is not None:
+            _static_check(first < prev and lower > 0)
+            lower, prev = self._section(table, offsets.get(prev), lower, primary=False)
+        _static_check(lower == 0 and prev is None and all(0 < n < size for n, _ in table))
+        containers = {e.obj_stream_number for e in table.values() if e.type == 2}
+        for n in containers:
+            ref = (n, 0)
+            _static_check(ref in table and table[ref].type == 1)
+            self._members(ref, table)
+        _static_check(self.members == packed)
+
+    def _container(self, ref, kind, keys):
+        _static_check(ref is not None and ref not in self.infrastructure)
+        self.infrastructure.add(ref)
+        written = self.raw.dict_at(ref)
+        stream = self.pdf.get_object(ref)
+        _static_check(
+            isinstance(stream, pikepdf.Stream)
+            and stream.objgen == ref
+            and written.get(b"/Type") == kind
+            and written.keys() <= keys | {b"/Type", b"/Length", b"/Filter"}
+            and written.keys() == {_pdf_name_key_bytes(k) for k in stream.keys()}
+        )
+        _check_decode_refs(stream, self.raw)
+        _static_check(b"/Filter" not in written or written[b"/Filter"] == b"/FlateDecode")
+        length = _static_integer(stream, written, "/Length")
+        _static_check(0 < length <= 8 * 1024 * 1024, "excessive static container size")
+        body = stream.read_raw_bytes()
+        _static_check(len(body) == length)
+        bound = min(8 * 1024 * 1024, self.remaining)
+        if b"/Filter" in written:
+            # Bound the intermediate rows too, before undoing PNG Up.
+            decoder = zlib.decompressobj()
+            try:
+                body = decoder.decompress(body, bound + 1)
+            except zlib.error:
+                raise EngineFailure(FailureKind.FORMAT, "invalid static container data") from None
+            _static_check(
+                decoder.eof and not decoder.unused_data,
+                "invalid or excessive static container data",
+            )
+        _static_check(0 < len(body) <= bound, "excessive static container data")
+        self.remaining -= len(body)
+        return written, stream, body
+
+    def _section(self, table, ref, limit, *, primary):
+        written, xref, rows = self._container(
+            ref,
+            b"/XRef",
+            {
+                b"/Size",
+                b"/Root",
+                b"/Info",
+                b"/ID",
+                b"/W",
+                b"/Index",
+                b"/DecodeParms",
+                b"/Prev",
+            },
+        )
+        trailer = self.pdf.trailer
+        _static_check(_static_integer(xref, written, "/Size") == limit)
+        _static_check(_strict_ref_pair(written.get(b"/Root")) == self.pdf.Root.objgen)
+        _static_check(
+            (b"/Info" in written) == ("/Info" in trailer)
+            and (b"/ID" in written) == ("/ID" in trailer)
+        )
+        if b"/Info" in written:
+            _static_check(
+                isinstance(trailer.get("/Info"), pikepdf.Dictionary)
+                and _strict_ref_pair(written[b"/Info"]) == trailer.Info.objgen
+            )
+        if b"/ID" in written:
+            _static_check(
+                written[b"/ID"] == [_RAW_OTHER, _RAW_OTHER]
+                and all(isinstance(v, pikepdf.String) for v in xref.ID)
+                and xref.ID == trailer.ID
+            )
+        previous = _static_integer(xref, written, "/Prev") if b"/Prev" in written else None
+        start, count = (
+            _static_numbers(xref, written, "/Index", 2) if b"/Index" in written else (0, limit)
+        )
+        _static_check(start >= 0 and count > 0 and start + count == limit)
+        t, a, b = _static_numbers(xref, written, "/W", 3)
+        _static_check(t == 1 and 1 <= a <= 4 and 1 <= b <= 2)
+        width = t + a + b
+        if b"/DecodeParms" in written:
+            params = written[b"/DecodeParms"]
+            _static_check(
+                b"/Filter" in written
+                and isinstance(params, dict)
+                and params.keys() == {b"/Columns", b"/Predictor"}
+                and _static_integer(xref.DecodeParms, params, "/Predictor") == 12
+                and _static_integer(xref.DecodeParms, params, "/Columns") == width
+                and len(rows) == count * (width + 1)
+            )
+            output = bytearray()
+            prior = bytes(width)
+            for i in range(0, len(rows), width + 1):
+                _static_check(rows[i] == 2)
+                prior = bytes(
+                    (v + w) % 256 for v, w in zip(prior, rows[i + 1 : i + 1 + width], strict=True)
+                )
+                output.extend(prior)
+            rows = bytes(output)
+        if primary:
+            _static_check(
+                set(trailer.keys()) == set(xref.keys())
+                and all(
+                    trailer[k] == xref[k] for k in xref.keys() if k not in ("/Root", "/Info", "/ID")
+                )
+            )
+        _static_check(len(rows) == count * width and rows == xref.read_bytes())
+        for n in range(start, limit):
+            i = (n - start) * width
+            kind = rows[i]
+            value = int.from_bytes(rows[i + 1 : i + 1 + a])
+            gen = int.from_bytes(rows[i + 1 + a : i + width])
+            entry = table.get((n, 0))
+            if kind == 0:
+                _static_check(entry is None and value == 0 and gen in (0, 65535))
+            else:
+                _static_check(entry is not None and kind == entry.type)
+                if kind == 1:
+                    _static_check(value == entry.offset and gen == 0)
+                else:
+                    _static_check(
+                        value == entry.obj_stream_number and gen == entry.obj_stream_index
+                    )
+        return start, previous
+
+    def _members(self, ref, table):
+        written, stream, body = self._container(ref, b"/ObjStm", {b"/N", b"/First"})
+        count = _static_integer(stream, written, "/N")
+        first = _static_integer(stream, written, "/First")
+        _static_check(1 <= count <= 4096 and 0 < first < len(body) and body == stream.read_bytes())
+        # No gaps, overlapping values or header tokens extending into a slot.
+        parts = body[:first].split(maxsplit=2 * count)
+        _static_check(
+            len(parts) == 2 * count
+            and all(x.isdigit() and len(x) <= 10 for x in parts)
+            and body[first - 1] in _RAW_WS
+            and b"\x0b" not in body[:first]
+        )
+        starts = [first + int(x) for x in parts[1::2]] + [len(body)]
+        _static_check(starts[0] == first)
+        for i, number in enumerate(parts[::2]):
+            n = int(number)
+            entry = table.get((n, 0))
+            _static_check(
+                entry is not None
+                and entry.type == 2
+                and entry.obj_stream_number == ref[0]
+                and entry.obj_stream_index == i
+                and n not in self.members
+                and starts[i] < starts[i + 1] <= len(body),
+                "unverified static object stream membership",
+            )
+            self.members.add(n)
+            if i + 1 < count:
+                # The slice alone must not manufacture a token boundary.
+                end = starts[i + 1]
+                _static_check(_raw_boundary(body[end - 1]) or _raw_boundary(body[end]))
+            value = self.raw.packed_member((n, 0), body[starts[i] : starts[i + 1]])
+            self._visit(value, self.pdf.get_object((n, 0)))
+
+    def _trailer(self):
         # A conventional trailer isn't an indirect object. Limit its slots
         # and count any extra paths to a field, container or action.
-        trailer = pdf.trailer
+        trailer = self.pdf.trailer
         _static_check(
             {k for k, _ in trailer.items()} <= {"/Root", "/Info", "/ID", "/Size", "/Prev"}
         )
@@ -3228,18 +3471,6 @@ class _StaticCopy:
                 self.incoming[value.objgen] += 1
             else:
                 _static_check(_integer(value) is not None)
-        _static_check(
-            self.form_count == self.fields_count == int(not self.saved)
-            and self.owners == self.widgets.keys()
-            and all(self.incoming[r] == 2 for r in self.owners)
-            and all(self.incoming[r] == 1 for r in self.containers),
-            "unverified static field ownership",
-        )
-        _static_check(
-            self.bindings.keys() <= self.definitions
-            and all(self.incoming[r] == int(r in self.bindings) for r in self.definitions),
-            "shared or unverified static action",
-        )
 
     def _exclusive(self, obj):
         if obj.is_indirect:
@@ -3255,9 +3486,15 @@ class _StaticCopy:
                 _static_check(obj.is_indirect and obj.objgen == ref)
             else:
                 # The engine returns indirect numbers as Python scalars.
+                # A packed target may be in a later container. Its own
+                # slot visit checks the raw token without a second decode.
                 _static_check(
                     _number(obj) is not None
-                    and isinstance(self.raw.value_at(ref), _RawNumber)
+                    and (
+                        ref[1] == 0
+                        if ref[0] in self.raw.compressed
+                        else isinstance(self.raw.value_at(ref), _RawNumber)
+                    )
                     and obj == self.pdf.get_object(ref)
                 )
             return
@@ -3309,6 +3546,8 @@ class _StaticCopy:
             "unsupported interaction or structure in static copy",
         )
         ref = obj.objgen
+        if (self.blanks or self.saved) and _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
+            _static_check(ref in self.infrastructure, "unverified static container")
         self.form_count += int(b"/AcroForm" in written)
         self.fields_count += int(b"/Fields" in written)
         if b"/Annots" in written:
@@ -3349,6 +3588,20 @@ class _StaticCopy:
         page, index, page_ref = self.widgets[ref]
         self.owners.add(ref)
         text = written.get(b"/FT") == b"/Tx"
+        if ref in self.blanks:
+            _static_check(
+                text and b"/AP" not in written and b"/AS" not in written,
+                "expected blank text without appearance or state",
+            )
+        if self.blanks:
+            for key in ("/TU", "/V", "/DV") if ref in self.blanks else ("/TU",):
+                if key.encode() in written:
+                    _static_check(
+                        written[key.encode()] is _RAW_OTHER
+                        and isinstance(obj.get(key), pikepdf.String)
+                        and not obj[key].is_indirect,
+                        "invalid static field string declaration",
+                    )
         flags = _integer(obj.get("/Ff", 0))
         # Common flags, plus Multiline, DoNotSpellCheck and DoNotScroll for
         # plain text. No rich text, radio groups or pushbutton actions.
@@ -4369,11 +4622,12 @@ class _GroupPaint:
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
-    def __init__(self, pdf, data, compressed, tags):
+    def __init__(self, pdf, data, compressed, tags, snapshot=None):
         self.pdf = pdf
         self.tags = tags
-        self.raw = _RawObjects(pdf, data, compressed)
-        self.remaining = 32 * 1024 * 1024
+        self.raw = snapshot.raw if snapshot else _RawObjects(pdf, data, compressed)
+        self.remaining = snapshot.remaining if snapshot else 32 * 1024 * 1024
+        self.static_blanks = snapshot.blanks if snapshot else set()
         self.filters = _Filters()
         self.heights = {}
         self.active = set()
@@ -4384,7 +4638,7 @@ class _FlatContent:
         self.profiles = set()
         if tags is not None and tags.strike is not None:
             tags.strike.verify(self)
-        else:
+        elif snapshot is None or not snapshot.packed:
             self.raw.precheck_objstm_containers()
 
     def _profile(self, space, entry):
@@ -4730,6 +4984,10 @@ class _FlatContent:
                 if b"/AP" in written or written.get(b"/Type", b"/Annot") != b"/Annot":
                     raise EngineFailure(FailureKind.FORMAT, "expected a widget without /AP")
                 keys = _BLANK_WIDGET | _BLANK_FIELD if node.objgen == owner else _BLANK_WIDGET
+                if node.objgen in self.static_blanks:
+                    # The static graph has already checked the direct label
+                    # and the exclusive ownership of every trigger.
+                    keys = keys | {"/TU", "/AA"}
             else:
                 keys = _BLANK_FIELD | {"/Kids"}
             _blank_keys(node, written, keys)
@@ -11994,6 +12252,19 @@ class _RawObjects:
             raise _CannotCount("reference names an object the xref does not hold directly")
         if not off_path and len(self._dicts) < 4096:
             self._dicts[objgen] = value
+        return value
+
+    def packed_member(self, ref, slot):
+        """Cache only a complete value in its proven object-stream slot."""
+        value, end = _rawvalue(slot, 0, 0)
+        if (
+            isinstance(value, tuple)
+            or slot[end:].strip(b"\0\t\n\f\r ")
+            or ref in self._dicts
+            or len(self._dicts) >= 4096
+        ):
+            raise _CannotCount("unverified object stream slot")
+        self._dicts[ref] = value
         return value
 
     def _check_objstm_container(self, stm_num: int) -> pikepdf.Stream:

@@ -364,10 +364,13 @@ def test_the_choice_example():
         assert palette.value == ("r", "b")
 
 
-def test_static_copy_example(capsys):
+@pytest.mark.parametrize("blank", [False, True])
+def test_static_copy_example(capsys, blank):
     from test_flatten_static import form
+    from test_flatten_static_blank import objects, packed
 
-    names = continued(block_with(STATIC), build(form(), 1))
+    data = packed(objects()) if blank else build(form(), 1)
+    names = continued(block_with(STATIC), data)
     assert capsys.readouterr().out == "0 0 K JavaScript\n0 0 F JavaScript\n0 1 F JavaScript\n"
     assert names["preview"].width == 200
 

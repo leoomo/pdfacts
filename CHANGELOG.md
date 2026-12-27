@@ -105,6 +105,12 @@ may break callers.
   to an empty tuple. Each `RemovedAction` identifies the input widget,
   event and kind. Strict and compatible modes keep their action refusals.
 
+- Static form copies can omit the drawing of a verified blank text
+  widget with no appearance, including in supported object streams
+  (#388). Keystroke and format removals still appear in the receipt.
+  The copy loses tooltips and field accessibility labels. Alternate
+  field names never become page text.
+
 ## Unreleased
 
 ### Added

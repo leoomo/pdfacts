@@ -41,8 +41,11 @@ class FlattenForms:
 
     Inspect `Edited.removed_actions` before sharing a static copy. Only
     the saved appearance is painted. It can disagree with the field value
-    or with what a viewer would show after formatting. Static mode requires
-    normal artwork even for empty fields and cannot sanitize a document.
+    or with what a viewer would show after formatting. A verified blank
+    text widget without artwork leaves the page beneath it visible, even
+    on supported packed inputs. Static copies lose interactive tooltips
+    and field accessibility labels. Alternate names never supply text.
+    See "Blank text in static copies" in docs/conventions.md.
 
     See "Compatible flattening" in docs/conventions.md and inspect
     `Edited.generated_appearances` for the affected input widgets.
@@ -437,8 +440,6 @@ def _plan(
     blank = {
         w.owner for page in pages for w in page.widgets if w.stream is None and w.generated is None
     }
-    if static and blank:
-        raise FlattenFailedError(detail="static copy requires saved normal artwork")
     if blank:
         if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
             raise FlattenFailedError(detail="mixed present and absent text appearances")

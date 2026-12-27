@@ -2039,8 +2039,11 @@ Paint a supported AcroForm into a new PDF.
 
 Inspect `Edited.removed_actions` before sharing a static copy. Only
 the saved appearance is painted. It can disagree with the field value
-or with what a viewer would show after formatting. Static mode requires
-normal artwork even for empty fields and cannot sanitize a document.
+or with what a viewer would show after formatting. A verified blank
+text widget without artwork leaves the page beneath it visible, even
+on supported packed inputs. Static copies lose interactive tooltips
+and field accessibility labels. Alternate names never supply text.
+See "Blank text in static copies" in docs/conventions.md.
 
 See "Compatible flattening" in docs/conventions.md and inspect
 `Edited.generated_appearances` for the affected input widgets.
@@ -2603,7 +2606,9 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
   supported AcroForm. Strict mode uses saved printable artwork.
   Compatible mode can draw a missing unchecked checkbox appearance.
   Static mode paints saved artwork and reports removed keystroke
-  and format actions on supported text widgets.
+  and format actions on supported text widgets. Proven blank text
+  widgets without artwork add no drawing, including on supported
+  packed forms. Static copies lose tooltips and field labels.
 
 ### configure
 

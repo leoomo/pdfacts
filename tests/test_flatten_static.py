@@ -239,7 +239,7 @@ def test_even_unlisted_objects_must_be_accounted_for(extra):
         (1, b"/Fields", b"/AA << /K 10 0 R >> /Fields"),
         (3, b"/Parent", b"/AA << /O 10 0 R >> /Parent"),
         (5, b"/F 4", b"/F 6"),
-        (6, b"/AP << /N 8 0 R >>", b""),
+        (6, b"/AP << /N 8 0 R >>", b"/AP null"),
         (5, b"/FT /Tx", b"/FT /Btn"),
         (5, b"/Rect", b"/P 2 0 R /Rect"),
         (5, b"/FT", b"/A null /FT"),

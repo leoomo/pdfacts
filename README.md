@@ -551,10 +551,19 @@ with pdfacts.open(result.data) as copy:
 ```
 
 The positions refer to the input. `K` means keystroke and `F` means
-format. No script runs. Even an empty field needs a saved normal
-appearance. The painted text may differ from the stored value or the
-display after a viewer runs a formatter. Keep the original if that
-behaviour matters. A static copy offers no redaction or sanitization.
+format. No script runs. The painted text may differ from the stored
+value or the display after a viewer runs a formatter.
+
+The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-static-blank/docs/conventions.md#blank-text-in-static-copies)
+on supported packed forms. If a plain text widget has no artwork,
+no decoration and no text or default to paint, the page beneath stays
+visible. Its removed actions still appear in the receipt. A missing
+checkbox drawing or an unverified text field stops the entire operation.
+
+**Static copies lose tooltips and field accessibility labels.** Alternate
+names (`/TU`) never supply page text and are absent from the receipt.
+Keep the interactive original if you need these labels or behaviour.
+A static copy offers no redaction or sanitization.
 
 ## Two engines, one answer
 
