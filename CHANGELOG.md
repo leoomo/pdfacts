@@ -127,6 +127,12 @@ may break callers.
   clickable. `StaticLoss` counts retained links and bookmarks and
   separately reports obsolete bookmark entries omitted on save.
 
+- Static snapshots preserve a verified empty text marker without a Form
+  subtype, including its original stream bytes and placement (#396).
+  `StaticLoss.normalized_markers` identifies the input widgets whose
+  markers gained the subtype. Missing normal checkbox states still
+  prevent a static copy.
+
 - Static form copies keep linked widgets in their original reading
   positions, including shared Form elements and verified blanks.
   Supported passive layout attributes survive the rewrite (#399).
@@ -138,6 +144,11 @@ may break callers.
 - Static snapshots can retain saved black and white paths and empty
   text markers on supported DeviceRGB transparency group pages (#402).
   The page group, artwork and colour declarations stay in the copy.
+
+- When these features are combined, a linked blank keeps an empty
+  reading position and a saved marker keeps its own resources. A
+  marker may gain a missing Form subtype only on a page without a
+  transparency group.
 
 - Static copies can omit unreferenced duplicates of complete page
   widget lists. `StaticLoss.discarded_widget_lists` counts them (#405).

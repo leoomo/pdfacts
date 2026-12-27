@@ -70,6 +70,7 @@ from pdfacts.backends.protocols import (
     KidEntry,
     Kids,
     NavigationAction,
+    NormalizedMarker,
     ObjectCounts,
     OtherAnnotation,
     PageAnnotations,
@@ -1311,6 +1312,7 @@ class QpdfDocument:
                 if plan.widgets:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
+            graph.normalized(syntax.normalized)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1349,6 +1351,7 @@ class QpdfDocument:
                 removed,
                 action_objects,
                 evidence,
+                tuple(syntax.normalized),
             )
 
     def verify_flattened(
@@ -1398,6 +1401,13 @@ class QpdfDocument:
                 page = pdf.get_object(pages[index])
                 _saved_off(_resources_of(page)[0], key, art)
             graph.structure(pdf.Root)
+            graph.normalized(written.normalized)
+            for item in written.normalized:
+                _static_check(snapshot is not None and 0 <= item.page < len(pages))
+                page = pdf.get_object(pages[item.page])
+                objects = _resources_of(page)[0].get("/XObject")
+                _static_check(isinstance(objects, pikepdf.Dictionary))
+                syntax.marker_stream(objects.get(item.key), saved=True)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
             if graph.digest.digest() != written.expected:
@@ -3149,6 +3159,14 @@ class _FlatGraph(_FormResources):
         _destination_array(dest, items, self.positions, opening=True)
         self.digest.update(b"Opening")
         self.add(action)
+
+    def normalized(self, entries):
+        # Bind the receipt to the plan as well as hashing the actual page
+        # commands, resource dictionaries and stream bytes on both reads.
+        for entry in entries:
+            self.digest.update(b"NormalizedMarker")
+            for value in (entry.page, entry.annotation, *entry.widget, entry.key):
+                self._bytes(b"M", str(value).encode("ascii"))
 
     def structure(self, catalog):
         if "/StructTreeRoot" in catalog:
@@ -5482,6 +5500,13 @@ class _GroupPaint:
             _group_check(op in ("m", "l", "c", "v", "y", "re", "cm"))
 
 
+def _text_marker(data):
+    return (
+        len(data) <= 256
+        and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data) is not None
+    )
+
+
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
@@ -5495,6 +5520,8 @@ class _FlatContent:
         self.static = snapshot is not None
         self.markers = set()
         self.empty_streams = set()
+        self.normalized = []
+        self.incoming = snapshot.incoming if snapshot else None
         self.filters = _Filters()
         self.heights = {}
         self.active = set()
@@ -5949,11 +5976,14 @@ class _FlatContent:
         )
         return streams, profile
 
-    def read(self, stream):
+    def read(self, stream, *, marker=False):
         if not isinstance(stream, pikepdf.Stream):
             raise EngineFailure(FailureKind.FORMAT, "invalid content stream")
         _check_decode_refs(stream, self.raw)
-        data, _, _ = _stream_under_bound(stream, min(8 * 1024 * 1024, self.remaining), self.filters)
+        limit = 256 if marker else 8 * 1024 * 1024
+        data, _, _ = _stream_under_bound(
+            stream, min(limit, self.remaining), self.filters, complete=marker
+        )
         if data is None or any(
             byte in data and _outside_strings(data, byte) for byte in (0x0B, 0x80, 0xFF)
         ):
@@ -6031,11 +6061,7 @@ class _FlatContent:
                     )
         self.active.add(stream.objgen)
         data = self.read(stream)
-        if (
-            self.static
-            and len(data) <= 256
-            and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data)
-        ):
+        if self.static and _text_marker(data):
             self.empty_streams.add(stream.objgen)
         if appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
             marker = True
@@ -6047,6 +6073,109 @@ class _FlatContent:
         self.active.remove(stream.objgen)
         self.heights[cache_key] = height
         return height
+
+    def marker_stream(self, stream, *, saved):
+        """One exclusive, bounded marker. Its unused resources survive intact."""
+        failure = "unverified static text marker"
+        _static_check(
+            isinstance(stream, pikepdf.Stream) and self.incoming[stream.objgen] == 1, failure
+        )
+        written = self.raw.dict_at(stream.objgen)
+        allowed = {b"/BBox", b"/Matrix", b"/Length", b"/Filter", b"/Resources", b"/Type"}
+        if saved:
+            allowed.add(b"/Subtype")
+            _static_check(written.get(b"/Subtype") == b"/Form", failure)
+        _static_check(
+            written.keys() <= allowed
+            and written.get(b"/Type", b"/XObject") == b"/XObject"
+            and written.get(b"/Filter", b"/FlateDecode") in (b"/FlateDecode", [b"/FlateDecode"])
+            and 0 < _static_integer(stream, written, "/Length") <= 4096,
+            failure,
+        )
+        for key, count in ((b"/BBox", 4), (b"/Matrix", 6)):
+            if key == b"/Matrix" and key not in written:
+                continue
+            nums = written.get(key)
+            _static_check(
+                isinstance(nums, list)
+                and len(nums) == count
+                and all(isinstance(v, _RawNumber) and v.length <= 32 for v in nums)
+                and _numbers(stream[key.decode()], count),
+                failure,
+            )
+        resources = written.get(b"/Resources")
+        _static_check(
+            isinstance(resources, dict)
+            and resources.keys() <= {b"/Font", b"/ProcSet"}
+            and resources.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"],
+            failure,
+        )
+        fonts = resources.get(b"/Font", {})
+        _static_check(isinstance(fonts, dict) and len(fonts) <= 16, failure)
+        for binding in fonts.values():
+            ref = _strict_ref_pair(binding)
+            font = self.pdf.get_object(ref)
+            _static_check(
+                isinstance(font, pikepdf.Dictionary)
+                and font.get("/Type") == pikepdf.Name.Font
+                and _name_or_none(font.get("/Subtype")) in (b"Type1", b"TrueType"),
+                failure,
+            )
+        data = self.read(stream, marker=True)
+        _static_check(_text_marker(data), failure)
+        self.check(data, stream.Resources, form=stream)
+
+    def appearance(self, annot, placement, profile, page_index):
+        """Resolve the plan to a drawable stream, or a verified omission."""
+        if placement.generated is not None:
+            _off_check(profile is None, "generated checkbox on a transparency group page")
+            return self.draw_off(placement.generated), False
+        if placement.stream is None:
+            self.blank_text(annot, placement.owner)
+            return None, False
+        stream = _selected_appearance(annot)
+        if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                f"unverified selected normal stream at input page {page_index}, "
+                f"annotation {placement.index}",
+            )
+        if self.static and b"/Subtype" not in self.raw.dict_at(stream.objgen):
+            # A marker is still a placement. Never omit its logical position
+            # or reinterpret arbitrary untyped content as a drawing.
+            ap = self.raw.dict_at(annot.objgen).get(b"/AP")
+            _static_check(
+                profile is None
+                and isinstance(ap, dict)
+                and ap.keys() == {b"/N"}
+                and _strict_ref_pair(ap[b"/N"]) == stream.objgen,
+                "ambiguous static marker binding",
+            )
+            self.empty_marker(annot)
+            self.blank_text(annot, placement.owner, marker=True)
+            self.marker_stream(stream, saved=False)
+            body = stream.read_raw_bytes()
+            _static_check(len(body) == stream.Length)
+            copy = self.pdf.make_stream(body)
+            for key, value in stream.items():
+                if key != "/Length":
+                    copy[key] = value
+            copy.Subtype = pikepdf.Name.Form
+            return copy, True
+        self.form(stream, appearance=profile)
+        if self.static and (
+            "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
+        ):
+            _static_check(
+                stream.objgen in self.empty_streams
+                and isinstance(annot.get("/AP"), pikepdf.Dictionary)
+                and _static_keys(annot.AP) == {"/N"},
+                "editing resources on an unverified appearance",
+            )
+            self.blank_text(annot, placement.owner, marker=True)
+        elif stream.objgen in self.markers:
+            self.empty_marker(annot)
+        return stream, False
 
     def empty_marker(self, annot):
         # Validate each use even when a shared stream was already parsed.
@@ -6469,42 +6598,20 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if marked:
             mcid = syntax.tags.mcids[placement.widget]
             commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
-        if placement.generated is not None:
-            _off_check(profile is None, "generated checkbox on a transparency group page")
-            stream = syntax.draw_off(placement.generated)
-        elif placement.stream is None:
-            syntax.blank_text(annot, placement.owner)
+        stream, normalized = syntax.appearance(annot, placement, profile, page_index)
+        if stream is None:
             if marked:
                 # The verified empty widget keeps its place but paints nothing.
                 commands.extend(b"EMC\n")
             continue
-        else:
-            stream = _selected_appearance(annot)
-            if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
-                raise EngineFailure(
-                    FailureKind.FORMAT,
-                    f"unverified selected normal stream at input page {page_index}, "
-                    f"annotation {index}",
-                )
-            syntax.form(stream, appearance=profile)
-            if syntax.static and (
-                "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in syntax.markers
-            ):
-                _static_check(
-                    stream.objgen in syntax.empty_streams
-                    and isinstance(annot.get("/AP"), pikepdf.Dictionary)
-                    and _static_keys(annot.AP) == {"/N"},
-                    "editing resources on an unverified appearance",
-                )
-                syntax.blank_text(annot, placement.owner, marker=True)
-            elif stream.objgen in syntax.markers:
-                syntax.empty_marker(annot)
         while (key := f"/PdfactsW{number}") in added:
             number += 1
         if profile is not None:
             placed.append(key)
         if placement.generated is not None:
             syntax.generated.append((page_index, key, placement.generated))
+        if normalized:
+            syntax.normalized.append(NormalizedMarker(page_index, index, placement.widget, key))
         added[key] = stream
         commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
         if marked:
@@ -15627,12 +15734,15 @@ def _is_flate(name: object) -> bool:
     return isinstance(name, pikepdf.Name) and bytes(name) == b"/FlateDecode"
 
 
-def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -> _Bounded:
+def _stream_under_bound(
+    stream: pikepdf.Stream, bound: int, filters: _Filters, *, complete: bool = False
+) -> _Bounded:
     """The data of a stream, decrypted and decoded, no more than `bound`
     bytes: one byte more than that is the most that is decoded. Only a stream
     without a filter, or with one /FlateDecode without a predictor, is read;
     with another the bound could not be held. Bytes after the end of the Flate
-    data are passed over, as the engines do."""
+    data are passed over, as the engines do, unless the caller needs
+    proof that the entire stream is a single compressed member."""
     if stream.get("/F") is not None:
         return None, "not-read", _STREAM_ELSEWHERE
     flate = filters.flate_alone(stream.get("/Filter"))
@@ -15656,7 +15766,7 @@ def _stream_under_bound(stream: pikepdf.Stream, bound: int, filters: _Filters) -
             data = inflater.decompress(data, min(bound + 1, sys.maxsize))
         except zlib.error:
             return None, "unreadable", _STREAM_DAMAGED
-        if len(data) <= bound and not inflater.eof:
+        if len(data) <= bound and (not inflater.eof or (complete and inflater.unused_data)):
             return None, "unreadable", _STREAM_DAMAGED
     return (data, None, None) if len(data) <= bound else (None, "not-read", _BEYOND_BOUND)
 

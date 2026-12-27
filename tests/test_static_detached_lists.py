@@ -9,8 +9,9 @@ import pytest
 import pdfacts as p
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream
-from test_flatten_static import BLUE, static
+from test_flatten_static import BLUE, FIRST, static
 from test_flatten_static_blank import objects, snapshot
+from test_static_appearances import MARK, marked
 from test_static_navigation import navigation
 from test_static_pipeline import nested
 from test_static_revisions import update
@@ -177,3 +178,18 @@ def test_verify_the_saved_copy_has_no_other_widget_list(monkeypatch):
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError):
         static({**objects(), 14: ORDER})
+
+
+@pytest.mark.parametrize("storage", ["plain", "packed"])
+def test_discarded_list_preserves_the_original_marker_identity_and_trigger_count(storage):
+    o = {**marked(), 14: ORDER}
+    result = snapshot(source(o, storage))
+    loss = result.static_loss
+    assert loss.normalized_markers == (FIRST,)
+    assert loss.discarded_widget_lists == loss.blank_widgets == 1
+    assert len(result.removed_actions) == 3
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+        normal = copy.pages[0].Resources.XObject.PdfactsW0
+        assert normal.Subtype == q.Name.Form and normal.read_bytes() == MARK
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        snapshot(source({**o, 15: b"[14 0 R]"}, storage))
