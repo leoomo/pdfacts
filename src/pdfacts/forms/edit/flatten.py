@@ -86,6 +86,13 @@ def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
     return b" ".join(f"{n:.12f}".rstrip("0").rstrip(".").encode() for n in (sx, 0, 0, sy, tx, ty))
 
 
+def _artwork_error(widget: Widget, reason: str, suffix: str = "") -> FlattenFailedError:
+    ref = widget.ref
+    return FlattenFailedError(
+        detail=f"{reason} at input page {ref.page_index}, annotation {ref.annotation_index}{suffix}"
+    )
+
+
 def _selected(
     widget: Widget, normal: list[AppearanceStream], owner: Field, names: set[Name]
 ) -> AnnotationAppearance | None:
@@ -103,7 +110,20 @@ def _selected(
     ):
         return None
     if not isinstance(art, AnnotationAppearance):
-        raise FlattenFailedError(detail="no verified normal appearance")
+        suffix = ""
+        # Report only the explicit selection and the known normal keys.
+        # An absent dictionary or an unreadable Off stream is a different case.
+        if (
+            art is None
+            and owner.type is FieldType.CHECKBOX
+            and isinstance(widget.state, Name)
+            and widget.state.raw == b"Off"
+            and isinstance(widget.states, tuple)
+            and widget.state not in widget.states
+            and all(row.state != widget.state for row in normal)
+        ):
+            suffix = " (checkbox /AS /Off has no matching normal state)"
+        raise _artwork_error(widget, "no verified normal appearance", suffix)
     if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
         states = widget.states
         if (
@@ -111,23 +131,23 @@ def _selected(
             or len(states) != 2
             or not any(s.raw == b"Off" for s in states)
         ):
-            raise FlattenFailedError(detail="ambiguous button appearances")
+            raise _artwork_error(widget, "ambiguous button appearances")
         on = next(s for s in states if s.raw != b"Off")
         if not 1 <= len(on.raw) <= 85 or (owner.type is FieldType.RADIO and on in names):
-            raise FlattenFailedError(detail="ambiguous button state")
+            raise _artwork_error(widget, "ambiguous button state")
         names.add(on)
         wanted = on.raw if owner.value == on else b"Off"
         if not isinstance(widget.state, Name) or widget.state.raw != wanted:
-            raise FlattenFailedError(detail="inconsistent field and widget states")
+            raise _artwork_error(widget, "inconsistent field and widget states")
     elif widget.state is not None or widget.states is not None:
-        raise FlattenFailedError(detail="unexpected states for variable text")
+        raise _artwork_error(widget, "unexpected states for variable text")
     rows = [row for row in normal if row.state == widget.state]
     if (
         len(rows) != 1
         or not isinstance(rows[0].data, bytes)
         or (rows[0].ref, rows[0].bbox, rows[0].matrix) != (art.ref, art.bbox, art.matrix)
     ):
-        raise FlattenFailedError(detail="unverifiable selected normal appearance")
+        raise _artwork_error(widget, "unverifiable selected normal appearance")
     return art
 
 
@@ -150,7 +170,7 @@ def _page(
         raise FlattenFailedError(detail="more than 1024 annotations on a widget page")
     all_rows = appearances(doc, index, 8 * 1024 * 1024)
     if isinstance(all_rows, Unknown):
-        raise FlattenFailedError(detail="unverifiable appearances")
+        raise FlattenFailedError(detail=f"unverifiable appearances at input page {index}")
     normal = defaultdict(list)
     for row in all_rows:
         if row.kind is AppearanceKind.NORMAL:
@@ -212,13 +232,18 @@ def _page(
                         and not isinstance(row.matrix, Unknown)
                     ):
                         on_stream = _ref(row.ref)
+        try:
+            stream = _ref(art.ref) if art is not None else None
+            placement = _place(rect, art) if art is not None else b""
+        except FlattenFailedError as exc:
+            raise _artwork_error(widget, exc.detail) from exc
         result.append(
             FlatWidget(
                 widget.ref.annotation_index,
                 _ref(widget.ref),
                 _ref(owner.ref),
-                _ref(art.ref) if art is not None else None,
-                _place(rect, art) if art is not None else b"",
+                stream,
+                placement,
                 on.raw if on is not None else None,
                 on_stream,
             )

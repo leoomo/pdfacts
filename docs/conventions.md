@@ -2742,6 +2742,42 @@ exceptions to [Flattening forms](#flattening-forms).
 The usual visibility, action, structure, work, stream and saved-copy
 checks apply to all three cases.
 
+### Locating a flattening refusal
+
+On the development branch after 1.0, #375 adds context to
+`FlattenFailedError.detail` without changing which forms can be
+flattened. The message describes the first failed check in processing
+order. It is for people and its wording may change. It does not list
+every problem in a file.
+
+Page and annotation positions start at zero. The annotation position
+counts all entries in the page's `/Annots` array, including links.
+An input position refers to the interactive file. Structure checks
+report positions in the file being checked, which can also be the
+reopened copy. MCIDs and parent keys are the actual slot numbers and
+number tree keys.
+
+- A missing normal state is identified for a checkbox only when the
+  widget explicitly selects `/Off` and the known normal states lack
+  a match. Missing or unknown state information alone cannot establish
+  this. The reader does not infer a blank appearance.
+- An `/AA` entry indicates additional actions. A script indicator
+  identifies a key or action kind. Neither observation establishes
+  execution. An unsupported opening action dictionary and an unsupported
+  destination array are distinguished where the check reaches them.
+  No action is followed or executed for diagnostics.
+- An unlinked widget can be located in the annotation array. An
+  unclaimed parent entry is identified by its key. After the logical
+  walk, a remaining page slot lacks a matching logical child and a
+  remaining annotation lacks a matching `/OBJR`. Page slots are reported
+  first, in page and MCID order, then annotations in page and array
+  order. The check assigns no missing owner.
+
+The added context uses fixed descriptions and positions already known
+to the checks. It omits field names, document text, URLs and action
+payloads. Positions can still identify parts of a particular file.
+Review diagnostics before sharing them.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

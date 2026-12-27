@@ -75,6 +75,10 @@ may break callers.
   declarations repeated on widgets, and a single verified axial
   shading call inside a page compatibility section (#374).
 
+- `FlattenFailedError.detail` gives positions and more specific reasons
+  for artwork, action and tagged structure refusals when known (#375).
+  Conversion decisions are unchanged.
+
 ## Unreleased
 
 ### Added

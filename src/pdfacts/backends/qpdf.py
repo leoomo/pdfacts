@@ -1276,9 +1276,9 @@ class QpdfDocument:
                 syntax.buttons(field, members, different)
             graph.opening(pdf.Root, syntax.raw)
             changes = []
-            for plan in pages:
+            for page_index, plan in enumerate(pages):
                 page = pdf.get_object(plan.page)
-                entries = _flat_page(pdf, page, plan, syntax)
+                entries = _flat_page(pdf, page, plan, syntax, page_index)
                 graph.page(page, entries)
                 if plan.widgets:
                     changes.append((page, entries))
@@ -2791,6 +2791,19 @@ def _reads_as_written(data: bytes, password: str | None) -> bool:
     return True
 
 
+def _opening_obstacle(obj):
+    """Keep the original short-circuit order. No action targets or payloads."""
+    if "/AA" in obj:
+        return "/AA entry"
+    if "/JS" in obj:
+        return "/JS script indicator"
+    if "/JavaScript" in obj:
+        return "/JavaScript script indicator"
+    if _subtype_is(obj.get("/S"), b"JavaScript"):
+        return "/S script indicator"
+    return None
+
+
 def _check_form_write(
     pdf: pikepdf.Pdf, *, tags: set[str] | None = None, local_view: bool = False
 ) -> None:
@@ -2823,14 +2836,10 @@ def _check_form_write(
                     or _subtype_is(obj.get("/FT"), b"Sig")
                 ):
                     raise EngineFailure(FailureKind.FORMAT, signed)
-                if local_view and (
-                    "/AA" in obj
-                    or "/JS" in obj
-                    or "/JavaScript" in obj
-                    or _subtype_is(obj.get("/S"), b"JavaScript")
-                ):
+                if local_view and (reason := _opening_obstacle(obj)):
                     raise EngineFailure(
-                        FailureKind.FORMAT, "additional action or script with opening view"
+                        FailureKind.FORMAT,
+                        f"additional action or script with opening view ({reason})",
                     )
                 if tags is not None:
                     for key in ("/BaseFont", "/FontName"):
@@ -2965,9 +2974,10 @@ class _FormResources:
             raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
 
 
-def _opening_check(condition):
+def _opening_check(condition, reason=""):
     if not condition:
-        raise EngineFailure(FailureKind.FORMAT, "unverified local opening destination")
+        detail = "unverified local opening destination"
+        raise EngineFailure(FailureKind.FORMAT, f"{detail} ({reason})" if reason else detail)
 
 
 def _opening_ref(value, obj):
@@ -3010,23 +3020,24 @@ class _FlatGraph(_FormResources):
             return
         if isinstance(action, (pikepdf.Array, pikepdf.Name, pikepdf.String)):
             return  # Existing non-action destinations are outside this exception.
-        _opening_check(isinstance(action, pikepdf.Dictionary))
+        _opening_check(isinstance(action, pikepdf.Dictionary), "unsupported /OpenAction entry")
         raw.precheck_objstm_containers()
         catalog = raw.dict_at(root.objgen)
         entry = catalog.get(b"/OpenAction")
         if isinstance(entry, tuple):
             _opening_ref(entry, action)
         written = _unwrap_dict(entry, action, raw)
+        _opening_check(b"/AA" not in catalog, "catalog /AA entry")
         _opening_check(
-            b"/AA" not in catalog
-            and isinstance(written, dict)
+            isinstance(written, dict)
             and written.keys() in ({b"/S", b"/D"}, {b"/Type", b"/S", b"/D"})
             and written.keys() == {_pdf_name_key_bytes(k) for k in action.keys()}
             and written.get(b"/Type", b"/Action") == b"/Action"
             and written[b"/S"] == b"/GoTo"
             and _name_or_none(action.get("/S")) == b"GoTo"
             and ("/Type" not in action or _name_or_none(action.Type) == b"Action")
-            and isinstance(action.get("/D"), pikepdf.Array)
+            and isinstance(action.get("/D"), pikepdf.Array),
+            "unsupported /OpenAction dictionary",
         )
         dest = action.D
         items = written[b"/D"]
@@ -3041,7 +3052,8 @@ class _FlatGraph(_FormResources):
             and _name_or_none(dest[0].get("/Type")) == b"Page"
             and isinstance(dest[1], pikepdf.Name)
             and items[1] == bytes(dest[1])
-            and {b"/Fit": 2, b"/FitV": 3, b"/XYZ": 5}.get(items[1]) == len(items)
+            and {b"/Fit": 2, b"/FitV": 3, b"/XYZ": 5}.get(items[1]) == len(items),
+            "unsupported destination array",
         )
         _opening_ref(items[0], dest[0])
         for i in range(2, len(items)):
@@ -3103,13 +3115,15 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool):
     if "/OCProperties" in pdf.Root or "/CO" in form:
         raise EngineFailure(FailureKind.FORMAT, "optional content or calculation order")
     names = pdf.Root.get("/Names", pikepdf.Dictionary())
-    if (
-        "/AA" in pdf.Root
-        or (local_view and "/A" in form)
-        or not isinstance(names, pikepdf.Dictionary)
-        or "/JavaScript" in names
-    ):
-        raise EngineFailure(FailureKind.FORMAT, "unsupported document actions")
+    actions = "unsupported document actions"
+    if "/AA" in pdf.Root:
+        raise EngineFailure(FailureKind.FORMAT, f"{actions} (catalog /AA entry)")
+    if local_view and "/A" in form:
+        raise EngineFailure(FailureKind.FORMAT, f"{actions} (form /A entry)")
+    if not isinstance(names, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, actions)
+    if "/JavaScript" in names:
+        raise EngineFailure(FailureKind.FORMAT, f"{actions} (script indicator in /Names)")
     by_owner = {}
     for plan in pages:
         for widget in plan.widgets:
@@ -3123,10 +3137,16 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool):
             or not isinstance(node, pikepdf.Dictionary)
             or not node.is_indirect
             or node.objgen in seen
-            or "/AA" in node
-            or (local_view and "/A" in node)
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported form field or action")
+        if "/AA" in node:
+            raise EngineFailure(
+                FailureKind.FORMAT, "unsupported form field or action (field /AA entry)"
+            )
+        if local_view and "/A" in node:
+            raise EngineFailure(
+                FailureKind.FORMAT, "unsupported form field or action (field /A entry)"
+            )
         seen.add(node.objgen)
         above = node.get("/Parent")
         if above is not None and not isinstance(above, pikepdf.Dictionary):
@@ -3255,10 +3275,14 @@ class _FlatTags:
             annots = page.get("/Annots", pikepdf.Array())
             _tag_check(isinstance(annots, pikepdf.Array), "invalid tagged annotations")
             self._spend(len(annots))
-            for obj in annots:
+            for index, obj in enumerate(annots):
                 _tag_check(isinstance(obj, pikepdf.Dictionary), "invalid tagged annotation")
                 if "/StructParent" not in obj:
-                    _tag_check(obj.get("/Subtype") != pikepdf.Name.Widget, "unlinked tagged widget")
+                    if obj.get("/Subtype") == pikepdf.Name.Widget:
+                        raise EngineFailure(
+                            FailureKind.FORMAT,
+                            f"unlinked tagged widget at page {pages[ref]}, annotation {index}",
+                        )
                     continue
                 key = _tag_key(obj.StructParent)
                 elem = self.entries.get(key)
@@ -3277,12 +3301,31 @@ class _FlatTags:
                     "invalid annotation structure key",
                 )
                 claimed.add(key)
-                self.objects[obj.objgen] = (ref, key, elem.objgen)
-        _tag_check(len(claimed) == len(self.entries), "unclaimed structure parent entry")
+                self.objects[obj.objgen] = (ref, key, elem.objgen, index)
+        if len(claimed) != len(self.entries):
+            # The number tree was already checked in increasing key order.
+            key = next(k for k in self.entries if k not in claimed)
+            raise EngineFailure(
+                FailureKind.FORMAT, f"unclaimed structure parent entry at parent key {key}"
+            )
         self._walk(tree, 0)
-        _tag_check(
-            not self.owners and not self.objects, "missing structure child or object reference"
-        )
+        # Leftovers retain page and slot order even when /K visits them
+        # out of order. Report a physical slot, never a presumed owner.
+        missing = "missing structure child or object reference"
+        if self.owners:
+            ref, mcid = next(iter(self.owners))
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                f"{missing} (missing logical child at page {pages[ref]}, MCID {mcid}, "
+                f"parent key {self.page_keys[ref]})",
+            )
+        if self.objects:
+            ref, key, _, index = next(iter(self.objects.values()))
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                f"{missing} (unmatched annotation /OBJR at page {pages[ref]}, "
+                f"annotation {index}, parent key {key})",
+            )
 
     def _spend(self, count):
         self.remaining -= count
@@ -3539,9 +3582,13 @@ class _FlatContent:
                 or not isinstance(written, dict)
                 or written.get(b"/Parent") != field.objgen
                 or written.get(b"/Subtype") != b"/Widget"
-                or written.keys() & {b"/Kids", b"/T", b"/DV", b"/Opt", b"/TI", b"/I", b"/A", b"/AA"}
-                or not _repeated_button_entries(field, parent, child, written)
+                or written.keys() & {b"/Kids", b"/T", b"/DV", b"/Opt", b"/TI", b"/I"}
             ):
+                raise EngineFailure(FailureKind.FORMAT, failure)
+            for key in ("/A", "/AA"):
+                if key.encode() in written:
+                    raise EngineFailure(FailureKind.FORMAT, f"{failure} (widget {key} entry)")
+            if not _repeated_button_entries(field, parent, child, written):
                 raise EngineFailure(FailureKind.FORMAT, failure)
             if different:
                 self._off(child, written, member)
@@ -3995,13 +4042,15 @@ class _FlatContent:
         )
 
 
-def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
+def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int):
     """Plan a separate resources dictionary and annotation list for this page."""
     contents = page.get("/Contents")
     resources = _resources_of(page)[0]
     annots = page.get("/Annots")
     if "/AA" in page:
-        raise EngineFailure(FailureKind.FORMAT, "unsupported page actions")
+        raise EngineFailure(
+            FailureKind.FORMAT, f"unsupported page actions (/AA entry at input page {page_index})"
+        )
     if annots is not None and (
         not isinstance(annots, pikepdf.Array) or len(annots) != plan.annotations
     ):
@@ -4043,23 +4092,33 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent):
             continue
         placement = at.pop(index)
         mk = annot.get("/MK", pikepdf.Dictionary())
+        unsupported = "unsupported widget action, rotation or visibility"
         if (
             annot.objgen != placement.widget
             or annot.Subtype != pikepdf.Name.Widget
             or not isinstance(mk, pikepdf.Dictionary)
             or _integer(mk.get("/R", 0)) != 0
-            or any(k in annot for k in ("/A", "/AA", "/OC", "/CA", "/ca", "/BM"))
-            or (syntax.tags is None and "/StructParent" in annot)
         ):
-            raise EngineFailure(
-                FailureKind.FORMAT, "unsupported widget action, rotation or visibility"
-            )
+            raise EngineFailure(FailureKind.FORMAT, unsupported)
+        for key in ("/A", "/AA"):
+            if key in annot:
+                raise EngineFailure(
+                    FailureKind.FORMAT,
+                    f"{unsupported} ({key} entry at input page {page_index}, annotation {index})",
+                )
+        if any(k in annot for k in ("/OC", "/CA", "/ca", "/BM")) or (
+            syntax.tags is None and "/StructParent" in annot
+        ):
+            raise EngineFailure(FailureKind.FORMAT, unsupported)
         if placement.stream is None:
             syntax.blank_text(annot, placement.owner)
             continue
         stream = _selected_appearance(annot)
         if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
-            raise EngineFailure(FailureKind.FORMAT, "unverified selected normal stream")
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                f"unverified selected normal stream at input page {page_index}, annotation {index}",
+            )
         syntax.form(stream)
         while (key := f"/PdfactsW{number}") in added:
             number += 1

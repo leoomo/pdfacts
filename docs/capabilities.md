@@ -570,6 +570,31 @@ copy. All differences were inside painted widgets, with a maximum
 channel change of one. Public RGB `Page.render()` agreed exactly with
 PDFium with forms and annotations disabled.
 
+**First refusal details (#375, after 1.0)**
+
+Constructed tests check the original annotation index, explicit Off
+versus uncertain or unreadable artwork, additional actions, script
+indicators and opening destinations. They also distinguish unclaimed
+keys, unlinked widgets, unmatched annotation references and missing
+logical children. Cases with several obstacles check priority. The
+expected messages omit the supplied names, payloads and URLs.
+
+All 104 original forms matched their manifest hashes. Compared with
+#374, all 19 successful copies were byte-identical and all 85 refusals
+remained refusals. Of those, 59 messages stayed identical. The other
+26 kept the previous reason and added context. Seven identified
+checkboxes with no matching Off state. Nine identified an `/AA` entry
+during the opening view check and three identified field `/AA` entries.
+Four identified missing logical children, two located unlinked widgets
+and one identified an unclaimed parent key.
+
+All 65 successful pages kept their geometry on reopen. The checks
+covered 1,097 marked content references and 30 other annotations.
+At scales 1, 1.5, 2 and 3, interactive originals and ordinary copies
+differed by 359, 1,387, 1,461 and 3,324 RGB pixels respectively, all
+inside painted widgets. The largest channel difference was 84.
+Public RGB rendering matched PDFium with forms and annotations disabled.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
