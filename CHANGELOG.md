@@ -85,6 +85,10 @@ may break callers.
   Blended, translucent and overprinting widget artwork remains excluded
   on grouped pages.
 
+- For a checkbox with a missing normal Off state, `FlattenFailedError`
+  now explains when a readable pressed Off stream cannot substitute
+  for the required artwork (#379). The form remains unsupported.
+
 ## Unreleased
 
 ### Added

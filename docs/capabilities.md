@@ -623,6 +623,43 @@ All differences were inside painted widgets. The largest channel
 difference was one. Public RGB rendering matched PDFium with forms
 and annotations disabled throughout.
 
+**Pressed checkbox diagnostics (#379, after 1.0)**
+
+Constructed inputs distinguish a blue normal Off drawing, a yellow
+pressed Off drawing and the cyan page underneath. An apparently blank
+widget with missing normal artwork still fails. Tests cover invalid,
+damaged, over-budget and unrelated entries, shared streams, neighbouring
+widgets, other field types and a single bounded appearance read.
+
+All 104 original forms matched their manifest hashes. Compared with
+#378, all 20 successful outputs were byte-identical. All 84 refusals
+remained refusals. Seven gained the pressed-state note and 77 kept the
+same detail. Reopening the 70 successful pages verified geometry,
+32 retained annotations, 1,179 marked content references and seven
+local opening views. Interactive originals and ordinary output at
+scales 1, 1.5, 2 and 3 differed by 359, 1,387, 1,461 and 3,348 RGB
+pixels, all in painted widgets. The largest channel change was 84.
+Public RGB rendering matched PDFium with forms and annotations disabled.
+
+The seven affected refusals had 428 checkboxes on 40 pages with a
+readable pressed Off stream and no matching normal state. A separate
+in-memory experiment compared interactive rendering of the originals,
+an unchanged rewrite and a rewrite using those pressed streams as
+normal appearances. Neither rewrite counted as a conversion.
+
+| Scale | Pixels changed by unchanged rewrite | Pixels changed by substitution versus rewrite | Outside the rectangle union |
+| --- | ---: | ---: | ---: |
+| 1 | 0 | 83,254 | 11,554 |
+| 1.5 | 0 | 169,699 | 15,864 |
+| 2 | 0 | 288,041 | 21,721 |
+| 3 | 0 | 615,839 | 30,846 |
+
+At every scale the largest channel change was 191 and 427 of 428
+widget rectangles intersected a changed pixel. The comparison rounds
+display rectangles outwards to bitmap pixels. All substitutions were
+made together, so intersection alone cannot establish the cause of an
+individual difference.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

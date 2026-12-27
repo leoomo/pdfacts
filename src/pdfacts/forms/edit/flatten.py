@@ -94,7 +94,12 @@ def _artwork_error(widget: Widget, reason: str, suffix: str = "") -> FlattenFail
 
 
 def _selected(
-    widget: Widget, normal: list[AppearanceStream], owner: Field, names: set[Name]
+    widget: Widget,
+    normal: list[AppearanceStream],
+    owner: Field,
+    names: set[Name],
+    *,
+    pressed_off: bool,
 ) -> AnnotationAppearance | None:
     art = widget.appearance
     # Absence here is only a candidate. The writer must also prove absence
@@ -123,6 +128,8 @@ def _selected(
             and all(row.state != widget.state for row in normal)
         ):
             suffix = " (checkbox /AS /Off has no matching normal state)"
+            if pressed_off:
+                suffix += " (the readable pressed Off stream cannot replace normal artwork)"
         raise _artwork_error(widget, "no verified normal appearance", suffix)
     if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
         states = widget.states
@@ -172,9 +179,19 @@ def _page(
     if isinstance(all_rows, Unknown):
         raise FlattenFailedError(detail=f"unverifiable appearances at input page {index}")
     normal = defaultdict(list)
+    pressed_off = set()
     for row in all_rows:
         if row.kind is AppearanceKind.NORMAL:
             normal[row.annotation].append(row)
+        elif (
+            row.kind is AppearanceKind.DOWN
+            and isinstance(row.state, Name)
+            and row.state.raw == b"Off"
+            and isinstance(row.ref, ObjectRef)
+            and isinstance(row.data, bytes)
+        ):
+            # Evidence for the diagnostic only. Never offer /D to the selector.
+            pressed_off.add(row.annotation)
     boxes = []
     for other in others:
         if not isinstance(other.rect, Rect):
@@ -202,7 +219,13 @@ def _page(
         if not isinstance(rect, Rect):
             raise FlattenFailedError(detail="unknown widget rectangle")
         _check_bounds(rect)
-        art = _selected(widget, normal[widget.ref], owner, names[owner.ref])
+        art = _selected(
+            widget,
+            normal[widget.ref],
+            owner,
+            names[owner.ref],
+            pressed_off=widget.ref in pressed_off,
+        )
         # A pair may proceed only if both still require the writer's
         # blank-text proof. Keep every box for later painted neighbours.
         blank = art is None

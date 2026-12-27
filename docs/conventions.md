@@ -2815,6 +2815,27 @@ group and placed resources by page and placement name on reopen.
 The existing fingerprint covers the exact calls, group, profile bytes
 and shared references. All other restrictions and budgets still apply.
 
+### A pressed Off stream and a missing normal state
+
+On the development branch after 1.0, #379 adds a note to the
+[missing normal state diagnostic](#locating-a-flattening-refusal).
+When an explicitly off checkbox has no matching normal state, a
+readable `/AP /D /Off` stream on that widget cannot supply it. The
+pressed appearance is for interaction. Even an apparently blank
+rectangle on screen does not establish a safe normal appearance.
+
+The note requires a stream reference and decoded bytes from the same
+bounded appearance read on the same annotation. It says nothing about
+what the stream paints. An unreadable or over-budget stream, a rollover
+appearance, another state or a neighbouring widget cannot trigger it.
+Absence of the note does not prove that the file lacks a pressed stream.
+
+Provide a saved form with the intended normal `/AP /N /Off` artwork
+and consistent field and widget states. Flattening still refuses the
+whole form when the required normal appearance cannot be verified.
+It never uses the pressed stream as a fallback or draws a replacement
+border.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
