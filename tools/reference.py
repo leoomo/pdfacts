@@ -98,6 +98,8 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "Fill",
         "FlattenForms",
         "RemovedAction",
+        "RemovedFieldAction",
+        "StaticLoss",
         "Edited",
     ),
     "Limits": ("Limits",),

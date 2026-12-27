@@ -15,6 +15,7 @@ from pdfacts.backends.protocols import (
     FlatPage,
     FlatWidget,
     OffAppearance,
+    OpeningAction,
     RemovedTrigger,
 )
 from pdfacts.core.document import Document, _open
@@ -36,16 +37,19 @@ class FlattenForms:
     - `mode`: `"strict"` (the default) uses only existing normal appearances.
       `"compatible"` also permits drawing a missing normal Off state for
       a verified unchecked checkbox. The outline can differ from a viewer's.
-      `"static"` snapshots saved artwork on a narrower set of untagged
-      forms. It removes supported text-field actions without running them.
+      `"static"` snapshots saved artwork on supported forms and removes
+      verified text-field actions without running them. A verified
+      local opening view can remain in the copy.
 
-    Inspect `Edited.removed_actions` before sharing a static copy. Only
+    Inspect `Edited.static_loss` and `Edited.removed_actions` before
+    sharing a static copy. The former counts lost form features and
+    lists separate field triggers. The latter lists widget triggers. Only
     the saved appearance is painted. It can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
     on supported packed inputs. Static copies lose interactive tooltips
     and field accessibility labels. Alternate names never supply text.
-    See "Blank text in static copies" in docs/conventions.md.
+    See "Static field and page plans" in docs/conventions.md.
 
     See "Compatible flattening" in docs/conventions.md and inspect
     `Edited.generated_appearances` for the affected input widgets.
@@ -60,10 +64,12 @@ class FlattenForms:
     text fields" in docs/conventions.md.
     The result has no AcroForm or widgets. The input remains interactive.
 
-    On supported tagged forms, existing Form elements keep their logical
-    order and refer to marked page content in the copy. Every widget must
-    have a verified structure association. No accessibility text is
-    inferred. See "Flattening tagged forms" in docs/conventions.md.
+    Strict and compatible modes require verified widget associations
+    on tagged forms. Existing Form elements keep their logical order.
+    Static mode supports tagged pages only when all widgets are
+    independently unlinked. It preserves page tags without assigning
+    a reading position or accessibility text to the widget artwork.
+    See "Flattening tagged forms" in docs/conventions.md.
     This operation does not redact data, prevent editing or establish
     PDF/UA or PDF/A conformance.
     """
@@ -99,10 +105,87 @@ class RemovedAction:
             or type(self.widget.generation) is not int
         ):
             raise ValueError("expected an indirect input widget")
-        if type(self.event) is not str or type(self.kind) is not str:
-            raise TypeError("event and kind must be strings")
-        if self.event not in ("K", "F") or self.kind != "JavaScript":
-            raise ValueError("expected a JavaScript keystroke or format action")
+        _event(self.event, self.kind)
+
+
+def _event(event: str, kind: str) -> None:
+    if type(event) is not str or type(kind) is not str:
+        raise TypeError("event and kind must be strings")
+    if event not in ("K", "F") or kind != "JavaScript":
+        raise ValueError("expected a JavaScript keystroke or format action")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RemovedFieldAction:
+    """A trigger on a separate input field that a static copy discards.
+
+    - `field`: Its indirect field owner in the original file.
+    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `kind`: `"JavaScript"`. No payload or field text is included.
+    """
+
+    field: FieldRef
+    event: str
+    kind: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.field, FieldRef):
+            raise TypeError("field must be a FieldRef")
+        if type(self.field.object_number) is not int or type(self.field.generation) is not int:
+            raise ValueError("expected an indirect input field")
+        _event(self.event, self.kind)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StaticLoss:
+    """What disappears from the input form when making a static snapshot.
+
+    - `fields`: Number of terminal fields, including their editable values.
+    - `widgets`: Number of removed widgets.
+    - `blank_widgets`: Verified empty text widgets that leave no paint.
+    - `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
+    - `unlinked_widgets`: Widgets on tagged pages without a logical association.
+      The copy introduces no reading position for them.
+    - `field_actions`: Triggers on separate fields in input object order,
+      keystroke before format. See also `Edited.removed_actions` for widgets.
+    """
+
+    fields: int
+    widgets: int
+    blank_widgets: int
+    alternate_names: int
+    unlinked_widgets: int
+    field_actions: tuple[RemovedFieldAction, ...]
+
+    def __post_init__(self) -> None:
+        counts = (
+            self.fields,
+            self.widgets,
+            self.blank_widgets,
+            self.alternate_names,
+            self.unlinked_widgets,
+        )
+        if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
+            raise TypeError("expected integer counts and a tuple of field actions")
+        if (
+            min(counts) < 0
+            or not 1 <= self.fields <= self.widgets
+            or self.blank_widgets > self.widgets
+            or self.unlinked_widgets not in (0, self.widgets)
+            or self.alternate_names > self.fields + self.widgets
+        ):
+            raise ValueError("inconsistent static loss counts")
+        previous = (0, 0, False)
+        owners = set()
+        for item in self.field_actions:
+            if not isinstance(item, RemovedFieldAction):
+                raise TypeError("field_actions holds RemovedFieldAction values")
+            owner = _ref(item.field)
+            owners.add(owner)
+            order = (*owner, item.event == "F")
+            if order <= previous or len(owners) > self.fields:
+                raise ValueError("expected unique field triggers in input object and event order")
+            previous = order
 
 
 def _ref(obj: ObjectRef | PageRef | AnnotationRef | FieldRef) -> tuple[int, int]:
@@ -486,8 +569,9 @@ def _receipt(
     pages: tuple[FlatPage, ...],
     removed: tuple[RemovedTrigger, ...],
     definitions: frozenset[tuple[int, int]],
-) -> tuple[RemovedAction, ...]:
-    """Match the independent action walk to the exact written bindings."""
+    opening: OpeningAction | None,
+) -> tuple[tuple[RemovedAction, ...], tuple[RemovedFieldAction, ...]]:
+    """Match both ends of each binding. Navigation has no removal receipt."""
     failure = "unverified static copy actions"
     if (
         active.misread
@@ -498,49 +582,69 @@ def _receipt(
         or active.xfa is not None
         or active.embedded_files != ()
         or active.embedded_streams != ()
-        or len(active.actions) != len(definitions)
-        or {a.written_in for a in active.actions} != definitions
-        or any(a.kind != b"JavaScript" or a.next is not None for a in active.actions)
-        or len(active.triggers) != len(removed)
+        or len(active.actions) != len(definitions) + int(opening is not None)
+        or {a.written_in for a in active.actions if a.kind == b"JavaScript"} != definitions
+        or any(a.next is not None for a in active.actions)
+        or len(active.triggers) != len(removed) + int(opening is not None)
     ):
         raise FlattenFailedError(detail=failure)
-    expected = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
+    widgets = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
+    parents = {w.owner for page in pages for w in page.widgets if w.owner != w.widget}
+    expected = widgets | {(None, None, ref) for ref in parents}
     found = set()
     for trigger in active.triggers:
+        if not 0 <= trigger.action < len(active.actions):
+            raise FlattenFailedError(detail=failure)
+        action = active.actions[trigger.action]
+        if (
+            opening is not None
+            and trigger.owner == opening.catalog
+            and action.written_in == opening.action
+            and trigger.place == ActionPlace.DOCUMENT
+            and trigger.event == b"OpenAction"
+            and trigger.page is None
+            and trigger.annotation is None
+            and action.kind == b"GoTo"
+        ):
+            opening = None
+            continue
         if (
             trigger.place != ActionPlace.FIELD
             or trigger.event not in (b"K", b"F")
+            or action.kind != b"JavaScript"
             or (trigger.page, trigger.annotation, trigger.owner) not in expected
-            or not 0 <= trigger.action < len(active.actions)
         ):
             raise FlattenFailedError(detail=failure)
         found.add(
-            (
-                trigger.page,
-                trigger.annotation,
-                trigger.owner,
-                trigger.event,
-                active.actions[trigger.action].written_in,
-            )
+            (trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in)
         )
-    if len(found) != len(removed) or found != set(removed):
+    if opening or len(found) != len(removed) or found != set(removed):
         raise FlattenFailedError(detail=failure)
-    return tuple(
-        RemovedAction(
-            widget=AnnotationRef(
+    on_widgets = []
+    on_fields = []
+    for i, index, ref, event, _ in sorted(
+        removed, key=lambda r: (r.page or 0, r.annotation or 0, r.owner, r.event == b"F")
+    ):
+        if i is None or index is None:
+            on_fields.append(
+                RemovedFieldAction(
+                    field=FieldRef(object_number=ref[0], generation=ref[1], path=None),
+                    event=event.decode("ascii"),
+                    kind="JavaScript",
+                )
+            )
+        else:
+            widget = AnnotationRef(
                 page_index=i,
                 annotation_index=index,
                 kind="Widget",
                 object_number=ref[0],
                 generation=ref[1],
-            ),
-            event=event.decode("ascii"),
-            kind="JavaScript",
-        )
-        for i, index, ref, event, _ in sorted(
-            removed, key=lambda r: (r.page, r.annotation, r.event == b"F")
-        )
-    )
+            )
+            on_widgets.append(
+                RemovedAction(widget=widget, event=event.decode("ascii"), kind="JavaScript")
+            )
+    return tuple(on_widgets), tuple(on_fields)
 
 
 def flattened(
@@ -550,7 +654,8 @@ def flattened(
     deadline: Callable[[], None],
     *,
     mode: str,
-) -> tuple[bytes, int, tuple[AnnotationRef, ...], tuple[RemovedAction, ...]]:
+) -> tuple[bytes, int, tuple[AnnotationRef, ...], tuple[RemovedAction, ...], StaticLoss | None]:
+    loss = None
     generated: list[AnnotationRef] = []
     removed: tuple[RemovedAction, ...] = ()
     with _open(data, password, limits, deadline) as source:
@@ -562,10 +667,23 @@ def flattened(
         with source._access() as access:
             written = access.write_flattened(pages, mode)
             if mode == "static":
-                if written.removed is None:
+                if written.removed is None or written.static is None:
                     raise FlattenFailedError(detail="missing static copy plan")
-                removed = _receipt(
-                    access.active_content(), pages, written.removed, written.action_objects
+                removed, field_actions = _receipt(
+                    access.active_content(),
+                    pages,
+                    written.removed,
+                    written.action_objects,
+                    written.static.opening,
+                )
+                placements = [w for page in pages for w in page.widgets]
+                loss = StaticLoss(
+                    fields=len({w.owner for w in placements}),
+                    widgets=len(placements),
+                    blank_widgets=sum(w.stream is None for w in placements),
+                    alternate_names=written.static.alternate_names,
+                    unlinked_widgets=len(placements) if written.static.tagged else 0,
+                    field_actions=field_actions,
                 )
         if tuple(
             (i, w.generated)
@@ -595,8 +713,10 @@ def flattened(
                 raise FlattenFailedError(detail="changed geometry or annotation list")
             refs.append(_ref(page.ref))
         with result._access() as access:
-            access.verify_flattened(tuple(refs), written)
+            opening = access.verify_flattened(tuple(refs), written)
             if mode == "static":
-                _receipt(access.active_content(), (), (), frozenset())
+                if written.static is None or (opening is None) != (written.static.opening is None):
+                    raise FlattenFailedError(detail="changed static opening view")
+                _receipt(access.active_content(), (), (), frozenset(), opening)
         _clean(result)
-    return written.data, len(pages), tuple(generated), removed
+    return written.data, len(pages), tuple(generated), removed, loss
