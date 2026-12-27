@@ -3512,6 +3512,7 @@ class _StaticCopy:
         self.roles = None
         self.form_count = self.fields_count = 0
         self.page_refs = graph.positions
+        self.edit_encodings = set()
         self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
         table = pdf.get_xref_table()
         self.remaining = 32 * 1024 * 1024
@@ -4214,6 +4215,73 @@ class _StaticCopy:
                 "unverified static structure attribute",
             )
 
+    def _defaults(self, written):
+        """Check editing resources independently of the appearance's own resources."""
+        detail = "unsupported widget editing resources"
+        _static_check(
+            isinstance(written, dict)
+            and 0 < len(written) <= 2
+            and written.keys() <= {b"/Font", b"/Encoding"}
+            and all(isinstance(group, dict) and 0 < len(group) <= 16 for group in written.values()),
+            detail,
+        )
+        # The object walk checks the exact raw bindings at every use. Only
+        # the contents of the encoding are independent of this widget's map.
+        encodings = {_strict_ref_pair(v) for v in written.get(b"/Encoding", {}).values()}
+        for ref in encodings - self.edit_encodings:
+            obj = self.pdf.get_object(ref)
+            _static_check(
+                isinstance(obj, pikepdf.Dictionary)
+                and obj.objgen == ref
+                and _static_keys(obj) == {"/Type", "/Differences"}
+                and obj.get("/Type") == pikepdf.Name.Encoding,
+                detail,
+            )
+            diff = obj.get("/Differences")
+            _static_check(
+                isinstance(diff, pikepdf.Array) and not diff.is_indirect and 1 < len(diff) <= 512,
+                detail,
+            )
+            code = None
+            for index, part in enumerate(diff):
+                if isinstance(part, pikepdf.Name):
+                    _static_check(code is not None and code <= 255, detail)
+                    code += 1
+                else:
+                    code = _integer(part)
+                    _static_check(
+                        code is not None
+                        and 0 <= code <= 255
+                        and (index == 0 or isinstance(diff[index - 1], pikepdf.Name)),
+                        detail,
+                    )
+            _static_check(isinstance(diff[-1], pikepdf.Name), detail)
+            self.edit_encodings.add(ref)
+        for raw in written.get(b"/Font", {}).values():
+            ref = _strict_ref_pair(raw)
+            font = self.pdf.get_object(ref)
+            _static_check(
+                isinstance(font, pikepdf.Dictionary)
+                and font.objgen == ref
+                and len(font) <= 5
+                and (keys := _static_keys(font))
+                <= {"/Type", "/Subtype", "/BaseFont", "/Name", "/Encoding"}
+                and font.get("/Type") == pikepdf.Name.Font
+                and font.get("/Subtype") == pikepdf.Name.Type1
+                and isinstance(font.get("/BaseFont"), pikepdf.Name)
+                and ("/Name" not in keys or isinstance(font.get("/Name"), pikepdf.Name)),
+                detail,
+            )
+            encoding = font.get("/Encoding")
+            _static_check(
+                "/Encoding" not in keys
+                or isinstance(encoding, pikepdf.Name)
+                or isinstance(encoding, pikepdf.Dictionary)
+                and encoding.is_indirect
+                and encoding.objgen in encodings,
+                detail,
+            )
+
     def _field(self, written, obj):
         ref = obj.objgen
         self.visited.add(ref)
@@ -4225,6 +4293,9 @@ class _StaticCopy:
         if widget:
             page, index, page_ref = self.widgets[ref]
             allowed |= _OFF_WIDGET | {b"/Border", b"/AA"}
+            if kind == b"Tx" and b"/DR" in written:
+                self._defaults(written[b"/DR"])
+                allowed.add(b"/DR")
             if ref in self.linked:
                 allowed.add(b"/StructParent")
             if kind == b"Btn" and written.get(b"/H") in (b"/N", b"/I", b"/O", b"/P", b"/T"):
@@ -5356,6 +5427,7 @@ class _FlatContent:
         self.static_blanks = snapshot.blanks if snapshot else set()
         self.static = snapshot is not None
         self.markers = set()
+        self.empty_streams = set()
         self.filters = _Filters()
         self.heights = {}
         self.active = set()
@@ -5689,7 +5761,7 @@ class _FlatContent:
         self.check(art.data, form.Resources, form=form)
         return form
 
-    def blank_text(self, widget, owner):
+    def blank_text(self, widget, owner, *, marker=False):
         """Check the original dictionaries, even values shadowed by a nearer field.
 
         _flat_tree already checked the complete, bounded, indirect parent
@@ -5709,13 +5781,22 @@ class _FlatContent:
                 raise EngineFailure(FailureKind.FORMAT, "excessive blank text declarations")
             written = self.raw.dict_at(node.objgen)
             if node is widget:
-                if b"/AP" in written or written.get(b"/Type", b"/Annot") != b"/Annot":
-                    raise EngineFailure(FailureKind.FORMAT, "expected a widget without /AP")
+                if (b"/AP" in written) != marker or written.get(b"/Type", b"/Annot") != b"/Annot":
+                    detail = (
+                        "expected a widget with a text marker"
+                        if marker
+                        else "expected a widget without /AP"
+                    )
+                    raise EngineFailure(FailureKind.FORMAT, detail)
                 keys = _BLANK_WIDGET | _BLANK_FIELD if node.objgen == owner else _BLANK_WIDGET
             else:
                 keys = _BLANK_FIELD | {"/Kids"}
-            static = widget.objgen in self.static_blanks
+            static = marker or widget.objgen in self.static_blanks
             if static:
+                if node is widget:
+                    keys = keys | {"/DR"}
+                    if marker:
+                        keys = keys | {"/AP"}
                 # The field plan already checked event ownership, direct
                 # labels and effective comb length along this parent chain.
                 keys = keys | {"/TU", "/AA", "/DA"}
@@ -5869,11 +5950,14 @@ class _FlatContent:
                     )
         self.active.add(stream.objgen)
         data = self.read(stream)
+        if (
+            self.static
+            and len(data) <= 256
+            and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data)
+        ):
+            self.empty_streams.add(stream.objgen)
         if marker:
-            _group_check(
-                len(data) <= 256
-                and re.fullmatch(rb"[ \t\n\r]*/Tx[ \t\n\r]+BMC[ \t\n\r]+EMC[ \t\n\r]*", data)
-            )
+            _group_check(stream.objgen in self.empty_streams)
             self.markers.add(stream.objgen)
         height = 1 + self.check(data, resources, form=stream, paint=paint, empty=empty)
         self.active.remove(stream.objgen)
@@ -6319,7 +6403,15 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
                     f"annotation {index}",
                 )
             syntax.form(stream, appearance=profile)
-            if stream.objgen in syntax.markers:
+            if syntax.static and "/DR" in annot:
+                _static_check(
+                    stream.objgen in syntax.empty_streams
+                    and isinstance(annot.get("/AP"), pikepdf.Dictionary)
+                    and _static_keys(annot.AP) == {"/N"},
+                    "editing resources on an unverified appearance",
+                )
+                syntax.blank_text(annot, placement.owner, marker=True)
+            elif stream.objgen in syntax.markers:
                 syntax.empty_marker(annot)
         while (key := f"/PdfactsW{number}") in added:
             number += 1

@@ -116,3 +116,44 @@ def test_normal_art_is_not_proven_empty_by_widget_defaults(draw):
     o[32] = stream(draw, FORM)
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(o, 1))
+
+
+def test_each_widget_must_bind_the_encoding_used_by_its_font():
+    o = resources()
+    o[6] = o[6].replace(b"/Encoding << /E1 31 0 R >>", b"")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize("mapping", [b"null", b"31 0 R", b"<< >>", b"false"])
+def test_malformed_resource_group_is_a_refusal(mapping):
+    o = resources()
+    o[5] = o[5].replace(b"<< /E1 31 0 R >>", mapping)
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize("part", [b"0 0 R", b"99999 0 R", b"false", b"(F)", b"30 1 R"])
+@pytest.mark.parametrize("absent", [True, False])
+def test_unresolved_editing_font_never_falls_back_to_other_fonts(part, absent):
+    o = resources(absent=absent)
+    o[5] = o[5].replace(b"/F1 30 0 R", b"/F1 " + part)
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize(
+    "codes", [b"0 1 /A", b"255 /A /B", b"-1 /A", b"/A /B", b"1 /A 2", b"1 true", b"256 /A"]
+)
+def test_verify_every_encoding_range(codes):
+    o = resources()
+    o[31] = o[31].replace(b"66 /B /C 90 /Z", codes)
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_a_shared_marker_is_still_checked_against_the_second_value():
+    o = resources()
+    o[6] = o[6].replace(b"/Rect", b"/V (second) /Rect")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
