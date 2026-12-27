@@ -1,0 +1,135 @@
+"""Constructed widget lists with the same targets but different owners (#405)."""
+
+import io
+from dataclasses import replace
+
+import pikepdf as q
+import pytest
+
+import pdfacts as p
+from synthetic.builder import build, build_with_object_stream
+from test_flatten_static import BLUE, static
+from test_flatten_static_blank import objects, snapshot
+from test_static_pipeline import nested
+from test_static_revisions import update
+
+ORDER = b"[5 0 R 6 0 R]"
+
+
+def source(o, storage):
+    if storage == "plain":
+        return build(o, 1)
+    o = o.copy()
+    members = [(n, o.pop(n)) for n in (1, 5, 6, 10, 11, 12, 14)]
+    data = build_with_object_stream(
+        o, members, {n: i for i, (n, _) in enumerate(members)}, 1, deflate=True
+    )
+    return update(data, objects()[5]) if storage == "revision" else data
+
+
+@pytest.mark.parametrize("storage", ["plain", "packed", "revision"])
+@pytest.mark.parametrize("indirect", [True, False])
+def test_unreferenced_copy_of_all_page_widgets(storage, indirect):
+    o = objects()
+    if indirect:
+        o[3] = o[3].replace(ORDER, b"13 0 R")
+        o[13] = ORDER
+    o[14] = ORDER
+    data = source(o, storage)
+    result = snapshot(data)
+    assert snapshot(data) == result and data == source(o, storage)
+    assert result.static_loss == p.StaticLoss(
+        fields=2,
+        widgets=2,
+        alternate_names=1,
+        blank_widgets=1,
+        unlinked_widgets=0,
+        field_actions=(),
+        discarded_widget_lists=1,
+    )
+    assert len(result.removed_actions) == 3
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+        page = copy.pages[0].obj
+        assert "/Annots" not in page and "/AcroForm" not in copy.Root
+        assert page.Resources.XObject.PdfactsW0.read_bytes() == BLUE
+        assert all(not isinstance(x, q.Array) for x in copy.objects)
+        assert not copy.get_warnings()
+
+
+def test_preserve_tagged_tree_and_separate_field_owners():
+    o = nested()
+    o[25] = b"[5 0 R 6 0 R 15 0 R]"
+    result = static(o)
+    assert result.static_loss.discarded_widget_lists == 1
+    assert result.static_loss.fields == 2 and result.static_loss.widgets == 3
+    assert len(result.static_loss.field_actions) == 2
+    with q.open(io.BytesIO(result.data)) as copy:
+        assert copy.Root.StructTreeRoot.K.Pg.objgen == copy.pages[0].obj.objgen
+        assert copy.Root.StructTreeRoot.K.K == 0
+
+
+@pytest.mark.parametrize("storage", ["plain", "packed", "revision"])
+@pytest.mark.parametrize("pointer", [b"[14 0 R]", b"<< /Other 14 0 R >>", b"[[14 0 R]]"])
+def test_even_an_unused_object_referencing_the_list_is_an_owner(storage, pointer):
+    o = {**objects(), 14: ORDER, 15: pointer}
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        snapshot(source(o, storage))
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        b"[5 0 R]",
+        b"[6 0 R 5 0 R]",
+        b"[5 0 R 5 0 R]",
+        b"[5 0 R 6 0 R 5 0 R]",
+        b"[5 0 R null]",
+        b"[5 0 R 17 0 R]",
+        b"[5 0 R 10 0 R]",
+        b"[[5 0 R 6 0 R]]",
+        b"<< /Annots [5 0 R 6 0 R] >>",
+        b"[5 0 R 00000000006 0 R]",
+    ],
+)
+def test_other_edges_remain_unaccounted_for(other):
+    with pytest.raises(p.FlattenFailedError):
+        static({**objects(), 14: other})
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ORDER,
+        b"[5 0 R]",
+        b"<< /Type /Sig >>",
+        b"<< /S /Launch /F (unopened) >>",
+    ],
+)
+def test_extra_lists_do_not_excuse_another_reference_or_action(extra):
+    with pytest.raises(p.FlattenFailedError):
+        static({**objects(), 14: ORDER, 15: extra})
+
+
+def test_one_complete_list_per_page_but_no_mixed_or_cross_page_list():
+    o = objects()
+    o[2] = o[2].replace(b"3 0 R]", b"3 0 R 13 0 R]").replace(b"/Count 1", b"/Count 2")
+    o[13] = o[3].replace(ORDER, b"[6 0 R]").replace(b"/Contents 4 0 R", b"")
+    o[3] = o[3].replace(ORDER, b"[5 0 R]")
+    assert static(o).static_loss.discarded_widget_lists == 0
+    with pytest.raises(p.FlattenFailedError, match="ownership"):
+        static({**o, 14: ORDER})
+    assert static({**o, 14: b"[5 0 R]", 15: b"[6 0 R]"}).static_loss.discarded_widget_lists == 2
+
+
+def test_a_live_indirect_page_or_field_array_is_not_a_discarded_list():
+    o = objects()
+    o[3] = o[3].replace(ORDER, b"13 0 R")
+    o[13] = o[14] = ORDER
+    o[1] = o[1].replace(b"[6 0 R 5 0 R]", b"14 0 R")
+    loss = static(o).static_loss
+    assert loss.discarded_widget_lists == 0
+    with pytest.raises(TypeError):
+        replace(loss, discarded_widget_lists=True)
+    for count in (-1, 3):
+        with pytest.raises(ValueError):
+            replace(loss, discarded_widget_lists=count)
