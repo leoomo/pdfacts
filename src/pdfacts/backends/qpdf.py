@@ -1307,9 +1307,9 @@ class QpdfDocument:
             )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned flattening the form")
-            return Flattened(written.getvalue(), expected)
+            return Flattened(written.getvalue(), expected, tuple(syntax.grouped.items()))
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None:
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
         with self._own_view() as pdf:
             if (
                 any(k in pdf.Root for k in ("/AcroForm", "/Perms", "/OCProperties"))
@@ -1318,26 +1318,29 @@ class QpdfDocument:
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
             graph = _FlatGraph(pages)
-            syntax = None
+            groups = dict(written.grouped)
+            tags = None
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
                 # the IDs the actual page streams declare after the rewrite.
                 tags = _FlatTags(pdf, graph.positions)
+            syntax = None
+            if tags is not None or groups:
                 syntax = _FlatContent(pdf, self._data, self._compressed(), tags)
             graph.opening(
                 pdf.Root, syntax.raw if syntax else _RawObjects(pdf, self._data, self._compressed())
             )
-            for ref in pages:
+            for index, ref in enumerate(pages):
                 page = pdf.get_object(ref)
-                if syntax is not None:
-                    syntax.page(page, _resources_of(page)[0])
+                if syntax is not None and (tags is not None or index in groups):
+                    syntax.page(page, _resources_of(page)[0], saved=groups.get(index))
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
             graph.structure(pdf.Root)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
-            if graph.digest.digest() != expected:
+            if graph.digest.digest() != written.expected:
                 raise EngineFailure(
                     FailureKind.FORMAT, "flattened page or resources differ from plan"
                 )
@@ -3538,6 +3541,119 @@ def _repeated_button_entries(field, parent, child, written):
     )
 
 
+def _group_check(ok, detail="unverified page transparency group"):
+    if not ok:
+        raise EngineFailure(FailureKind.FORMAT, detail)
+
+
+def _group_keys(obj, written, allowed):
+    """Only the agreed keys. Resolved dictionaries can hide broken entries."""
+    _group_check(isinstance(written, dict) and len(written) <= len(allowed))
+    _group_check(
+        written.keys() <= allowed and written.keys() == {_pdf_name_key_bytes(k) for k in obj.keys()}
+    )
+
+
+def _group_dict(obj, entry, raw):
+    _group_check(isinstance(obj, pikepdf.Dictionary))
+    if isinstance(entry, tuple):
+        _group_check(_strict_ref_pair(entry) == obj.objgen)
+    else:
+        _group_check(not obj.is_indirect)
+    written = _unwrap_dict(entry, obj, raw)
+    _group_check(isinstance(written, dict))
+    return written
+
+
+def _rgb_header(data):
+    """A bounded RGB display profile envelope, without interpreting the transforms."""
+    _group_check(
+        data is not None
+        and len(data) >= 132
+        and int.from_bytes(data[:4]) == len(data)
+        and data[8] in (2, 4)
+        and data[12:24] == b"mntrRGB XYZ "
+        and data[36:40] == b"acsp"
+    )
+    count = int.from_bytes(data[128:132])
+    end = 132 + 12 * count
+    _group_check(0 < count <= 256 and end <= len(data))
+    tags = set()
+    for pos in range(132, end, 12):
+        tag = data[pos : pos + 4]
+        start = int.from_bytes(data[pos + 4 : pos + 8])
+        size = int.from_bytes(data[pos + 8 : pos + 12])
+        _group_check(
+            tag not in tags
+            and start % 4 == 0
+            and start >= end
+            and size >= 8
+            and start + size <= len(data)
+        )
+        tags.add(tag)
+    _group_check({b"wtpt", b"rXYZ", b"gXYZ", b"bXYZ", b"rTRC", b"gTRC", b"bTRC"} <= tags)
+
+
+class _GroupPaint:
+    """Track selected and set fill/stroke colours, including saves and restores."""
+
+    def __init__(self, ink, states):
+        self.ink = ink
+        self.states = states
+        # Fill and stroke start unknown. A selection resets that
+        # channel until an explicit three-component colour is set.
+        self.stack = [[None, None]]
+        self.painted = False
+
+    def read(self, op, values):
+        current = self.stack[-1]
+        if op == "q":
+            self.stack.append(current.copy())
+        elif op == "Q":
+            _group_check(len(self.stack) > 1)
+            self.stack.pop()
+        elif op in ("cs", "CS"):
+            _group_check(bytes(values[0]) == self.ink)
+            current[op == "CS"] = False
+        elif op in ("scn", "SCN", "sc", "SC"):
+            index = op.isupper()
+            _group_check(
+                current[index] is not None
+                and _numbers(values, 3)
+                and all(0 <= v <= 1 for v in values)
+            )
+            current[index] = True
+        elif op in ("S", "s", "f", "f*", "B", "B*", "b", "b*"):
+            if op not in ("S", "s"):
+                _group_check(current[0])
+            if op not in ("f", "f*"):
+                _group_check(current[1])
+            self.painted = True
+        elif op == "gs":
+            _group_check(
+                len(values) == 1
+                and isinstance(values[0], pikepdf.Name)
+                and bytes(values[0]) in self.states
+            )
+        elif op in ("w", "M", "J", "j"):
+            _group_check(_numbers(values, 1))
+            if op in ("J", "j"):
+                _group_check(_integer(values[0]) in (0, 1, 2))
+            else:
+                _group_check(values[0] >= (1 if op == "M" else 0))
+        elif op == "d":
+            _group_check(
+                len(values) == 2
+                and isinstance(values[0], pikepdf.Array)
+                and not len(values[0])
+                and _number(values[1]) == 0
+            )
+        elif op == "h":
+            _group_check(not values)
+        else:
+            _group_check(op in ("m", "l", "c", "v", "y", "re", "cm", "BMC", "EMC"))
+
+
 class _FlatContent:
     """Check that isolation is possible and resource calls resolve locally."""
 
@@ -3552,6 +3668,124 @@ class _FlatContent:
         self.active = set()
         self.work = 250000
         self.blank_nodes = set()
+        self.grouped = {}
+        self.profiles = set()
+
+    def _profile(self, space, entry):
+        if isinstance(entry, tuple):
+            _group_check(
+                isinstance(space, pikepdf.Array) and _strict_ref_pair(entry) == space.objgen
+            )
+            entry = self.raw.value_at(entry)
+        else:
+            _group_check(isinstance(space, pikepdf.Array) and not space.is_indirect)
+        _group_check(
+            isinstance(space, pikepdf.Array)
+            and isinstance(entry, list)
+            and len(space) == len(entry) == 2
+            and entry[0] == b"/ICCBased"
+            and _name_or_none(space[0]) == b"ICCBased"
+            and isinstance(space[1], pikepdf.Stream)
+            and _strict_ref_pair(entry[1]) == space[1].objgen
+        )
+        profile = space[1]
+        if profile.objgen not in self.profiles:
+            written = self.raw.dict_at(profile.objgen)
+            _group_keys(profile, written, {b"/Length", b"/Filter", b"/N"})
+            _group_check(
+                _integer(profile.get("/N")) == 3
+                and isinstance(written.get(b"/N"), _RawNumber)
+                and written[b"/N"].length <= 10
+                and isinstance(written.get(b"/Length"), _RawNumber)
+                and written[b"/Length"].length <= 10
+                and 0 < (_integer(profile.get("/Length")) or 0) <= 1024 * 1024
+            )
+            _check_decode_refs(profile, self.raw)
+            data, _, _ = _stream_under_bound(
+                profile, min(self.remaining, 1024 * 1024), self.filters
+            )
+            _rgb_header(data)
+            self.remaining -= len(data)
+            self.profiles.add(profile.objgen)
+        return profile.objgen
+
+    def _group(self, obj, written):
+        group = obj.get("/Group")
+        raw = _group_dict(group, written.get(b"/Group"), self.raw)
+        _group_keys(group, raw, {b"/S", b"/CS", b"/Type", b"/K", b"/I"})
+        _group_check(
+            raw.get(b"/S") == b"/Transparency"
+            and _name_or_none(group.get("/S")) == b"Transparency"
+            and raw.get(b"/Type", b"/Group") == b"/Group"
+            and ("/Type" not in group or _name_or_none(group.Type) == b"Group")
+            and all(
+                group.get(k, False) is False and raw.get(k.encode(), _RAW_OTHER) is _RAW_OTHER
+                for k in ("/I", "/K")
+            )
+        )
+        return self._profile(group.get("/CS"), raw.get(b"/CS"))
+
+    def _paint_state(self, obj, entry):
+        raw = _group_dict(obj, entry, self.raw)
+        _group_keys(
+            obj,
+            raw,
+            {b"/Type", b"/BM", b"/SMask", b"/OP", b"/op", b"/OPM", b"/CA", b"/ca", b"/SA", b"/AIS"},
+        )
+        for key, value in (("/Type", b"ExtGState"), ("/BM", b"Normal"), ("/SMask", b"None")):
+            if key in obj:
+                _group_check(raw[key.encode()] == b"/" + value and _name_or_none(obj[key]) == value)
+        for key in ("/OP", "/op", "/AIS", "/SA"):
+            if key in obj:
+                _group_check(raw[key.encode()] is _RAW_OTHER and isinstance(obj[key], bool))
+                if key != "/SA":
+                    _group_check(
+                        not obj[key],
+                        "unsupported grouped artwork overprint"
+                        if key != "/AIS"
+                        else "unsupported grouped alpha source",
+                    )
+        for key in ("/CA", "/ca", "/OPM"):
+            if key in obj:
+                token = raw[key.encode()]
+                _group_check(isinstance(token, _RawNumber) and token.length <= 10)
+                _group_check(
+                    _integer(obj[key]) in (0, 1) if key == "/OPM" else _number(obj[key]) == 1
+                )
+
+    def _paint(self, resources, written, profile):
+        raw = _group_dict(resources, written.get(b"/Resources"), self.raw)
+        _group_keys(resources, raw, {b"/ColorSpace", b"/ExtGState"})
+        spaces = resources.get("/ColorSpace")
+        colors = _group_dict(spaces, raw.get(b"/ColorSpace"), self.raw)
+        _group_check(len(colors) == len(spaces) == 1)
+        key, space = next(iter(spaces.items()))
+        ink = _pdf_name_key_bytes(key)
+        _group_check(
+            2 <= len(ink) <= 86
+            and ink
+            not in (
+                b"/DeviceRGB",
+                b"/DeviceGray",
+                b"/DeviceCMYK",
+                b"/Pattern",
+                b"/RGB",
+                b"/G",
+                b"/CMYK",
+            )
+        )
+        _group_check(self._profile(space, colors.get(ink)) == profile)
+        names = set()
+        if "/ExtGState" in resources:
+            states = resources.ExtGState
+            entries = _group_dict(states, raw[b"/ExtGState"], self.raw)
+            _group_check(len(entries) == len(states) <= 16)
+            for key, obj in states.items():
+                name = _pdf_name_key_bytes(key)
+                _group_check(2 <= len(name) <= 86)
+                self._paint_state(obj, entries.get(name))
+                names.add(name)
+        return _GroupPaint(ink, names)
 
     def buttons(self, field, members, different):
         """Check written declarations only after exact page/tree membership."""
@@ -3673,11 +3907,14 @@ class _FlatContent:
                 break
             node = node.Parent
 
-    def page(self, page, resources):
+    def page(self, page, resources, *, placing=False, saved=None):
         # A null nearer the page stops PDFium's lookup. QPDF skips
         # it, so copying the latter's inherited dictionary could reveal
         # a drawing the original page never made.
         written = self.raw.dict_at(page.objgen)
+        profile = None
+        if saved is not None or (placing and (b"/Group" in written or "/Group" in page)):
+            profile = self._group(page, written)
         _check_written_contents(written, page, self.raw)
         raw_res = _raw_top(page, resources, self.raw, reject_null=True).raw_res
         group, xobjects = _raw_group(raw_res, resources, self.raw)
@@ -3705,8 +3942,8 @@ class _FlatContent:
         if len(data) > 8 * 1024 * 1024:
             raise EngineFailure(FailureKind.FORMAT, "excessive page content")
         expected = self.tags.marked[page.objgen] if self.tags is not None else None
-        self.check(data, resources, expected, raw_res=raw_res)
-        return streams
+        self.check(data, resources, expected, raw_res=raw_res, page_profile=profile, saved=saved)
+        return streams, profile
 
     def read(self, stream):
         if not isinstance(stream, pikepdf.Stream):
@@ -3720,22 +3957,24 @@ class _FlatContent:
         self.remaining -= len(data)
         return data
 
-    def form(self, stream) -> int:
+    def form(self, stream, *, appearance=None, page_group=None) -> int:
         if stream.objgen in self.active or len(self.active) >= 16:
             raise EngineFailure(FailureKind.FORMAT, "cyclic or excessive Form nesting")
-        if stream.objgen in self.heights:
-            height = self.heights[stream.objgen]
+        # A page may call a nonpainting group directly. Neither its
+        # descendants nor an appearance can reuse that permission.
+        cache_key = (stream.objgen, appearance, page_group)
+        if cache_key in self.heights:
+            height = self.heights[cache_key]
             if len(self.active) + height > 16:
                 raise EngineFailure(FailureKind.FORMAT, "excessive shared Form nesting")
             return height
+        empty = page_group is not None and b"/Group" in self.raw.dict_at(stream.objgen)
         if (
             stream.get("/Subtype") != pikepdf.Name.Form
             or _integer(stream.get("/FormType", 1)) != 1
             or stream.get("/Type", pikepdf.Name.XObject) != pikepdf.Name.XObject
-            or any(
-                k in stream
-                for k in ("/OC", "/Ref", "/Group", "/StructParent", "/StructParents", "/OPI")
-            )
+            or any(k in stream for k in ("/OC", "/Ref", "/StructParent", "/StructParents", "/OPI"))
+            or ("/Group" in stream and not empty)
             or not isinstance(stream.get("/BBox"), pikepdf.Array)
             or not _numbers(stream.BBox, 4)
             or (
@@ -3744,10 +3983,42 @@ class _FlatContent:
             )
         ):
             raise EngineFailure(FailureKind.FORMAT, "unsupported Form XObject")
+        paint = None
+        resources = stream.get("/Resources")
+        if empty or appearance is not None:
+            written = self.raw.dict_at(stream.objgen)
+            allowed = {
+                b"/Type",
+                b"/Subtype",
+                b"/FormType",
+                b"/BBox",
+                b"/Matrix",
+                b"/Resources",
+                b"/Filter",
+                b"/Length",
+            }
+            if empty:
+                allowed.add(b"/Group")
+                _group_check(self._group(stream, written) == page_group)
+                res = _group_dict(resources, written.get(b"/Resources"), self.raw)
+                _group_check(not res and not len(resources))
+            else:
+                paint = self._paint(resources, written, appearance)
+            _group_keys(stream, written, allowed)
+            _group_check(
+                written.get(b"/Subtype") == b"/Form"
+                and written.get(b"/Type", b"/XObject") == b"/XObject"
+            )
+            for key in (b"/BBox", b"/Matrix"):
+                if key in written:
+                    _group_check(
+                        isinstance(written[key], list)
+                        and all(isinstance(v, _RawNumber) and v.length <= 32 for v in written[key])
+                    )
         self.active.add(stream.objgen)
-        height = 1 + self.check(self.read(stream), stream.get("/Resources"), form=stream)
+        height = 1 + self.check(self.read(stream), resources, form=stream, paint=paint, empty=empty)
         self.active.remove(stream.objgen)
-        self.heights[stream.objgen] = height
+        self.heights[cache_key] = height
         return height
 
     def preserved(self, annot):
@@ -3763,7 +4034,19 @@ class _FlatContent:
                     raise EngineFailure(FailureKind.FORMAT, "unverified annotation appearance")
                 self.form(stream)
 
-    def check(self, data, resources, expected=None, *, raw_res=None, form=None) -> int:
+    def check(
+        self,
+        data,
+        resources,
+        expected=None,
+        *,
+        raw_res=None,
+        form=None,
+        page_profile=None,
+        saved=None,
+        paint=None,
+        empty=False,
+    ) -> int:
         if resources is None:
             resources = pikepdf.Dictionary()
         if not isinstance(resources, pikepdf.Dictionary):
@@ -3784,6 +4067,10 @@ class _FlatContent:
         compatibility = None
         shadings = None
         checked_shadings = set()
+        # Only the planned resource names are placements on the saved
+        # page. The graph digest also checks their exact calls and bytes.
+        placements = {name.encode() for name in saved or ()}
+        nonpainting = iter(("TL", "q", "BMC", "EMC", "Q"))
 
         def read(op, values, count):
             nonlocal states, compatibility, shadings
@@ -3797,6 +4084,10 @@ class _FlatContent:
                 or not _well_formed(op, values, count)
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unsupported graphics content")
+            if empty:
+                _group_check(op == next(nonpainting, None) and (op != "TL" or _numbers(values, 1)))
+            if paint is not None:
+                paint.read(op, values)
             # Never skip operators in a compatibility section. The one
             # permitted call still goes through the normal resource checks.
             if op == "BX":
@@ -3909,7 +4200,12 @@ class _FlatContent:
                     if not isinstance(obj, pikepdf.Stream) or "/OC" in obj:
                         raise EngineFailure(FailureKind.FORMAT, "invalid XObject")
                     if obj.get("/Subtype") != pikepdf.Name.Image:
-                        nested.append(obj)
+                        selected = bytes(name) in placements
+                        if selected:
+                            placements.remove(bytes(name))
+                        if page_profile is not None and "/Group" in obj:
+                            _group_check(not balance["BT"] and not selected)
+                        nested.append((obj, selected))
                 elif op == "Tf":
                     if not isinstance(obj, pikepdf.Dictionary) or obj.get("/Subtype") not in (
                         pikepdf.Name.Type0,
@@ -3958,7 +4254,20 @@ class _FlatContent:
             raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
         if expected is not None and marked != expected:
             raise EngineFailure(FailureKind.FORMAT, "missing marked page content")
-        return max((self.form(child) for child in nested), default=0)
+        _group_check(
+            not placements
+            and (paint is None or paint.painted)
+            and (not empty or next(nonpainting, None) is None)
+        )
+        return max(
+            (
+                self.form(child, appearance=page_profile)
+                if selected
+                else self.form(child, page_group=page_profile)
+                for child, selected in nested
+            ),
+            default=0,
+        )
 
     def _axial_shading(self, obj, entry):
         """Verify the binding and resource kind. Preserve the shading verbatim."""
@@ -4062,11 +4371,11 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int)
     if (
         not isinstance(resources, pikepdf.Dictionary)
         or not isinstance(annots, pikepdf.Array)
-        or "/Group" in page
         or (syntax.tags is None and "/StructParents" in page)
     ):
         raise EngineFailure(FailureKind.FORMAT, "unverifiable page resources or layering")
-    streams = syntax.page(page, resources)
+    streams, profile = syntax.page(page, resources, placing=True)
+    placed = []
     xobjects = resources.get("/XObject", pikepdf.Dictionary())
     if not isinstance(xobjects, pikepdf.Dictionary):
         raise EngineFailure(FailureKind.FORMAT, "invalid XObject resources")
@@ -4119,9 +4428,11 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int)
                 FailureKind.FORMAT,
                 f"unverified selected normal stream at input page {page_index}, annotation {index}",
             )
-        syntax.form(stream)
+        syntax.form(stream, appearance=profile)
         while (key := f"/PdfactsW{number}") in added:
             number += 1
+        if profile is not None:
+            placed.append(key)
         added[key] = stream
         if syntax.tags is not None:
             mcid = syntax.tags.mcids[placement.widget]
@@ -4132,6 +4443,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int)
         number += 1
     if at:
         raise EngineFailure(FailureKind.FORMAT, "missing page widgets")
+    if profile is not None:
+        syntax.grouped[page_index] = tuple(placed)
     wrapped = pikepdf.Array([pdf.make_stream(b"q\n"), *streams, pdf.make_stream(bytes(commands))])
     return wrapped, updated, kept if len(kept) else None
 

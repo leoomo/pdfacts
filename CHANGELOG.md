@@ -79,6 +79,12 @@ may break callers.
   for artwork, action and tagged structure refusals when known (#375).
   Conversion decisions are unchanged.
 
+- `FlattenForms()` can preserve a page transparency group when the
+  selected opaque path artwork uses the page's RGB ICC profile (#378).
+  A directly invoked group may contain a verified empty marked span.
+  Blended, translucent and overprinting widget artwork remains excluded
+  on grouped pages.
+
 ## Unreleased
 
 ### Added

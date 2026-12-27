@@ -298,10 +298,10 @@ class FeatureAccess:
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None:
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None:
         writer: FormWriter = self._qpdf_ready()
         return _translated(
-            lambda: writer.verify_flattened(pages, expected),
+            lambda: writer.verify_flattened(pages, written),
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 

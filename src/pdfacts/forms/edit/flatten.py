@@ -349,6 +349,6 @@ def flattened(
                 raise FlattenFailedError(detail="changed geometry or annotation list")
             refs.append(_ref(page.ref))
         with result._access() as access:
-            access.verify_flattened(tuple(refs), written.expected)
+            access.verify_flattened(tuple(refs), written)
         _clean(result)
     return written.data, len(pages)

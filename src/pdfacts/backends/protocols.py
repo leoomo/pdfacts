@@ -223,6 +223,8 @@ class FlatPage:
 class Flattened:
     data: bytes = field(repr=False)
     expected: bytes
+    # Page index and placement names, independent of save-time object numbers.
+    grouped: tuple[tuple[int, tuple[str, ...]], ...]
 
 
 class FormWriter(Protocol):
@@ -232,7 +234,7 @@ class FormWriter(Protocol):
 
     def write_flattened(self, pages: tuple[FlatPage, ...]) -> Flattened: ...
 
-    def verify_flattened(self, pages: tuple[tuple[int, int], ...], expected: bytes) -> None: ...
+    def verify_flattened(self, pages: tuple[tuple[int, int], ...], written: Flattened) -> None: ...
 
     def subset_tags(self) -> frozenset[str]: ...
 

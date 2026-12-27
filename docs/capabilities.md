@@ -595,6 +595,34 @@ differed by 359, 1,387, 1,461 and 3,324 RGB pixels respectively, all
 inside painted widgets. The largest channel difference was 84.
 Public RGB rendering matched PDFium with forms and annotations disabled.
 
+**Page group and profile preservation (#378, after 1.0)**
+
+Constructed tests check placement over existing artwork, colour and
+graphics state scope, shared Forms under different profiles, a direct
+nonpainting group and changes to saved bindings, group and stream bytes.
+Both pages of a synthetic tagged form matched at scales 1, 1.5, 2 and 3.
+In separate synthetic input comparisons at scale 1, switching to Multiply
+changed 2,400 RGB pixels. Changing fill opacity to 0.4 changed 864 and
+changing stroke opacity to 0.4 changed 1,536. Enabling overprint changed
+no pixels in this RGB comparison. It cannot establish equivalence for
+colour separations. All four settings were refused.
+
+All 104 original forms matched their manifest hashes. Compared with
+#377, 19 earlier successes kept identical output hashes and 83 refusals
+kept their reasons. Of the two previous page group refusals, one still
+failed because the artwork enabled overprint. The other succeeded,
+bringing the total to 20. The five new pages kept their geometry and
+two other annotations. The copy had no fields or widgets, with all
+82 marked content references verified. On the grouped page all 19
+placed Forms and the nonpainting Form used the same profile stream
+as the page. Both stored and decoded profile bytes were unchanged.
+
+Comparing interactive input and ordinary output for those five pages
+gave 0, 0, 0 and 24 changed RGB pixels at the four scales respectively.
+All differences were inside painted widgets. The largest channel
+difference was one. Public RGB rendering matched PDFium with forms
+and annotations disabled throughout.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

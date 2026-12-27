@@ -2778,6 +2778,43 @@ to the checks. It omits field names, document text, URLs and action
 payloads. Positions can still identify parts of a particular file.
 Review diagnostics before sharing them.
 
+### Page groups with matching RGB artwork
+
+On the development branch after 1.0, #378 makes a narrow exception
+to the transparency group exclusion in [Flattening forms](#flattening-forms).
+It applies to a page with widgets. The page keeps its own group and
+original content. The new placements follow that content after the
+graphics state has been restored.
+
+- The group must specify `/S /Transparency` and an explicit
+  `/CS [/ICCBased …]`. Isolation and knockout must be absent or
+  false. The profile must be an indirect stream with integer `/N 3`,
+  without an alternate space or custom range. Its stored and decoded
+  sizes are each limited to 1 MiB. The decoded bytes count against
+  the document syntax budget. The check covers the size, signature,
+  RGB display and XYZ header, version 2 or 4 and a bounded tag table
+  with white point, RGB primaries and tone curves. It does not validate
+  the transforms, select a replacement profile or convert colours.
+- Each painted widget must use a plain Form with a single local colour
+  space referring to that **same profile object**. Matching byte content
+  in a different stream is insufficient. Every fill and stroke requires
+  an explicit selection and three components in range, tracked separately
+  through saves and restores. Only simple path artwork is supported.
+  Up to 16 local graphics states may specify normal blending, full opacity,
+  no soft mask, no alpha source or overprint, overprint mode 0 or 1 and
+  Boolean stroke adjustment. Unknown entries, device colour overrides,
+  text, images, shading and nested calls in the appearance are excluded.
+- The original page may directly invoke a Form outside a text object
+  with a matching group, empty resources and only a leading setting
+  (`TL`), `q`, an empty `BMC EMC` span and `Q`. This draws nothing.
+  It cannot be used as widget art or reached via another Form. A cached
+  check is specific to the stream's role and the page's profile.
+
+The writer checks written and resolved bindings, then rechecks the
+group and placed resources by page and placement name on reopen.
+The existing fingerprint covers the exact calls, group, profile bytes
+and shared references. All other restrictions and budgets still apply.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
