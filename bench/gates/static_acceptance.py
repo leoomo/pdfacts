@@ -1603,7 +1603,7 @@ def page_facts(data: bytes, screen=frozenset()) -> list[list[tuple]]:
 
 def masks(entries: Sequence[tuple], drawn: set[int], width: int, height: int, geometry) -> dict:
     """The regions of one rendered page: blank widget rectangles, those with
-    saved artwork, those whose artwork the compatible mode drew, and the rest."""
+    saved artwork, generated artwork, and the rest."""
     blank = np.zeros((height, width), dtype=bool)
     paint = np.zeros((height, width), dtype=bool)
     generated = np.zeros((height, width), dtype=bool)
@@ -1611,12 +1611,14 @@ def masks(entries: Sequence[tuple], drawn: set[int], width: int, height: int, ge
     for rect, is_blank, position in entries:
         target = generated if position in drawn else (blank if is_blank else paint)
         shown = geometry.to_display.apply_rect(rect)
-        target[
-            max(0, math.floor((geometry.height - shown.y1) * ys)) : math.ceil(
-                (geometry.height - shown.y0) * ys
-            ),
-            max(0, math.floor(shown.x0 * xs)) : math.ceil(shown.x1 * xs),
-        ] = True
+        # Negative slice stops wrap from the far edge of the bitmap.
+        # Intersect first, including widgets entirely above or left of it.
+        left = max(0, math.floor(shown.x0 * xs))
+        right = min(width, math.ceil(shown.x1 * xs))
+        top = max(0, math.floor((geometry.height - shown.y1) * ys))
+        bottom = min(height, math.ceil((geometry.height - shown.y0) * ys))
+        if left < right and top < bottom:
+            target[top:bottom, left:right] = True
     outside = ~(blank | paint | generated)
     return {"blank": blank, "paint": paint, "drawn": generated, "outside": outside}
 
@@ -1775,14 +1777,14 @@ def compare_visual(
             for region in ("outside", "blank", "public difference", "shared changed"):
                 if counts[region]:
                     failures.append(f"{label}: {region} on {counts[region]} pixels")
-            if hairlines and counts.get("drawn max channel", 0) > 1:
+            if hairlines and counts["drawn max channel"] > 1:
                 failures.append(
                     f"{label}: generated outline differs by more than one channel level"
                 )
-            if counts["saved"] and counts["max channel"] > 1:
+            if counts["saved max channel"] > 1:
                 findings.append(
                     f"{label}: saved artwork differs on {counts['saved']} pixels,"
-                    f" max channel {counts['max channel']}"
+                    f" max channel {counts['saved max channel']}"
                 )
     return {**results, "failures": failures, "findings": findings}
 
@@ -1860,16 +1862,17 @@ def _measure_view(
                     raise VerificationError(f"page {index}: the renders disagree on their shape")
                 height, width = after.shape[:2]
                 regions = masks(entries, generated[index], width, height, geometry)
-                changed = (before != after).any(axis=2)
+                delta = np.subtract(before, after, dtype=np.int16)
+                np.abs(delta, out=delta)
+                peak = delta.max(axis=2)
+                del delta
+                changed = peak != 0
                 counts = totals[str(scale)]
                 counts["pages"] += 1
                 counts["pixels"] += int(changed.size)
                 counts["changed"] += int(changed.sum())
                 counts["exact pages"] += int(not changed.any())
-                counts["max channel"] = max(
-                    counts["max channel"],
-                    int(np.max(np.abs(before.astype(np.int16) - after.astype(np.int16)))),
-                )
+                counts["max channel"] = max(counts["max channel"], int(peak.max()))
                 if not printing:
                     counts["public difference"] += _public_difference(
                         copy.pages[index], after, scale
@@ -1881,18 +1884,12 @@ def _measure_view(
                 counts["shared changed"] += int((shared & changed).sum())
                 counts["blank region"] += int(regions["blank"].sum())
                 counts["blank"] += int((regions["blank"] & changed).sum())
-                counts["drawn"] += int((regions["drawn"] & changed).sum())
-                if generated[index]:
-                    mask = regions["drawn"]
-                    counts["drawn max channel"] = max(
-                        counts["drawn max channel"],
-                        int(
-                            np.abs(
-                                before[mask].astype(np.int16) - after[mask].astype(np.int16)
-                            ).max(initial=0)
-                        ),
-                    )
-                counts["saved"] += int((regions["paint"] & changed).sum())
+                for name, mask in (("saved", regions["paint"]), ("drawn", regions["drawn"])):
+                    pixels = int((mask & changed).sum())
+                    counts[name] += pixels
+                    key = f"{name} max channel"
+                    local = int(peak.max(where=mask, initial=0)) if pixels else 0
+                    counts[key] = max(counts[key], local)
                 counts["outside"] += int((regions["outside"] & changed).sum())
     return totals
 
@@ -2137,6 +2134,18 @@ def _complete_regions(counts: dict, pages: int) -> bool:
     regions = ("saved", "drawn", "blank", "outside")
     metrics = (*regions, "pages", "pixels", "changed", "shared changed", "max channel")
     if any(type(counts.get(k)) is not int or counts[k] < 0 for k in metrics):
+        return False
+    for name in ("saved", "drawn"):
+        local = counts.get(f"{name} max channel")
+        if (
+            type(local) is not int
+            or not 0 <= local <= counts["max channel"]
+            or bool(local) != bool(counts[name])
+        ):
+            return False
+    if not (counts["blank"] or counts["outside"]) and counts["max channel"] != max(
+        counts["saved max channel"], counts["drawn max channel"]
+    ):
         return False
     return (
         counts["pages"] == pages

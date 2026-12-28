@@ -534,7 +534,13 @@ includes every eligible refusal. The union counts each eligible input
 once across modes. Static display and print totals count each successful
 static input once per scale, even when different modes or originals
 share a control. Each view must report complete, consistent regional
-counts. The peak is the maximum absolute RGB channel change.
+counts. Round widget bounds outwards in display coordinates and clip
+them to the bitmap. A widget entirely beyond the crop covers no pixel.
+The peak is the maximum absolute RGB channel change. Each view records
+the full frame peak in `max channel` and the two artwork peaks in
+`saved max channel` and `drawn max channel`. Each regional peak is
+zero exactly when no pixel changed there. Only the saved region's
+own peak determines a saved-artwork finding.
 
 For a diagnostic run, `--scales 1` measures just one scale. The gate
 records missing required scales as gaps and exits with status 1 if the
