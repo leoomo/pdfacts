@@ -2043,9 +2043,11 @@ Paint a supported AcroForm into a new PDF.
 Before sharing a static copy, inspect `Edited.static_loss`,
 `Edited.generated_appearances` and `Edited.removed_actions`.
 `Edited.static_loss` counts lost form features and
-lists field triggers, normalized markers and screen-only widgets. A verified
-empty text marker without a subtype keeps its bytes and placement
-as a Form. A plain printable checkbox explicitly set to Off with
+lists field triggers, intersecting markers, drawings given a Form
+subtype and screen-only widgets. An empty marker or a verified drawing
+of a single space can gain a subtype without changing the saved bytes.
+A space remains content. Intersecting nonpainting markers keep their
+distinct calls. A plain printable checkbox explicitly set to Off with
 a missing normal Off drawing can receive a gray vector hairline
 on its boundary. Print thickness depends on the device. Each such
 input widget appears in `Edited.generated_appearances`.
@@ -2169,6 +2171,8 @@ class StaticLoss:
     discarded_widget_dates: int = 0
     unowned_artifacts: int = 0
     discarded_document_scripts: int = 0
+    overlapping_markers: tuple[AnnotationRef, ...] = ()
+    normalized_spaces: tuple[AnnotationRef, ...] = ()
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2190,6 +2194,11 @@ What a static snapshot removes and which navigation it preserves.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `normalized_spaces`: Input widgets whose stored single space keeps
+  its drawing and font. The copy adds a Form subtype and drops the
+  widget's editing defaults. These are never counted as blanks.
+- `overlapping_markers`: Input text widgets with intersecting, verified
+  nonpainting Form calls. Both drawings and their placements survive.
 - `normalized_markers`: Input widgets whose nonpainting text appearance
   received a Form subtype in the copy, in page and annotation order.
   The placement and stored bytes survive. These are separate from
@@ -2239,7 +2248,8 @@ A file written by the edit session, checked against its operations.
   Review these before sharing the copy. Their order is independent
   of generated artwork. They do not describe the effects of running code.
 - `static_loss`: Counts of discarded form features, triggers owned by
-  separate fields and input widgets with normalized text markers.
+  separate fields and input widgets with normalized drawings,
+  intersecting markers or screen-only artwork.
   Present on every static copy, even without events.
   None for all other operations.
 

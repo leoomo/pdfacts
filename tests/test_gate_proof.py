@@ -56,6 +56,8 @@ def marked():
         unowned_artifacts=0,
         discarded_document_scripts=0,
         screen_only_widgets=[],
+        normalized_spaces=[],
+        overlapping_markers=[],
         normalized_markers=[widget(1, 6)],
         field_actions=[
             dict(field=dict(object_number=12, generation=0, path=None), event=e, kind="JavaScript")

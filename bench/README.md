@@ -408,8 +408,13 @@ screen placement. Compare the remaining bindings, transparency groups,
 original page streams in order and selected saved Forms in a single graph.
 This checks shared targets across pages even when object numbers change.
 The writer can copy the resource dictionaries it extends. Check normalized
-markers in this same traversal. Only their verified source streams get
-the expected Form subtype for comparison. Shared font references must
+markers and single-space drawings in this same traversal. Only their
+verified source streams get the expected Form subtype for comparison.
+Derive intersections from original annotation boxes and check each
+nonpainting call. Independently parse the saved text shows across
+siblings, compare them with the stored space and verify that the
+selected embedded font is shared. Check the two lists of original
+slots separately from empty markers that gained a subtype. Shared font references must
 still agree across markers, saved drawings and original page resources.
 
 Read only the writer's unfiltered placement commands for geometry. Match

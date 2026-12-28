@@ -3460,10 +3460,10 @@ existing ICC and ordinary mode rules remain unchanged.
 
 ### Static appearance selection
 
-On the development branch after 1.0 (#396), static snapshots allow one
-exception to the requirement for a saved Form subtype. The exception
-applies only to an empty text marker on a page without a transparency
-group. Default, strict and compatible calls keep their existing rules.
+On the development branch after 1.0 (#396), static snapshots can add a
+missing Form subtype to an empty text marker on a page without a
+transparency group. A separate [single-space case](#intersecting-markers-and-saved-spaces-in-static-copies)
+also requires an ungrouped page. Default, strict and compatible calls keep their existing rules.
 
 Select the normal appearance against the verified field owner and the
 widget's position in the page annotations. A saved Form keeps its
@@ -3473,7 +3473,7 @@ marker **has** a placement, even though it paints nothing. Preserve the
 same coordinates, page resources and any established reading position.
 Do not assign a position to an independently unlinked widget.
 
-For a normal stream without `/Subtype` require all the following.
+For an empty marker without `/Subtype` require all the following.
 
 - Use the static text field and blank declaration checks, allowing the
   marker binding and an independently verified structure association.
@@ -3519,6 +3519,53 @@ An editing font name never resolves an appearance resource, even if
 the names coincide. On a DeviceRGB or ICC transparency group page,
 the existing group rules still require a saved Form subtype. An
 otherwise eligible untyped marker on such a page stops the copy.
+
+### Intersecting markers and saved spaces in static copies
+
+On 2026-12-28 the maintainer approved these static extensions (#537).
+Use the same bounded storage walk, blank and appearance checks, shared
+resource graph, placement fit and saved-copy verification. Neither
+case generates a drawing or counts as an omitted blank. The two
+receipts below list original widgets in page and annotation order.
+Both default to empty. Ordinary modes retain their existing restrictions.
+
+- Two intersecting widgets may retain their calls if each is a printable
+  merged text widget with no parent, value, default, state or actions.
+  Require a private typed normal Form with the exact nonpainting marker
+  sequence above. Apply the same dictionary and data limits, permitting
+  a literal `/FormType 1`. Require an ungrouped page and verified blank
+  declarations without decoration. Keep checking both boxes against all
+  other annotations and any generated outline clearance. Record each
+  participating widget once in `StaticLoss.overlapping_markers`.
+- For a top-level text terminal with separate children, a direct value
+  consisting of a single ASCII space, zero field flags and no default or
+  events, a missing normal Form subtype can be supplied. Require printable
+  children on ungrouped pages with no child values, actions, decoration or
+  alternate views. Each must own a private normal stream. Check **every**
+  sibling drawing, preserving its own bytes, resources and placement.
+- Use the marker's length, filter and numeric bounds. Require an identity
+  matrix, a single local font, and a PDF procedure set optionally including
+  Text. Within one Tx marked sequence require one text object, one font
+  selection, black device gray, one bounded position and one show of exactly
+  the stored space. Allow a repeated black selection or a saved graphics
+  state with a rectangular clip inside the box. Never infer absence of ink
+  from the character. Verify the name and size in each widget declaration
+  and allow automatic size on the terminal. The selected font must be the
+  same indirect dictionary on all siblings and in the form defaults.
+- Require the existing nonsymbolic embedded TrueType descriptor, widths,
+  program size, table directory and embedding rights checks. Here the
+  unchanged program can have either the numeric signature or the legacy
+  `true` signature. Filling and grouped text keep their numeric requirement.
+  Require positive advance at code 32 and a private MacRoman encoding
+  dictionary with direct ordered differences that leave code 32 unchanged.
+  Account for the global binding, selected uses and unused references
+  in verified private markers. Refuse all other incoming edges.
+- Check removable editing resources separately. Each untyped widget
+  has a local editing map without the painting key. Keep every selected
+  resource intact and add only `/Subtype /Form`. Bind the category to the
+  saved-copy check and repeat the drawing and font checks on reopen.
+  `StaticLoss.normalized_spaces` reports the affected widgets, including
+  the loss of their editing defaults. Report no values or font names.
 
 ### Detached widget lists in static copies
 

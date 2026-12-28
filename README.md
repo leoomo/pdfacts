@@ -585,6 +585,14 @@ for label, count in (
 ):
     if count:
         print(label, count)
+for widget in loss.overlapping_markers:
+    print("Overlapping marker kept", widget.page_index, widget.annotation_index)
+for widget in loss.normalized_spaces:
+    print(
+        "Single-space drawing kept, editing defaults lost",
+        widget.page_index,
+        widget.annotation_index,
+    )
 for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
 for widget in loss.screen_only_widgets:
@@ -609,6 +617,13 @@ names and widgets without logical links on tagged pages. A
 `normalized_markers` entry identifies an empty text marker that gained
 a Form subtype. It keeps its placement, resources and stream bytes.
 The blank count includes only widgets omitted for lack of artwork.
+
+`overlapping_markers` lists each intersecting text widget whose saved
+drawing was verified to paint nothing. The copy keeps each drawing.
+`normalized_spaces` lists widgets whose saved drawing shows a single
+space matching the field value. The copy adds the missing Form subtype,
+keeps the original font and drawing bytes and drops editing defaults.
+A space counts as content even when it leaves no visible ink.
 
 For example, one field can have two verified empty boxes on different
 pages. If one has an empty saved drawing, static mode can retain that

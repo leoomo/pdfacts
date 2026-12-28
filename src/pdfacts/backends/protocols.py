@@ -240,6 +240,7 @@ class FlatWidget:
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
     screen_only: bool = False
+    overlapping: bool = False
 
     @property
     def stream(self) -> tuple[int, int] | None:
@@ -338,6 +339,7 @@ class AppearanceBinding(NamedTuple):
     annotation: int
     widget: tuple[int, int]
     key: str
+    space: bool = False
 
 
 class HairlineBinding(NamedTuple):

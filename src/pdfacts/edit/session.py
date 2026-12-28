@@ -60,7 +60,8 @@ class Edited:
       Review these before sharing the copy. Their order is independent
       of generated artwork. They do not describe the effects of running code.
     - `static_loss`: Counts of discarded form features, triggers owned by
-      separate fields and input widgets with normalized text markers.
+      separate fields and input widgets with normalized drawings,
+      intersecting markers or screen-only artwork.
       Present on every static copy, even without events.
       None for all other operations.
     """
@@ -143,7 +144,12 @@ class Edited:
         if self.static_loss is None:
             return
         loss = self.static_loss
-        listed = loss.normalized_markers + loss.screen_only_widgets
+        listed = (
+            loss.normalized_markers
+            + loss.screen_only_widgets
+            + loss.overlapping_markers
+            + loss.normalized_spaces
+        )
         if (
             len(drawn) + len(listed) + loss.blank_widgets > loss.widgets
             or any(
@@ -152,6 +158,10 @@ class Edited:
             )
             or not {(ref.object_number, ref.generation) for ref in listed}.isdisjoint(
                 (ref.object_number, ref.generation) for ref in self.generated_appearances
+            )
+            or any(
+                (ref.object_number, ref.generation) in seen
+                for ref in loss.overlapping_markers + loss.normalized_spaces
             )
             or len(seen) > loss.widgets
             or any(

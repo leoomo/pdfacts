@@ -687,16 +687,99 @@ def _form_call(after, widget, source, ref, commands, offset, used, markers, bind
     if source is not None:
         _require(isinstance(source, qpdf_engine.Stream), "unreadable selected source")
         if "/Subtype" not in source:
-            # This marker alone is deliberately copied and given a subtype.
-            markers.append(ref)
+            # Classify the original independently of the normalization receipt.
+            markers.append((ref, widget))
         bindings.append((source, form))
     _check_fit(widget, form, call, source is None)
     return offset
 
 
+def _verify_space(widget, verified):
+    """Match the original nonempty value to each show and local font."""
+    parent = widget.get("/Parent")
+    _require(
+        isinstance(parent, qpdf_engine.Dictionary)
+        and parent.get("/FT") == qpdf_engine.Name.Tx
+        and isinstance(parent.get("/V"), qpdf_engine.String)
+        and bytes(parent.V) == b" "
+        and "/DV" not in parent
+        and "/DR" in widget,
+        "missing saved space field",
+    )
+    if parent.objgen in verified:
+        return
+    verified.add(parent.objgen)
+    font = None
+    for child in parent.Kids:
+        normal = child.AP.N
+        ops = list(qpdf_engine.parse_content_stream(normal))
+        shows = [op.operands for op in ops if str(op.operator) == "Tj"]
+        faces = [op.operands for op in ops if str(op.operator) == "Tf"]
+        _require(
+            len(shows) == len(faces) == 1
+            and len(shows[0]) == 1
+            and isinstance(shows[0][0], qpdf_engine.String)
+            and bytes(shows[0][0]) == bytes(parent.V)
+            and len(faces[0]) == 2
+            and isinstance(faces[0][0], qpdf_engine.Name),
+            "mismatched single-space show",
+        )
+        selected = normal.Resources.Font.get(faces[0][0])
+        _require(
+            isinstance(selected, qpdf_engine.Dictionary)
+            and selected.is_indirect
+            and selected.get("/Subtype") == qpdf_engine.Name.TrueType
+            and selected.Name == faces[0][0]
+            and isinstance(selected.FontDescriptor.FontFile2, qpdf_engine.Stream)
+            and (font is None or font == selected.objgen),
+            "mismatched single-space font",
+        )
+        font = selected.objgen
+
+
+def _intersecting_markers(page, index):
+    """Derive intersections from original boxes, independent of the placement plan."""
+    annotations = list(page.get("/Annots", ()))
+    if not any(a.get("/Subtype") == qpdf_engine.Name.Widget for a in annotations):
+        return []
+    _require(len(annotations) <= 1024, "excessive annotations on a widget page")
+    boxes = []
+    hits = set()
+    for i, annot in enumerate(annotations):
+        x, y, u, v = map(Decimal, annot.Rect)
+        left, right = sorted((x, u))
+        bottom, top = sorted((y, v))
+        widget = annot.get("/Subtype") == qpdf_engine.Name.Widget
+        missing = widget and "/AP" not in annot
+        for j, (x0, y0, x1, y1, other_widget, absent) in enumerate(boxes):
+            if not (widget or other_widget) or missing and absent:
+                continue
+            if max(x0, left) < min(x1, right) and max(y0, bottom) < min(y1, top):
+                hits.update((i, j))
+        boxes.append((left, bottom, right, top, widget, missing))
+    refs = []
+    for i in sorted(hits):
+        w = annotations[i]
+        _require(
+            w.get("/Subtype") == qpdf_engine.Name.Widget
+            and w.get("/FT") == qpdf_engine.Name.Tx
+            and w.get("/F") == 4
+            and not set(w.keys()) & {"/Parent", "/A", "/AA", "/V", "/DV", "/AS"}
+            and isinstance(w.get("/AP"), qpdf_engine.Dictionary)
+            and not w.AP.is_indirect
+            and set(w.AP.keys()) == {"/N"}
+            and isinstance(w.AP.N, qpdf_engine.Stream)
+            and w.AP.N.get("/Subtype") == qpdf_engine.Name.Form
+            and w.AP.N.read_bytes().split() == [b"/Tx", b"BMC", b"EMC"],
+            "unverified overlapping marker",
+        )
+        refs.append((index, i, *w.objgen))
+    return refs
+
+
 def verify_placements(data, answer):
     """Account for each widget once, in page and annotation order."""
-    markers, generated = [], []
+    untyped, generated, overlapping = [], [], []
     bindings = []
     with (
         qpdf_engine.open(
@@ -730,11 +813,13 @@ def verify_placements(data, answer):
             )
         source_graph, saved_graph = [], []
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
+            if answer.static_loss is not None:
+                overlapping.extend(_intersecting_markers(before.obj, index))
             streams, additions = _page(
                 before.obj,
                 after.obj,
                 index,
-                markers,
+                untyped,
                 generated,
                 bindings,
                 marks,
@@ -746,6 +831,13 @@ def verify_placements(data, answer):
                 (original, before.obj.get("/Group"), qpdf_engine.Array(_contents(before.obj)))
             )
             saved_graph.extend((retained, after.obj.get("/Group"), qpdf_engine.Array(streams)))
+        markers, spaces, verified = [], [], set()
+        for ref, widget in untyped:
+            if widget.AP.N.read_bytes().split() == [b"/Tx", b"BMC", b"EMC"]:
+                markers.append(ref)
+            else:
+                _verify_space(widget, verified)
+                spaces.append(ref)
         # One traversal preserves sharing between calls, original content
         # and page resources even when all indirect numbers have changed.
         for source, form in bindings:
@@ -764,6 +856,13 @@ def verify_placements(data, answer):
     def identities(items):
         return [(w.page_index, w.annotation_index, w.object_number, w.generation) for w in items]
 
+    if answer.static_loss is not None:
+        _require(
+            overlapping == identities(answer.static_loss.overlapping_markers),
+            "wrong overlapping markers",
+        )
+    expected_spaces = answer.static_loss.normalized_spaces if answer.static_loss else ()
+    _require(spaces == identities(expected_spaces), "wrong normalized spaces")
     expected = answer.static_loss.normalized_markers if answer.static_loss else ()
     _require(markers == identities(expected), "wrong normalized markers")
     _require(generated == identities(answer.generated_appearances), "wrong generated drawings")

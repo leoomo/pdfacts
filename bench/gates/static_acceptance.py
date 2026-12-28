@@ -651,6 +651,14 @@ def run_mode(data: bytes, mode: str) -> dict:
     return record
 
 
+_WIDGET_LISTS = (
+    "normalized_markers",
+    "screen_only_widgets",
+    "overlapping_markers",
+    "normalized_spaces",
+)
+
+
 def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record: dict) -> None:
     """What every copy has to hold: a repeated identical write, and the
     reopened copy without a form, a widget or a widget annotation, with its
@@ -764,10 +772,6 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "retained_links": loss.retained_links,
         "retained_bookmarks": loss.retained_bookmarks,
         "discarded_bookmarks": loss.discarded_bookmarks,
-        "normalized_markers": [
-            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
-            for ref in loss.normalized_markers
-        ],
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_field_declarations": loss.discarded_field_declarations,
         "discarded_widget_dates": loss.discarded_widget_dates,
@@ -776,11 +780,12 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
         "discarded_document_scripts": loss.discarded_document_scripts,
-        "screen_only_widgets": [
-            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
-            for ref in loss.screen_only_widgets
-        ],
     }
+    for key in _WIDGET_LISTS:
+        record["loss"][key] = [
+            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
+            for ref in getattr(loss, key)
+        ]
     # An event named /V is distinct from the current value. Record
     # the storage of the field declarations separately from the triggers.
     for action in loss.field_actions:
@@ -1927,7 +1932,7 @@ def _proof(record: dict, *, losses_only: bool) -> dict:
     loss = record.get("loss")
     if loss is not None:
         loss = dict(loss)
-        for key in ("normalized_markers", "screen_only_widgets"):
+        for key in _WIDGET_LISTS:
             loss[key] = [_widget(*row) for row in loss[key]]
         loss["field_actions"] = [
             dict(field=dict(object_number=n, generation=g, path=None), event=e, kind=k)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
@@ -53,9 +53,11 @@ class FlattenForms:
     Before sharing a static copy, inspect `Edited.static_loss`,
     `Edited.generated_appearances` and `Edited.removed_actions`.
     `Edited.static_loss` counts lost form features and
-    lists field triggers, normalized markers and screen-only widgets. A verified
-    empty text marker without a subtype keeps its bytes and placement
-    as a Form. A plain printable checkbox explicitly set to Off with
+    lists field triggers, intersecting markers, drawings given a Form
+    subtype and screen-only widgets. An empty marker or a verified drawing
+    of a single space can gain a subtype without changing the saved bytes.
+    A space remains content. Intersecting nonpainting markers keep their
+    distinct calls. A plain printable checkbox explicitly set to Off with
     a missing normal Off drawing can receive a gray vector hairline
     on its boundary. Print thickness depends on the device. Each such
     input widget appears in `Edited.generated_appearances`.
@@ -229,6 +231,11 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `normalized_spaces`: Input widgets whose stored single space keeps
+      its drawing and font. The copy adds a Form subtype and drops the
+      widget's editing defaults. These are never counted as blanks.
+    - `overlapping_markers`: Input text widgets with intersecting, verified
+      nonpainting Form calls. Both drawings and their placements survive.
     - `normalized_markers`: Input widgets whose nonpainting text appearance
       received a Form subtype in the copy, in page and annotation order.
       The placement and stored bytes survive. These are separate from
@@ -267,6 +274,8 @@ class StaticLoss:
     discarded_widget_dates: int = 0
     unowned_artifacts: int = 0
     discarded_document_scripts: int = 0
+    overlapping_markers: tuple[AnnotationRef, ...] = ()
+    normalized_spaces: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (
@@ -305,19 +314,21 @@ class StaticLoss:
             or self.alternate_names > self.fields + self.widgets
         ):
             raise ValueError("inconsistent static loss counts")
-        if (
-            type(self.normalized_markers) is not tuple
-            or type(self.screen_only_widgets) is not tuple
-        ):
+        groups = (
+            self.normalized_markers,
+            self.screen_only_widgets,
+            self.overlapping_markers,
+            self.normalized_spaces,
+        )
+        if any(type(group) is not tuple for group in groups):
             raise TypeError("expected tuples of input widgets")
-        if (
-            len(self.normalized_markers) + len(self.screen_only_widgets)
-            > self.widgets - self.blank_widgets
-        ):
+        if len(self.overlapping_markers) == 1:
+            raise ValueError("expected intersecting widget pairs")
+        if sum(map(len, groups)) > self.widgets - self.blank_widgets:
             raise ValueError("too many listed appearances")
         listed = set()
         slots = set()
-        for group in (self.normalized_markers, self.screen_only_widgets):
+        for group in groups:
             position = (-1, -1)
             for ref in group:
                 if not isinstance(ref, AnnotationRef):
@@ -339,7 +350,10 @@ class StaticLoss:
                 slots.add(slot)
                 listed.add(obj)
         # A screen-only text widget can own an ordinary formatting event.
-        marked = {_ref(ref) for ref in self.normalized_markers}
+        marked = {
+            _ref(ref)
+            for ref in self.normalized_markers + self.overlapping_markers + self.normalized_spaces
+        }
         previous = (0, 0, -1)
         owners = set()
         for item in self.field_actions:
@@ -675,6 +689,8 @@ def _page(
         raise FlattenFailedError(detail="more than 1024 annotations on a widget page")
     sources = _PageAppearances(doc, index)
     boxes = []
+    candidates: set[int] = set()
+    intersecting: set[int] = set()
     for other in others:
         if not isinstance(other.rect, Rect):
             raise FlattenFailedError(detail="unknown neighbouring annotation rectangle")
@@ -709,9 +725,24 @@ def _page(
         art, on, on_stream = _selected(
             widget, sources, plan, compatible=compatible, static=static, rect=rect
         )
-        # A pair may proceed only if both still require the writer's
-        # blank-text proof. Keep every box for later painted neighbours.
+        # Keep every box for later painted neighbours. A possible pair
+        # of saved markers still needs two complete storage and ink checks.
         blank = art is None
+        slot = widget.ref.annotation_index
+        if (
+            static
+            and flags == 4
+            and plan.owner.type is FieldType.TEXT
+            and _ref(plan.owner.ref) == _ref(widget.ref)
+            and plan.owner.value is None
+            and plan.owner.default_value is None
+            and isinstance(art, AnnotationAppearance)
+            and len(rows := sources.normal[widget.ref]) == 1
+            and isinstance(rows[0].data, bytes)
+            and len(rows[0].data) <= 256
+            and rows[0].data.split() == [b"/Tx", b"BMC", b"EMC"]
+        ):
+            candidates.add(slot)
         # A device hairline straddles the boundary. Reserve a full user
         # unit on every side, including on both sides of a neighbouring pair.
         area = rect
@@ -737,6 +768,9 @@ def _page(
                 and area.y0 < b.y1
                 and b.y0 < area.y1
             ):
+                if slot in candidates and position in candidates:
+                    intersecting.update((slot, position))
+                    continue
                 reason = "overlapping annotations have ambiguous layering"
                 if static:
                     note = " including outline clearance" if clearance or reserved else ""
@@ -762,6 +796,8 @@ def _page(
         )
         plan.record(item, on, sources.normal[widget.ref])
         result.append(item)
+    if intersecting:
+        result = [replace(w, overlapping=True) if w.index in intersecting else w for w in result]
     sources.check_budget(result)
     return FlatPage(_ref(page.ref), count, tuple(result))
 
@@ -1152,13 +1188,15 @@ def flattened(
                 if screen != written.static.screen_only:
                     raise FlattenFailedError(detail="changed screen-only placements")
                 normalized = []
+                spaces = []
                 previous = (-1, -1)
                 for item in written.normalized:
                     position = (item.page, item.annotation)
                     if position <= previous or (*position, item.widget) not in slots:
                         raise FlattenFailedError(detail="changed static marker owner")
                     previous = position
-                    normalized.append(_widget_ref(item.page, item.annotation, item.widget))
+                    target = spaces if item.space else normalized
+                    target.append(_widget_ref(item.page, item.annotation, item.widget))
                 unused = written.static.discarded_field_declarations
                 blanks = sum(w.artwork is None for w in placements)
                 fields_count = len({w.owner for w in placements})
@@ -1178,6 +1216,13 @@ def flattened(
                     discarded_widget_dates=dates,
                     discarded_field_alternate_names=unused,
                     normalized_markers=tuple(normalized),
+                    normalized_spaces=tuple(spaces),
+                    overlapping_markers=tuple(
+                        _widget_ref(i, w.index, w.widget)
+                        for i, page in enumerate(pages)
+                        for w in page.widgets
+                        if w.overlapping
+                    ),
                     fields=fields_count,
                     widgets=len(placements),
                     blank_widgets=blanks,

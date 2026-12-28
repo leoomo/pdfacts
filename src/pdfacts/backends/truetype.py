@@ -17,14 +17,15 @@ _UNSUPPORTED_TABLES = frozenset(
 )
 
 
-def check_saved_program(program: bytes) -> None:
+def check_saved_program(program: bytes, *, allow_legacy: bool = False) -> None:
     """Check the envelope of an existing monochrome program kept byte for byte.
 
     No glyph selection, subsetting or font execution. Filling a field still
     needs read_font's separate checks on the caller's replacement program.
     """
     bad = "unverified saved TrueType program"
-    if len(program) < 12 or not program.startswith(b"\x00\x01\x00\x00"):
+    numeric = program.startswith(b"\x00\x01\x00\x00")
+    if len(program) < 12 or not (numeric or allow_legacy and program.startswith(b"true")):
         raise EngineFailure(FailureKind.FORMAT, bad)
     count = unpack_from(">H", program, 4)[0]
     end = 12 + count * 16

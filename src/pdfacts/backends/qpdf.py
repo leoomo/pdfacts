@@ -1348,6 +1348,7 @@ class QpdfDocument:
                     unowned_artifacts=len(tags.unowned_artifacts),
                     discarded_field_declarations=len(unused),
                 )
+            syntax.verify_space_fonts()
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
@@ -1458,7 +1459,10 @@ class QpdfDocument:
                 page = pdf.get_object(pages[item.page])
                 objects = _resources_of(page)[0].get("/XObject")
                 _static_check(isinstance(objects, pikepdf.Dictionary))
-                syntax.marker_stream(objects.get(item.key), saved=True)
+                if item.space:
+                    syntax.space_stream(objects.get(item.key), typed=True)
+                else:
+                    syntax.marker_stream(objects.get(item.key), saved=True)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading the flattened pages")
             if graph.digest.digest() != written.expected:
@@ -3259,7 +3263,8 @@ class _FlatGraph(_FormResources):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
         for entry in markers:
-            self.digest.update(b"NormalizedMarker")
+            _static_check(type(entry.space) is bool)
+            self.digest.update(b"NormalizedSpace" if entry.space else b"NormalizedMarker")
             for value in (entry.page, entry.annotation, *entry.widget, entry.key):
                 self._bytes(b"M", str(value).encode("ascii"))
 
@@ -4102,6 +4107,7 @@ class _StaticOwnership:
         self.terminals = set()
         self.blanks = set()
         self.empty_siblings = set()
+        self.space_owners = set()
         self.dates = 0
         self.off_paths = {}
         self.fields = {}
@@ -4250,10 +4256,30 @@ class _StaticOwnership:
             names[name] = ref
         return names
 
-    def text_pair(self, owner, members):
+    def text_placements(self, owner, members):
         """Recognize a candidate only from the actual placements, before the raw walk."""
         absent = members.keys() & self.blanks
-        if not absent or len(absent) == len(members):
+        if not absent:
+            value = owner.get("/V")
+            if (
+                owner.get("/FT") == pikepdf.Name.Tx
+                and isinstance(value, pikepdf.String)
+                and bytes(value) == b" "
+                and any(
+                    w.stream is not None and "/Subtype" not in self.pdf.get_object(w.stream)
+                    for w in members.values()
+                )
+            ):
+                _static_check(
+                    not value.is_indirect
+                    and not _static_keys(owner) & {"/DV", "/Parent", "/AA"}
+                    and _integer(owner.get("/Ff", 0)) == 0
+                    and all(w.stream is not None and not w.screen_only for w in members.values()),
+                    "ambiguous saved space owner",
+                )
+                self.space_owners.add(owner.objgen)
+            return
+        if len(absent) == len(members):
             return
         _static_check(
             len(members) == len(owner.Kids) == 2
@@ -5562,7 +5588,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
         if not isinstance(kids, pikepdf.Array) or not len(kids) or "/Subtype" in node:
             raise EngineFailure(FailureKind.FORMAT, "unsupported field children")
         if static is not None and members:
-            static.text_pair(node, members)
+            static.text_placements(node, members)
         repeated = False
         for child in kids:
             if wanted is None:
@@ -6775,17 +6801,27 @@ class _GroupPaint:
             _group_check(op in ("m", "l", "c", "v", "y", "re", "cm"))
 
 
-class _GroupText:
+class _SavedText:
     """Check one saved text run sequence in the existing graphics walk."""
 
-    def __init__(self, box, name, first, last):
+    def __init__(self, box, name, first, last, *, space=False):
         self.box = box
         self.name = name
         self.first = first
         self.last = last
         self.ops = []
-        self.clip = None
+        self.space = space
+        self.size = None
+        self.clip = box if space else None
         self.x = self.y = 0
+
+    @staticmethod
+    def bounded(data):
+        return all(
+            end - start <= 12
+            for kind, start, end in _syntax_tokens(data, 0, len(data))
+            if kind == 1
+        )
 
     def read(self, op, values):
         if op == "re":
@@ -6806,6 +6842,7 @@ class _GroupText:
                 and _numbers(values[1:], 1)
                 and 0 < values[1] <= 10000
             )
+            self.size = values[1]
         elif op == "Td":
             _group_check(self.clip is not None and _numbers(values, 2))
             self.x += values[0]
@@ -6816,12 +6853,22 @@ class _GroupText:
             _group_check(len(values) == 1 and isinstance(values[0], pikepdf.String))
             run = bytes(values[0])
             _group_check(run and all(self.first <= code <= self.last for code in run))
+            if self.space:
+                _static_check(run == b" ", "saved space differs from field value")
         else:
             _group_check(not values and op in ("f", "q", "W", "n", "BT", "ET", "Q", "EMC"))
         self.ops.append(op)
 
     @property
     def painted(self):
+        if self.space:
+            return (
+                re.fullmatch(
+                    r"BMC (?:BT Tf g (?:g )?Td Tj ET|q re W n BT Tf g Td Tj ET Q) EMC",
+                    " ".join(self.ops),
+                )
+                is not None
+            )
         # The optional white fill stays even when the show contains only spaces.
         return (
             re.fullmatch(
@@ -6862,7 +6909,10 @@ class _FlatContent:
         self.markers = set()
         self.empty_streams = set()
         self.rgb_text = set()
-        self.rgb_fonts = {}
+        self.saved_fonts = {}
+        self.space_owners = snapshot.ownership.space_owners if snapshot else set()
+        self.space_fonts = {}
+        self.font_uses = Counter()
         self.fields = snapshot.ownership.fields if snapshot else {}
         self.normalized = []
         self.incoming = snapshot.incoming if snapshot else None
@@ -6997,7 +7047,50 @@ class _FlatContent:
             return b"/DeviceRGB"
         return self._profile(group.get("/CS"), raw.get(b"/CS"))
 
-    def _rgb_font(self, font, ref, name):
+    def _space_encoding(self, obj, entry):
+        """MacRoman space must keep its original code and positive advance."""
+        error = "unverified saved space encoding"
+        raw = _group_dict(obj, entry, self.raw)
+        _static_check(
+            obj.is_indirect
+            and self.incoming[obj.objgen] == 1
+            and raw.keys() == {b"/Type", b"/BaseEncoding", b"/Differences"}
+            and raw[b"/Type"] == b"/Encoding"
+            and raw[b"/BaseEncoding"] == b"/MacRomanEncoding"
+            and isinstance(items := raw[b"/Differences"], list)
+            and 2 <= len(items) <= 512,
+            error,
+        )
+        diff = obj.get("/Differences")
+        _static_check(isinstance(diff, pikepdf.Array) and len(diff) == len(items), error)
+        last = -1
+        code = None
+        for i, (token, part) in enumerate(zip(items, diff, strict=True)):
+            if isinstance(token, _RawNumber):
+                _static_check(
+                    (not i or isinstance(items[i - 1], bytes))
+                    and token.length <= 3
+                    and _integer(part) is not None
+                    and last < part <= 255,
+                    error,
+                )
+                code = part
+            else:
+                _static_check(
+                    isinstance(token, bytes)
+                    and isinstance(part, pikepdf.Name)
+                    and 1 < len(token) <= 86
+                    and token == bytes(part)
+                    and code is not None
+                    and code != 32
+                    and code <= 255,
+                    error,
+                )
+                last = code
+                code = None if last == 255 else last + 1
+        _static_check(isinstance(items[-1], bytes), error)
+
+    def _saved_font(self, font, ref, name, *, space=False):
         _group_check(
             isinstance(font, pikepdf.Dictionary)
             and font.is_indirect
@@ -7005,8 +7098,9 @@ class _FlatContent:
             and isinstance(font.get("/Name"), pikepdf.Name)
             and bytes(font.Name) == name
         )
-        if font.objgen in self.rgb_fonts:
-            return self.rgb_fonts[font.objgen]
+        cache_key = font.objgen, space
+        if cache_key in self.saved_fonts:
+            return self.saved_fonts[cache_key]
         raw = self.raw.dict_at(font.objgen)
         _group_keys(
             font,
@@ -7029,13 +7123,16 @@ class _FlatContent:
             raw.get(b"/Type") == b"/Font"
             and raw.get(b"/Subtype") == b"/TrueType"
             and raw.get(b"/Name") == name
-            and raw.get(b"/Encoding") == b"/WinAnsiEncoding"
+            and (space or raw.get(b"/Encoding") == b"/WinAnsiEncoding")
             and isinstance(font.get("/BaseFont"), pikepdf.Name)
             and isinstance(raw.get(b"/BaseFont"), bytes)
             and 0 <= first <= last <= 255
         )
         widths = _static_numbers(font, raw, "/Widths", last - first + 1)
         _group_check(all(0 <= w <= 10000 for w in widths))
+        if space:
+            _static_check(first <= 32 <= last and widths[32 - first] > 0)
+            self._space_encoding(font.get("/Encoding"), raw.get(b"/Encoding"))
         desc = font.get("/FontDescriptor")
         dr = _group_dict(desc, raw.get(b"/FontDescriptor"), self.raw)
         _group_keys(
@@ -7089,8 +7186,8 @@ class _FlatContent:
         data, _, _ = _stream_under_bound(program, size, self.filters, complete=True)
         _group_check(data is not None and len(data) == size)
         self.remaining -= size
-        check_saved_program(data)
-        self.rgb_fonts[font.objgen] = first, last
+        check_saved_program(data, allow_legacy=space)
+        self.saved_fonts[cache_key] = first, last
         return first, last
 
     def _rgb_paint(self, stream, written, res):
@@ -7099,12 +7196,19 @@ class _FlatContent:
             _group_check(res.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"])
             return _GroupPaint(None, set())
         _group_keys(stream.Resources, res, {b"/ProcSet", b"/Font"})
-        fonts = res[b"/Font"]
+        return self._text_paint(stream, written, res)
+
+    def _text_paint(self, stream, written, res, *, space=False):
+        fonts = res.get(b"/Font")
         _group_check(
             self.static
             and self.incoming[stream.objgen] == 1
             and isinstance(written[b"/Resources"], dict)
-            and res.get(b"/ProcSet") == [b"/PDF", b"/Text"]
+            and (
+                res.get(b"/ProcSet") == [b"/PDF", b"/Text"]
+                or space
+                and res.get(b"/ProcSet") == [b"/PDF"]
+            )
             and isinstance(fonts, dict)
             and len(fonts) == 1
             and list(stream.get("/Matrix", [1, 0, 0, 1, 0, 0])) == [1, 0, 0, 1, 0, 0]
@@ -7115,9 +7219,10 @@ class _FlatContent:
         _group_check(isinstance(bindings, pikepdf.Dictionary) and not bindings.is_indirect)
         _group_keys(bindings, fonts, {name})
         font = bindings.get(name.decode("ascii"))
-        first, last = self._rgb_font(font, ref, name)
-        self.rgb_text.add(stream.objgen)
-        return _GroupText(tuple(stream.BBox), name, first, last)
+        first, last = self._saved_font(font, ref, name, space=space)
+        if not space:
+            self.rgb_text.add(stream.objgen)
+        return _SavedText(tuple(stream.BBox), name, first, last, space=space)
 
     def _paint_state(self, obj, entry):
         raw = _group_dict(obj, entry, self.raw)
@@ -7690,17 +7795,11 @@ class _FlatContent:
                         and all(isinstance(v, _RawNumber) and v.length <= 32 for v in written[key])
                     )
         self.active.add(stream.objgen)
-        data = self.read(stream, marker=screen_marker, text=isinstance(paint, _GroupText))
+        data = self.read(stream, marker=screen_marker, text=isinstance(paint, _SavedText))
         if self.static and _text_marker(data):
             self.empty_streams.add(stream.objgen)
-        if isinstance(paint, _GroupText):
-            _group_check(
-                all(
-                    end - start <= 12
-                    for kind, start, end in _syntax_tokens(data, 0, len(data))
-                    if kind == 1
-                )
-            )
+        if isinstance(paint, _SavedText):
+            _group_check(paint.bounded(data))
         elif appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
             marker = True
             paint = None
@@ -7714,15 +7813,18 @@ class _FlatContent:
         self.heights[cache_key] = height
         return height
 
-    def marker_stream(self, stream, *, saved):
-        """One exclusive, bounded marker. Its unused resources survive intact."""
-        failure = "unverified static text marker"
+    def _text_envelope(self, stream, typed, *, form_type, failure):
+        """Check storage before reading a private marker or a single space."""
         _static_check(
             isinstance(stream, pikepdf.Stream) and self.incoming[stream.objgen] == 1, failure
         )
         written = self.raw.dict_at(stream.objgen)
         allowed = {b"/BBox", b"/Matrix", b"/Length", b"/Filter", b"/Resources", b"/Type"}
-        if saved:
+        if form_type:
+            allowed.add(b"/FormType")
+            if b"/FormType" in written:
+                _static_check(_static_integer(stream, written, "/FormType") == 1, failure)
+        if typed:
             allowed.add(b"/Subtype")
             _static_check(written.get(b"/Subtype") == b"/Form", failure)
         _static_check(
@@ -7743,6 +7845,78 @@ class _FlatContent:
                 and _numbers(stream[key.decode()], count),
                 failure,
             )
+        return written
+
+    def space_stream(self, stream, *, typed):
+        error = "unverified saved space drawing"
+        written = self._text_envelope(stream, typed, form_type=typed, failure=error)
+        res = written.get(b"/Resources")
+        _static_check(
+            isinstance(res, dict)
+            and isinstance(stream.get("/Resources"), pikepdf.Dictionary)
+            and not stream.Resources.is_indirect,
+            error,
+        )
+        _group_keys(stream.Resources, res, {b"/Font", b"/ProcSet"})
+        paint = self._text_paint(stream, written, res, space=True)
+        data = self.read(stream, marker=True)
+        _static_check(paint.bounded(data), error)
+        self.check(data, stream.Resources, form=stream, paint=paint)
+        return paint
+
+    def space_widget(self, widget, stream, typed):
+        """Keep the saved paint binding separate from removable editing defaults."""
+        error = "ambiguous saved space resources or value"
+        owner = widget.Parent
+        _static_check(
+            _integer(widget.get("/F")) == 4
+            and not _static_keys(widget) & {"/V", "/DV", "/A", "/AA", "/AS", "/Border", "/BS"}
+            and (
+                "/MK" not in widget
+                or isinstance(widget.MK, pikepdf.Dictionary)
+                and not _static_keys(widget.MK)
+            )
+            and (typed or "/DR" in widget),
+            error,
+        )
+        paint = self.space_stream(stream, typed=typed)
+        key = paint.name.decode("ascii")
+        font = stream.Resources.Font[key]
+        for node in (owner, widget):
+            _, face, size, colour = _text_declaration(node.get("/DA"))
+            _static_check(
+                not node.DA.is_indirect
+                and face == key
+                and colour == (0.0,)
+                and (size == paint.size or node is owner and size == 0),
+                error,
+            )
+        local = widget.get("/DR", pikepdf.Dictionary()).get("/Font", pikepdf.Dictionary())
+        defaults = self.pdf.Root.AcroForm.get("/DR")
+        _static_check(
+            key not in _static_keys(local)
+            and isinstance(defaults, pikepdf.Dictionary)
+            and isinstance(defaults.get("/Font"), pikepdf.Dictionary)
+            and isinstance(defaults.Font.get(key), pikepdf.Dictionary)
+            and defaults.Font[key].objgen == font.objgen
+            and self.space_fonts.setdefault(owner.objgen, font.objgen) == font.objgen,
+            error,
+        )
+        self.font_uses[font.objgen] += 1
+
+    def verify_space_fonts(self):
+        # One global editing binding, one per selection and any verified
+        # unused bindings on private markers. Include dormant incoming edges.
+        for ref in set(self.space_fonts.values()):
+            _static_check(
+                self.incoming[ref] == 1 + self.font_uses[ref],
+                "unaccounted saved space font references",
+            )
+
+    def marker_stream(self, stream, *, saved, overlapping=False):
+        """One exclusive, bounded marker. Its unused resources survive intact."""
+        failure = "unverified static text marker"
+        written = self._text_envelope(stream, saved, form_type=overlapping, failure=failure)
         resources = written.get(b"/Resources")
         _static_check(
             isinstance(resources, dict)
@@ -7761,6 +7935,7 @@ class _FlatContent:
                 and _name_or_none(font.get("/Subtype")) in (b"Type1", b"TrueType"),
                 failure,
             )
+            self.font_uses[ref] += 1
         data = self.read(stream, marker=True)
         _static_check(_text_marker(data), failure)
         self.check(data, stream.Resources, form=stream)
@@ -7790,6 +7965,34 @@ class _FlatContent:
                 f"annotation {placement.index}",
             )
         slot = page_index, placement.index
+        if placement.owner in self.space_owners:
+            _static_check(
+                self.static and profile is None and self._single_normal(annot, stream),
+                "ambiguous saved space binding",
+            )
+            typed = b"/Subtype" in self.raw.dict_at(stream.objgen)
+            try:
+                self.space_widget(annot, stream, typed)
+            except EngineFailure as exc:
+                if exc.detail != "unverified page transparency group":
+                    raise
+                raise EngineFailure(FailureKind.FORMAT, "unverified saved space drawing") from exc
+            return stream, not typed
+        if placement.overlapping:
+            written = self.raw.dict_at(annot.objgen)
+            _static_check(
+                self.static
+                and profile is None
+                and placement.owner == annot.objgen
+                and written.get(b"/FT") == b"/Tx"
+                and _static_integer(annot, written, "/F") == 4
+                and not written.keys() & {b"/A", b"/AA", b"/V", b"/DV", b"/Parent", b"/AS"}
+                and self._single_normal(annot, stream),
+                "unverified overlapping text markers",
+            )
+            self.blank_text(annot, placement.owner, marker_slot=slot)
+            self.marker_stream(stream, saved=True, overlapping=True)
+            return stream, False
         if self.static and b"/Subtype" not in self.raw.dict_at(stream.objgen):
             # A marker is still a placement. Never omit its logical position
             # or reinterpret arbitrary untyped content as a drawing.
@@ -8372,7 +8575,9 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if profile is not None:
             placed.append(key)
         if placement.generated is not None or normalized:
-            binding = AppearanceBinding(page_index, index, placement.widget, key)
+            binding = AppearanceBinding(
+                page_index, index, placement.widget, key, placement.owner in syntax.space_owners
+            )
             if normalized:
                 syntax.normalized.append(binding)
             else:

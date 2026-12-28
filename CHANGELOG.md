@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static copies preserve intersecting nonpainting text markers and
+  can add a missing Form subtype to a verified single-space drawing
+  without changing its font or bytes (#537). `StaticLoss.overlapping_markers`
+  and `StaticLoss.normalized_spaces` identify the affected input widgets.
+
 - Static copies can discard verified reset clicks and one document
   script while keeping the saved view (#536). Each reset reports
   `RemovedAction.reset_exclusions`. The script is counted separately
