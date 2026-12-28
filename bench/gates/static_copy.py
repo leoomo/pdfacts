@@ -22,14 +22,14 @@ def fingerprint(
     skip: frozenset[str] = frozenset(),
     decode: bool = False,
     *,
-    normalize: bool = False,
+    marker_refs: frozenset[tuple[int, int]] = frozenset(),
     anchors: dict | None = None,
 ) -> tuple:
     """A fingerprint of an object graph: sharing by first visit, keys without
     stream /Length, stream bytes hashed, scalars as written. Keys in `skip` are left
     out of every dictionary. Streams hash their decoded content where
     `decode` holds, their stored bytes otherwise. For an untyped marker,
-    `normalize` adds /Subtype /Form at its root only. A tuple of roots
+    `marker_refs` identifies the exact streams gaining /Subtype /Form. A tuple of roots
     shares one traversal. Known page or structure references stop at
     their positions instead of recursing into rewritten page data."""
     seen: dict = {}
@@ -54,7 +54,7 @@ def fingerprint(
                 for k in obj.keys()
                 if k not in skip and (k != "/Length" or digest is None)
             }
-            if normalize and obj is root:
+            if digest is not None and obj.objgen in marker_refs:
                 entries["/Subtype"] = qpdf_engine.Name.Form
             return (
                 prefix,
@@ -68,7 +68,6 @@ def fingerprint(
             return (prefix, str(obj._type_code), bytes(obj))
         return (prefix, str(obj))
 
-    root = obj
     if isinstance(obj, tuple):
         return tuple(entry(child) for child in obj)
     return entry(obj)
@@ -604,12 +603,7 @@ def _form_call(after, widget, source, ref, commands, offset, used, markers, bind
         if "/Subtype" not in source:
             # This marker alone is deliberately copied and given a subtype.
             markers.append(ref)
-            _require(
-                fingerprint(source, normalize=True) == fingerprint(form),
-                "selected artwork or its resources changed",
-            )
-        else:
-            bindings.append((source, form))
+        bindings.append((source, form))
     _check_fit(widget, form, call, source is None)
     return offset
 
@@ -668,7 +662,11 @@ def verify_placements(data, answer):
             source_graph.append(source)
             saved_graph.append(form)
         _require(
-            fingerprint(tuple(source_graph)) == fingerprint(tuple(saved_graph)),
+            fingerprint(
+                tuple(source_graph),
+                marker_refs=frozenset(s.objgen for s, _ in bindings if "/Subtype" not in s),
+            )
+            == fingerprint(tuple(saved_graph)),
             "original page content, resources, group or selected artwork changed",
         )
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")

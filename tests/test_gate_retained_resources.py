@@ -12,6 +12,7 @@ from test_flatten_forms import _objects
 from test_flatten_static import form
 from test_gate_static_acceptance import gate
 from test_static_hairline import mixed
+from test_static_marker_integration import slots
 from test_static_navigation import article, article_pdf
 
 
@@ -139,3 +140,49 @@ def test_saved_form_remains_shared_with_the_original_resources():
 
     with pytest.raises(gate.VerificationError, match="resource"):
         gate.verify_placements(data, changed(result, split))
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("scope", ["page", "artwork", "marker"])
+def test_normalized_marker_shares_the_page_graph(scope, shared):
+    objects = slots()
+    objects[34] = objects[33]
+    font = b"33 0 R" if shared else b"34 0 R"
+    resources = b"/Resources << /Font << /Other " + font + b" >> >>"
+    if scope == "marker":
+        objects[14] = b"<< /FT /Tx /T (last) /Kids [15 0 R] >>"
+        objects[17] = objects[32].replace(b"/F1 33 0 R", b"/Other " + font)
+    else:
+        key = 3 if scope == "page" else 17
+        objects[key] = objects[key].replace(b"/Resources << >>", resources)
+    data = build(objects, 1)
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+
+    def alter(doc):
+        page = doc.pages[0].Resources
+        marker = page.XObject.PdfactsW0.Resources.Font
+        other = page if scope == "page" else page.XObject.PdfactsW1.Resources
+        assert (other.Font.Other.objgen == marker.F1.objgen) == shared
+        marker.F1 = doc.make_indirect(q.Dictionary(marker.F1)) if shared else other.Font.Other
+        assert (other.Font.Other.objgen == marker.F1.objgen) != shared
+
+    gate.verify_placements(data, changed(result, lambda doc: None))
+    with pytest.raises(gate.VerificationError, match="resources"):
+        gate.verify_placements(data, changed(result, alter))
+
+
+def test_distinct_normalized_forms_must_not_collapse_to_one_object():
+    objects = slots()
+    objects[14] = b"<< /FT /Tx /T (last) /Kids [15 0 R] >>"
+    objects[17] = objects[32]
+    data = build(objects, 1)
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+
+    def merge(doc):
+        forms = doc.pages[0].Resources.XObject
+        assert forms.PdfactsW0.objgen != forms.PdfactsW1.objgen
+        forms.PdfactsW1 = forms.PdfactsW0
+
+    gate.verify_placements(data, result)
+    with pytest.raises(gate.VerificationError, match="selected artwork"):
+        gate.verify_placements(data, changed(result, merge))
