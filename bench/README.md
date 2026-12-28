@@ -410,6 +410,20 @@ printed as a finding for review — and so is every success whose controls
 cannot be verified. Nothing is executed: no script, no action, no link is
 followed. Originals, copies and renders live in memory only.
 
+The gate runs the same comparison twice. The receipt records the display
+results under `scales` and PDFium's print rendering under `print scales`.
+Both use the same widget regions and failure criteria. Only the display
+comparison includes the public rendering check. PDFium can draw a
+nonprinting widget in its forms overlay even with the print flag set.
+The gate also checks each original widget's visibility flags independently.
+These comparisons do not predict the output of a physical printer.
+
+For a diagnostic run, `--scales 1` measures just one scale. The gate
+records missing required scales as gaps and exits with status 1 if the
+run is otherwise successful. Full acceptance requires every page in both
+views at 1, 1.5, 2 and 3 times scale. Scales must be positive, finite and
+distinct.
+
 The receipt goes to `proof/static-acceptance-<head>.json` in the
 repository's git directory, which version control ignores, and holds no
 filename, manifest position, value or document text; what the gate prints is

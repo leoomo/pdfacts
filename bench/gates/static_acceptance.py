@@ -4,10 +4,9 @@ Runs the four flattening calls — the default, the explicit strict, the
 compatible and the static one — over every file of the forms manifest, and
 checks what each gives: the refusal class or the output bytes, the action and
 loss receipts, a repeated identical write, the reopened copy, the navigation
-that survives, and a rendering comparison at four scales between two
-independently verified inert in-memory controls — the original rendered with
-forms enabled against the static copy, other annotations enabled on both
-sides. The library's own render of the copy is verified separately against
+that survives, and rendering in display and print mode at four scales.
+Both controls are independently verified and inert. Only the original
+control has forms enabled. Both sides include other annotations. The library's own render of the copy is verified separately against
 the same direct rendering. Everything is keyed by the input's SHA-256; no
 filename, manifest position, value or document text is recorded.
 
@@ -1046,7 +1045,7 @@ def inert_control(data: bytes, record: dict) -> bytes:
     return control
 
 
-def render(data: bytes, index: int, forms: bool, scale: float) -> np.ndarray:
+def render(data: bytes, index: int, forms: bool, scale: float, *, printing: bool) -> np.ndarray:
     """One page as RGB, PDFium's forms enabled only where the caller asks;
     annotations are drawn on both sides of a comparison alike."""
     from pdfacts.core import runtime
@@ -1057,7 +1056,12 @@ def render(data: bytes, index: int, forms: bool, scale: float) -> np.ndarray:
             pdf.init_forms()
         page = pdf[index]
         try:
-            bitmap = page.render(scale=scale, may_draw_forms=forms, draw_annots=True)
+            bitmap = page.render(
+                scale=scale,
+                may_draw_forms=forms,
+                draw_annots=True,
+                optimize_mode="print" if printing else None,
+            )
             try:
                 return np.asarray(bitmap.to_pil().convert("RGB")).copy()
             finally:
@@ -1076,6 +1080,10 @@ def page_facts(data: bytes) -> list[list[tuple]]:
             facts = pdfacts.widgets(document, index)
             if isinstance(facts, pdfacts.Unknown):
                 raise VerificationError(f"page {index}: the widgets are unknown")
+            # The forms overlay can paint a screen-only widget even with
+            # PDFium's print flag. Check the source declarations separately.
+            if any(fact.annotation_flags not in (4, 4 | 64) for fact in facts):
+                raise VerificationError(f"page {index}: cannot verify widget print visibility")
             pages.append(
                 [(fact.rect, fact.appearance is None, fact.ref.annotation_index) for fact in facts]
             )
@@ -1110,33 +1118,55 @@ def compare_visual(
     generated: Sequence[set[int]],
     scales: Sequence[float],
 ) -> dict:
-    """The original-side control rendered with forms against the copy-side
-    control rendered without, annotations enabled on both sides, at every
-    scale and page. The library's own render of the copy is verified
-    separately against the copy-side control's. Changes outside widgets,
-    inside blank rectangles, against the public render, or contradicting a
-    blank rectangle are failures; changes where the compatible mode drew
-    artwork or where saved artwork is painted are recorded, never silently
-    passed."""
+    """Run both views on the same inert pair. The public API renders for display."""
+    results = {}
+    failures = []
+    findings = []
+    for printing, key in ((False, "scales"), (True, "print scales")):
+        totals = _measure_view(
+            original_control, copy_control, output, facts, generated, scales, printing=printing
+        )
+        results[key] = {scale: dict(counts) for scale, counts in totals.items()}
+        for scale, counts in totals.items():
+            label = f"{'print' if printing else 'display'} scale {scale}"
+            for region in ("outside", "blank", "public difference", "shared changed"):
+                if counts[region]:
+                    failures.append(f"{label}: {region} on {counts[region]} pixels")
+            if counts["saved"] and counts["max channel"] > 1:
+                findings.append(
+                    f"{label}: saved artwork differs on {counts['saved']} pixels,"
+                    f" max channel {counts['max channel']}"
+                )
+    return {**results, "failures": failures, "findings": findings}
+
+
+def _measure_view(
+    original_control: bytes,
+    copy_control: bytes,
+    output: bytes,
+    facts: Sequence[Sequence[tuple]],
+    generated: Sequence[set[int]],
+    scales: Sequence[float],
+    *,
+    printing: bool,
+) -> dict[str, Counter]:
+    """Count changes in each region without retaining pages between views."""
     totals: dict[str, Counter] = {str(scale): Counter() for scale in scales}
     with pdfacts.open(output) as copy:
+        if len(facts) != copy.page_count or len(generated) != copy.page_count:
+            raise VerificationError("incomplete page inventory for rendering")
         for index, entries in enumerate(facts):
             geometry = copy.pages[index].geometry
             for scale in scales:
-                before = render(original_control, index, True, scale)
-                after = render(copy_control, index, False, scale)
+                before = render(original_control, index, True, scale, printing=printing)
+                after = render(copy_control, index, False, scale, printing=printing)
                 if before.shape != after.shape:
                     raise VerificationError(f"page {index}: the renders disagree on their shape")
                 height, width = after.shape[:2]
                 regions = masks(entries, generated[index], width, height, geometry)
-                bitmap = copy.pages[index].render(pixel_format="rgb", scale=scale)
-                public = (
-                    np.frombuffer(bitmap.data, dtype=np.uint8)
-                    .reshape((bitmap.height, bitmap.row_length))[:, : bitmap.width * 3]
-                    .reshape((bitmap.height, bitmap.width, 3))
-                )
                 changed = (before != after).any(axis=2)
                 counts = totals[str(scale)]
+                counts["pages"] += 1
                 counts["pixels"] += int(changed.size)
                 counts["changed"] += int(changed.sum())
                 counts["exact pages"] += int(not changed.any())
@@ -1144,7 +1174,14 @@ def compare_visual(
                     counts["max channel"],
                     int(np.max(np.abs(before.astype(np.int16) - after.astype(np.int16)))),
                 )
-                counts["public difference"] += int((public != after).any(axis=2).sum())
+                if not printing:
+                    bitmap = copy.pages[index].render(pixel_format="rgb", scale=scale)
+                    public = (
+                        np.frombuffer(bitmap.data, dtype=np.uint8)
+                        .reshape((bitmap.height, bitmap.row_length))[:, : bitmap.width * 3]
+                        .reshape((bitmap.height, bitmap.width, 3))
+                    )
+                    counts["public difference"] += int((public != after).any(axis=2).sum())
                 shared = regions["blank"] & regions["paint"]
                 counts["shared mask"] += int(shared.sum())
                 counts["shared changed"] += int((shared & changed).sum())
@@ -1153,24 +1190,7 @@ def compare_visual(
                 counts["drawn"] += int((regions["drawn"] & changed).sum())
                 counts["saved"] += int((regions["paint"] & changed).sum())
                 counts["outside"] += int((regions["outside"] & changed).sum())
-    failures = []
-    findings = []
-    for scale, counts in totals.items():
-        for key in ("outside", "blank", "public difference", "shared changed"):
-            if counts[key]:
-                failures.append(f"scale {scale}: {key} on {counts[key]} pixels")
-        # Saved artwork may render a channel apart; anything over one level
-        # is a finding for review, never certified in silence.
-        if counts["saved"] and counts["max channel"] > 1:
-            findings.append(
-                f"scale {scale}: saved artwork differs on {counts['saved']} pixels,"
-                f" max channel {counts['max channel']}"
-            )
-    return {
-        "scales": {scale: dict(counts) for scale, counts in totals.items()},
-        "failures": failures,
-        "findings": findings,
-    }
+    return totals
 
 
 def as_matrix(matrix: dict) -> dict:
@@ -1409,17 +1429,20 @@ def aggregate(receipt: dict) -> None:
         for record in entry["modes"].values()
         if record["outcome"] == "success" and not record.get("visual")
     )
-    print(f"visuals: {verified} successes verified, {skipped} skipped (not passes)")
+    print(f"visuals: {verified} successes compared, {skipped} skipped (not passes)")
     for marker, visual in receipt["visuals"].items():
-        print(
-            f"visual {marker[:16]} ({visual['control']}): "
-            + "; ".join(
-                f"scale {scale}: {counts['changed']} changed of {counts['pixels']},"
-                f" max channel {counts['max channel']}, saved {counts['saved']},"
-                f" drawn {counts['drawn']}, public {counts['public difference']}"
-                for scale, counts in visual["scales"].items()
+        for view in ("scales", "print scales"):
+            print(
+                f"visual {marker[:16]} ({visual['control']}, {view}): "
+                + "; ".join(
+                    f"scale {scale}: {counts['changed']} changed of {counts['pixels']},"
+                    f" max channel {counts['max channel']}, saved {counts['saved']},"
+                    f" drawn {counts['drawn']}, blank {counts['blank']},"
+                    f" outside {counts['outside']}"
+                    + (f", public {counts['public difference']}" if view == "scales" else "")
+                    for scale, counts in visual.get(view, {}).items()
+                )
             )
-        )
     if receipt["gaps"]:
         print(f"gaps: {len(receipt['gaps'])} recorded in the receipt")
     for finding in receipt.get("findings", []):
@@ -1460,9 +1483,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("a run needs --commit")
     scales = []
     for text in arguments.scales.split(","):
-        value = float(text)
-        if value <= 0:
-            parser.error("a scale is above 0")
+        try:
+            value = float(text)
+        except ValueError:
+            parser.error("expected a comma-separated list of scales")
+        if not math.isfinite(value) or value <= 0 or value in scales:
+            parser.error("scales must be distinct, positive and finite")
         scales.append(value)
 
     head, dirty = git_state()
@@ -1505,6 +1531,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "problems": [],
         "complete": False,
     }
+
+    missing = [str(scale) for scale in SCALES if scale not in scales]
+    if missing:
+        receipt["gaps"].append("missing required scales " + ", ".join(missing))
 
     # The fixed matrix: every input, classified by the library, against the
     # pinned baseline where one is given. Refused before anything runs.
@@ -1677,6 +1707,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures.extend(f"{mode} {key}: {one}" for one in visual.pop("failures"))
             for one in visual.pop("findings", []):
                 receipt.setdefault("findings", []).append(f"{mode} {key}: {one}")
+            missing_results = []
+            for view in ("scales", "print scales"):
+                for scale in scales:
+                    counts = visual.get(view, {}).get(str(scale), {})
+                    if counts.get("pages") != len(facts) or not counts.get("pixels"):
+                        missing_results.append(f"{view} {scale}")
+            if missing_results:
+                receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
+                continue
             visual["control"] = "constructed" if mode == "static" else "input"
             receipt["visuals"][marker] = visual
             record["visual"] = marker

@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "bench" / "gates"))
 import static_acceptance as gate  # noqa: E402
 
 from synthetic import cases  # noqa: E402
-from synthetic.builder import build  # noqa: E402
+from synthetic.builder import build, stream  # noqa: E402
 from synthetic.encryption import encrypt  # noqa: E402
 from test_flatten_forms import _objects  # noqa: E402
 from test_flatten_static import form as action_form  # noqa: E402
@@ -592,6 +592,8 @@ def test_a_saved_artwork_difference_beyond_one_channel_is_a_finding():
     assert counts["saved"] > 0 and counts["max channel"] > 1
     assert visual["failures"] == []
     assert any("saved artwork" in one for one in visual["findings"])
+    assert visual["print scales"]["1.0"]["saved"] > 0
+    assert any("print" in one and "saved artwork" in one for one in visual["findings"])
 
 
 def test_the_proof_matrix_and_losses_are_compared(tmp_path, monkeypatch):
@@ -679,8 +681,6 @@ def end_to_end(tmp_path, monkeypatch, files, **options):
         str(corpus),
         "--out",
         str(tmp_path / "receipt.json"),
-        "--scales",
-        "1",
         *options.pop("extra", []),
     ]
     status = gate.main(given)
@@ -784,3 +784,96 @@ def test_a_run_against_a_previous_receipt_reports_transitions(tmp_path, monkeypa
     assert status == 0
     assert again["regression"]["transitions"] == {"same": 1, "same refusal": 7}
     assert set(again["regression"]["by mode"]) == set(gate.MODES)
+
+
+def test_each_view_covers_all_four_scales(tmp_path, monkeypatch):
+    data = build(blank_form(), 1)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"a": data})
+    assert status == 0 and receipt["full acceptance"]
+    [visual] = receipt["visuals"].values()
+    for view in ("scales", "print scales"):
+        assert set(visual[view]) == {"1.0", "1.5", "2.0", "3.0"}
+        for scale, counts in visual[view].items():
+            assert counts["pixels"] == 5000 * float(scale) ** 2
+            assert counts["changed"] == 0
+            assert ("public difference" in counts) == (view == "scales")
+
+
+def test_a_partial_comparison_is_diagnostic_only(tmp_path, monkeypatch):
+    data = build(blank_form(), 1)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--scales", "1"])
+    assert status == 1
+    assert receipt["complete"] and not receipt["full acceptance"]
+    assert any("1.5" in gap and "2.0" in gap and "3.0" in gap for gap in receipt["gaps"])
+    [visual] = receipt["visuals"].values()
+    assert set(visual["scales"]) == set(visual["print scales"]) == {"1.0"}
+
+
+@pytest.mark.parametrize("view", ["scales", "print scales"])
+@pytest.mark.parametrize("missing", ["scale", "page", "pixels"])
+def test_a_missing_result_cannot_be_certified(tmp_path, monkeypatch, view, missing):
+    compare = gate.compare_visual
+
+    def incomplete(*args, **kwargs):
+        visual = compare(*args, **kwargs)
+        if missing == "scale":
+            del visual[view]["1.5"]
+        elif missing == "page":
+            visual[view]["1.5"]["pages"] -= 1
+        else:
+            visual[view]["1.5"]["pixels"] = 0
+        return visual
+
+    monkeypatch.setattr(gate, "compare_visual", incomplete)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"a": build(blank_form(), 1)})
+    assert status == 1 and not receipt["full acceptance"]
+    assert not receipt["visuals"]
+    assert any(view in message and "1.5" in message for message in receipt["gaps"])
+
+
+@pytest.mark.parametrize("scales", ["1,1.0", "nan", "inf", "0", "-1", "1,,2", "one"])
+def test_invalid_or_repeated_scales_fail_before_input_read(scales, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        gate.main(["--commit", "a" * 40, "--corpus", str(tmp_path), "--scales", scales])
+    assert exc.value.code == 2
+    assert "scale" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [0, 2, 6, 36, 68])
+def test_check_print_eligibility_independently_of_the_overlay(flags):
+    objects = action_form(actions=False)
+    objects[5] = objects[5].replace(b"/F 4", b"/F %d" % flags)
+    data = build(objects, 1)
+    if flags == 68:
+        assert len(gate.page_facts(data)[0]) == 2
+    else:
+        with pytest.raises(gate.VerificationError, match="print"):
+            gate.page_facts(data)
+
+
+def test_print_only_difference_outside_widgets_fails_even_when_display_matches():
+    # The same blue square is a screen-only stamp on one page and page
+    # content on the other. Only the latter should print.
+    runtime.start()
+    base = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    }
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << >> "
+    ink = b"0 0 1 rg 0 0 20 20 re f"
+    original = build(
+        {
+            **base,
+            3: page + b"/Annots [4 0 R] >>",
+            4: b"<< /Subtype /Stamp /F 0 /Rect [0 0 20 20] /AP << /N 5 0 R >> >>",
+            5: stream(ink, b"/Subtype /Form /BBox [0 0 20 20] /Resources << >>"),
+        },
+        1,
+    )
+    copy = build({**base, 3: page + b"/Contents 4 0 R >>", 4: stream(ink)}, 1)
+    gate.inert_walk(original)
+    gate.inert_walk(copy)
+    visual = gate.compare_visual(original, copy, copy, [[]], [set()], [1.0])
+    assert visual["scales"]["1.0"]["changed"] == 0
+    assert visual["print scales"]["1.0"]["outside"] == 400
+    assert any("print" in one and "outside" in one for one in visual["failures"])
