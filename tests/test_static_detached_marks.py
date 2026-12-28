@@ -41,7 +41,12 @@ def detached():
 def source(o, packed):
     if not packed:
         return build(o, 1)
+    # The packed builder reserves 7 and 8 for its two containers.
     o = o.copy()
+    o[60] = o.pop(7)
+    o[61] = o.pop(8)
+    o[3] = o[3].replace(b"7 0 R", b"60 0 R")
+    o[5] = o[5].replace(b"8 0 R", b"61 0 R")
     members = [(n, o.pop(n)) for n in (20, 31, 54, 55, 56, 57, 58)]
     return build_with_object_stream(
         o, members, {n: i for i, (n, _) in enumerate(members)}, 1, deflate=True
@@ -163,3 +168,44 @@ def test_reordered_saved_children_are_detected(monkeypatch):
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(detached(), 1))
     assert calls == [True]
+
+
+@pytest.mark.parametrize("depth", [24, 25])
+def test_parent_and_child_walk_have_the_same_depth_limit(depth):
+    o = detached()
+    o[58] = o[58].replace(b"/K 6", b"/P 100 0 R /K 6")
+    for at in range(depth):
+        parent = b"" if at == depth - 1 else b"/P %d 0 R " % (101 + at)
+        child = 58 if at == 0 else at + 99
+        o[100 + at] = b"<< /S /Sect " + parent + b"/K %d 0 R >>" % child
+    if depth == 24:
+        assert snapshot(build(o, 1)).static_loss.retained_links == 2
+    else:
+        with pytest.raises(p.FlattenFailedError, match="detached page mark"):
+            snapshot(build(o, 1))
+
+
+def test_a_parent_array_does_not_make_an_unmarked_slot_real():
+    o = detached()
+    o[6] = stream(PARAGRAPHS.replace(b"/Span << /MCID 6 >> BDC EMC", b""))
+    with pytest.raises(p.FlattenFailedError, match="missing marked page content"):
+        snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize(
+    "number,old,new",
+    [
+        (1, b"/Pages", b"/Extra 31 0 R /Pages"),
+        (20, b"/LineHeight", b"/Unknown true /LineHeight"),
+        (20, b"/O /Layout", b"/O /Table"),
+        (20, b"/Section /Sect", b"/Section /Sect /Link /Sect"),
+    ],
+)
+def test_shared_row_or_unverified_role_and_class(number, old, new):
+    o = detached()
+    assert old in o[number]
+    o[number] = o[number].replace(old, new, 1)
+    if b"/Link" in new:
+        o[56] = o[56].replace(b"/Section", b"/Link")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
