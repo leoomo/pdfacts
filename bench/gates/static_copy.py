@@ -3,7 +3,15 @@
 import hashlib
 import io
 import re
-from decimal import Decimal
+from decimal import (
+    Context,
+    Decimal,
+    DecimalException,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from itertools import product
 
 import pikepdf as qpdf_engine
@@ -826,8 +834,23 @@ def _intersecting_markers(page, index):
     return refs
 
 
+# Products in a projected corner combine a call, a matrix and a box.
+# Allow headroom for the sums, but never round a displacement into tolerance.
+_GEOMETRY = Context(
+    prec=128, Emin=-999999, Emax=999999, clamp=0, traps=[Inexact, InvalidOperation, Overflow]
+)
+
+
 def verify_placements(data, answer):
     """Account for each widget once, in page and annotation order."""
+    try:
+        with localcontext(_GEOMETRY):
+            _verify_placements(data, answer)
+    except DecimalException:
+        raise VerificationError("placement check failed: inexact geometry") from None
+
+
+def _verify_placements(data, answer):
     untyped, generated, overlapping = [], [], []
     bindings = []
     with (
