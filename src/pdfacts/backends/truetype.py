@@ -11,6 +11,42 @@ from struct import pack, unpack_from
 
 from pdfacts.backends.protocols import EmbeddedFont, EngineFailure, FailureKind
 
+_EMBEDDING_RIGHTS = (0, 8, 0x100, 0x108)
+_UNSUPPORTED_TABLES = frozenset(
+    (b"fvar", b"gvar", b"CFF ", b"CFF2", b"COLR", b"SVG ", b"sbix", b"CBDT")
+)
+
+
+def check_saved_program(program: bytes) -> None:
+    """Check the envelope of an existing monochrome program kept byte for byte.
+
+    No glyph selection, subsetting or font execution. Filling a field still
+    needs read_font's separate checks on the caller's replacement program.
+    """
+    bad = "unverified saved TrueType program"
+    if len(program) < 12 or not program.startswith(b"\x00\x01\x00\x00"):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    count = unpack_from(">H", program, 4)[0]
+    end = 12 + count * 16
+    if not 1 <= count <= 128 or end > len(program):
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    tables = {}
+    for pos in range(12, end, 16):
+        tag, _, start, size = unpack_from(">4sIII", program, pos)
+        if tag in tables or start % 4 or size == 0 or start + size > len(program):
+            raise EngineFailure(FailureKind.FORMAT, bad)
+        tables[tag] = (start, size)
+    for start, size in sorted(tables.values()):
+        if start < end:
+            raise EngineFailure(FailureKind.FORMAT, bad)
+        end = start + size
+    required = {b"head", b"hhea", b"maxp", b"loca", b"glyf", b"cmap", b"hmtx", b"OS/2"}
+    if not required <= tables.keys() or tables.keys() & _UNSUPPORTED_TABLES:
+        raise EngineFailure(FailureKind.FORMAT, bad)
+    start, size = tables[b"OS/2"]
+    if size < 10 or unpack_from(">H", program, start + 8)[0] not in _EMBEDDING_RIGHTS:
+        raise EngineFailure(FailureKind.FORMAT, bad)
+
 
 def read_font(program: bytes, characters: str, tag: str | None = None) -> EmbeddedFont:
     """Keep the original metrics, even if only some glyphs will be embedded."""
@@ -229,15 +265,13 @@ def _check_ranges(data: bytes) -> None:
 
 
 def _read(font, program: bytes, characters: str) -> EmbeddedFont:
-    if "glyf" not in font or any(
-        tag in font for tag in ("fvar", "gvar", "CFF ", "CFF2", "COLR", "SVG ", "sbix", "CBDT")
-    ):
+    if "glyf" not in font or any(tag.decode("ascii") in font for tag in _UNSUPPORTED_TABLES):
         raise EngineFailure(FailureKind.FORMAT, "expected a static monochrome TrueType font")
     _check_ranges(font.getTableData("cmap"))
     os2 = font["OS/2"]
     # Installable or editable. A no-subsetting bit is compatible with the
     # whole, unmodified program. Refuse preview-only, bitmap-only and reserved bits.
-    if os2.fsType not in (0, 8, 0x100, 0x108):
+    if os2.fsType not in _EMBEDDING_RIGHTS:
         raise EngineFailure(FailureKind.FORMAT, "font embedding permissions do not allow this edit")
     head, hhea = font["head"], font["hhea"]
     name = font["name"].getDebugName(6)

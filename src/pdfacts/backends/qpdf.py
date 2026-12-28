@@ -97,6 +97,7 @@ from pdfacts.backends.protocols import (
     WidgetEntry,
     Written,
 )
+from pdfacts.backends.truetype import check_saved_program
 
 # How far from the end QPDF looks for startxref (measured: it finds one that
 # starts 1054 bytes before the end, not one that starts 1055 bytes before).
@@ -6412,6 +6413,63 @@ class _GroupPaint:
             _group_check(op in ("m", "l", "c", "v", "y", "re", "cm"))
 
 
+class _GroupText:
+    """Check one saved text run sequence in the existing graphics walk."""
+
+    def __init__(self, box, name, first, last):
+        self.box = box
+        self.name = name
+        self.first = first
+        self.last = last
+        self.ops = []
+        self.clip = None
+        self.x = self.y = 0
+
+    def read(self, op, values):
+        if op == "re":
+            _group_check(_numbers(values, 4))
+            x, y, w, h = values
+            left, bottom, right, top = self.box
+            _group_check(left <= x < x + w <= right and bottom <= y < y + h <= top)
+            self.clip = x, y, x + w, y + h
+        elif op == "g":
+            _group_check(_numbers(values, 1) and values[0] == (0 if self.ops else 1))
+        elif op == "BMC":
+            _group_check(len(values) == 1 and values[0] == pikepdf.Name.Tx)
+        elif op == "Tf":
+            _group_check(
+                len(values) == 2
+                and isinstance(values[0], pikepdf.Name)
+                and bytes(values[0]) == self.name
+                and _numbers(values[1:], 1)
+                and 0 < values[1] <= 10000
+            )
+        elif op == "Td":
+            _group_check(self.clip is not None and _numbers(values, 2))
+            self.x += values[0]
+            self.y += values[1]
+            left, bottom, right, top = self.clip
+            _group_check(left <= self.x < right and bottom <= self.y < top)
+        elif op == "Tj":
+            _group_check(len(values) == 1 and isinstance(values[0], pikepdf.String))
+            run = bytes(values[0])
+            _group_check(run and all(self.first <= code <= self.last for code in run))
+        else:
+            _group_check(not values and op in ("f", "q", "W", "n", "BT", "ET", "Q", "EMC"))
+        self.ops.append(op)
+
+    @property
+    def painted(self):
+        # The optional white fill stays even when the show contains only spaces.
+        return (
+            re.fullmatch(
+                r"(?:g re f )?BMC q re W n (?:g )?BT Tf g (?:Td Tj )+ET Q EMC",
+                " ".join(self.ops),
+            )
+            is not None
+        )
+
+
 def _text_marker(data):
     return (
         len(data) <= 256
@@ -6439,6 +6497,9 @@ class _FlatContent:
         )
         self.markers = set()
         self.empty_streams = set()
+        self.rgb_text = set()
+        self.rgb_fonts = {}
+        self.fields = snapshot.ownership.fields if snapshot else {}
         self.normalized = []
         self.incoming = snapshot.incoming if snapshot else None
         self.filters = _Filters()
@@ -6571,6 +6632,128 @@ class _FlatContent:
             _group_check(_name_or_none(group.get("/CS")) == b"DeviceRGB")
             return b"/DeviceRGB"
         return self._profile(group.get("/CS"), raw.get(b"/CS"))
+
+    def _rgb_font(self, font, ref, name):
+        _group_check(
+            isinstance(font, pikepdf.Dictionary)
+            and font.is_indirect
+            and _strict_ref_pair(ref) == font.objgen
+            and isinstance(font.get("/Name"), pikepdf.Name)
+            and bytes(font.Name) == name
+        )
+        if font.objgen in self.rgb_fonts:
+            return self.rgb_fonts[font.objgen]
+        raw = self.raw.dict_at(font.objgen)
+        _group_keys(
+            font,
+            raw,
+            {
+                b"/Type",
+                b"/Subtype",
+                b"/Name",
+                b"/BaseFont",
+                b"/Encoding",
+                b"/FirstChar",
+                b"/LastChar",
+                b"/Widths",
+                b"/FontDescriptor",
+            },
+        )
+        first = _static_integer(font, raw, "/FirstChar")
+        last = _static_integer(font, raw, "/LastChar")
+        _group_check(
+            raw.get(b"/Type") == b"/Font"
+            and raw.get(b"/Subtype") == b"/TrueType"
+            and raw.get(b"/Name") == name
+            and raw.get(b"/Encoding") == b"/WinAnsiEncoding"
+            and isinstance(font.get("/BaseFont"), pikepdf.Name)
+            and isinstance(raw.get(b"/BaseFont"), bytes)
+            and 0 <= first <= last <= 255
+        )
+        widths = _static_numbers(font, raw, "/Widths", last - first + 1)
+        _group_check(all(0 <= w <= 10000 for w in widths))
+        desc = font.get("/FontDescriptor")
+        dr = _group_dict(desc, raw.get(b"/FontDescriptor"), self.raw)
+        _group_keys(
+            desc,
+            dr,
+            {
+                b"/Type",
+                b"/FontName",
+                b"/FontFamily",
+                b"/FontStretch",
+                b"/FontWeight",
+                b"/Flags",
+                b"/FontBBox",
+                b"/ItalicAngle",
+                b"/Ascent",
+                b"/Descent",
+                b"/CapHeight",
+                b"/XHeight",
+                b"/StemV",
+                b"/FontFile2",
+            },
+        )
+        flags = _static_integer(desc, dr, "/Flags")
+        left, bottom, right, top = _static_numbers(desc, dr, "/FontBBox", 4)
+        for key in ("/Ascent", "/Descent", "/CapHeight", "/ItalicAngle", "/StemV"):
+            _static_integer(desc, dr, key)
+        _group_check(
+            desc.is_indirect
+            and self.incoming[desc.objgen] == 1
+            and dr.get(b"/Type") == b"/FontDescriptor"
+            and dr.get(b"/FontName") == raw[b"/BaseFont"]
+            and 0 <= flags <= 0x7FFFFFFF
+            and flags & 36 == 32
+            and left < right
+            and bottom < top
+        )
+        program = desc.get("/FontFile2")
+        _group_check(
+            isinstance(program, pikepdf.Stream)
+            and _strict_ref_pair(dr.get(b"/FontFile2")) == program.objgen
+            and self.incoming[program.objgen] == 1
+        )
+        pr = self.raw.dict_at(program.objgen)
+        _group_keys(program, pr, {b"/Length", b"/Length1", b"/Filter"})
+        size = _static_integer(program, pr, "/Length1")
+        _group_check(
+            0 < size <= min(FONT_BYTES, self.remaining)
+            and 0 < _static_integer(program, pr, "/Length") <= FONT_BYTES
+        )
+        _check_decode_refs(program, self.raw)
+        data, _, _ = _stream_under_bound(program, size, self.filters, complete=True)
+        _group_check(data is not None and len(data) == size)
+        self.remaining -= size
+        check_saved_program(data)
+        self.rgb_fonts[font.objgen] = first, last
+        return first, last
+
+    def _rgb_paint(self, stream, written, res):
+        if b"/Font" not in res:
+            _group_keys(stream.Resources, res, {b"/ProcSet"})
+            _group_check(res.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"])
+            return _GroupPaint(None, set())
+        _group_keys(stream.Resources, res, {b"/ProcSet", b"/Font"})
+        fonts = res[b"/Font"]
+        _group_check(
+            self.static
+            and self.incoming[stream.objgen] == 1
+            and isinstance(written[b"/Resources"], dict)
+            and res.get(b"/ProcSet") == [b"/PDF", b"/Text"]
+            and isinstance(fonts, dict)
+            and len(fonts) == 1
+            and list(stream.get("/Matrix", [1, 0, 0, 1, 0, 0])) == [1, 0, 0, 1, 0, 0]
+        )
+        ((name, ref),) = fonts.items()
+        _group_check(re.fullmatch(rb"/[a-zA-Z0-9._+-]{1,85}", name))
+        bindings = stream.Resources.get("/Font")
+        _group_check(isinstance(bindings, pikepdf.Dictionary) and not bindings.is_indirect)
+        _group_keys(bindings, fonts, {name})
+        font = bindings.get(name.decode("ascii"))
+        first, last = self._rgb_font(font, ref, name)
+        self.rgb_text.add(stream.objgen)
+        return _GroupText(tuple(stream.BBox), name, first, last)
 
     def _paint_state(self, obj, entry):
         raw = _group_dict(obj, entry, self.raw)
@@ -6993,13 +7176,13 @@ class _FlatContent:
         )
         return streams, profile
 
-    def read(self, stream, *, marker=False):
+    def read(self, stream, *, marker=False, text=False):
         if not isinstance(stream, pikepdf.Stream):
             raise EngineFailure(FailureKind.FORMAT, "invalid content stream")
         _check_decode_refs(stream, self.raw)
-        limit = 256 if marker else 8 * 1024 * 1024
+        limit = 256 if marker else 65536 if text else 8 * 1024 * 1024
         data, _, _ = _stream_under_bound(
-            stream, min(limit, self.remaining), self.filters, complete=marker
+            stream, min(limit, self.remaining), self.filters, complete=marker or text
         )
         if data is None or any(
             byte in data and _outside_strings(data, byte) for byte in (0x0B, 0x80, 0xFF)
@@ -7057,9 +7240,7 @@ class _FlatContent:
                 _group_check(not res and not len(resources))
             elif appearance == b"/DeviceRGB":
                 res = _group_dict(resources, written.get(b"/Resources"), self.raw)
-                _group_keys(resources, res, {b"/ProcSet"})
-                _group_check(res.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"])
-                paint = _GroupPaint(None, set())
+                paint = self._rgb_paint(stream, written, res)
             elif self.static and isinstance(resources, pikepdf.Dictionary) and not len(resources):
                 _group_check(not _group_dict(resources, written.get(b"/Resources"), self.raw))
                 marker = True
@@ -7077,10 +7258,18 @@ class _FlatContent:
                         and all(isinstance(v, _RawNumber) and v.length <= 32 for v in written[key])
                     )
         self.active.add(stream.objgen)
-        data = self.read(stream)
+        data = self.read(stream, text=isinstance(paint, _GroupText))
         if self.static and _text_marker(data):
             self.empty_streams.add(stream.objgen)
-        if appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
+        if isinstance(paint, _GroupText):
+            _group_check(
+                all(
+                    end - start <= 12
+                    for kind, start, end in _syntax_tokens(data, 0, len(data))
+                    if kind == 1
+                )
+            )
+        elif appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
             marker = True
             paint = None
         if marker:
@@ -7173,6 +7362,15 @@ class _FlatContent:
             self.marker_stream(stream, saved=False)
             return stream, True
         self.form(stream, appearance=profile)
+        if stream.objgen in self.rgb_text:
+            ft, flags, _, _ = self.fields[placement.owner]
+            ap = self.raw.dict_at(annot.objgen).get(b"/AP")
+            _group_check(
+                (ft == pikepdf.Name.Tx or ft == pikepdf.Name.Ch and flags & (1 << 17))
+                and isinstance(ap, dict)
+                and ap.keys() == {b"/N"}
+                and _strict_ref_pair(ap[b"/N"]) == stream.objgen
+            )
         if self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
         ):

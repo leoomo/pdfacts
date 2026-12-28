@@ -180,6 +180,11 @@ may break callers.
   text markers on supported DeviceRGB transparency group pages (#402).
   The page group, artwork and colour declarations stay in the copy.
 
+- Static copies retain verified black text and combo box appearances
+  on supported DeviceRGB group pages (#503). The original clip,
+  embedded TrueType program and optional white fill stay together,
+  including when the saved label consists entirely of spaces.
+
 - When these features are combined, a linked blank keeps an empty
   reading position and a saved marker keeps its own resources. A
   marker may gain a missing Form subtype only on a page without a
