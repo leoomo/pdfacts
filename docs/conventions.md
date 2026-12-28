@@ -2551,6 +2551,15 @@ is refused. Untagged documents keep the previous checks.
   properties or a named property list. The check runs in both
   directions, including on pages without widgets. IDs in nested artwork,
   stream-specific references and conflicting page declarations fail.
+  In static mode only (#500), a page `/MCR` with exactly `/Type`,
+  `/Pg` and `/MCID` can name a different page from its element.
+  Its explicit page applies to that item alone, as specified by
+  [ISO 32000-1:2008, Table 324](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=569).
+  Both pages must belong to the document. Integer children and page
+  references without `/Pg` still use the element's page. Verify each
+  mark against its own page content and exact parent array slot.
+  Preserve both page declarations and the original child order.
+  This exception never applies to object references.
 - An annotation with a `/StructParent` must have a single matching
   `/OBJR` in the element identified by that key. The page on the object
   reference or its containing element must agree with the annotation's

@@ -237,6 +237,11 @@ may break callers.
 
 ### Fixed
 
+- Static copies can retain a paragraph spanning pages when a marked
+  content reference names its own page. Check each child against that
+  page's content and parent array. Widget references and the default,
+  strict and compatible modes retain their previous rules (#500).
+
 - Static flattening identifies a refused primary widget action by its
   input page and annotation slot, even when the action definition comes
   first in storage. Structure attributes retain their own checks. No

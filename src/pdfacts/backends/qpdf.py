@@ -5911,7 +5911,17 @@ class _FlatTags:
         if isinstance(kid, pikepdf.Dictionary) and "/Pg" in kid:
             _tag_check(
                 isinstance(kid.Pg, pikepdf.Dictionary)
-                and (page is None or kid.Pg.objgen == page.objgen),
+                and (
+                    page is None
+                    or kid.Pg.objgen == page.objgen
+                    # Table 324 gives a page MCR its own page for this
+                    # child only. OBJRs still require matching pages.
+                    or (
+                        self.static
+                        and kid.get("/Type") == pikepdf.Name.MCR
+                        and _static_keys(kid) == {"/Type", "/Pg", "/MCID"}
+                    )
+                ),
                 "conflicting structure pages",
             )
             page = kid.Pg
