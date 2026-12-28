@@ -15,6 +15,7 @@ from pdfacts.backends.protocols import (
     ActionPlace,
     ActiveContent,
     FlatPage,
+    FlatPlacement,
     FlatWidget,
     NavigationAction,
     OffAppearance,
@@ -273,8 +274,11 @@ def _check_bounds(box: Rect) -> None:
         raise FlattenFailedError(detail="unusable widget or appearance bounds")
 
 
-def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
+def _place(rect: Rect, art: AnnotationAppearance | OffAppearance | None) -> FlatPlacement:
     """Map the bounds *after* the Form's own matrix into the annotation rectangle."""
+    target = (rect.x0, rect.y0, rect.x1, rect.y1)
+    if art is None or isinstance(art, OffAppearance):
+        return FlatPlacement(target, None)
     if not isinstance(art.bbox, Rect) or isinstance(art.matrix, Unknown):
         raise FlattenFailedError(detail="invalid appearance box or matrix")
     matrix = art.matrix or Matrix(1, 0, 0, 1, 0, 0)
@@ -285,11 +289,13 @@ def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
         raise FlattenFailedError(detail="singular or unusable appearance matrix") from exc
     _check_bounds(art.bbox)
     _check_bounds(transformed)
-    sx, sy = rect.width / transformed.width, rect.height / transformed.height
-    tx, ty = rect.x0 - sx * transformed.x0, rect.y0 - sy * transformed.y0
+    placement = FlatPlacement(
+        target, (transformed.x0, transformed.y0, transformed.x1, transformed.y1)
+    )
+    sx, sy, tx, ty = placement.fit()
     if not (1e-6 <= min(sx, sy) and max(sx, sy, abs(tx), abs(ty)) <= 1e6):
         raise FlattenFailedError(detail="excessive appearance placement")
-    return b" ".join(f"{n:.12f}".rstrip("0").rstrip(".").encode() for n in (sx, 0, 0, sy, tx, ty))
+    return placement
 
 
 def _artwork_error(widget: Widget, reason: str, suffix: str = "") -> FlattenFailedError:
@@ -514,12 +520,8 @@ def _page(
                     ):
                         on_stream = _ref(row.ref)
         try:
-            if isinstance(art, OffAppearance):
-                artwork: OffAppearance | tuple[int, int] | None = art
-                placement = b"1 0 0 1 " + _numbers(rect.x0, rect.y0)
-            else:
-                artwork = _ref(art.ref) if art is not None else None
-                placement = _place(rect, art) if art is not None else b""
+            artwork = _ref(art.ref) if isinstance(art, AnnotationAppearance) else art
+            placement = _place(rect, art)
         except FlattenFailedError as exc:
             raise _artwork_error(widget, exc.detail) from exc
         result.append(

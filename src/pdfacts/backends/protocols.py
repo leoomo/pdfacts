@@ -212,6 +212,23 @@ class OffAppearance:
 
 
 @dataclass(frozen=True, slots=True)
+class FlatPlacement:
+    """The target rectangle and, for saved art, the bounds after the Form matrix."""
+
+    target: Box
+    source: Box | None
+
+    def fit(self) -> tuple[float, float, float, float]:
+        """Scale and translate a saved appearance in default user space."""
+        if self.source is None:
+            raise ValueError("no saved appearance to fit")
+        left, bottom, right, top = self.source
+        x0, y0, x1, y1 = self.target
+        sx, sy = (x1 - x0) / (right - left), (y1 - y0) / (top - bottom)
+        return sx, sy, x0 - sx * left, y0 - sy * bottom
+
+
+@dataclass(frozen=True, slots=True)
 class FlatWidget:
     """A selected stream, a proposed drawing, or neither pending blank checks."""
 
@@ -219,7 +236,7 @@ class FlatWidget:
     widget: tuple[int, int]
     owner: tuple[int, int]
     artwork: tuple[int, int] | OffAppearance | None
-    placement: bytes
+    placement: FlatPlacement
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
 

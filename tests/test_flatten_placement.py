@@ -94,3 +94,36 @@ def test_rotated_form_fits_each_page_of_a_shared_appearance(reverse):
         assert b"q 4 0 0 3 20 10 cm /PdfactsW1 Do Q" in a.Contents[-1].read_bytes()
         assert b"q 2 0 0 2 50 20 cm /PdfactsW1 Do Q" in b.Contents[-1].read_bytes()
         assert a.Resources.XObject.PdfactsW1.objgen == b.Resources.XObject.PdfactsW1.objgen
+
+
+@pytest.mark.parametrize(
+    "matrix,operands",
+    [
+        (b"1 0 -1 1 0 0", b"0.5 0 0 1 20 10"),
+        (b"-1 0 0 1 0 0", b"1 0 0 1 30 10"),
+        (b"3 0 0 2 0 0", b"0.333333333333 0 0 0.5 10 10"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["strict", "compatible", "static"])
+def test_enclose_the_four_corners_not_just_a_diagonal(matrix, operands, mode):
+    source = form(actions=False)
+    # A 20 by 20 square goes to [10 10 30 30]. Shearing the first
+    # square gives x in [-20,20] even though both diagonal x values are 0.
+    source[7] = source[7].replace(b"/BBox", b"/Matrix [" + matrix + b"] /BBox")
+    with q.open(io.BytesIO(copy(build(source, 1), mode))) as pdf:
+        assert b"q " + operands + b" cm /PdfactsW0 Do Q" in pdf.pages[0].Contents[-1].read_bytes()
+
+
+@pytest.mark.parametrize("mode,make", [("compatible", missing), ("static", objects)])
+def test_no_saved_bounds_for_an_omission_or_generated_drawing(monkeypatch, mode, make):
+    place = flatten._place
+
+    def stale(rect, art):
+        plan = place(rect, art)
+        if plan.source is None:
+            return replace(plan, source=(0, 0, 20, 20))
+        return plan
+
+    monkeypatch.setattr(flatten, "_place", stale)
+    with pytest.raises(p.FlattenFailedError, match="placement"):
+        copy(build(make(), 1), mode)

@@ -70,6 +70,7 @@ from pdfacts.backends.protocols import (
     FileStructure,
     FlatPage,
     Flattened,
+    FlatWidget,
     KidEntry,
     Kids,
     NavigationAction,
@@ -7088,6 +7089,40 @@ class _FlatContent:
         )
 
 
+def _placement_operands(annot, stream, widget: FlatWidget) -> bytes:
+    """Match both rectangles in this view before encoding any page operands."""
+    failure = "appearance placement differs from the widget plan"
+    plan = widget.placement
+    rect = _box(annot.get("/Rect"))
+    if rect is None:
+        raise EngineFailure(FailureKind.FORMAT, failure)
+    x, y, r, t = rect
+    _static_check(plan.target == (min(x, r), min(y, t), max(x, r), max(y, t)), failure)
+    if stream is None:
+        _static_check(plan.source is None, failure)
+        return b""
+    if widget.generated is not None:
+        _static_check(plan.source is None and plan.target == widget.generated.rect, failure)
+        operands = (1, 0, 0, 1, *plan.target[:2])
+        digits = 6
+    else:
+        # Use the Form's own axes, including reflections and shears. A
+        # shared Form still has a separate target at each annotation slot.
+        box = _box(stream.get("/BBox"))
+        matrix = _numbers_of(stream.Matrix) if "/Matrix" in stream else (1, 0, 0, 1, 0, 0)
+        if box is None or matrix is None or len(matrix) != 6:
+            raise EngineFailure(FailureKind.FORMAT, failure)
+        a, b, c, d, e, f = matrix
+        corners = [(u, v) for u in box[::2] for v in box[1::2]]
+        xs = [a * u + c * v + e for u, v in corners]
+        ys = [b * u + d * v + f for u, v in corners]
+        _static_check(plan.source == (min(xs), min(ys), max(xs), max(ys)), failure)
+        sx, sy, tx, ty = plan.fit()
+        operands = (sx, 0, 0, sy, tx, ty)
+        digits = 12
+    return b" ".join(f"{n:.{digits}f}".rstrip("0").rstrip(".").encode() for n in operands)
+
+
 def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int, bound):
     """Plan a separate resources dictionary and annotation list for this page."""
     contents = page.get("/Contents")
@@ -7161,6 +7196,7 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             mcid = syntax.tags.mcids[placement.widget]
             commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
         stream, normalized = syntax.placement(annot, placement, profile, page_index)
+        operands = _placement_operands(annot, stream, placement)
         if stream is None:
             if marked:
                 # The verified empty widget keeps its place but paints nothing.
@@ -7177,7 +7213,7 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             else:
                 syntax.generated.append((binding, placement.generated))
         added[key] = stream
-        commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
+        commands.extend(b"q " + operands + b" cm " + key.encode() + b" Do Q\n")
         if marked:
             commands.extend(b"EMC\n")
         number += 1
