@@ -2041,7 +2041,7 @@ Paint a supported AcroForm into a new PDF.
 
 Inspect `Edited.static_loss` and `Edited.removed_actions` before
 sharing a static copy. The former counts lost form features and
-lists separate field triggers and normalized text markers. A verified
+lists field triggers, normalized markers and screen-only widgets. A verified
 empty text marker without a subtype keeps its bytes and placement
 as a Form. Static mode never draws a missing checkbox Off state.
 `Edited.removed_actions` lists widget triggers. Only
@@ -2061,7 +2061,9 @@ and its closed popup. They remain outside page annotation lists and
 produce no generation receipt. The copy can still contain their data.
 
 Use alone in an EditSession, after saving any fills. Every field must
-have visible, printable widgets with verifiable artwork. Strict and
+have visible widgets with verifiable artwork. They must print unless
+static mode can preserve a screen-only text widget in a vector layer.
+Readers that ignore layer print settings may print it. Strict and
 compatible modes allow a plain empty text field on an untagged form
 to have no appearance on any of its widgets. See "Flattening blank
 text fields" in docs/conventions.md.
@@ -2127,6 +2129,7 @@ class StaticLoss:
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
+    screen_only_widgets: tuple[AnnotationRef, ...] = ()
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2152,6 +2155,9 @@ What a static snapshot removes and which navigation it preserves.
   omitted with the form, from 0 to 16. Their names are not reported.
 - `isolated_text_slots`: Preserved parent array positions for isolated
   text spans with no page mark. The copy leaves this structure defect in place.
+- `screen_only_widgets`: Input text widgets placed in a view-on, print-off
+  layer, in page and annotation order. A reader that ignores the layer's
+  print settings may print this artwork.
 
 ### Edited
 

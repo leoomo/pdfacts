@@ -553,6 +553,8 @@ if loss.discarded_empty_extensions:
     print("Empty form extensions removed", loss.discarded_empty_extensions)
 for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
+for widget in loss.screen_only_widgets:
+    print("Screen only", widget.page_index, widget.annotation_index)
 for binding in loss.field_actions:
     print(binding.field.object_number, binding.field.generation, binding.event, binding.kind)
 for action in result.removed_actions:
@@ -567,12 +569,20 @@ names and widgets without logical links on tagged pages. The first loop
 identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork.
+
+For a text widget with saved artwork and no annotation flags, static
+mode can keep the artwork visible on screen in a vector layer set to
+stay off in print. This requires PDF 1.5 or later, no existing layers
+and an ungrouped target page. Check `screen_only_widgets` and preview
+the print job. Readers that ignore layer print settings may print the
+artwork.
+
 `isolated_text_slots` counts existing empty positions in the structure
 index. They remain outside the reading order. The copy preserves this
 defect and supplies no missing text.
 `discarded_empty_extensions` counts empty private dictionaries removed
 with the form. It defaults to zero. A private entry may have meaning to
-the application that created it, even when empty. The next two loops
+the application that created it, even when empty. The final two loops
 report triggers on separate fields and on widgets. All references
 identify objects in the input.
 `K` means keystroke, `F` means format and `V` means validation.

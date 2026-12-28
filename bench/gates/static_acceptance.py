@@ -579,6 +579,10 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
+        "screen_only_widgets": [
+            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
+            for ref in loss.screen_only_widgets
+        ],
     }
     # An event named /V is distinct from the current value. Record
     # the storage of the field declarations separately from the triggers.
@@ -1126,11 +1130,12 @@ def render(data: bytes, index: int, forms: bool, scale: float, *, printing: bool
             page.close()
 
 
-def page_facts(data: bytes) -> list[list[tuple]]:
+def page_facts(data: bytes, screen=frozenset()) -> list[list[tuple]]:
     """Per page, the widget rectangles with whether they are blank, and the
     annotation position they stand at. A page whose widgets are unknown
     cannot be classified and refuses the comparison."""
     with pdfacts.open(data) as document:
+        pending = set(screen)
         pages = []
         for index in range(document.page_count):
             facts = pdfacts.widgets(document, index)
@@ -1138,11 +1143,23 @@ def page_facts(data: bytes) -> list[list[tuple]]:
                 raise VerificationError(f"page {index}: the widgets are unknown")
             # The forms overlay can paint a screen-only widget even with
             # PDFium's print flag. Check the source declarations separately.
-            if any(fact.annotation_flags not in (4, 4 | 64) for fact in facts):
-                raise VerificationError(f"page {index}: cannot verify widget print visibility")
+            for fact in facts:
+                slot = index, fact.ref.annotation_index
+                if (
+                    slot in pending
+                    and fact.annotation_flags == 0
+                    and isinstance(fact.field, pdfacts.Field)
+                    and fact.field.type is pdfacts.FieldType.TEXT
+                    and isinstance(fact.appearance, pdfacts.AnnotationAppearance)
+                ):
+                    pending.remove(slot)
+                elif fact.annotation_flags not in (4, 4 | 64):
+                    raise VerificationError(f"page {index}: cannot verify widget print visibility")
             pages.append(
                 [(fact.rect, fact.appearance is None, fact.ref.annotation_index) for fact in facts]
             )
+        if pending:
+            raise VerificationError("inconsistent screen-only widget slots")
         return pages
 
 
@@ -1186,13 +1203,59 @@ def _hidden_blanks(data: bytes, slots: set[tuple[int, int]]) -> bytes:
         return _save_control(pdf)
 
 
-def compare_omissions(data: bytes, slots: set[tuple[int, int]], scales: Sequence[float]) -> dict:
+def _print_control(data, screen, blanks):
+    """Hide only the approved screen slots. Keep the rest of the overlay active."""
+    inert_walk(data)
+    page_facts(data, screen)
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        found = set()
+        for index, page in enumerate(pdf.pages):
+            for pos, widget in enumerate(page.obj.get("/Annots", [])):
+                if widget.get("/Subtype") != qpdf_engine.Name.Widget or widget.get("/F", 0) in (
+                    4,
+                    68,
+                ):
+                    continue
+                flags = widget.get("/F", 0)
+                if (
+                    not widget.is_indirect
+                    or type(flags) is not int
+                    or flags != 0
+                    or (index, pos) not in screen
+                    or "/AP" not in widget
+                ):
+                    raise VerificationError("unverified print control target")
+                widget.F = 2
+                found.add((index, pos))
+        if not found or found != screen:
+            raise VerificationError("inconsistent print control slots")
+        control = _save_control(pdf)
+    if verify_overlay(control) != blanks:
+        raise VerificationError("print control changed widget slots")
+    return control
+
+
+def compare_omissions(
+    data: bytes,
+    slots: set[tuple[int, int]],
+    scales: Sequence[float],
+    *,
+    screen=frozenset(),
+    print_control=None,
+) -> dict:
     """Measure the joint visible contribution of omitted widgets in each scene."""
     inert_walk(data)
-    facts = page_facts(data)
+    facts = page_facts(data, screen)
     hidden = _hidden_blanks(data, slots)
     if verify_overlay(hidden) != slots:
         raise VerificationError("omission control changed widget slots")
+    print_hidden = hidden
+    if print_control is not None:
+        print_hidden = _hidden_blanks(print_control, slots)
+        if verify_overlay(print_hidden) != slots:
+            raise VerificationError("print omission control changed widget slots")
     affected = sorted({i for i, _ in slots})
     results = {"widgets": len(slots), "pages": len(affected)}
     with pdfacts.open(data) as original:
@@ -1201,8 +1264,16 @@ def compare_omissions(data: bytes, slots: set[tuple[int, int]], scales: Sequence
             for scale in scales:
                 counts = Counter()
                 for index in affected:
-                    before = render(data, index, True, scale, printing=printing)
-                    after = render(hidden, index, True, scale, printing=printing)
+                    before = render(
+                        print_control if printing and print_control is not None else data,
+                        index,
+                        True,
+                        scale,
+                        printing=printing,
+                    )
+                    after = render(
+                        print_hidden if printing else hidden, index, True, scale, printing=printing
+                    )
                     if before.shape != after.shape:
                         raise VerificationError("omission control render shape mismatch")
                     height, width = before.shape[:2]
@@ -1240,14 +1311,22 @@ def compare_visual(
     facts: Sequence[Sequence[tuple]],
     generated: Sequence[set[int]],
     scales: Sequence[float],
+    *,
+    print_control=None,
 ) -> dict:
-    """Run both views on the same inert pair. The public API renders for display."""
+    """Keep the original display overlay, with a separate verified print scene when needed."""
     results = {}
     failures = []
     findings = []
     for printing, key in ((False, "scales"), (True, "print scales")):
         totals = _measure_view(
-            original_control, copy_control, output, facts, generated, scales, printing=printing
+            print_control if printing and print_control is not None else original_control,
+            copy_control,
+            output,
+            facts,
+            generated,
+            scales,
+            printing=printing,
         )
         results[key] = {scale: dict(counts) for scale, counts in totals.items()}
         for scale, counts in totals.items():
@@ -1396,7 +1475,8 @@ def _proof(record: dict, *, losses_only: bool) -> dict:
     loss = record.get("loss")
     if loss is not None:
         loss = dict(loss)
-        loss["normalized_markers"] = [_widget(*row) for row in loss["normalized_markers"]]
+        for key in ("normalized_markers", "screen_only_widgets"):
+            loss[key] = [_widget(*row) for row in loss[key]]
         loss["field_actions"] = [
             dict(field=dict(object_number=n, generation=g, path=None), event=e, kind=k)
             for n, g, e, k in record["field_actions"]
@@ -1808,12 +1888,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "original": rendering_untouched(data, original_control),
                     "copy": rendering_untouched(record["_data"], copy_control),
                 }
+                screen = set()
+                print_control = None
                 if mode == "static":
                     blanks = verify_overlay(original_control)
+                    screen = {(i, j) for i, j, _, _ in record["loss"]["screen_only_widgets"]}
+                    if screen:
+                        print_control = _print_control(original_control, screen, blanks)
                     if len(blanks) != record.get("loss", {}).get("blank_widgets"):
                         raise VerificationError("inconsistent omission count")
                     if blanks:
-                        report = compare_omissions(original_control, blanks, scales)
+                        report = compare_omissions(
+                            original_control,
+                            blanks,
+                            scales,
+                            screen=screen,
+                            print_control=print_control,
+                        )
                         receipt["omissions"][key] = report
                         _check_omissions(report, blanks, scales)
             except VerificationError as error:
@@ -1856,6 +1947,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failures.append(f"{mode} {key}: public output hash mismatch")
                 continue
             marker = f"{sha(original_control)}:{sha(copy_control)}"
+            if print_control is not None:
+                marker += f":print:{sha(print_control)}"
             cached = receipt["visuals"].get(marker)
             try:
                 if cached is not None:
@@ -1864,12 +1957,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         _record_public(cached, record["output"], measurements, scales)
                     record["visual"] = marker
                     continue
-                facts = page_facts(original_control)
+                facts = page_facts(original_control, screen)
                 generated = [set() for _ in facts]
                 for page, position, _, _ in record["generated"]:
                     generated[page].add(position)
                 visual = compare_visual(
-                    original_control, copy_control, record["_data"], facts, generated, scales
+                    original_control,
+                    copy_control,
+                    record["_data"],
+                    facts,
+                    generated,
+                    scales,
+                    print_control=print_control,
                 )
             except VerificationError as error:
                 if cached is not None:

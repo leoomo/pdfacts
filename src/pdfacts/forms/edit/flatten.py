@@ -48,7 +48,7 @@ class FlattenForms:
 
     Inspect `Edited.static_loss` and `Edited.removed_actions` before
     sharing a static copy. The former counts lost form features and
-    lists separate field triggers and normalized text markers. A verified
+    lists field triggers, normalized markers and screen-only widgets. A verified
     empty text marker without a subtype keeps its bytes and placement
     as a Form. Static mode never draws a missing checkbox Off state.
     `Edited.removed_actions` lists widget triggers. Only
@@ -68,7 +68,9 @@ class FlattenForms:
     produce no generation receipt. The copy can still contain their data.
 
     Use alone in an EditSession, after saving any fills. Every field must
-    have visible, printable widgets with verifiable artwork. Strict and
+    have visible widgets with verifiable artwork. They must print unless
+    static mode can preserve a screen-only text widget in a vector layer.
+    Readers that ignore layer print settings may print it. Strict and
     compatible modes allow a plain empty text field on an untagged form
     to have no appearance on any of its widgets. See "Flattening blank
     text fields" in docs/conventions.md.
@@ -175,6 +177,9 @@ class StaticLoss:
       omitted with the form, from 0 to 16. Their names are not reported.
     - `isolated_text_slots`: Preserved parent array positions for isolated
       text spans with no page mark. The copy leaves this structure defect in place.
+    - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
+      layer, in page and annotation order. A reader that ignores the layer's
+      print settings may print this artwork.
     """
 
     fields: int
@@ -190,6 +195,7 @@ class StaticLoss:
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
+    screen_only_widgets: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (
@@ -217,27 +223,41 @@ class StaticLoss:
             or self.alternate_names > self.fields + self.widgets
         ):
             raise ValueError("inconsistent static loss counts")
-        if type(self.normalized_markers) is not tuple:
-            raise TypeError("normalized_markers must be a tuple")
-        if len(self.normalized_markers) > self.widgets - self.blank_widgets:
-            raise ValueError("too many normalized appearances")
-        position = (-1, -1)
-        marked = set()
-        for ref in self.normalized_markers:
-            if not isinstance(ref, AnnotationRef):
-                raise TypeError("expected an input widget reference")
-            slot = (ref.page_index, ref.annotation_index)
-            obj = (ref.object_number, ref.generation)
-            if (
-                ref.kind != "Widget"
-                or type(ref.object_number) is not int
-                or type(ref.generation) is not int
-                or slot <= position
-                or obj in marked
-            ):
-                raise ValueError("expected unique indirect widgets in page and annotation order")
-            position = slot
-            marked.add(obj)
+        if (
+            type(self.normalized_markers) is not tuple
+            or type(self.screen_only_widgets) is not tuple
+        ):
+            raise TypeError("expected tuples of input widgets")
+        if (
+            len(self.normalized_markers) + len(self.screen_only_widgets)
+            > self.widgets - self.blank_widgets
+        ):
+            raise ValueError("too many listed appearances")
+        listed = set()
+        slots = set()
+        for group in (self.normalized_markers, self.screen_only_widgets):
+            position = (-1, -1)
+            for ref in group:
+                if not isinstance(ref, AnnotationRef):
+                    raise TypeError("expected an input widget reference")
+                slot = (ref.page_index, ref.annotation_index)
+                obj = (ref.object_number, ref.generation)
+                if (
+                    ref.kind != "Widget"
+                    or type(ref.object_number) is not int
+                    or type(ref.generation) is not int
+                    or slot <= position
+                    or slot in slots
+                    or obj in listed
+                ):
+                    raise ValueError(
+                        "expected unique indirect widgets in page and annotation order"
+                    )
+                position = slot
+                slots.add(slot)
+                listed.add(obj)
+        # A screen-only text widget can own an ordinary formatting event.
+        marked = {_ref(ref) for ref in self.normalized_markers}
         previous = (0, 0, -1)
         owners = set()
         for item in self.field_actions:
@@ -471,6 +491,7 @@ def _page(
     seen: set,
     *,
     compatible: bool,
+    static: bool,
 ) -> FlatPage:
     page = doc.pages[index]
     group = widgets(doc, index)
@@ -512,7 +533,13 @@ def _page(
             raise FlattenFailedError(detail="ambiguous or repeated widget")
         seen.add(_ref(widget.ref))
         flags = widget.annotation_flags
-        if flags not in (4, 4 | 64):
+        screen_only = (
+            static
+            and flags == 0
+            and plan.owner.type is FieldType.TEXT
+            and isinstance(widget.appearance, AnnotationAppearance)
+        )
+        if flags not in (4, 4 | 64) and not screen_only:
             raise FlattenFailedError(detail="hidden, non-printing or unsupported widget flags")
         if widget.written_page is not None and (
             not isinstance(widget.written_page, ObjectRef)
@@ -573,6 +600,7 @@ def _page(
             placement,
             checkbox.raw if checkbox is not None else None,
             on_stream,
+            screen_only,
         )
         plan.record(item, on)
         result.append(item)
@@ -672,7 +700,8 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
         owners[owner.ref] = _FieldPlan(owner)
     seen = set()
     pages = tuple(
-        _page(doc, i, owners, seen, compatible=mode == "compatible") for i in range(doc.page_count)
+        _page(doc, i, owners, seen, compatible=mode == "compatible", static=static)
+        for i in range(doc.page_count)
     )
     # Finish page checks first, then resolve constraints across siblings.
     plans = owners.values()
@@ -830,6 +859,14 @@ def flattened(
                     for w in page.widgets
                     if w.stream is not None
                 }
+                screen = tuple(
+                    (i, w.index, w.widget)
+                    for i, page in enumerate(pages)
+                    for w in page.widgets
+                    if w.screen_only
+                )
+                if screen != written.static.screen_only:
+                    raise FlattenFailedError(detail="changed screen-only placements")
                 normalized = []
                 previous = (-1, -1)
                 for item in written.normalized:
@@ -852,6 +889,7 @@ def flattened(
                     discarded_widget_lists=written.static.discarded_widget_lists,
                     discarded_empty_extensions=extensions,
                     isolated_text_slots=isolated,
+                    screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
                 )
         drawings = tuple(
             (i, w.index, w.widget, w.generated)

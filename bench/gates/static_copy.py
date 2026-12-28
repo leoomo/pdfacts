@@ -318,7 +318,67 @@ def _placement_marks(src, dst):
     return marks
 
 
-def _page(before, after, index, markers, generated, checked, marks):
+def _screen_layer(src, dst, loss):
+    """Match the receipt to raw page slots before checking the drawing calls."""
+    slots = []
+    for index, page in enumerate(src.pages):
+        for pos, annot in enumerate(page.obj.get("/Annots", [])):
+            if annot.get("/Subtype") != qpdf_engine.Name.Widget:
+                continue
+            flags = annot.get("/F", 0)
+            _require(type(flags) is int and flags in (0, 4, 68), "unverified visibility flags")
+            if not flags:
+                _require(
+                    isinstance(annot.get("/AP"), qpdf_engine.Dictionary)
+                    and isinstance(annot.AP.get("/N"), qpdf_engine.Stream)
+                    and annot.AP.N.get("/Subtype") == qpdf_engine.Name.Form,
+                    "missing screen artwork",
+                )
+                slots.append((index, pos, *annot.objgen))
+    _require(
+        slots
+        == [
+            (a.page_index, a.annotation_index, a.object_number, a.generation)
+            for a in loss.screen_only_widgets
+        ],
+        "wrong screen-only widgets",
+    )
+    _require(
+        "/OCProperties" not in src.Root and ("/OCProperties" in dst.Root) == bool(slots),
+        "unexpected layer catalog",
+    )
+    if not slots:
+        return None
+    catalog = dst.Root.OCProperties
+    _require(len(catalog.OCGs) == 1, "wrong layer count")
+    group = catalog.OCGs[0]
+    settings = catalog.D
+    _require(
+        group.is_indirect
+        and group.Type == qpdf_engine.Name.OCG
+        and group.Usage.View.ViewState == qpdf_engine.Name.ON
+        and group.Usage.Print.PrintState == qpdf_engine.Name.OFF
+        and settings.BaseState == qpdf_engine.Name.ON
+        and set(settings.keys()) == {"/Order", "/BaseState", "/AS"}
+        and len(settings.Order) == 1
+        and settings.Order[0].objgen == group.objgen
+        and len(settings.AS) == 2,
+        "wrong layer visibility",
+    )
+    for event, item in zip(
+        (qpdf_engine.Name.View, qpdf_engine.Name.Print), settings.AS, strict=True
+    ):
+        _require(
+            item.Event == event
+            and list(item.Category) == [event]
+            and len(item.OCGs) == 1
+            and item.OCGs[0].objgen == group.objgen,
+            "wrong usage application",
+        )
+    return group.objgen
+
+
+def _page(before, after, index, markers, generated, checked, marks, layer):
     widgets = [
         (i, w)
         for i, w in enumerate(before.get("/Annots", []))
@@ -352,6 +412,18 @@ def _page(before, after, index, markers, generated, checked, marks):
             _require(mark, "missing structure wrapper")
             _require(mark[1] == str(marks[widget.objgen]).encode("ascii"), "wrong page mark")
             offset = mark.end()
+        screen = layer is not None and widget.get("/F", 0) == 0
+        if screen:
+            opening = b"/OC /PdfactsScreen BDC\n"
+            props = after.Resources.get("/Properties")
+            _require(
+                commands.startswith(opening, offset)
+                and isinstance(props, qpdf_engine.Dictionary)
+                and isinstance(props.get("/PdfactsScreen"), qpdf_engine.Dictionary)
+                and props.PdfactsScreen.objgen == layer,
+                "missing screen placement",
+            )
+            offset += len(opening)
         if "/AP" in widget:
             source = widget.AP.N
             if isinstance(source, qpdf_engine.Dictionary):
@@ -386,6 +458,9 @@ def _page(before, after, index, markers, generated, checked, marks):
                     )
                     checked.add(pair)
             _check_fit(widget, form, call, source is None)
+        if screen:
+            _require(commands.startswith(b"EMC\n", offset), "unclosed screen placement")
+            offset += len(b"EMC\n")
         if tagged:
             _require(commands.startswith(b"EMC\n", offset), "unclosed structure wrapper")
             offset += len(b"EMC\n")
@@ -406,6 +481,7 @@ def verify_placements(data, answer):
     ):
         _require(len(src.pages) == len(dst.pages), "page count changed")
         marks = _placement_marks(src, dst)
+        layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         if answer.static_loss is not None:
             slots = _isolated_slots(src)
             _require(slots == _isolated_slots(dst), "changed isolated text slots")
@@ -413,7 +489,7 @@ def verify_placements(data, answer):
                 len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
             )
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
-            _page(before.obj, after.obj, index, markers, generated, checked, marks)
+            _page(before.obj, after.obj, index, markers, generated, checked, marks, layer)
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")
 
     def identities(items):

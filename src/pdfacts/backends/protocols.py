@@ -239,6 +239,7 @@ class FlatWidget:
     placement: FlatPlacement
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
+    screen_only: bool = False
 
     @property
     def stream(self) -> tuple[int, int] | None:
@@ -301,6 +302,7 @@ class StaticEvidence:
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
+    screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
 
 
 class AppearanceBinding(NamedTuple):

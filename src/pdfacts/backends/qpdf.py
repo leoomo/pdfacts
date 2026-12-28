@@ -1278,7 +1278,14 @@ class QpdfDocument:
             _check_form_write(pdf, local_view=local_view and not static)
             if not static:
                 buttons = _flat_tree(pdf, pages, local_view=local_view)
-            graph = _FlatGraph(tuple(p.page for p in pages))
+            screen = tuple(
+                (i, w.index, w.widget)
+                for i, page in enumerate(pages)
+                for w in page.widgets
+                if w.screen_only
+            )
+            _static_check(not screen or static)
+            graph = _FlatGraph(tuple(p.page for p in pages), screen)
             tags = None
             if "/StructTreeRoot" in pdf.Root:
                 tags = _FlatTags(pdf, graph.positions, mode == "compatible", static=static)
@@ -1302,6 +1309,7 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
+                    screen_only=screen,
                     discarded_empty_extensions=len(snapshot.form_keys - _FORM_KEYS),
                 )
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
@@ -1335,6 +1343,8 @@ class QpdfDocument:
                 else:
                     page.Annots = kept
             del pdf.Root["/AcroForm"]
+            if screen:
+                pdf.Root.OCProperties = graph.optional
             written = io.BytesIO()
             # Keep the saved-copy proof conventional even for a packed input.
             options = {}
@@ -1367,12 +1377,14 @@ class QpdfDocument:
     ) -> StaticNavigation | None:
         with self._own_view() as pdf:
             if (
-                any(k in pdf.Root for k in ("/AcroForm", "/Perms", "/OCProperties"))
+                any(k in pdf.Root for k in ("/AcroForm", "/Perms"))
+                or ("/OCProperties" in pdf.Root)
+                != bool(written.static and written.static.screen_only)
                 or pdf.is_encrypted
                 or _lost_encryption(pdf)
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
-            graph = _FlatGraph(pages)
+            graph = _FlatGraph(pages, written.static.screen_only if written.static else ())
             groups = dict(written.grouped)
             drawn = {item.page for item, _ in written.generated}
             tags = None
@@ -1400,7 +1412,12 @@ class QpdfDocument:
             )
             for index, ref in enumerate(pages):
                 page = pdf.get_object(ref)
-                if syntax is not None and (tags is not None or index in groups or index in drawn):
+                if syntax is not None and (
+                    tags is not None
+                    or index in groups
+                    or index in drawn
+                    or index in graph.screen_pages
+                ):
                     syntax.page(page, _resources_of(page)[0], saved=groups.get(index))
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
@@ -3114,8 +3131,10 @@ class _FlatGraph(_FormResources):
 
     limit_mib = 64
 
-    def __init__(self, pages):
+    def __init__(self, pages, screen):
         super().__init__("flattened page")
+        self.screen_pages = {index for index, _, _ in screen}
+        self.optional = None
         self.positions = {ref: i for i, ref in enumerate(pages)}
         if len(self.positions) != len(pages):
             raise EngineFailure(FailureKind.FORMAT, "repeated page object")
@@ -3184,6 +3203,11 @@ class _FlatGraph(_FormResources):
         # The reader checks the actual navigation and actions separately.
         _static_check(type(evidence.unlinked) is bool)
         self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
+        if evidence.screen_only:
+            self.digest.update(b"ScreenOnly")
+            self.add(self.optional)
+            for page, index, ref in evidence.screen_only:
+                self._bytes(b"W", str((page, index, ref)).encode("ascii"))
         for count in (evidence.alternate_names, evidence.discarded_widget_lists):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
@@ -3212,7 +3236,7 @@ class _FlatGraph(_FormResources):
         self.add(pdf.trailer.get("/Info"))
         # A page reference in the graph stands for its index. Check its
         # other entries separately, under the same byte and work limits.
-        self._remaining_entries(pdf.Root, {"/AcroForm"})
+        self._remaining_entries(pdf.Root, {"/AcroForm", "/OCProperties"})
         for ref in self.positions:
             self._remaining_entries(pdf.get_object(ref), {"/Annots", "/Contents", "/Resources"})
 
@@ -4479,6 +4503,30 @@ class _StaticStorage:
                 _static_check(_integer(value) is not None)
 
 
+def _screen_properties(pdf):
+    """One view-only group. Protect individual calls, never the shared artwork."""
+    name = pikepdf.Name
+    group = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=name.OCG,
+            Name=pikepdf.String("Screen only"),
+            Usage=pikepdf.Dictionary(
+                View=pikepdf.Dictionary(ViewState=name.ON),
+                Print=pikepdf.Dictionary(PrintState=name.OFF),
+            ),
+        )
+    )
+    settings = pikepdf.Dictionary(
+        BaseState=name.ON,
+        Order=[group],
+        AS=[
+            pikepdf.Dictionary(Event=event, Category=[event], OCGs=[group])
+            for event in (name.View, name.Print)
+        ],
+    )
+    return pikepdf.Dictionary(OCGs=[group], D=settings)
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -4495,6 +4543,27 @@ class _StaticCopy:
     def __init__(self, pdf, data, compressed, pages, tags, graph):
         self.pdf = pdf
         self.saved = pages is None
+        self.screen_pages = graph.screen_pages
+        self.layer = None
+        if self.screen_pages:
+            _static_check(
+                pdf.pdf_version in {"1.5", "1.6", "1.7", "2.0"}, "screen layer requires PDF 1.5"
+            )
+            if self.saved:
+                graph.optional = pdf.Root.OCProperties
+                groups = (
+                    graph.optional.get("/OCGs")
+                    if isinstance(graph.optional, pikepdf.Dictionary)
+                    else None
+                )
+                _static_check(
+                    isinstance(groups, pikepdf.Array)
+                    and len(groups) == 1
+                    and isinstance(groups[0], pikepdf.Dictionary)
+                    and groups[0].is_indirect,
+                    "invalid screen layer",
+                )
+                self.layer = groups[0]
         self.ownership = _StaticOwnership(pdf, tags)
         self.interactions = _StaticInteractions()
         self.incoming = Counter()
@@ -4538,6 +4607,17 @@ class _StaticCopy:
                 "shared detached page mark",
             )
         self.interactions.verify(self.incoming)
+        if self.screen_pages:
+            if self.saved:
+                # The group list, order, two usage applications and one
+                # private property binding per page are the only owners.
+                _static_check(
+                    self.incoming[self.layer.objgen] == 4 + len(self.screen_pages),
+                    "shared screen layer",
+                )
+            else:
+                graph.optional = _screen_properties(pdf)
+                self.layer = graph.optional.OCGs[0]
 
     def _retained(self, graph):
         self.nav = _StaticNavigation(self.pdf, graph, self.saved, self.tags)
@@ -4644,7 +4724,6 @@ class _StaticCopy:
                 b"/JavaScript",
                 b"/XFA",
                 b"/CO",
-                b"/OCProperties",
                 b"/EmbeddedFiles",
                 b"/EF",
                 b"/AF",
@@ -4667,12 +4746,25 @@ class _StaticCopy:
                 or ref in self.nav.links
                 and self.tags is not None
             )
+            and (
+                b"/OCProperties" not in written or catalog and self.saved and self.layer is not None
+            )
             and (b"/OpenAction" not in written or catalog and self.nav.opening_ref is not None)
             and (b"/Outlines" not in written or catalog and "/Outlines" in obj),
             "unsupported interaction or structure in static copy",
         )
         if _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
             _static_check(ref in self.storage.infrastructure, "unverified static container")
+        if self.screen_pages:
+            _static_check(
+                b"/OC" not in written
+                and (
+                    obj.get("/Type") not in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    or self.saved
+                    and ref == self.layer.objgen
+                ),
+                "unexpected optional content",
+            )
         self.form_count += int(b"/AcroForm" in written)
         if b"/Fields" in written:
             # The catalog has one form with one field array. Inspect its
@@ -6159,6 +6251,12 @@ class _FlatContent:
         self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.ownership.off_paths if snapshot else {}
         self.static = snapshot is not None
+        self.layer = snapshot.layer if snapshot else None
+        self.saved_screen = (
+            {ref for ref, i in snapshot.page_refs.items() if i in snapshot.screen_pages}
+            if snapshot and snapshot.saved
+            else set()
+        )
         self.markers = set()
         self.empty_streams = set()
         self.normalized = []
@@ -7002,15 +7100,24 @@ class _FlatContent:
                     raise EngineFailure(FailureKind.FORMAT, "unbalanced compatibility section")
                 compatibility = None
                 return
+            screen = False
             if op == "BDC":
                 props = values[1] if count == 2 else None
                 if isinstance(props, pikepdf.Name):
                     named = resources.get("/Properties")
                     props = named.get(props) if isinstance(named, pikepdf.Dictionary) else None
+                    screen = (
+                        page_ref in self.saved_screen
+                        and values[0] == pikepdf.Name.OC
+                        and values[1] == pikepdf.Name.PdfactsScreen
+                        and isinstance(props, pikepdf.Dictionary)
+                        and props.objgen == self.layer.objgen
+                    )
                 if (
                     not isinstance(props, pikepdf.Dictionary)
                     or "/OC" in props
-                    or props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    or not screen
+                    and props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
                 if self.tags is not None and "/MCID" in props:
@@ -7034,7 +7141,7 @@ class _FlatContent:
                         and (
                             count != 1
                             or not isinstance(values[0], pikepdf.Name)
-                            or bytes(values[0]) == b"/OC"
+                            or (not screen and bytes(values[0]) == b"/OC")
                         )
                     )
                     or (op == "BT" and (count or balance["BT"]))
@@ -7321,6 +7428,18 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
     updated = pikepdf.Dictionary(dict(resources.items()))
     added = pikepdf.Dictionary(dict(xobjects.items()))
     updated.XObject = added
+    if any(w.screen_only for w in plan.widgets):
+        props = resources.get("/Properties", pikepdf.Dictionary())
+        _static_check(
+            syntax.layer is not None
+            and profile is None
+            and isinstance(props, pikepdf.Dictionary)
+            and "/PdfactsScreen" not in _static_keys(props)
+            and ("/Properties" in resources or "/Properties" not in _static_keys(resources)),
+            "unsupported screen layer resources",
+        )
+        updated.Properties = pikepdf.Dictionary(dict(props.items()))
+        updated.Properties.PdfactsScreen = syntax.layer
     kept = pikepdf.Array()
     commands = bytearray(b"\nn Q\n")
     number = 0
@@ -7361,6 +7480,15 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             mcid = syntax.tags.mcids[placement.widget]
             commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
         stream, normalized = syntax.placement(annot, placement, profile, page_index)
+        if placement.screen_only:
+            _static_check(
+                stream is not None
+                and not normalized
+                and placement.stream is not None
+                and _integer(annot.get("/F", 0)) == 0,
+                "unsupported screen-only appearance",
+            )
+            commands.extend(b"/OC /PdfactsScreen BDC\n")
         operands = _placement_operands(annot, stream, placement)
         if stream is None:
             if marked:
@@ -7379,6 +7507,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
                 syntax.generated.append((binding, placement.generated))
         added[key] = stream
         commands.extend(b"q " + operands + b" cm " + key.encode() + b" Do Q\n")
+        if placement.screen_only:
+            commands.extend(b"EMC\n")
         if marked:
             commands.extend(b"EMC\n")
         number += 1

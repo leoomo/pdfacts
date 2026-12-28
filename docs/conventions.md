@@ -2968,8 +2968,10 @@ input stays unchanged.
 
 **What the copy shows**
 
-Every widget needs printable, visible, selected normal artwork, even
-for an empty text field. The operation paints that artwork without
+The original subset requires printable, visible, selected normal
+artwork even for an empty text field. For later exceptions see
+[screen-only text](#screen-only-text-in-static-copies) and the blank
+text rules below. The operation paints that artwork without
 evaluating scripts, formatting values or drawing missing states.
 Painted text need not match a field value or a viewer's display after
 processing a keystroke or format event. Review the saved appearance
@@ -3169,6 +3171,31 @@ A retained opening view has no removal entry.
   and repeat the action and form removal checks. Signature, encryption,
   visibility, overlap, warning, budget and deadline rules still apply.
   Any disagreement discards the whole result.
+
+### Screen-only text in static copies
+
+On the post-1.0 branch (#475, approved 2026-12-28), static mode can
+preserve a visible text widget that does not print. Its flags must be
+absent or integer zero. Require a verified, saved normal Form on a
+page without a transparency group, in PDF 1.5 through 1.7 or 2.0
+without existing optional content. Keep all other checks. Never infer
+a blank, normalize a marker or generate a drawing for this case.
+Buttons and other modes retain their visibility rules.
+
+Add one optional content group with View ON and Print OFF, base state
+ON, and separate View and Print usage applications. On each affected
+page copy the property list and require an unused `/PdfactsScreen`
+name. Wrap only the corresponding Form calls in `/OC` marked content
+inside any reading position. Other uses of the same stream keep their
+own visibility. Keep all original artwork bytes and page geometry.
+
+On reopen check the exact planned catalog, group owners, resources and
+commands. Report each original widget in `StaticLoss.screen_only_widgets`
+in page and annotation order, empty when absent. A reader ignoring layer
+print settings may print these widgets. For visual acceptance compare
+the untouched inert display overlay and a separate print control with
+Hidden added only to the independently verified screen-only slots.
+Retain all other overlays and check the control graph before rendering.
 
 ### Terminal names in static copies
 

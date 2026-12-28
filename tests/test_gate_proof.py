@@ -50,6 +50,7 @@ def marked():
         discarded_widget_lists=0,
         discarded_empty_extensions=0,
         isolated_text_slots=0,
+        screen_only_widgets=[],
         normalized_markers=[widget(1, 6)],
         field_actions=[
             dict(field=dict(object_number=12, generation=0, path=None), event=e, kind="JavaScript")

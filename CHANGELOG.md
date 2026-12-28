@@ -118,6 +118,11 @@ may break callers.
   field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
   triggers still use `Edited.removed_actions`. Other modes are unchanged.
 
+- Static snapshots can place saved screen-only text artwork in a
+  view-on, print-off vector layer (#475). `StaticLoss.screen_only_widgets`
+  lists the affected input widgets. Readers that ignore layer print
+  settings may print them.
+
 - Static snapshots can retain HTTP and HTTPS page links with verified
   UTF-8 Latin domains (#473). The links remain clickable and their
   original bytes survive. The writer never follows them.
