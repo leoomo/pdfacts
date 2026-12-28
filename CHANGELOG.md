@@ -172,6 +172,10 @@ may break callers.
 - Static copies keep escaped spaces in verified custom text roles
   without changing the role names or their mappings (#417).
 
+- Static copies count alternate names on intermediate field groups
+  and accept redundant print flags verified on every child widget
+  (#418).
+
 ## Unreleased
 
 ### Added

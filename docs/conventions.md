@@ -3552,6 +3552,22 @@ remapped. Check the associations and reading order again after saving.
 This allowance does not extend to other names or change how form
 elements are identified.
 
+### Parent declarations in static copies (#418)
+
+Count each direct alternate name (`/TU`) on a grouping field once in
+`StaticLoss.alternate_names`, just as for terminal fields and widgets.
+Do not pass a label down to each descendant. If the total exceeds the
+sum of terminal fields and widgets, the loss receipt cannot represent
+it. Refuse the copy before writing.
+
+A field without a page widget of its own may repeat the annotation
+print flag `/F 4` only when every immediate child is a verified page
+widget and has its own explicit `/F 4`. Require direct integers on both
+levels. This includes separate widgets of a terminal field and merged
+field widgets under a group. Never inherit an annotation flag. The
+checks for field flags (`/Ff`), empty values and visible artwork still
+apply independently.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

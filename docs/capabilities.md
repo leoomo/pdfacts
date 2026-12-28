@@ -1322,6 +1322,25 @@ differences occurred inside drawings.
 Separately, plain and packed constructed forms matched exactly at
 all four scales.
 
+### Parent declarations in static copies (#418)
+
+Across the 62 eligible originals, four documents had 11 non-widget
+parents repeating the print flag of 39 immediate widget children.
+One input reached the grouped artwork overprint check and still
+failed there. The other three stopped at earlier checks.
+
+The four calls on each of 104 original hashes yielded the same 91
+successful copies as #417 across 313 page instances. The bytes and
+receipts were identical. Default and strict each covered 20 originals,
+compatible 21 and static 30. The union stayed at 35 of 62. The only
+change was the one later refusal. No new real copy required rendering.
+
+Separately, three constructed controls covered a group of merged
+fields in plain and compressed objects and a nested form with blank
+text widgets. After removing actions from the controls, all three
+matched their static copies inside and outside the widgets at 1, 1.5,
+2 and 3 times scale.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
