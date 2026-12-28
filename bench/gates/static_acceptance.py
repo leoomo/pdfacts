@@ -6,9 +6,10 @@ checks what each gives: the refusal class or the output bytes, the action and
 loss receipts, a repeated identical write, the reopened copy, the navigation
 that survives, and rendering in display and print mode at four scales.
 Both controls are independently verified and inert. Only the original
-control has forms enabled. Both sides include other annotations. The library's own render of the copy is verified separately against
-the same direct rendering. Everything is keyed by the input's SHA-256; no
-filename, manifest position, value or document text is recorded.
+control has forms enabled. Both sides include other annotations.
+The public display render of the copy is checked against the direct
+display render. Each input is keyed by its SHA-256. No filename, manifest
+position, value or document text is recorded.
 
 The corpus is supplied from outside the checkout and verified against the
 manifest first; the run is refused when the working tree is dirty, when the
