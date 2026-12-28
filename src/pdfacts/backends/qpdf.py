@@ -3400,13 +3400,14 @@ class _StaticNavigation:
     def _obsolete(self, pdf, top):
         # Find complete older lists at live parents before walking any of
         # them. A component cannot acquire an owner from another stale list.
+        live = frozenset(self.items)
         groups = {}
         for obj in pdf.objects:
-            if not isinstance(obj, pikepdf.Dictionary) or obj.objgen in self.items:
+            if not isinstance(obj, pikepdf.Dictionary) or obj.objgen in live:
                 continue
             parent = obj.get("/Parent")
             if isinstance(parent, pikepdf.Dictionary) and (
-                parent.objgen == top or parent.objgen in self.items
+                parent.objgen == top or parent.objgen in live
             ):
                 groups.setdefault(parent.objgen, []).append(obj)
         for parent, candidates in groups.items():
@@ -3418,8 +3419,22 @@ class _StaticNavigation:
                     self._item(item, top, 1, True)
                 continue
             heads = [obj for obj in candidates if "/Prev" not in _static_keys(obj)]
-            _nav_check(len(heads) == 1 and "/First" in pdf.get_object(parent))
-            self._siblings(heads[0], parent, self.items.get(parent, 0), True)
+            depth = self.items.get(parent, 0)
+            if heads:
+                _nav_check(len(heads) == 1 and "/First" in pdf.get_object(parent))
+                self._siblings(heads[0], parent, depth, True)
+            else:
+                # The live walk proved reciprocal links. Each old run
+                # starts after a live item and must end immediately before
+                # that item's current successor. Never join old runs.
+                for item in candidates:
+                    left = item.get("/Prev")
+                    prev = _nav_ref(left)
+                    if prev in live:
+                        _nav_check(_nav_ref(left.get("/Parent")) == parent)
+                        stop = _nav_ref(left.get("/Next"))
+                        _nav_check(stop in live)
+                        self._siblings(item, parent, depth, True, prev=prev, stop=stop)
             _nav_check(all(obj.objgen in self.items for obj in candidates))
 
     def _children(self, parent, depth, detached):
@@ -3437,8 +3452,7 @@ class _StaticNavigation:
         _nav_check(end == last and abs(count) == visible and (depth or count >= 0))
         return visible if count > 0 else 0
 
-    def _siblings(self, item, parent, depth, detached):
-        prev = None
+    def _siblings(self, item, parent, depth, detached, *, prev=None, stop=None):
         visible = 0
         while True:
             ref = _nav_ref(item)
@@ -3449,9 +3463,13 @@ class _StaticNavigation:
                 self.expected[prev] += 1
             visible += self._item(item, parent, depth + 1, detached)
             if "/Next" not in _static_keys(item):
+                _nav_check(stop is None)
                 return ref, visible
             prev, item = ref, item.get("/Next")
-            self.expected[_nav_ref(item)] += 1
+            following = _nav_ref(item)
+            self.expected[following] += 1
+            if following == stop:
+                return ref, visible
 
     def _item(self, item, parent, depth, detached):
         ref = _nav_ref(item)
