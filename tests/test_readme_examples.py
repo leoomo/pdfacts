@@ -571,3 +571,12 @@ def test_static_example_distinguishes_a_missing_mark_from_an_unowned_one(capsys,
         objects, label = isolated(), "Empty text positions preserved"
     continued(block_with(STATIC), build(objects, 1))
     assert capsys.readouterr().out == f"1 2 0 0 0\n{label} 1\nLinks retained 2\n"
+
+
+def test_static_example_reports_hidden_review_information(capsys):
+    from test_flatten_strikeout import strikeout
+
+    continued(block_with(STATIC), build(strikeout(), 1))
+    assert capsys.readouterr().out == (
+        "1 2 0 0 0\nHidden strikeouts retained, check contents and author 1\nLinks retained 2\n"
+    )

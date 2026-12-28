@@ -261,10 +261,11 @@ def _artifact_mark(tree, page, owner, tag, props, mcid):
     )
 
 
-def _page_marks(pdf, rows):
+def _page_marks(pdf, rows, loss):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
+        _require(loss is None or not loss.retained_strikeouts, "unexpected hidden annotation count")
         return {}, {}, {}, (), set()
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
@@ -360,7 +361,7 @@ def _page_marks(pdf, rows):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    links = _annotation_links(pdf, elements, rows, rows.keys() - seen_keys)
+    links = _annotation_links(pdf, elements, rows, rows.keys() - seen_keys, loss)
     metadata = _reading_metadata(pdf, tree, elements, detached, anchors, links)
     return holes, slots, marks, metadata, artifacts
 
@@ -375,12 +376,14 @@ def _object_references(elements):
                 yield path, owner, slot, item
 
 
-def _annotation_links(pdf, elements, rows, remaining):
+def _annotation_links(pdf, elements, rows, remaining, loss):
     """Match each object reference to its parent entry and retained page slot."""
     locations = {}
+    listed = set()
     for index, page in enumerate(pdf.pages):
         slot = 0
         for annot in page.obj.get("/Annots", ()):
+            listed.add(annot.objgen)
             widget = annot.get("/Subtype") == qpdf_engine.Name.Widget
             if "/StructParent" in annot:
                 _require(
@@ -390,6 +393,7 @@ def _annotation_links(pdf, elements, rows, remaining):
             if not widget:
                 slot += 1
 
+    hidden = 0
     links = {}
     for path, owner, slot, item in _object_references(elements.items()):
         obj = item.get("/Obj")
@@ -409,9 +413,26 @@ def _annotation_links(pdf, elements, rows, remaining):
         if obj.get("/Subtype") == qpdf_engine.Name.Widget:
             _require(location is not None, "missing widget annotation")
         else:
-            # A structure-only note must remain absent from every page.
+            if location is None:
+                popup = obj.get("/Popup")
+                _require(
+                    obj.get("/Subtype") == qpdf_engine.Name.StrikeOut
+                    and isinstance(popup, qpdf_engine.Dictionary)
+                    and popup.is_indirect
+                    and popup.get("/Subtype") == qpdf_engine.Name.Popup
+                    and popup.get("/Open") is False
+                    and getattr(popup.get("/Parent"), "objgen", None) == obj.objgen
+                    and obj.objgen not in listed
+                    and popup.objgen not in listed,
+                    "invalid hidden annotation pair",
+                )
+                hidden += 1
             links[path, slot, location] = item
     _require(not locations and not remaining, "unmatched annotation entry")
+    _require(
+        hidden <= 1 and (loss is None or hidden == loss.retained_strikeouts),
+        "wrong hidden annotation count",
+    )
     return links
 
 
@@ -823,9 +844,11 @@ def verify_placements(data, answer):
         _require(len(saved_rows) <= 2048, "excessive saved parent tree")
         marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
-        holes, slots, original, metadata, artifacts = _page_marks(src, source_rows)
+        holes, slots, original, metadata, artifacts = _page_marks(
+            src, source_rows, answer.static_loss
+        )
         saved_holes, saved_slots, saved, saved_metadata, saved_artifacts = _page_marks(
-            dst, saved_rows
+            dst, saved_rows, answer.static_loss
         )
         _require(holes == saved_holes, "changed unused parent slots")
         _require(slots == saved_slots, "changed isolated text slots")

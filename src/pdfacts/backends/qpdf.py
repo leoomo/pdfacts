@@ -1294,7 +1294,9 @@ class QpdfDocument:
             graph = _FlatGraph(tuple(p.page for p in pages), screen)
             tags = None
             if "/StructTreeRoot" in pdf.Root:
-                tags = _FlatTags(pdf, graph.positions, mode == "compatible", static=static)
+                tags = _FlatTags(
+                    pdf, graph.positions, mode == "compatible" or static, static=static
+                )
                 if not static:
                     tags.plan(pages)
                     graph.replacements = tags.replacements
@@ -4448,14 +4450,20 @@ class _StaticStorage:
         _static_check(self.work >= 0 and depth <= 32, "excessive static object graph")
 
     def walk(self, table, off_paths, visit, incoming):
+        strike = self.tags.strike if self.tags is not None else None
         for ref, slot in self._definitions(table):
-            role = self.role(ref)
-            path = off_paths.get(ref, ())
+            # A structure-only note requires strict spelling throughout the
+            # active graph. Never grant a role or unused state exception here.
+            role = self.role(ref) if strike is None else None
+            path = off_paths.get(ref, ()) if strike is None else ()
             if slot is None:
                 value = self.raw.value_at(ref, role=role, off_path=path)
             else:
                 value = self.raw.packed_member(ref, slot, role=role, off_path=path)
-            visit(value, self.pdf.get_object(ref))
+            obj = self.pdf.get_object(ref)
+            if strike is not None:
+                strike._visit(self.tags, value, obj)
+            visit(value, obj)
         if self.packed:
             # The active xref dictionary *is* the trailer. Its references
             # were counted in the indirect-object walk above.
@@ -5357,8 +5365,12 @@ class _StaticCopy:
             and (
                 b"/StructParent" not in written
                 or ref in self.ownership.linked
-                or ref in self.nav.links
-                and self.tags is not None
+                or self.tags is not None
+                and (
+                    ref in self.nav.links
+                    or self.tags.strike is not None
+                    and ref == self.tags.strike.mark.objgen
+                )
             )
             and (
                 b"/OCProperties" not in written or catalog and self.saved and self.layer is not None
@@ -5965,7 +5977,7 @@ class _StructureStrike:
             for value in obj:
                 self._trailer(tags, value, depth + 1)
 
-    def verify(self, syntax):
+    def _compatible_objects(self, syntax):
         pdf = syntax.pdf
         table = pdf.get_xref_table()
         _tag_check(len(table) <= 4096, "excessive structure-only annotation graph")
@@ -5990,6 +6002,13 @@ class _StructureStrike:
         ):
             if entry.type:
                 self._visit(syntax.tags, syntax.raw.value_at(ref), pdf.get_object(ref))
+
+    def verify(self, syntax):
+        # Static storage already visited each active definition and charged
+        # its containers. Both modes finish with the same independent checks.
+        if not syntax.static:
+            self._compatible_objects(syntax)
+        pdf = syntax.pdf
         # A traditional trailer is outside the indirect-object walk.
         _strike_check(
             set(pdf.trailer.keys())
@@ -6073,10 +6092,10 @@ class _FlatTags:
     A static copy can preserve a detached owner outside the reading
     order after checking its entire subtree separately. Annotation
     keys bind exactly one /OBJR to a page annotation or the separately
-    proven structure-only pair in compatible mode.
+    proven structure-only pair in compatible or static mode.
     """
 
-    def __init__(self, pdf, pages, compatible, *, static=False):
+    def __init__(self, pdf, pages, allow_strike, *, static=False):
         self.pdf = pdf
         self.static = static
         self.detached = {}
@@ -6185,7 +6204,7 @@ class _FlatTags:
             key = next(k for k in self.entries if k not in claimed)
             elem = self.entries[key]
             _tag_check(
-                compatible
+                allow_strike
                 and len(self.entries) == len(claimed) + 1
                 and isinstance(elem, pikepdf.Dictionary)
                 and elem.get("/S") == pikepdf.Name.Annot,

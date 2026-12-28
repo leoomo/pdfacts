@@ -476,7 +476,7 @@ intend to share.
 
 The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/6fb59bf6cb0c1cdf401d874035015a8f9d8ef9b1/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
 shows which modes succeeded and how the copies compared on screen and
-in print. One form passed only in compatible mode. Choose explicitly
+in print. That run predates static strikeout support. Choose explicitly
 before retrying a refused form. A `FlattenFailedError` leaves you with
 the original and no partial copy. Its detail describes the first failed
 check.
@@ -558,7 +558,7 @@ rollover drawings never supply the missing state. Other restrictions
 still apply to the entire form. Omit the mode or use `mode="strict"`
 to require saved artwork.
 
-On a tagged form, compatible mode can also keep a
+On a tagged form, compatible and static modes can also keep a
 [structure-only strikeout](https://github.com/leoomo/pdfacts/blob/forms/flatten-structure-strikeout/docs/conventions.md#structure-only-strikeout)
 and its closed popup. They stay outside the page annotation lists. The
 copy retains their metadata and drawing even though you cannot see them
@@ -587,6 +587,7 @@ for label, count in (
     ("Empty form extensions removed", loss.discarded_empty_extensions),
     ("Unused widget lists removed", loss.discarded_widget_lists),
     ("Widget modification dates lost", loss.discarded_widget_dates),
+    ("Hidden strikeouts retained, check contents and author", loss.retained_strikeouts),
     ("Links retained", loss.retained_links),
     ("Bookmarks retained", loss.retained_bookmarks),
     ("Obsolete bookmarks removed", loss.discarded_bookmarks),
@@ -680,6 +681,10 @@ defect and supplies no missing text.
 `unowned_artifacts` counts numbered page decorations whose corresponding
 index positions are empty. The drawing stays visible and the index stays
 empty. This preserves a tagging defect without adding to the reading order.
+`retained_strikeouts` counts a hidden strikeout and its closed popup as
+one pair. The copy keeps the original drawing and may contain review
+text and author information. Check this count before sharing the file,
+even when the page preview shows no annotation.
 `discarded_empty_extensions` counts empty private dictionaries removed
 with the form. It defaults to zero. A private entry may have meaning to
 the application that created it, even when empty. The final two loops

@@ -2923,6 +2923,14 @@ On the development branch after 1.0, #384 adds a second case for
 key belong to a page annotation. The default and explicit strict calls
 still refuse an unclaimed key.
 
+Static mode also supports this pair under the same conditions (#567).
+It checks the pair during the existing static storage walk. The entire
+active graph must satisfy the strikeout spelling rules, including unused
+states. Both visit limits apply and each object stream is charged once.
+`StaticLoss.retained_strikeouts` reports one for this pair and zero
+otherwise. The count discloses hidden review information without including
+names or annotation text in the receipt.
+
 - There may be exactly one additional parent-tree key. Its indirect
   standard `/Annot` element must occur once in the logical tree, with a
   matching parent and an explicit page. Its direct `/K` array holds a

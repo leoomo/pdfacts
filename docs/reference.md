@@ -2067,9 +2067,10 @@ See "Static field and page plans" in docs/conventions.md.
 
 See "Compatible flattening" in docs/conventions.md and inspect
 `Edited.generated_appearances` for the affected input widgets.
-Compatible mode can also retain a verified structure-only strikeout
+Compatible and static modes can retain a structure-only strikeout
 and its closed popup. They remain outside page annotation lists and
-produce no generation receipt. The copy can still contain their data.
+produce no generation receipt. Static mode reports this hidden
+review information in `StaticLoss.retained_strikeouts`.
 
 Use alone in an EditSession, after saving any fills. Every field must
 have visible widgets with verifiable artwork. They must print unless
@@ -2173,6 +2174,7 @@ class StaticLoss:
     discarded_document_scripts: int = 0
     overlapping_markers: tuple[AnnotationRef, ...] = ()
     normalized_spaces: tuple[AnnotationRef, ...] = ()
+    retained_strikeouts: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2211,6 +2213,8 @@ What a static snapshot removes and which navigation it preserves.
   text spans with no page mark. The copy leaves this structure defect in place.
 - `discarded_document_scripts`: Number of document script entries removed,
   zero or one. The saved view can differ from a viewer after scripts run.
+- `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
+  popup, contents and author information can remain hidden in the copy.
 - `unowned_artifacts`: Numbered page decorations preserved at empty
   parent positions. The copy leaves these marks outside the reading order.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off

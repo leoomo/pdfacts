@@ -1,5 +1,7 @@
 """Constructed links and structure-only annotations after widget removal."""
 
+from dataclasses import replace
+
 import pikepdf as q
 import pytest
 
@@ -48,16 +50,21 @@ def test_retained_link_keeps_its_logical_slot_and_parent(mode, fault):
         gate.verify_placements(data, changed(result, change))
 
 
-@pytest.mark.parametrize("fault", ["popup", "artwork", "parent", "page"])
-def test_structure_only_annotation_keeps_its_popup_and_artwork(fault):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+@pytest.mark.parametrize("fault", ["popup", "artwork", "parent", "page", "listed_popup", "author"])
+def test_structure_only_annotation_keeps_its_popup_and_artwork(mode, fault):
     data = build(strikeout(compressed=True), 1)
-    result = flatten(data)
+    result = flatten(data, mode)
     gate.verify_placements(data, changed(result, lambda doc: None))
 
     def change(doc):
         note = doc.Root.StructTreeRoot.K.K[1].K[0].Obj
         assert note.Popup.Parent.objgen == note.objgen
-        if fault == "popup":
+        if fault == "listed_popup":
+            doc.pages[1].obj.Annots = q.Array([note.Popup])
+        elif fault == "author":
+            note.T = q.String("Changed")
+        elif fault == "popup":
             note.Popup.Open = True
         elif fault == "artwork":
             note.AP.N.write(b"q Q")
@@ -83,3 +90,25 @@ def test_repeatable_wrong_parent_fails_after_navigation_matches(monkeypatch, mod
     record = gate.run_mode(data, mode)
     assert record["outcome"] == "success"
     assert record["verifications"] == ["placement check failed: wrong annotation parent"]
+
+
+@pytest.mark.parametrize("make,expected", [(strikeout, 1), (tagged, 0)])
+def test_hidden_annotation_receipt_matches_the_original_and_copy(make, expected):
+    data = build(make(), 1)
+    result = flatten(data, "static")
+    record = gate.run_mode(data, "static")
+    assert record["verifications"] == []
+    assert record["loss"]["retained_strikeouts"] == expected
+    # The in-memory copy retains author metadata. Public evidence excludes it.
+    assert record.pop("_data") == result.data
+    assert "Author" not in repr(record)
+    assert "Author" not in repr(result.static_loss)
+    wrong = replace(result.static_loss, retained_strikeouts=1 - expected)
+    with pytest.raises(gate.VerificationError, match="hidden annotation count"):
+        gate.verify_placements(data, replace(result, static_loss=wrong))
+
+
+@pytest.mark.parametrize("count,error", [(False, TypeError), (-1, ValueError), (2, ValueError)])
+def test_static_strikeout_count_is_zero_or_one(count, error):
+    with pytest.raises(error):
+        replace(flatten(build(tagged(), 1), "static").static_loss, retained_strikeouts=count)

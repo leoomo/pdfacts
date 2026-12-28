@@ -76,9 +76,10 @@ class FlattenForms:
 
     See "Compatible flattening" in docs/conventions.md and inspect
     `Edited.generated_appearances` for the affected input widgets.
-    Compatible mode can also retain a verified structure-only strikeout
+    Compatible and static modes can retain a structure-only strikeout
     and its closed popup. They remain outside page annotation lists and
-    produce no generation receipt. The copy can still contain their data.
+    produce no generation receipt. Static mode reports this hidden
+    review information in `StaticLoss.retained_strikeouts`.
 
     Use alone in an EditSession, after saving any fills. Every field must
     have visible widgets with verifiable artwork. They must print unless
@@ -247,6 +248,8 @@ class StaticLoss:
       text spans with no page mark. The copy leaves this structure defect in place.
     - `discarded_document_scripts`: Number of document script entries removed,
       zero or one. The saved view can differ from a viewer after scripts run.
+    - `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
+      popup, contents and author information can remain hidden in the copy.
     - `unowned_artifacts`: Numbered page decorations preserved at empty
       parent positions. The copy leaves these marks outside the reading order.
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
@@ -275,6 +278,7 @@ class StaticLoss:
     discarded_document_scripts: int = 0
     overlapping_markers: tuple[AnnotationRef, ...] = ()
     normalized_spaces: tuple[AnnotationRef, ...] = ()
+    retained_strikeouts: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -290,6 +294,7 @@ class StaticLoss:
             self.discarded_empty_extensions,
             self.isolated_text_slots,
             self.unowned_artifacts,
+            self.retained_strikeouts,
             self.discarded_document_scripts,
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
@@ -306,6 +311,7 @@ class StaticLoss:
             or self.discarded_field_declarations != self.discarded_field_alternate_names
             or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
             or (self.discarded_field_declarations and self.unlinked_widgets)
+            or self.retained_strikeouts > 1
             or self.discarded_document_scripts > 1
             or self.discarded_widget_lists > self.widgets
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
@@ -1218,6 +1224,7 @@ def _static_receipts(
             alternate_names=evidence.alternate_names,
             unlinked_widgets=len(widgets) if evidence.unlinked else 0,
             field_actions=field_actions,
+            retained_strikeouts=int(written.retained is not None),
             retained_links=evidence.navigation.links,
             retained_bookmarks=evidence.navigation.bookmarks,
             discarded_bookmarks=len(evidence.navigation.detached),

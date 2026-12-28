@@ -55,15 +55,20 @@ def flatten(data, mode="compatible", **kw):
 
 
 @pytest.mark.parametrize("branches,compressed", [(False, False), (True, True)])
-def test_exact_pair_survives_with_original_order_and_links(branches, compressed):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_exact_pair_survives_with_original_order_and_links(mode, branches, compressed):
     o = strikeout(branches=branches, compressed=compressed)
     data = build(o, 1)
     for op in (p.FlattenForms(), p.FlattenForms(mode="strict")):
         with pytest.raises(p.FlattenFailedError) as err:
             p.EditSession(data).add(op).apply()
         assert err.value.detail == STRICT
-    result = flatten(data)
-    assert result == flatten(data)
+    result = flatten(data, mode)
+    assert result == flatten(data, mode)
+    if mode == "static":
+        assert result.static_loss.retained_strikeouts == 1
+    else:
+        assert result.static_loss is None
     assert data == build(o, 1)
     assert result.generated_appearances == result.warnings == ()
     with p.open(result.data) as public, q.open(io.BytesIO(result.data)) as doc:
@@ -178,12 +183,13 @@ def test_exact_pair_survives_with_original_order_and_links(branches, compressed)
         (38, b"68 60 102 72", b"68 60 101 72"),
     ],
 )
-def test_unverified_or_shared_pairs_stay_refused(obj, old, new):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_unverified_or_shared_pairs_stay_refused(mode, obj, old, new):
     o = strikeout()
     assert old in o[obj]
     o[obj] = o[obj].replace(old, new)
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
 
 
 @pytest.mark.parametrize(
@@ -196,34 +202,37 @@ def test_unverified_or_shared_pairs_stay_refused(obj, old, new):
         b"<< /Extra 37 0 R >>",
     ],
 )
-def test_even_an_unlisted_object_cannot_reuse_the_link(extra):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_even_an_unlisted_object_cannot_reuse_the_link(mode, extra):
     o = strikeout()
     o[52] = extra
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
 
 
 @pytest.mark.parametrize(
     "payload", [b"q", b"/X Do", b"0 0 50 50 re f", b"/Span << /MCID 2 >> BDC EMC", b"bad"]
 )
-def test_damage_or_unsupported_graphics_in_the_unplaced_appearance(payload):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_damage_or_unsupported_graphics_in_the_unplaced_appearance(mode, payload):
     o = strikeout()
     o[38] = stream(payload, FORM + (b" /Filter /FlateDecode" if payload == b"bad" else b""))
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
 
 
-def test_structural_visits_and_decoding_are_bounded():
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_structural_visits_and_decoding_are_bounded(mode):
     o = strikeout()
     o[38] = stream(zlib.compress(b" " * (8 * 1024 * 1024) + LINE), FORM + b" /Filter /FlateDecode")
     with pytest.raises(p.FlattenFailedError, match="excessive"):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
     o = strikeout()
     o[52] = b"[" + (b"[" + b"0 " * 2048 + b"]") * 65 + b"]"
     with pytest.raises(p.FlattenFailedError, match="excessive"):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
     with pytest.raises(p.LimitExceededError):
-        flatten(build(strikeout(), 1), limits=p.Limits(max_bytes=32))
+        flatten(build(strikeout(), 1), mode, limits=p.Limits(max_bytes=32))
 
 
 @pytest.mark.parametrize(
@@ -240,7 +249,8 @@ def test_structural_visits_and_decoding_are_bounded():
         (b"/MCID 2 >> BDC", b"/MCID 8 >> BDC"),
     ],
 )
-def test_reopen_checks_pair_art_and_original_structure(old, new, monkeypatch):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_reopen_checks_pair_art_and_original_structure(mode, old, new, monkeypatch):
     from pdfacts.backends.qpdf import QpdfDocument
 
     original = QpdfDocument.write_flattened
@@ -252,7 +262,7 @@ def test_reopen_checks_pair_art_and_original_structure(old, new, monkeypatch):
 
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(strikeout(), 1))
+        flatten(build(strikeout(), 1), mode)
 
 
 def _pack(o, ids):
@@ -306,14 +316,15 @@ def test_direct_value_and_reference_rules(mode, compressed, token, refused):
             assert not doc.get_warnings()
 
 
-def test_packed_annotations_and_number_tree_keep_their_bindings():
-    result = flatten(packed())
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_packed_annotations_and_number_tree_keep_their_bindings(mode):
+    result = flatten(packed(), mode)
     with q.open(io.BytesIO(result.data)) as doc:
         note = doc.Root.StructTreeRoot.K.K[1]
         assert note.K[0].Obj.Popup.Parent.objgen == note.K[0].Obj.objgen
         assert note.K[0].Obj.AP.N.read_raw_bytes() == zlib.compress(LINE)
     with pytest.raises(p.FlattenFailedError):
-        flatten(packed(duplicate=True))
+        flatten(packed(duplicate=True), mode)
 
 
 @pytest.mark.parametrize(
@@ -325,27 +336,33 @@ def test_packed_annotations_and_number_tree_keep_their_bindings():
         b"<< /S (JavaScript) >>",
     ],
 )
-def test_unclaimed_widgets_shared_structure_nodes_and_action_strings(extra):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_unclaimed_widgets_shared_structure_nodes_and_action_strings(mode, extra):
     o = strikeout()
     o[52] = extra
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(o, 1))
+        flatten(build(o, 1), mode)
 
 
-def test_a_trailer_reference_cannot_share_the_popup():
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_a_trailer_reference_cannot_share_the_popup(mode):
     data = build(strikeout(), 1).replace(b"/Root 1 0 R", b"/Root 1 0 R /Info << /Other 37 0 R >>")
     with pytest.raises(p.FlattenFailedError):
-        flatten(data)
+        flatten(data, mode)
 
 
-def test_bound_on_number_of_active_objects():
+@pytest.mark.parametrize(
+    "mode,detail", [("compatible", "excessive"), ("static", "4096 xref entries")]
+)
+def test_bound_on_number_of_active_objects(mode, detail):
     o = strikeout()
     o.update({n: b"<< >>" for n in range(100, 4200)})
-    with pytest.raises(p.FlattenFailedError, match="excessive"):
-        flatten(build(o, 1))
+    with pytest.raises(p.FlattenFailedError, match=detail):
+        flatten(build(o, 1), mode)
 
 
-def test_saved_page_annotations_cannot_gain_the_popup(monkeypatch):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_saved_page_annotations_cannot_gain_the_popup(mode, monkeypatch):
     from pdfacts.backends.qpdf import QpdfDocument
 
     original = QpdfDocument.write_flattened
@@ -363,11 +380,12 @@ def test_saved_page_annotations_cannot_gain_the_popup(monkeypatch):
 
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError):
-        flatten(build(strikeout(), 1))
+        flatten(build(strikeout(), 1), mode)
     assert called == [True]
 
 
-def test_coherent_but_reordered_saved_annotation_is_refused(monkeypatch):
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+def test_coherent_but_reordered_saved_annotation_is_refused(mode, monkeypatch):
     import re
 
     from pdfacts.backends.qpdf import QpdfDocument
@@ -384,7 +402,7 @@ def test_coherent_but_reordered_saved_annotation_is_refused(monkeypatch):
 
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError, match="differ from plan"):
-        flatten(build(strikeout(), 1))
+        flatten(build(strikeout(), 1), mode)
 
 
 @pytest.mark.parametrize(
@@ -416,3 +434,12 @@ def test_encrypted_input_remains_ineligible():
     data = encrypt(build(strikeout(), 1), user="reader", owner="owner")
     with pytest.raises(p.FlattenFailedError, match="encrypted"):
         p.EditSession(data, password="owner").add(p.FlattenForms(mode="compatible")).apply()
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_static_strikeout_still_requires_exact_indirect_object_identity(compressed):
+    o = strikeout()
+    o.update({52: b"<< /Extra [53 0 R] >>", 53: b"23"})
+    data = _pack(o, [52, 53]) if compressed else build(o, 1)
+    with pytest.raises(p.FlattenFailedError, match="unverified structure-only strikeout"):
+        flatten(data, "static")

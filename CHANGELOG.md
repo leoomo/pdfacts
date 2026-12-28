@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static form copies can preserve one verified structure-only strikeout
+  and its closed popup. Check `StaticLoss.retained_strikeouts` before
+  sharing. Hidden text and author details can remain in the file (#567).
+
 - Static navigation refusals identify unsupported catalog name
   collections and locate rejected link addresses without revealing
   names or targets (#550). Conversion decisions are unchanged.

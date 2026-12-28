@@ -779,6 +779,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
+        "retained_strikeouts": loss.retained_strikeouts,
         "discarded_document_scripts": loss.discarded_document_scripts,
     }
     for key in _WIDGET_LISTS:
