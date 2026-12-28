@@ -4112,6 +4112,40 @@ digits) disappears with the widget. Report its removal in
 Do not infer a date or a value for the other widget. Default, strict
 and compatible copies keep their previous checks.
 
+### Equal encoding tables in static copies (#534)
+
+In the post-1.0 draft, keep the existing checks for identical references.
+Only two comparisons may also accept distinct indirect encodings.
+
+- For a text widget's editing defaults (#400), a Type 1 font may point
+  to a different encoding from the local map. Require a single local
+  binding and one distinct dictionary target across the widget's fonts
+  in this case. Never look up a missing binding in the form defaults.
+- For the saved zero-byte Form of a blank pair (#518), compare each
+  encoding under its original key with the widget's editing map. All
+  map keys and font references must still match exactly. Keep the
+  original Form, its call and its own resource bindings.
+
+For distinct objects require exactly a literal `/Type /Encoding` and a
+direct `/Differences` array of 2 to 512 items on both sides. Check each
+active definition against the written slots, including packed objects.
+Each range starts with a direct integer byte code written in at most
+ten bytes, followed by one or more direct names of 1 to 127 bytes.
+Require increasing, nonoverlapping ranges ending by code 255. Compare
+all items in order, integers by value and names by decoded bytes.
+Even unused names and the placement of range starts must agree.
+
+Account for every incoming edge to these tables and the Type 1 fonts
+that refer to them. Count direct widget and form default maps, verified
+zero-byte resources and the font maps of verified markers normalized
+under #396. Count a shared font's own encoding edge once. An unexplained
+edge, even from an unreachable definition, prevents the copy. The form
+defaults contribute only to ownership accounting. Apply the existing
+storage and work limits. Reopen and verify the retained tables, font
+bindings, sharing and reference counts across renumbering. Do not
+substitute a font, change artwork or merge equal objects. Default,
+strict and compatible copies keep their previous rules.
+
 ### Private reset defaults in static copies (#447)
 
 On the post-1.0 branch a terminal text or choice field can own a

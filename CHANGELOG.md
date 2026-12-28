@@ -22,6 +22,11 @@ may break callers.
   positions in the structure index. `StaticLoss.unowned_artifacts`
   reports how many such marks remain outside the reading order (#535).
 
+- Static form copies accept separately stored encoding tables in widget
+  editing defaults and saved zero-byte Forms when every ordered entry
+  matches and all references are accounted for. The saved artwork keeps
+  its own fonts and encoding objects (#534).
+
 - Static flattening refusals distinguish pushbuttons, signature fields
   and unknown field types by position. Flag and overlap failures locate
   the affected annotations, including conflicts involving the clearance
