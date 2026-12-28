@@ -628,7 +628,7 @@ with pdfacts.open(result.data) as copy:
 ```
 
 Before distributing a saved static copy, you can [compare it with the
-original](bench/README.md#review-one-static-copy) from a development
+original](https://github.com/leoomo/pdfacts/blob/bench/static-review/bench/README.md#review-one-static-copy) from a development
 checkout. This optional check compares display and print at four scales.
 A successful write alone does not establish visual agreement.
 
