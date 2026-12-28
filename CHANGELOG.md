@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static copies can preserve a verified saved Off checkbox outline
+  with overprint in a matching RGB ICC page group (#566).
+  `StaticLoss.overprint_widgets` lists the original positions, including
+  matching ungrouped checkboxes. Check colour separations before printing.
+
 - Static navigation refusals identify unsupported catalog name
   collections and locate rejected link addresses without revealing
   names or targets (#550). Conversion decisions are unchanged.

@@ -2051,6 +2051,9 @@ distinct calls. A plain printable checkbox explicitly set to Off with
 a missing normal Off drawing can receive a gray vector hairline
 on its boundary. Print thickness depends on the device. Each such
 input widget appears in `Edited.generated_appearances`.
+`Edited.static_loss.overprint_widgets` identifies saved checkbox
+outlines with verified overprint settings. Check separations before
+printing. A preview cannot establish the ink on a physical press.
 `Edited.removed_actions` lists widget triggers. A primary click can
 contain multiple hide or show instructions. The copy keeps the
 opening view without resolving their targets or applying any step.
@@ -2173,6 +2176,7 @@ class StaticLoss:
     discarded_document_scripts: int = 0
     overlapping_markers: tuple[AnnotationRef, ...] = ()
     normalized_spaces: tuple[AnnotationRef, ...] = ()
+    overprint_widgets: tuple[AnnotationRef, ...] = ()
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2194,6 +2198,10 @@ What a static snapshot removes and which navigation it preserves.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `overprint_widgets`: Input checkboxes whose saved Off outlines use
+  the verified overprint pattern. The copy keeps the local settings
+  and ICC profile. Check colour separations before printing.
+  Other artwork can also use overprint.
 - `normalized_spaces`: Input widgets whose stored single space keeps
   its drawing and font. The copy adds a Form subtype and drops the
   widget's editing defaults. These are never counted as blanks.

@@ -656,6 +656,7 @@ _WIDGET_LISTS = (
     "screen_only_widgets",
     "overlapping_markers",
     "normalized_spaces",
+    "overprint_widgets",
 )
 
 

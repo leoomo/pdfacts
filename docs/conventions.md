@@ -3617,6 +3617,48 @@ Neither condition permits a missing normal Off stream, down or rollover
 artwork in its place, or a generated outline. Default, strict and
 compatible copies keep their previous rules.
 
+### Saved checkbox overprint in static copies
+
+On the post-1.0 branch (#566, approved 2026-12-28), static mode
+has one exception to the overprint exclusion for grouped artwork.
+It applies only to a checkbox explicitly selecting its normal Off
+stream. Check the written and resolved state map, two distinct streams,
+field and widget agreement and each placement, even on a cache hit.
+The default, strict and compatible modes keep their previous rules.
+
+- Require the existing RGB ICC transparency group proof. The Form
+  has an identity matrix and one local ICCBased colour space bound
+  to the very same indirect profile as the page group. Resolve both
+  graphics state names in the Form, even if the page reuses the names.
+  Require exactly two local states and no other resources.
+- Both states explicitly declare `/Type /ExtGState`, Normal blending,
+  no soft mask, both opacities one, alpha source false and stroke
+  adjustment true. The fill state sets `/OP` and `/op` false and
+  `/OPM 1`. The outline state sets both flags true and `/OPM 0`.
+- Accept only a short program (at most 2,048 decoded bytes) selecting
+  the local space and white `1 1 1`, applying the fill state and filling
+  a rectangle with `re f`. It then selects the same stroking space
+  and black `0 0 0`, sets width, miter limit, miter join, butt cap
+  and solid dash in order, applies the outline state and strokes
+  the identical rectangle with `re S`. Require positive dimensions,
+  a width above zero and below both dimensions, miter limit at least
+  one and a centreline strictly inside the ordered Form box. Keep
+  the original clipping of the stroke. No extra operators, scopes,
+  transforms, unused bindings or alternate artwork qualify.
+- Retain the original program, profile, flags, aliases and placement.
+  Verify their bindings again on reopen. No colours are converted.
+  `StaticLoss.overprint_widgets` lists each original widget once in
+  page and annotation order. It defaults to an empty tuple. Include
+  the same saved checkbox pattern on ungrouped pages. There the
+  receipt identifies the local three-component ICCBased declaration
+  and retained bytes without requiring a group or a new profile decode.
+  Other ungrouped artwork keeps its existing rules.
+
+This receipt covers only this pattern. An empty tuple cannot rule out
+other uses of overprint. The pinned preview can look identical after
+a flag changes. Neither display nor print preview verifies colour
+separations or physical press output.
+
 ### Checkbox hairlines in static copies
 
 On the post-1.0 branch (#482, approved 2026-12-28), static mode can
