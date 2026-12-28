@@ -934,6 +934,277 @@ made by flattening the input control. No action was followed. The
 measurement covers these saved appearances, without testing a viewer's
 response to a click, an accessibility tool or a printer.
 
+### Reading positions in static copies (#399)
+
+Constructed tests cover page, field and logical orders that differ,
+two pages sharing a Form element, and a swap of two saved references
+that still resolve to the same parent. A separate action-free synthetic
+control with two blank widgets and a painted choice had zero changed
+pixels inside or outside the widgets at 1, 1.5, 2 and 3 times scale.
+
+Across 104 original inputs the additional layout attributes let one
+more file use static mode, taking it from 20 to 21. This file already
+passed strict mode. The union stayed at 31 of 62 eligible originals.
+Default, strict and compatible retained 20, 20 and 21 successes with
+identical bytes and refusals. The previous 20 static copies kept their
+hashes. Two remaining static refusals changed detail. No new real
+conversion is attributed to the handling of linked blanks.
+
+The additional two-page copy removed 14 fields, 19 widgets and 14
+alternate names. It retained eight bookmarks and two web links.
+Verified inert controls gave 0, 0, 6 and 9 changed pixels inside
+widgets at the four scales, with a largest channel difference of
+one and no differences outside. No link was followed.
+
+### Editing defaults on text widgets (#400)
+
+In a read-only inventory of the 62 eligible originals, 13 had local
+editing defaults on 480 widgets. Of these, 464 had typed text markers
+with only a PDF procedure set in the appearance resources. The rest
+included missing, untyped or other appearances. These counts describe
+the declarations, not the number of files that can be flattened.
+A document can fail a separate check, including the colour space of
+a transparency group or the normal state of another widget.
+
+Separately, constructed tests cover shared fonts and encodings, packed
+inputs, shadowed values and malformed resource bindings. Two synthetic
+action-free controls used the same defaults, one without an appearance
+and one with a saved text marker. Each had zero changed pixels inside
+and outside widgets at 1, 1.5, 2 and 3 times scale.
+
+### DeviceRGB page groups in static copies (#402)
+
+On all 104 original inputs #400 kept the results of #399 with one
+changed static refusal. At #402 this file passed. Static now covers 22
+of the fixed 62, and the union rose from 31 to 32. Default and strict
+each kept 20 successes and compatible kept 21. Every other outcome,
+including the successful bytes and refusal details, matched #400.
+
+The additional page kept its original group, page stream, structure
+and 16 selected normal Forms. The 20 widgets lost their alternate
+names. Four were blank and 11 had empty text markers. Five used saved
+black and white path artwork. After confirming the absence of actions
+on both sides, the original was rendered with forms enabled. The
+copy also matched the public RGB renderer at every scale.
+
+| Scale | RGB pixels | Changes inside path artwork | In blanks or markers | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 501,832 | 2 | 0 | 0 | 1 |
+| 1.5 | 1,127,859 | 0 | 0 | 0 | 0 |
+| 2 | 2,005,644 | 33 | 0 | 0 | 1 |
+| 3 | 4,511,436 | 0 | 0 | 0 | 0 |
+
+Separately, a constructed page left a red stroke and a translated
+coordinate system in effect before the widgets. The black stroke and
+white fill of the original checkbox stayed in place. There were no
+changed pixels at any of the four scales. These comparisons do not
+establish colour fidelity on other devices or a printer.
+
+## Static appearance checks
+
+The synthetic cases in `tests/test_static_appearances.py` cover empty
+markers in conventional, packed and incremental inputs, inherited values
+and defaults, two children in reverse logical order, a saved page jump
+and visible background controls. The tests reject other operators,
+extra compressed data, aliases, changed resources, changed output bytes,
+misplaced artwork and incorrect receipts.
+
+On the same 104 originals, the #396 static pass preserved the 20 outputs
+from #397 and added one. Default and strict each kept 20 successes and
+compatible kept 21. Across the four calls, 32 of the 62 eligible files
+worked in at least one mode, up from 31 at #397 and 24 at #389. The 28
+files without fields and 14 encrypted files stayed in the comparison.
+Every successful output from both earlier revisions kept its hash and
+previous receipt entries. The three ordinary modes kept their refusal
+details as well. Of the 100 static refusals at #389, 17 now succeed,
+64 have the same detail and 19 have a different detail. All 83 remaining
+static refusals match #397. All 21 static rewrites repeated exactly.
+
+The additional copy covered four tagged pages with 79 fields and 83
+independently unlinked widgets. It kept the local opening view, page
+tags, four original page streams and 14 normal drawings. It preserved
+the stored bytes and placement of two empty markers and omitted 67
+verified blanks. The receipt reported both markers, 79 lost alternate
+names and 102 removed widget triggers. Reopening confirmed geometry,
+resources, page contents, navigation and removal of fields and widgets.
+
+For pixel comparisons, separate in-memory controls on both sides
+excluded actions and navigation. The comparison checked the surviving
+graphs and the absence of actions before enabling PDFium forms on the
+input control. The output control used ordinary rendering with widgets
+and annotations disabled. `Page.render` agreed with that output at
+every scale. The blank and marker areas also matched the input control
+with widgets disabled. Areas use outward-rounded widget rectangles.
+
+| Scale | RGB pixels | Blank area | Marker area | Changed inside widgets | Changed outside |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,007,328 | 120,981 | 2,223 | 0 | 0 |
+| 1.5 | 4,511,436 | 267,570 | 4,915 | 0 | 0 |
+| 2 | 8,022,576 | 468,484 | 8,661 | 0 | 0 |
+| 3 | 18,045,744 | 1,044,662 | 18,940 | 0 | 0 |
+
+**Why missing normal Off still fails in static mode**
+
+Of the 31 previously uncovered files, 19 lacked signature indicators
+and visibility restrictions. In this diagnostic group, five files had
+ten untyped appearances, nine of which were empty text markers. Six
+files had 388 unchecked buttons with one normal On state and a pressed
+Off stream. One file belonged to both groups. The comparison used
+verified action-free controls with the original state dictionaries and
+separate copies given a nonpainting normal Off. At every scale, pixels
+changed in 387 of 388 rectangles. No change extended two pixels into
+the interior. Changes also occurred **outside** the rectangles.
+
+| Scale | Changed inside | Changed outside | Synthetic viewer vs compatible |
+| --- | ---: | ---: | ---: |
+| 1 | 26,054 | 10,951 | 160 |
+| 1.5 | 40,620 | 14,850 | 348 |
+| 2 | 53,489 | 20,369 | 468 |
+| 3 | 82,770 | 28,853 | 928 |
+
+The last column is a separate synthetic 20 by 20 point checkbox on
+cyan. PDFium drew an edge across the boundary even when only a check
+caption was present. The compatible vector outline differs at each
+scale. Neither a blank nor that outline reproduces this display
+reliably. These measurements do not identify a normal drawing from
+pressed artwork or predict results for other viewers.
+
+## Combined static appearance and page checks
+
+These are separate integration results for #396 with #404. The
+construction tests in `tests/test_static_marker_integration.py` combine
+linked blanks, empty markers and drawings in different logical and page
+orders. The editing font and the appearance font share a name but have
+different bindings. Tests change a saved font or logical slot and check
+that a missing Form subtype still fails on both DeviceRGB and ICC group
+pages. Sibling widgets with mixed presence of normal artwork still fail.
+
+All 104 original hashes matched. Default and strict each kept 20
+successes and compatible kept 21. Across all comparisons those three
+calls kept their successful bytes and refusal details. The table counts
+static outcomes relative to each earlier version. The union counts
+files with at least one successful call among the fixed 62 eligible
+originals.
+
+| Earlier version | Static hashes retained | New static copies | Same refusals | Changed refusal details | Earlier union |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| #389 | 4 | 19 | 64 | 17 | 24 |
+| #397 | 20 | 3 | 80 | 1 | 31 |
+| #404 | 22 | 1 | 81 | 0 | 32 |
+| #396 before integration | 21 | 2 | 80 | 1 | 32 |
+
+Combined, 23 static copies succeeded and 33 files worked in at least
+one mode. All 23 repeated exactly. All earlier receipt entries matched.
+One refusal now identifies a detached page mark after passing the
+widget association check, as it did in #404. Missing normal Off remains
+a refusal. All 84 successful calls reopened with the expected geometry,
+remaining annotation counts and no fields or widgets.
+
+The three additional static copies over #397 covered seven tagged pages
+and 113 fields. Of 122 widgets, 71 were verified blanks, 20 were empty
+markers and 31 had other saved drawings. Two of the 20 markers gained
+a Form subtype. This comparison counts all exact empty markers,
+including those already typed. The checks compared the original page
+streams and selected appearance bytes, placements, 19 logical slots,
+103 independently unlinked widgets, eight bookmarks, two links and
+one opening view. The receipts accounted for 113 lost alternate names
+and 102 removed widget triggers.
+
+Only verified action-free controls were rendered. The surviving graph
+of each output control matched a separate snapshot of the input
+control. The public renderer agreed with ordinary PDFium output. The
+blank and marker areas also matched the input page with widgets off.
+
+| Scale | RGB pixels | Changes in drawings | In blanks | In markers | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,512,824 | 2 | 0 | 0 | 0 | 1 |
+| 1.5 | 7,895,013 | 0 | 0 | 0 | 0 | 0 |
+| 2 | 14,039,508 | 39 | 0 | 0 | 0 | 1 |
+| 3 | 31,580,052 | 9 | 0 | 0 | 0 | 1 |
+
+### Unreferenced lists in static copies (#405)
+
+Across the same 104 originals, the two additional static copies
+raised static coverage from 22 to 24 of the fixed 62. One already
+worked in another mode. Distinct successes rose from 32 to 33.
+Default and strict each retained 20 successes and compatible kept
+21. All prior successful bytes and all other refusal details
+matched #402.
+
+Two originals contained an indirect array with no incoming references
+and a separate live array with the same widgets in page order. One
+duplicate had 14 entries and the other 22. Each receipt reports one
+discarded list. The copies preserved all five original page streams,
+60 selected normal appearances, two opening views, three links and
+ten bookmarks. The 44 logically linked widgets kept their original
+positions. The other 43 had no such links and gained none.
+
+The 78 terminal fields and 87 widgets are no longer interactive.
+The receipts also account for 78 alternate names, ten removed widget
+triggers and 27 verified blanks. No script ran. Controls for the
+visual checks excluded actions on both sides. The blank regions
+matched the page background at all four scales.
+
+| Scale | RGB pixels | Changes inside saved artwork | In blanks | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,509,160 | 12 | 0 | 0 | 1 |
+| 1.5 | 5,639,295 | 33 | 0 | 0 | 1 |
+| 2 | 10,028,220 | 195 | 0 | 0 | 1 |
+| 3 | 22,557,180 | 125 | 0 | 0 | 1 |
+
+A separate constructed page with two widgets and a duplicate list
+had zero changed pixels at all four scales.
+
+### Stored Off appearances in static copies (#408)
+
+Across 104 original files, 62 were unencrypted with widgets.
+Of those 62, default and strict each converted 20, compatible
+converted 21 and static rose from 25 to 26. The combined count
+remained 34. All earlier copies were byte-identical to their
+counterparts before this change. Earlier static loss reports and
+all refusal details in the other modes matched as well.
+
+One four-page original already supported in ordinary modes also
+worked in static mode. The copy preserved all four page streams,
+77 saved normal appearances and their original reading positions,
+eight bookmarks, two links and a local opening view. Its 68 terminal
+fields, 77 widgets and 68 alternate names no longer serve as form
+data. There were no field or widget actions to remove. The test
+disabled navigation on both controls before rendering.
+
+| Scale | RGB pixels | Changes inside artwork | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,007,328 | 0 | 0 | 0 |
+| 1.5 | 4,511,436 | 2 | 0 | 1 |
+| 2 | 8,022,576 | 0 | 0 | 0 |
+| 3 | 18,045,744 | 2 | 0 | 1 |
+
+Two other originals still failed. One has an unsupported action
+definition and the other has a name tree for appearances. Neither
+entered the success count. A nonpainting fallback for missing Off
+artwork remains outside this rule.
+
+Separately, four constructed checkbox and radio examples matched
+pixel for pixel at every scale. The down appearance in each case
+used different artwork from the selected normal appearance.
+
+### Detached marked text in static copies (#411)
+
+Two of 104 original files reached a later check on navigation.
+Both still failed. One page had five physical paragraph marks in
+three separate trees outside the reading order. Another had two
+parent slots with no corresponding page marks. Neither file
+contributed a successful copy. Of the 62 unencrypted originals
+with widgets, default and strict each converted 20, compatible
+converted 21 and static converted 26. The combined count remained
+34. All prior copies and loss reports matched.
+
+Separately, constructed two-page inputs with ordinary and packed
+objects preserved four text slots, their child order, a detached
+figure and both logical widget positions. Action-free controls
+matched at every pixel inside and outside the widgets at scales
+1, 1.5, 2 and 3. A missing physical mark stopped the copy.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

@@ -2041,12 +2041,17 @@ Paint a supported AcroForm into a new PDF.
 
 Inspect `Edited.static_loss` and `Edited.removed_actions` before
 sharing a static copy. The former counts lost form features and
-lists separate field triggers. The latter lists widget triggers. Only
+lists separate field triggers and normalized text markers. A verified
+empty text marker without a subtype keeps its bytes and placement
+as a Form. Static mode never draws a missing checkbox Off state.
+`Edited.removed_actions` lists widget triggers. Only
 the saved appearance is painted. It can disagree with the field value
 or with what a viewer would show after formatting. A verified blank
 text widget without artwork leaves the page beneath it visible, even
 on supported packed inputs. Static copies lose interactive tooltips
-and field accessibility labels. Alternate names never supply text.
+and field accessibility labels. Local font and encoding defaults
+for editing disappear with the widgets. The copy keeps the resources
+of the saved artwork. Alternate names never supply text.
 See "Static field and page plans" in docs/conventions.md.
 
 See "Compatible flattening" in docs/conventions.md and inspect
@@ -2064,9 +2069,10 @@ The result has no AcroForm or widgets. The input remains interactive.
 
 Strict and compatible modes require verified widget associations
 on tagged forms. Existing Form elements keep their logical order.
-Static mode supports tagged pages only when all widgets are
-independently unlinked. It preserves page tags without assigning
-a reading position or accessibility text to the widget artwork.
+Static mode accepts either fully linked or independently unlinked
+widgets. Each linked widget keeps its slot, even a verified blank
+that paints nothing. Unlinked widgets get no reading position.
+No mode invents accessibility text.
 See "Flattening tagged forms" in docs/conventions.md.
 This operation does not redact data, prevent editing or establish
 PDF/UA or PDF/A conformance.
@@ -2117,13 +2123,15 @@ class StaticLoss:
     retained_links: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
+    normalized_markers: tuple[AnnotationRef, ...] = ()
+    discarded_widget_lists: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
 
 - `fields`: Number of terminal fields, including their editable values.
 - `widgets`: Number of removed widgets.
-- `blank_widgets`: Verified empty text widgets that leave no paint.
+- `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
 - `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
 - `unlinked_widgets`: Widgets on tagged pages without a logical association.
   The copy introduces no reading position for them.
@@ -2132,6 +2140,12 @@ What a static snapshot removes and which navigation it preserves.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `normalized_markers`: Input widgets whose nonpainting text appearance
+  received a Form subtype in the copy, in page and annotation order.
+  The placement and stored bytes survive. These are separate from
+  omitted blank drawings and generated checkbox artwork.
+- `discarded_widget_lists`: Unreferenced copies of complete page widget
+  lists omitted on save. The widgets themselves count only once.
 
 ### Edited
 
@@ -2158,8 +2172,9 @@ A file written by the edit session, checked against its operations.
   page and annotation order, keystroke before format. Empty by default.
   Review these before sharing the copy. They are separate from warnings
   and generated artwork and do not describe the effects of running code.
-- `static_loss`: Counts of discarded form features and triggers owned by
-  separate fields. Present on every static copy, even without events.
+- `static_loss`: Counts of discarded form features, triggers owned by
+  separate fields and input widgets with normalized text markers.
+  Present on every static copy, even without events.
   None for all other operations.
 
 ## Limits

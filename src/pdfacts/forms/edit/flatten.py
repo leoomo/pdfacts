@@ -45,12 +45,17 @@ class FlattenForms:
 
     Inspect `Edited.static_loss` and `Edited.removed_actions` before
     sharing a static copy. The former counts lost form features and
-    lists separate field triggers. The latter lists widget triggers. Only
+    lists separate field triggers and normalized text markers. A verified
+    empty text marker without a subtype keeps its bytes and placement
+    as a Form. Static mode never draws a missing checkbox Off state.
+    `Edited.removed_actions` lists widget triggers. Only
     the saved appearance is painted. It can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
     on supported packed inputs. Static copies lose interactive tooltips
-    and field accessibility labels. Alternate names never supply text.
+    and field accessibility labels. Local font and encoding defaults
+    for editing disappear with the widgets. The copy keeps the resources
+    of the saved artwork. Alternate names never supply text.
     See "Static field and page plans" in docs/conventions.md.
 
     See "Compatible flattening" in docs/conventions.md and inspect
@@ -68,9 +73,10 @@ class FlattenForms:
 
     Strict and compatible modes require verified widget associations
     on tagged forms. Existing Form elements keep their logical order.
-    Static mode supports tagged pages only when all widgets are
-    independently unlinked. It preserves page tags without assigning
-    a reading position or accessibility text to the widget artwork.
+    Static mode accepts either fully linked or independently unlinked
+    widgets. Each linked widget keeps its slot, even a verified blank
+    that paints nothing. Unlinked widgets get no reading position.
+    No mode invents accessibility text.
     See "Flattening tagged forms" in docs/conventions.md.
     This operation does not redact data, prevent editing or establish
     PDF/UA or PDF/A conformance.
@@ -144,7 +150,7 @@ class StaticLoss:
 
     - `fields`: Number of terminal fields, including their editable values.
     - `widgets`: Number of removed widgets.
-    - `blank_widgets`: Verified empty text widgets that leave no paint.
+    - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
     - `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
     - `unlinked_widgets`: Widgets on tagged pages without a logical association.
       The copy introduces no reading position for them.
@@ -153,6 +159,12 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `normalized_markers`: Input widgets whose nonpainting text appearance
+      received a Form subtype in the copy, in page and annotation order.
+      The placement and stored bytes survive. These are separate from
+      omitted blank drawings and generated checkbox artwork.
+    - `discarded_widget_lists`: Unreferenced copies of complete page widget
+      lists omitted on save. The widgets themselves count only once.
     """
 
     fields: int
@@ -164,6 +176,8 @@ class StaticLoss:
     retained_links: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
+    normalized_markers: tuple[AnnotationRef, ...] = ()
+    discarded_widget_lists: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -175,6 +189,7 @@ class StaticLoss:
             self.retained_links,
             self.retained_bookmarks,
             self.discarded_bookmarks,
+            self.discarded_widget_lists,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -182,10 +197,32 @@ class StaticLoss:
             min(counts) < 0
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
+            or self.discarded_widget_lists > self.widgets
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
         ):
             raise ValueError("inconsistent static loss counts")
+        if type(self.normalized_markers) is not tuple:
+            raise TypeError("normalized_markers must be a tuple")
+        if len(self.normalized_markers) > self.widgets - self.blank_widgets:
+            raise ValueError("too many normalized appearances")
+        position = (-1, -1)
+        marked = set()
+        for ref in self.normalized_markers:
+            if not isinstance(ref, AnnotationRef):
+                raise TypeError("expected an input widget reference")
+            slot = (ref.page_index, ref.annotation_index)
+            obj = (ref.object_number, ref.generation)
+            if (
+                ref.kind != "Widget"
+                or type(ref.object_number) is not int
+                or type(ref.generation) is not int
+                or slot <= position
+                or obj in marked
+            ):
+                raise ValueError("expected unique indirect widgets in page and annotation order")
+            position = slot
+            marked.add(obj)
         previous = (0, 0, False)
         owners = set()
         for item in self.field_actions:
@@ -194,7 +231,7 @@ class StaticLoss:
             owner = _ref(item.field)
             owners.add(owner)
             order = (*owner, item.event == "F")
-            if order <= previous or len(owners) > self.fields:
+            if order <= previous or len(owners) > self.fields or owner in marked:
                 raise ValueError("expected unique field triggers in input object and event order")
             previous = order
 
@@ -563,6 +600,7 @@ def _plan(
                 owner.type is FieldType.CHECKBOX
                 and len(names[ref]) != 1
                 and _ref(ref) not in drawing
+                and not (static and owner.value is None and owner.default_value is None)
                 and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
             ):
                 raise FlattenFailedError(detail="incompatible checkbox states")
@@ -695,7 +733,30 @@ def flattened(
                     written.static.navigation,
                 )
                 placements = [w for page in pages for w in page.widgets]
+                slots = {
+                    (i, w.index, w.widget)
+                    for i, page in enumerate(pages)
+                    for w in page.widgets
+                    if w.stream is not None
+                }
+                normalized = []
+                previous = (-1, -1)
+                for item in written.normalized:
+                    position = (item.page, item.annotation)
+                    if position <= previous or (*position, item.widget) not in slots:
+                        raise FlattenFailedError(detail="changed static marker owner")
+                    previous = position
+                    normalized.append(
+                        AnnotationRef(
+                            page_index=item.page,
+                            annotation_index=item.annotation,
+                            kind="Widget",
+                            object_number=item.widget[0],
+                            generation=item.widget[1],
+                        )
+                    )
                 loss = StaticLoss(
+                    normalized_markers=tuple(normalized),
                     fields=len({w.owner for w in placements}),
                     widgets=len(placements),
                     blank_widgets=sum(w.stream is None for w in placements),
@@ -705,6 +766,7 @@ def flattened(
                     retained_links=written.static.navigation.links,
                     retained_bookmarks=written.static.navigation.bookmarks,
                     discarded_bookmarks=len(written.static.navigation.detached),
+                    discarded_widget_lists=written.static.discarded_widget_lists,
                 )
         if tuple(
             (i, w.generated)

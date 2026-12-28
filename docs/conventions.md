@@ -3243,6 +3243,221 @@ ordinary calls unchanged.
   Artwork still requires the colour and graphics-state checks. A button
   highlight mode never selects a pressed drawing for the copy.
 
+### Reading positions in static form copies
+
+In the post-1.0 draft (#399), keep the position of each verified
+widget in its Form structure element. Page order determines the new
+marked content IDs. The original slot in the logical children determines
+where each reference belongs, including when several widgets share
+a direct array of children. Preserve other children and their order.
+Each widget still needs a unique annotation slot, parent key, object
+reference and matching page. Reject partial widget linkage, non-Form
+associations, indirect arrays with multiple children to replace and
+ambiguous owners. Leave unrelated marks and the existing role map alone.
+
+A linked text widget without an appearance must pass the same blank
+proof as an unlinked one, including its ancestors. Give it an empty
+marked sequence with no paint or replacement text. Include it in
+`StaticLoss.blank_widgets`. Keep the original structure label if present.
+The form's own tooltip and alternate name still disappear. Neither the
+empty sequence nor the retained tag guarantees what a screen reader says.
+
+Layout attributes on verified elements can also retain a writing mode
+(`LrTb`, `RlTb` or `TbRl`), numeric text and end indents and baseline
+shift, nonnegative width, height or text decoration thickness, and
+a three-component text decoration colour with each component in
+[0, 1]. Keep these attributes in the saved structure. Reopen and
+check logical order, page marks, parent arrays and the stored graph.
+Default, strict and compatible calls keep their existing rules.
+
+### Text editing resources in static copies
+
+A static snapshot (#400, post-1.0 draft) can remove local editing
+resources (`/DR`) with an empty text widget. These defaults disappear
+with the field. Its saved appearance, if any, keeps its own resources.
+Do not promote editing resources to the page, substitute a font or
+generate a value. Removing a reference does not erase the resource
+if the document still uses it elsewhere.
+
+- Accept a direct dictionary of font and encoding maps with 1 to 16
+  bindings in each present map. Each entry must resolve to the checked
+  indirect object. Limit fonts to Type 1 declarations with a base name,
+  optional name and optional named encoding or a reference to an
+  encoding in that widget's map. Check that binding for each widget.
+  A separate encoding has only its type and a direct Differences array
+  of up to 512 items. Each range starts at a byte code and contains
+  at least one name, without exceeding code 255.
+- Require the same ancestor, value, event and decoration checks as
+  for a verified blank. Without an appearance the widget contributes
+  to `StaticLoss.blank_widgets`. With an appearance require a single
+  saved normal Form containing only a `/Tx BMC EMC` sequence and
+  whitespace in at most 256 decoded bytes. Keep the stream and
+  placement, including when several verified widgets use it. It is
+  neither an omitted drawing nor newly generated artwork.
+- Preserve the full object, resource, action and saved-copy checks.
+  The three ordinary calls retain their rules.
+
+### Static copies on DeviceRGB group pages
+
+In the post-1.0 draft (#402), static mode also accepts a page
+transparency group with the explicit name `/DeviceRGB`. Check the
+written and resolved entries. Isolation and knockout must be absent
+or false. Keep the original group and page content. Exclude device
+colour overrides, nested groups and generated appearances. The
+existing ICC and ordinary mode rules remain unchanged.
+
+- The original page content runs inside a graphics save and restore.
+  Require balanced scopes. Each placement starts from the restored
+  state, with initial black fill and stroke. Verify a plain saved Form
+  with empty resources or just `/ProcSet [/PDF]`. Permit opaque path
+  painting with the initial black or explicit black or white in
+  DeviceGray. Track fill and stroke through saves and restores.
+  Exclude other colour selections, blend or opacity changes, shading,
+  text, images and nested calls in the placed artwork.
+- An empty text marker is a separate case. Require the exact nonpainting
+  sequence and the empty text and decoration checks of the preceding
+  section for each widget. Preserve the stream. Never infer blankness
+  from an unused font or a procedure set.
+- Repeat the group and artwork checks against the actual placement
+  names in the saved copy. Compare the complete group, resources and
+  content with the plan. No colour conversion or rasterization occurs.
+
+### Static appearance selection
+
+On the development branch after 1.0 (#396), static snapshots allow one
+exception to the requirement for a saved Form subtype. The exception
+applies only to an empty text marker on a page without a transparency
+group. Default, strict and compatible calls keep their existing rules.
+
+Select the normal appearance against the verified field owner and the
+widget's position in the page annotations. A saved Form keeps its
+drawing. A [verified blank without artwork](#blank-text-in-static-copies)
+has no placement and counts towards `StaticLoss.blank_widgets`. A saved
+marker **has** a placement, even though it paints nothing. Preserve the
+same coordinates, page resources and any established reading position.
+Do not assign a position to an independently unlinked widget.
+
+For a normal stream without `/Subtype` require all the following.
+
+- Use the static text field and blank declaration checks, allowing the
+  marker binding and an independently verified structure association.
+  Check every level of the field chain. Require absent or byte-empty
+  current and default values, supported flags and no decoration. Keep
+  the checks for alternate names, triggers, visibility and geometry.
+- The widget has a direct `/AP` with just `/N`, an indirect stream with
+  exactly one incoming reference. Reject null or unresolved subtypes,
+  state selectors, aliases and alternative appearances. The stream
+  dictionary has a direct bounding box, optional direct matrix and
+  optional `/Type /XObject`. Its direct resources may contain only
+  `/ProcSet [/PDF]` and a direct font dictionary with at most 16
+  indirect Type1 or TrueType font dictionaries. The marker uses none.
+- Require a direct length of 1 to 4,096 bytes. Accept unfiltered data
+  or a single complete Flate stream without parameters. The entire
+  decoded content is at most 256 bytes and consists of `/Tx BMC EMC`
+  with only spaces, tabs, CR or LF as whitespace. Apply the existing
+  content, resource and document budgets.
+
+Bind a private copy under a fresh page resource name. Add only
+`/Subtype /Form` to the stream dictionary. Preserve the original stored
+bytes, including compression. On reopening, resolve the saved binding,
+repeat the marker and ownership checks, and compare the actual
+placement, contents, resources, structure and navigation with the plan.
+`StaticLoss.normalized_markers` is a tuple of input `AnnotationRef`
+values in page and annotation order, empty by default. These widgets
+do not count as omitted blanks or generated artwork.
+
+A missing normal Off state still stops a static copy. A pressed or
+rollover drawing cannot establish the normal outline. Only the explicit
+[compatible mode](#compatible-flattening) offers a generated outline,
+which can differ from a viewer's display.
+
+**Interaction with reading positions, editing resources and page groups**
+
+A linked blank keeps its empty marked sequence even though there is
+no drawing to place. A linked marker keeps a Form call in its own
+sequence. Preserve each logical slot independently, including when a
+Form element also contains other children. All widgets of one text
+field still have to agree on the presence of normal artwork.
+
+Check widget-local editing defaults independently for both cases.
+An editing font name never resolves an appearance resource, even if
+the names coincide. On a DeviceRGB or ICC transparency group page,
+the existing group rules still require a saved Form subtype. An
+otherwise eligible untyped marker on such a page stops the copy.
+
+### Detached widget lists in static copies
+
+On the post-1.0 development branch (#405), a static copy can omit
+one unreferenced duplicate of a verified page's widget list. Count
+each such array once in `StaticLoss.discarded_widget_lists` and
+count the actual fields, widgets and triggers as before. Other
+flattening modes keep their rules.
+
+- Require a separate indirect array containing only references, in
+  exactly the order of every annotation on a nonempty page containing
+  only widgets. Check the written references, including generations,
+  against the resolved objects. A live annotation, field or child
+  array cannot qualify.
+- Count all incoming references before classifying a list. Even a
+  reference from another unused object disqualifies it. Reject a
+  second duplicate for the same page. Account separately for the
+  edges from the verified duplicate. The field tree, annotation slots,
+  parent links and logical associations must still agree exactly.
+- The same checks cover active objects in conventional files,
+  object streams and supported incremental revisions. Keep the
+  existing limits and verify the saved graph without any widgets.
+  No appearance, field value or action is inferred from a duplicate.
+
+### Stored Off appearances in static copies
+
+On the post-1.0 development branch (#408), a static copy uses
+the widget's actual normal Off drawing under two further conditions.
+
+- A top-level checkbox field with distinct On names across its
+  children can have no value or default. Require no parent, value,
+  default or options on the field. Each child must explicitly
+  select Off and have exactly two distinct verified normal streams,
+  one for Off and one for its unique On name. Require exact agreement
+  on the field, its children and all selected streams. This rule
+  supplies no field value.
+- When a button explicitly selects Off, the unused name in a direct
+  normal state dictionary may contain high bytes. Require a direct
+  appearance dictionary containing only normal, down and rollover
+  maps. All present maps must be direct, with the same two names
+  and distinct stream targets within each map. Compare the unused
+  name as PDF name bytes after decoding escapes, without interpreting
+  it as text. Bound this spelling to 254 bytes after the slash and
+  the decoded name to 85 bytes. Exclude bytes below 32 and byte 127.
+  This allowance applies only to the matching unused dictionary
+  key. Other names keep their existing checks.
+
+Neither condition permits a missing normal Off stream, down or rollover
+artwork in its place, or a generated outline. Default, strict and
+compatible copies keep their previous rules.
+
+### Detached text in static copies
+
+On the post-1.0 branch (#411), a page parent array can point to
+a separate text subtree outside the logical reading order. Preserve
+each slot, its page, the stored child order and the absence of a link
+to the document's reading order. Do not attach, move or create text.
+
+Follow the parent references to a separate root, then check every
+child and backlink. Require indirect elements on a single page,
+a depth of at most 24 edges and the existing structure work budget.
+Sections and paragraphs can group other elements. A leaf must be a
+paragraph or span with one or more marked content IDs. A paragraph
+requires a physical paragraph mark. A span accepts a span or paragraph
+mark. Each ID must occur exactly once in the page content and point
+back to that leaf through the same page array. An element can use a
+single role mapping or a named layout class. Preserve both bindings.
+
+Reject repeated elements, extra incoming references, missing physical
+marks and branches containing annotation or widget references. Verify
+the structure again after reopening and compare it with the original
+plan. The detached figure check and the rules for default, strict
+and compatible copies remain unchanged.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
