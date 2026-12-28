@@ -169,6 +169,9 @@ may break callers.
   Verified obsolete sibling lists are omitted and counted in
   `StaticLoss.discarded_bookmarks`.
 
+- Static copies keep escaped spaces in verified custom text roles
+  without changing the role names or their mappings (#417).
+
 ## Unreleased
 
 ### Added

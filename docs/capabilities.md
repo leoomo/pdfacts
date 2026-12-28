@@ -1295,6 +1295,33 @@ copies had no blank or empty-marker rectangles to measure.
 | 2 | 10,028,220 | 1 | 0 | 1 |
 | 3 | 22,557,180 | 0 | 0 | 0 |
 
+### Custom text roles with spaces (#417)
+
+Six of the 62 eligible originals had spaces in custom role names.
+Two reached the name check. One still failed on field declarations.
+The other already worked in the ordinary modes. Static coverage rose
+from 29 to 30. The union stayed at 35. Across all 104 original hashes,
+default and strict each kept 20 successes and compatible kept 21.
+Every earlier success retained its bytes and receipt.
+
+The additional three-page copy kept four such definitions with
+22 uses, ten page streams, five local bookmarks and all 40 widget
+drawings in their logical positions. It removed 27 editable fields,
+40 widgets and 27 alternate names. There were no field or widget
+events, blank rectangles or empty markers. On verified inert controls
+the public RGB output matched ordinary PDFium rendering. All pixel
+differences occurred inside drawings.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,505,496 | 0 | 0 | 0 |
+| 1.5 | 3,383,577 | 366 | 0 | 1 |
+| 2 | 6,016,932 | 15 | 0 | 1 |
+| 3 | 13,534,308 | 767 | 0 | 1 |
+
+Separately, plain and packed constructed forms matched exactly at
+all four scales.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

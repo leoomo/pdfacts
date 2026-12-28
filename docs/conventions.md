@@ -3536,6 +3536,22 @@ Other name collections, embedded files, script indexes, remote jumps,
 action chains and ambiguous ownership still prevent a static copy.
 Retained web links can still be clicked. No action runs during copying.
 
+### Exact custom text roles in static copies (#417)
+
+A static copy can keep escaped spaces in the keys of a verified
+indirect structure role map and in a structure element's matching
+`/S` name. Compare decoded name bytes exactly, including leading,
+trailing and repeated spaces. Do not trim or normalize the label.
+Require printable UTF-8 with a non-space character, no replacement
+character and valid hex escapes. The name after the slash may use
+at most 254 written bytes and 127 decoded bytes.
+
+Each such key, even if unused, must map directly to `/P`, `/Span`,
+`/Sect`, `/H` or `/H1` through `/H6`. The target cannot itself be
+remapped. Check the associations and reading order again after saving.
+This allowance does not extend to other names or change how form
+elements are identified.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
