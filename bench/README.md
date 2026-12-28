@@ -423,7 +423,11 @@ child slot in the saved reading order. Its mark must identify the actual
 page and the next appended parent-array entry in paint order. Check that
 entry's owner and the identifier in the placement command, even when
 the widget is blank. Static copies also retain existing logical marks in
-their original page and parent slots. The gate does not judge the meaning
+their original page and parent slots. For page marks outside the logical
+order, compare the owners in page and slot order as a single graph with
+the role and class maps. Check shared owners, ancestors, figure text and
+layout across renumbering. Continue to count isolated empty positions
+separately. The gate does not judge the meaning
 of tags or decide whether a saved appearance expresses the field value.
 
 For each static success, check the inert input before accepting a new

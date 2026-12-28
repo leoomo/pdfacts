@@ -220,13 +220,14 @@ def _page_marks(pdf):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
-        return {}, {}
+        return {}, {}, ()
     rows = _parents(tree)
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
     anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
     _require(len(anchors) == len(pdf.pages), "duplicate structure page")
     marks = _logical_marks(elements, anchors, rows)
+    detached = {}
     slots = {}
     seen_keys = set()
     for index, page in enumerate(pdf.pages):
@@ -235,7 +236,20 @@ def _page_marks(pdf):
         seen_keys.add(key)
         row = rows.get(key)
         _require(isinstance(row, qpdf_engine.Array), "invalid page row")
-        missing = {i for i, elem in enumerate(row) if elem is not None}
+        missing = set()
+        for mcid, elem in enumerate(row):
+            if elem is None:
+                continue
+            missing.add(mcid)
+            address = index, key, mcid
+            if address not in marks:
+                _require(
+                    isinstance(elem, qpdf_engine.Dictionary)
+                    and elem.is_indirect
+                    and elem.objgen not in logical,
+                    "invalid detached page marks",
+                )
+                detached[address] = elem
         for item in qpdf_engine.parse_content_stream(page):
             if str(item.operator) != "BDC":
                 continue
@@ -276,7 +290,13 @@ def _page_marks(pdf):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    return slots, marks
+    # Several positions can name a single detached owner. Compare its
+    # whole branch once, including back-references and the mappings that
+    # interpret its role and class. Page references stop at page positions.
+    if not detached:
+        return slots, marks, ()
+    roots = (tree.get("/RoleMap"), tree.get("/ClassMap"), *detached.values())
+    return slots, marks, (tuple(detached), fingerprint(roots, anchors=anchors))
 
 
 def _placement_marks(src, dst):
@@ -588,9 +608,10 @@ def verify_placements(data, answer):
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         if answer.static_loss is not None:
-            slots, original = _page_marks(src)
-            saved_slots, saved = _page_marks(dst)
+            slots, original, detached = _page_marks(src)
+            saved_slots, saved, saved_detached = _page_marks(dst)
             _require(slots == saved_slots, "changed isolated text slots")
+            _require(detached == saved_detached, "changed detached page marks")
             # _placement_marks checked each added MCID at its actual logical
             # position. All remaining references must be carried over exactly.
             _require(

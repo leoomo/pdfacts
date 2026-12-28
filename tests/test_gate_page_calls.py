@@ -256,3 +256,70 @@ def test_existing_mark_on_page_without_widgets():
         doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
     with pytest.raises(gate.VerificationError, match="existing mark owner"):
         gate.verify_placements(data, replace(result, data=out.getvalue()))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "renumber",
+        "figure",
+        "alternative",
+        "layout",
+        "role",
+        "class",
+        "content",
+        "mark order",
+        "ancestor",
+        "slot",
+        "owner",
+        "split",
+        "page",
+    ],
+)
+def test_detached_page_content_retains_its_own_graph(packed, change):
+    import io
+
+    import pikepdf as q
+
+    from test_static_detached_marks import detached, snapshot, source
+
+    data = source(detached(), packed)
+    result = snapshot(data)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        tree = doc.Root.StructTreeRoot
+        row = tree.ParentTree.Nums[1]
+        assert row[3].objgen == row[4].objgen
+        if change == "renumber":
+            assert row[3].objgen != (54, 0)
+            gate.verify_placements(data, result)
+            return
+        if change == "figure":
+            row[2].ActualText = q.String("New text")
+        elif change == "alternative":
+            del row[2].Alt
+        elif change == "layout":
+            row[2].A.BBox[3] = 16
+        elif change == "role":
+            tree.RoleMap.BodyText = q.Name.Span
+        elif change == "class":
+            tree.ClassMap.Body.LineHeight = 14
+        elif change == "content":
+            row[3].K[0] = 42
+        elif change == "mark order":
+            row[3].K = q.Array([3, 4])
+        elif change == "ancestor":
+            row[3].P.K = q.Array([row[3], row[5].P])
+        elif change == "slot":
+            row[4], row[5] = row[5], row[4]
+        elif change == "owner":
+            row[4] = row[5]
+        elif change == "split":
+            row[4] = doc.make_indirect(q.Dictionary(row[3]))
+            assert row[4].objgen != row[3].objgen
+        else:
+            row[5].Pg = doc.pages[1].obj
+        out = io.BytesIO()
+        doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+    with pytest.raises(gate.VerificationError, match="detached page marks"):
+        gate.verify_placements(data, replace(result, data=out.getvalue()))
