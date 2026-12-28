@@ -500,6 +500,16 @@ nonprinting widget in its forms overlay even with the print flag set.
 The gate also checks each original widget's visibility flags independently.
 These comparisons do not predict the output of a physical printer.
 
+The gate keeps all four calls on all files. A success outside the
+eligible group fails the run. The receipt retains that outcome, and
+the gate excludes it from coverage and control construction. Only a
+fully accepted run with eligible inputs prints rates. The denominator
+includes every eligible refusal. The union counts each eligible input
+once across modes. Static display and print totals count each successful
+static input once per scale, even when different modes or originals
+share a control. Each view must report complete, consistent regional
+counts. The peak is the maximum absolute RGB channel change.
+
 For a diagnostic run, `--scales 1` measures just one scale. The gate
 records missing required scales as gaps and exits with status 1 if the
 run is otherwise successful. Full acceptance requires every page in both

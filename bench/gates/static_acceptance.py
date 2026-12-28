@@ -1823,6 +1823,65 @@ def git_dir() -> Path:
     return Path(found.stdout.strip())
 
 
+def _complete_regions(counts: dict, pages: int) -> bool:
+    """A missing measurement must not turn into zero in the coverage totals."""
+    regions = ("saved", "drawn", "blank", "outside")
+    metrics = (*regions, "pages", "pixels", "changed", "shared changed", "max channel")
+    if any(type(counts.get(k)) is not int or counts[k] < 0 for k in metrics):
+        return False
+    return (
+        counts["pages"] == pages
+        and counts["pixels"] > 0
+        and counts["changed"] <= counts["pixels"]
+        and counts["max channel"] <= 255
+        and bool(counts["max channel"]) == bool(counts["changed"])
+        # Shared changes already fail the comparison. Only disjoint
+        # changes may be summed without counting a pixel twice.
+        and counts["shared changed"] == 0
+        and sum(counts[k] for k in regions) == counts["changed"]
+    )
+
+
+def _coverage(receipt: dict) -> None:
+    """Summarize accepted originals once each, regardless of control reuse."""
+    stats = receipt["stats"]
+    eligible = stats["eligible"]
+    if not receipt["full acceptance"]:
+        print("Diagnostic counts only. Coverage was not accepted.")
+        return
+    if not eligible:
+        print("No eligible inputs.")
+        return
+    print(
+        "Accepted coverage | "
+        + " | ".join(
+            f"{mode} {stats[mode]}/{eligible} ({stats[mode] / eligible:.1%})"
+            for mode in (*MODES, "union")
+        )
+    )
+    print(f"Eligible inputs refused in every mode | {eligible - stats['union']}")
+    static = [
+        receipt["visuals"][record["visual"]]
+        for entry in receipt["inputs"].values()
+        if (record := entry["modes"]["static"])["outcome"] == "success"
+    ]
+    if not static:
+        return
+    for view, label in (("scales", "display"), ("print scales", "print")):
+        for scale in receipt["options"]["scales"]:
+            total = Counter()
+            peak = 0
+            for visual in static:
+                counts = visual[view][str(scale)]
+                total.update(counts)
+                peak = max(peak, counts["max channel"])
+            print(
+                f"static {label} {scale:g}x | {total['pages']} pages | {total['pixels']} pixels"
+                f" | saved {total['saved']} | drawn {total['drawn']} | blank {total['blank']}"
+                f" | shared {total['shared changed']} | outside {total['outside']} | peak {peak}"
+            )
+
+
 def aggregate(receipt: dict) -> None:
     """What is printed: counts and classes only, never a name or a text."""
     environment = receipt["environment"]
@@ -1841,8 +1900,10 @@ def aggregate(receipt: dict) -> None:
             for entry in receipt["inputs"].values()
             if entry["modes"][mode]["outcome"] != "success"
         )
-        print(f"{mode}: {stats[mode]} success; refusals: {dict(sorted(refusals.items()))}")
-    print(f"union: {stats['union']} inputs complete in at least one mode")
+        print(
+            f"{mode} | {stats[mode]} eligible successes | refusals {dict(sorted(refusals.items()))}"
+        )
+    _coverage(receipt)
     print(
         "default and strict: identical on every input"
         if receipt["default strict identical"]
@@ -2003,13 +2064,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # The four calls over every input, each result verified where it is a
     # success; the union of the inputs that complete in at least one mode.
+    successes = Counter()
     union: set[str] = set()
     for key, data in inputs.items():
         entry: dict = {"group": classified[key], "modes": {}}
         for mode in MODES:
             record = run_mode(data, mode)
             if record["outcome"] == "success":
-                union.add(key)
+                if classified[key] == "eligible":
+                    successes[mode] += 1
+                    union.add(key)
+                else:
+                    failures.append(f"{mode} {key}: success outside the eligible group")
                 failures.extend(f"{mode} {key}: {one}" for one in record["verifications"])
             elif record["outcome"] == "unexpected":
                 failures.append(f"{mode} {key}: unexpected {record['class']}")
@@ -2037,12 +2103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     receipt["stats"] = {
         "inputs": len(inputs),
         **{group: groups.get(group, 0) for group in GROUPS},
-        **{
-            mode: sum(
-                1 for e in receipt["inputs"].values() if e["modes"][mode]["outcome"] == "success"
-            )
-            for mode in MODES
-        },
+        **{mode: successes[mode] for mode in MODES},
         "union": len(union),
     }
 
@@ -2051,6 +2112,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # independently; a control that cannot be verified is a gap, and a gap
     # withholds a full acceptance.
     for key, entry in receipt["inputs"].items():
+        if entry["group"] != "eligible":
+            continue
         data = inputs[key]
         for mode in MODES:
             record = entry["modes"][mode]
@@ -2188,7 +2251,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for view in ("scales", "print scales"):
                 for scale in scales:
                     counts = visual.get(view, {}).get(str(scale), {})
-                    if counts.get("pages") != len(facts) or not counts.get("pixels"):
+                    if not _complete_regions(counts, len(facts)):
                         missing_results.append(f"{view} {scale}")
             if missing_results:
                 receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
