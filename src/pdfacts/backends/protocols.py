@@ -212,17 +212,41 @@ class OffAppearance:
 
 
 @dataclass(frozen=True, slots=True)
+class FlatPlacement:
+    """The target rectangle and, for saved art, the bounds after the Form matrix."""
+
+    target: Box
+    source: Box | None
+
+    def fit(self) -> tuple[float, float, float, float]:
+        """Scale and translate a saved appearance in default user space."""
+        if self.source is None:
+            raise ValueError("no saved appearance to fit")
+        left, bottom, right, top = self.source
+        x0, y0, x1, y1 = self.target
+        sx, sy = (x1 - x0) / (right - left), (y1 - y0) / (top - bottom)
+        return sx, sy, x0 - sx * left, y0 - sy * bottom
+
+
+@dataclass(frozen=True, slots=True)
 class FlatWidget:
     """A selected stream, a proposed drawing, or neither pending blank checks."""
 
     index: int
     widget: tuple[int, int]
     owner: tuple[int, int]
-    stream: tuple[int, int] | None
-    placement: bytes
+    artwork: tuple[int, int] | OffAppearance | None
+    placement: FlatPlacement
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
-    generated: OffAppearance | None = None
+
+    @property
+    def stream(self) -> tuple[int, int] | None:
+        return self.artwork if isinstance(self.artwork, tuple) else None
+
+    @property
+    def generated(self) -> OffAppearance | None:
+        return self.artwork if isinstance(self.artwork, OffAppearance) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +302,7 @@ class StaticEvidence:
     discarded_empty_extensions: int = 0
 
 
-class NormalizedMarker(NamedTuple):
+class AppearanceBinding(NamedTuple):
     """The input widget and the output resource binding on the same page."""
 
     page: int
@@ -293,7 +317,7 @@ class Flattened:
     expected: bytes
     # Page index and placement names, independent of save-time object numbers.
     grouped: tuple[tuple[int, tuple[str, ...]], ...]
-    generated: tuple[tuple[int, str, OffAppearance], ...] = ()
+    generated: tuple[tuple[AppearanceBinding, OffAppearance], ...] = ()
     # Structure-only annotation key, page index and original marked-content ID.
     retained: tuple[int, int, int] | None = None
     # None outside static mode. An empty static plan still requires verification.
@@ -301,7 +325,7 @@ class Flattened:
     # Includes definitions proven to have no incoming references.
     action_objects: frozenset[tuple[int, int]] = frozenset()
     static: StaticEvidence | None = None
-    normalized: tuple[NormalizedMarker, ...] = ()
+    normalized: tuple[AppearanceBinding, ...] = ()
 
 
 class FormWriter(Protocol):
