@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
-import hashlib
 import io
 import json
 import math
@@ -62,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 
 from gates.m4a import commit_argument  # noqa: E402
+from gates.static_copy import VerificationError, fingerprint, sha, verify_placements  # noqa: E402
 
 MANIFEST = ROOT / "bench" / "corpus" / "manifest.csv"
 MODES = ("default", "strict", "compatible", "static")
@@ -112,14 +112,6 @@ NAVIGATION_KEYS = (
     "/OpenAction",
     "/PageLayout",
 )
-
-
-class VerificationError(Exception):
-    """One failed check of a copy or a control; the message says which."""
-
-
-def sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def outcome_class(detail: str) -> str:
@@ -471,6 +463,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     again = pdfacts.EditSession(data).add(operation).apply()
     if again != answer:
         raise VerificationError("a repeated write is not identical")
+    verify_placements(data, answer)
     before = action_inventory(data)
     with pdfacts.open(data) as original, pdfacts.open(answer.data) as copy:
         if original.page_count != copy.page_count or copy.page_count != answer.page_count:
@@ -582,11 +575,6 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     for key, count in expected.items():
         if record["loss"][key] != count:
             raise VerificationError(f"the loss receipt does not agree with the file on {key}")
-    # A normalized marker keeps its stored bytes: the input's appearance
-    # stream, without a Form subtype, survives as one with it in the copy.
-    for page_index, position in record["loss"]["normalized_markers"]:
-        if not marker_normalized(data, answer.data, page_index, position):
-            raise VerificationError("a normalized marker's bytes did not survive")
 
 
 def _kinds(found, index: int) -> list[str]:
@@ -705,69 +693,6 @@ def detached_widget_lists(data: bytes) -> int:
                 if members in wanted:
                     count += 1
     return count
-
-
-def marker_normalized(data: bytes, output: bytes, page_index: int, position: int) -> bool:
-    """That one widget's nonpainting text appearance survived into the copy
-    as a stream with the Form subtype added: the stored bytes match."""
-    with qpdf_engine.open(
-        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
-    ) as pdf:
-        annots = pdf.pages[page_index].obj.get("/Annots", [])
-        stream = annots[position].AP.N
-        raw = stream.read_raw_bytes()
-        if stream.get("/Subtype") == qpdf_engine.Name.Form:
-            return False
-    with qpdf_engine.open(
-        io.BytesIO(output), inherit_page_attributes=False, attempt_recovery=False
-    ) as pdf:
-        for obj in pdf.objects:
-            if (
-                isinstance(obj, qpdf_engine.Stream)
-                and obj.get("/Subtype") == qpdf_engine.Name.Form
-                and obj.read_raw_bytes() == raw
-            ):
-                return True
-    return False
-
-
-def fingerprint(obj, skip: frozenset[str] = frozenset(), decode: bool = False) -> tuple:
-    """A fingerprint of an object graph: sharing by first visit, keys without
-    /Length, stream bytes hashed, scalars as written. Keys in `skip` are left
-    out of every dictionary. Streams hash their decoded content where
-    `decode` holds, their stored bytes otherwise."""
-    seen: dict = {}
-
-    def entry(obj):
-        prefix = None
-        if getattr(obj, "is_indirect", False):
-            if obj.objgen in seen:
-                return ("ref", seen[obj.objgen])
-            seen[obj.objgen] = prefix = len(seen)
-        if isinstance(obj, (qpdf_engine.Stream, qpdf_engine.Dictionary)):
-            digest = None
-            if isinstance(obj, qpdf_engine.Stream):
-                try:
-                    digest = sha(obj.read_bytes() if decode else obj.read_raw_bytes())
-                except Exception:  # noqa: BLE001 - an undecodable stream, on both sides alike
-                    digest = sha(obj.read_raw_bytes())
-            return (
-                prefix,
-                "dict",
-                digest,
-                tuple(
-                    (key, entry(obj[key]))
-                    for key in sorted(obj.keys())
-                    if key != "/Length" and key not in skip
-                ),
-            )
-        if isinstance(obj, qpdf_engine.Array):
-            return (prefix, "array", tuple(entry(child) for child in obj))
-        if isinstance(obj, (qpdf_engine.Name, qpdf_engine.String)):
-            return (prefix, str(obj._type_code), bytes(obj))
-        return (prefix, str(obj))
-
-    return entry(obj)
 
 
 def same_copy(first: bytes, second: bytes) -> str | None:

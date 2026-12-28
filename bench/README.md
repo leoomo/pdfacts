@@ -377,6 +377,17 @@ surviving navigation digest with pages keyed by position, and — for a static
 copy — its `StaticLoss` against counts read independently of it: fields,
 widgets, blanks, tooltips, retained links, live and discarded bookmarks.
 
+For each success the gate also compares the original page streams in order,
+then reads only the writer's unfiltered placement commands. It resolves
+each call in that page's resources, compares the selected saved drawing and
+its resources, and accounts for blank slots, normalized markers and generated
+drawings in annotation order. A matching stream elsewhere cannot stand in for
+the one called. Projecting the four corners through the Form and page matrices
+must recover the widget rectangle to one millionth of a page unit, or two
+millionths for a generated box whose size and position round separately.
+This checks placement independently of rendering, including invisible marks.
+It does not decide whether a saved appearance expresses the field value.
+
 Before any rendering or reuse of a computed visual, both controls are
 compared against the files they were built from: every page and annotation
 of each side is visited, and only the slots the inerting strips are lifted

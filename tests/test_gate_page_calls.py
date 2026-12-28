@@ -74,3 +74,29 @@ def test_check_the_form_transform_before_the_placement(matrix):
     source[7] = source[7].replace(b"/BBox", b"/Matrix [" + matrix + b"] /BBox")
     result = gate.run_mode(build(source, 1), "static")
     assert result["outcome"] == "success" and not result["verifications"]
+
+
+def test_a_blank_slot_cannot_acquire_a_drawing():
+    data = build(objects(all_blank=True), 1)
+    operation = p.FlattenForms(mode="static")
+    blank = p.EditSession(data).add(operation).apply()
+    painted = p.EditSession(build(objects(), 1)).add(operation).apply()
+    gate.verify_placements(data, blank)
+    with pytest.raises(gate.VerificationError, match="extra placement"):
+        gate.verify_placements(data, replace(blank, data=painted.data))
+
+
+@pytest.mark.parametrize("kind", ["generated", "marker"])
+def test_a_receipt_names_the_source_object_at_that_position(kind):
+    mode, make = ("compatible", missing) if kind == "generated" else ("static", slots)
+    data = build(make(), 1)
+    result = p.EditSession(data).add(p.FlattenForms(mode=mode)).apply()
+    if kind == "generated":
+        (ref,) = result.generated_appearances
+        result = replace(result, generated_appearances=(replace(ref, object_number=99),))
+    else:
+        (ref,) = result.static_loss.normalized_markers
+        loss = replace(result.static_loss, normalized_markers=(replace(ref, object_number=99),))
+        result = replace(result, static_loss=loss)
+    with pytest.raises(gate.VerificationError, match="placement check failed: wrong"):
+        gate.verify_placements(data, result)

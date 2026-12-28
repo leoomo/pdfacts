@@ -560,9 +560,14 @@ def test_a_normalized_marker_keeps_its_bytes():
     record = gate.run_mode(data, "static")
     assert record["outcome"] == "success"
     (marker,) = record["loss"]["normalized_markers"]
-    assert gate.marker_normalized(data, record["_data"], marker[0], marker[1]) is True
-    # The input's own stream, without the Form subtype, is not one yet.
-    assert gate.marker_normalized(data, data, marker[0], marker[1]) is False
+    assert marker[:2] == [0, 1]
+    assert not record["verifications"]
+    # The input has no placement calls and cannot serve as its own copy.
+    from dataclasses import replace
+
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+    with pytest.raises(gate.VerificationError, match="placement"):
+        gate.verify_placements(data, replace(result, data=data))
 
 
 def test_a_detached_widget_list_is_counted():
