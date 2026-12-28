@@ -3529,6 +3529,7 @@ class _StaticCopy:
         self.bound = set()
         self.labels = 0
         self.definitions = set()
+        self.stream_actions = set()
         self.bindings = []
         self.incoming = Counter()
         self.containers = set()
@@ -3621,6 +3622,7 @@ class _StaticCopy:
         uses = Counter(row.action for row in self.bindings)
         _static_check(
             uses.keys() <= self.definitions
+            and all(uses[r] == 1 for r in self.stream_actions)
             and all(self.incoming[r] == uses[r] for r in self.definitions)
             and len({(row.action, row.event) for row in self.bindings}) == len(uses),
             "shared or unverified static action",
@@ -4224,12 +4226,43 @@ class _StaticCopy:
                 and written.keys() <= {b"/S", b"/JS", b"/Type"}
                 and written.get(b"/Type", b"/Action") == b"/Action"
                 and written.get(b"/S") == b"/JavaScript"
-                and written.get(b"/JS") is _RAW_OTHER
-                and isinstance(obj.get("/JS"), pikepdf.String)
-                and not obj.JS.is_indirect,
+                and b"/JS" in written,
                 "unsupported static action definition",
             )
+            self._payload(ref, written[b"/JS"], obj.get("/JS"))
             self.definitions.add(ref)
+
+    def _payload(self, ref, token, value):
+        """Check storage only. Never interpret, execute or return the script."""
+        error = "unsupported static action definition"
+        if isinstance(value, pikepdf.String):
+            _static_check(token is _RAW_OTHER and not value.is_indirect, error)
+            return
+        _static_check(
+            isinstance(value, pikepdf.Stream)
+            and value.is_indirect
+            and _strict_ref_pair(token) == value.objgen,
+            error,
+        )
+        # The complete graph walk must find exactly one reference to
+        # this stream. The definition must in turn have one live trigger.
+        self._exclusive(value)
+        self.stream_actions.add(ref)
+        written = self.raw.dict_at(value.objgen)
+        _static_check(
+            written.keys() <= {b"/Length", b"/Filter"}
+            and (
+                b"/Filter" not in written
+                or written[b"/Filter"] in (b"/FlateDecode", [b"/FlateDecode"])
+            ),
+            error,
+        )
+        limit = min(8 * 1024 * 1024, self.remaining)
+        _static_check(0 < _static_integer(value, written, "/Length") <= limit, error)
+        _check_decode_refs(value, self.raw)
+        data, _, _ = _stream_under_bound(value, limit, _Filters(), complete=True)
+        _static_check(data, error)
+        self.remaining -= len(data)
 
     @staticmethod
     def _layout(attr, keys):
@@ -4468,7 +4501,7 @@ class _StaticCopy:
         ref = obj.objgen
         _static_check(
             isinstance(aa, dict)
-            and aa.keys() <= {b"/K", b"/F"}
+            and aa.keys() <= {b"/K", b"/F", b"/V"}
             and isinstance(obj.AA, pikepdf.Dictionary)
             and not obj.AA.is_indirect
             and (aa or ref in self.widgets and ref not in self.terminals and "/AA" in obj.Parent),

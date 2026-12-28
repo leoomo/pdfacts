@@ -131,6 +131,7 @@ def test_extra_edges_in_detached_objects_fail(extra):
     "payload",
     [
         b"bad",
+        zlib.compress(b""),
         zlib.compress(PAYLOAD)[:-1],
         zlib.compress(PAYLOAD) + b"extra",
         zlib.compress(b"x" * (8 * 1024 * 1024 + 1)),
