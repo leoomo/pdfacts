@@ -118,6 +118,10 @@ may break callers.
   field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
   triggers still use `Edited.removed_actions`. Other modes are unchanged.
 
+- Static snapshots can retain HTTP and HTTPS page links with verified
+  UTF-8 Latin domains (#473). The links remain clickable and their
+  original bytes survive. The writer never follows them.
+
 - Static snapshots preserve verified empty span positions outside the
   reading order (#471). `StaticLoss.isolated_text_slots` reports how
   many positions lack a physical mark. It defaults to zero.

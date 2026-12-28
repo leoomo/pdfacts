@@ -1184,3 +1184,15 @@ def test_named_page_property_marks_are_not_gaps():
     record = gate.run_mode(build(o, 1), "static")
     assert record["outcome"] == "success" and not record["verifications"]
     assert record["loss"]["isolated_text_slots"] == 0
+
+
+def test_latin_web_domain_is_checked_without_disclosing_the_target():
+    from test_static_navigation import web_input
+
+    data = web_input("https://café.invalid/sentinel".encode())
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success" and not record["verifications"]
+    assert record["loss"]["retained_links"] == 1
+    record.pop("_data")
+    receipt = json.dumps(record, ensure_ascii=False)
+    assert "sentinel" not in receipt and "invalid" not in receipt

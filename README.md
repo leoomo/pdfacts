@@ -601,7 +601,10 @@ the latest saved artwork and reports the current form actions it
 removes. The copy has no revision history. Keep the original.
 
 **Web links can still be clicked in a static copy.** No link is
-followed while making it. Check `loss.retained_links` for the number
+followed while making it. Supported HTTP and HTTPS links can include
+UTF-8 Latin letters in the domain. The copy keeps the original bytes.
+Different viewers may display the same domain differently.
+Check `loss.retained_links` for the number
 of remaining link annotations and `loss.retained_bookmarks` for the
 number of live bookmarks. The counts do not disclose the targets.
 `loss.discarded_bookmarks` counts obsolete entries that the input

@@ -292,3 +292,100 @@ def test_a_catalog_view_does_not_authorize_an_unrelated_action_key():
     o[30] = b"<< /S /GoTo /D [3 0 R /Fit] >>"
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(o, 1))
+
+
+def web_input(address, *, extra=b""):
+    o = navigation()
+    uri = b"<" + address.hex().encode("ascii") + b">"
+    o[19] = o[19].replace(b"(https://example.invalid/sentinel)", uri + b" " + extra)
+    return build(o, 1)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://café.invalid/path?query=%C3%A9#section",
+        "http://MÜNCHEN.invalid",
+        "https://são-1.école.invalid?x=3",
+        "https://tést.invalid#q",
+        "https://" + "é" * 63 + ".invalid",
+        "http://á.invalid/" + "p" * (4096 - len("http://á.invalid/".encode())),
+    ],
+)
+def test_static_latin_domain_keeps_the_exact_string(address):
+    raw = address.encode()
+    data = web_input(raw)
+    answer = snapshot(data)
+    assert answer == snapshot(data)
+    assert address not in repr(answer) and answer.static_loss.retained_links == 1
+    with q.open(io.BytesIO(answer.data), attempt_recovery=False) as doc:
+        assert bytes(doc.pages[0].obj.Annots[0].A.URI) == raw
+        assert not doc.get_warnings()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "cafe\u0301.invalid",
+        "cаfé.invalid",  # Cyrillic a
+        "a😀.invalid",
+        "café。invalid",
+        "café..invalid",
+        "-café.invalid",
+        "café-.invalid",
+        "á.invalid.",
+        "user@é.invalid",
+        "é.invalid:80",
+        "á%2e.invalid",
+        "á.invalid\\other.invalid",
+        "é.invalid/ü",
+        "é.invalid?x=é",
+        "é.invalid# á",
+        "example.invalid?é.invalid",
+        "é" * 64 + ".invalid",
+        "á.invalid/" + "a" * (4097 - len("https://á.invalid/".encode())),
+        b"e\xc0\xaf.invalid",
+        b"\xe9.invalid",
+        b"\xc3\xa9.invalid/\0",
+    ],
+)
+def test_non_ascii_links_require_a_plain_latin_host(suffix):
+    raw = suffix if isinstance(suffix, bytes) else suffix.encode()
+    with pytest.raises(p.FlattenFailedError, match="unverified static navigation"):
+        snapshot(web_input(b"https://" + raw))
+
+
+@pytest.mark.parametrize("mode", [None, "strict", "compatible"])
+def test_other_modes_keep_their_navigation_rules(mode):
+    op = p.FlattenForms() if mode is None else p.FlattenForms(mode=mode)
+    with pytest.raises(p.FlattenFailedError):
+        p.EditSession(web_input("https://café.invalid".encode())).add(op).apply()
+
+
+@pytest.mark.parametrize("extra", [b"/Next 10 0 R", b"/Other true"])
+def test_utf8_domain_does_not_authorize_other_actions(extra):
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(web_input("http://über.invalid".encode(), extra=extra))
+
+
+def test_changed_latin_domain_on_reopen_is_rejected(monkeypatch):
+    write = QpdfDocument.write_flattened
+    raw = "https://café.invalid/".encode()
+    changed = "https://cafè.invalid/".encode()
+    calls = []
+
+    def substitute(*args):
+        written = write(*args)
+        with q.open(io.BytesIO(written.data), attempt_recovery=False) as doc:
+            link = doc.pages[0].obj.Annots[0]
+            assert bytes(link.A.URI) == raw
+            link.A.URI = q.String(changed)
+            out = io.BytesIO()
+            doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+            calls.append(True)
+            return replace(written, data=out.getvalue())
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", substitute)
+    with pytest.raises(p.FlattenFailedError, match="differ from plan"):
+        snapshot(web_input(raw))
+    assert calls == [True]

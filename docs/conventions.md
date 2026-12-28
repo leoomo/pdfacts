@@ -3229,9 +3229,17 @@ ordinary calls unchanged.
 - The remaining page annotations must be indirect links with known
   owners and no additional events. Keep an existing link without a
   target inert. Permit one destination or one separately owned action.
-  Keep a web action only on a link, with a direct printable ASCII HTTP
-  or HTTPS address of at most 4,096 bytes and no image map. Never
-  fetch or follow it. **The link can still be clicked in the copy.**
+  Keep a web action only on a link, with a direct HTTP or HTTPS address
+  of at most 4,096 bytes and no image map. Never fetch or follow it.
+  **The link can still be clicked in the copy.**
+- Keep the existing printable ASCII addresses. For a non-ASCII address
+  (#473, approved 2026-12-28), require a canonical UTF-8 host in NFC.
+  Use dot-separated labels of 1 to 63 characters. Allow Latin uppercase
+  and lowercase letters, ASCII digits and interior hyphens only.
+  Exclude credentials, ports and escapes in this authority. Require
+  printable ASCII without spaces after the host, beginning with a slash,
+  question mark or number sign if present. Preserve the string bytes
+  exactly. Readers may display the host differently.
 - For local navigation require the actual page in this document, a
   supported view (`Fit`, `FitH`, `FitV` or `XYZ`) and literal parameters.
   Names must be unique strings in a single sorted destination leaf.

@@ -12,6 +12,7 @@ import json
 import math
 import re
 import sys
+import unicodedata
 import warnings
 import zlib
 from collections import Counter
@@ -3324,6 +3325,37 @@ def _unit_component(token, value):
     return isinstance(token, _RawNumber) and _number(value) is not None and 0 <= value <= 1
 
 
+def _web_address(value: bytes) -> bool:
+    """Check the stored bytes without resolving or rewriting the target."""
+    if len(value) > 4096 or not value.startswith((b"http://", b"https://")):
+        return False
+    if value.isascii():
+        return bool(value.split(b"/", 3)[2]) and all(32 < c < 127 for c in value)
+
+    # Only the host can use UTF-8. Exclude credentials, ports and escapes
+    # from that authority and keep every suffix byte printable ASCII.
+    match = re.fullmatch(rb"([^/?#]+)(?:[/?#][!-~]*)?", value.split(b"//", 1)[1])
+    if not match:
+        return False
+    try:
+        host = match[1].decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not unicodedata.is_normalized("NFC", host):
+        return False
+    for label in host.split("."):
+        if not 1 <= len(label) <= 63 or label.startswith("-") or label.endswith("-"):
+            return False
+        for char in label:
+            if char == "-" or char.isascii() and char.isalnum():
+                continue
+            if unicodedata.category(char) not in ("Lu", "Ll") or not unicodedata.name(
+                char, ""
+            ).startswith("LATIN "):
+                return False
+    return True
+
+
 class _StaticNavigation:
     """Bind the saved navigation to pages and reject unaccounted incoming edges.
 
@@ -3637,13 +3669,7 @@ class _StaticNavigation:
                 and isinstance(action.get("/URI"), pikepdf.String)
                 and not action.URI.is_indirect
             )
-            value = bytes(action.URI)
-            _nav_check(
-                len(value) <= 4096
-                and value.startswith((b"http://", b"https://"))
-                and value.split(b"/", 3)[2]
-                and all(32 < c < 127 for c in value)
-            )
+            _nav_check(_web_address(bytes(action.URI)))
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind
