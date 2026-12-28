@@ -185,3 +185,74 @@ def test_reversed_logical_pages_keep_distinct_page_local_ids(branching, mode):
     data = build(tagged(branching=branching), 1)
     record = gate.run_mode(data, mode)
     assert record["outcome"] == "success" and not record["verifications"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["id", "page", "parent", "order", "representation", "bare", "role", "extra", "renumber"],
+)
+def test_retained_content_still_belongs_to_the_original_slot(change):
+    import io
+
+    import pikepdf as q
+
+    from test_flatten_static_blank import snapshot
+    from test_flatten_tagged import tagged
+
+    data = build(tagged(branching=True), 1)
+    result = snapshot(data)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        tree = doc.Root.StructTreeRoot
+        if change == "renumber":
+            assert tree.K.objgen != (21, 0)
+            gate.verify_placements(data, result)
+            return
+        kids = tree.K.K
+        first, second = kids[2], kids[0]
+        if change == "id":
+            second.K.MCID = 66
+        elif change == "page":
+            second.K.Pg = doc.pages[0].obj
+        elif change == "parent":
+            tree.ParentTree.Nums[1][1] = second
+        elif change == "order":
+            kids[0], kids[2] = first, second
+        elif change == "representation":
+            second.Pg = second.K.Pg
+            second.K = 1
+        elif change == "bare":
+            first.K = 0
+        elif change == "role":
+            second.S = q.Name.Span
+        elif change == "extra":
+            second.K = q.Array([second.K, second.K])
+        out = io.BytesIO()
+        doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+    with pytest.raises(gate.VerificationError):
+        gate.verify_placements(data, replace(result, data=out.getvalue()))
+
+
+def test_existing_mark_on_page_without_widgets():
+    import io
+
+    import pikepdf as q
+
+    from test_flatten_static_blank import snapshot
+    from test_flatten_tagged import tagged
+
+    o = tagged()
+    o[4] = o[4].replace(b"/Annots [12 0 R]", b"")
+    o[10] = o[10].replace(b"12 0 R ", b"")
+    o[21] = o[21].replace(b"24 0 R ", b"")
+    o[30] = o[30].replace(b"7 24 0 R ", b"")
+    del o[12], o[24]
+    data = build(o, 1)
+    result = snapshot(data)
+    gate.verify_placements(data, result)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        assert "/Annots" not in doc.pages[1].obj
+        doc.Root.StructTreeRoot.K.K[0].K.MCID = 0
+        out = io.BytesIO()
+        doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+    with pytest.raises(gate.VerificationError, match="existing mark owner"):
+        gate.verify_placements(data, replace(result, data=out.getvalue()))

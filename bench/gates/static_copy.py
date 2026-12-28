@@ -181,23 +181,60 @@ def _parents(tree):
     return entries
 
 
-def _isolated_slots(pdf):
-    """Compare the complete page mark inventory with each parent row.
+def _logical_marks(elements, anchors, rows):
+    """Join original integer and dictionary children to exact parent row slots."""
+    marks = {}
+    for path, owner in elements.items():
+        _require(isinstance(owner.get("/S"), qpdf_engine.Name), "invalid structure role")
+        default = owner.get("/Pg")
+        for slot, item in enumerate(_kids(owner)):
+            if isinstance(item, qpdf_engine.Dictionary):
+                if item.get("/Type") != qpdf_engine.Name.MCR:
+                    continue
+                _require("/Stm" not in item and "/StmOwn" not in item, "non-page mark")
+                explicit = item.get("/Pg")
+                page = explicit if explicit is not None else default
+                mcid = item.get("/MCID")
+                form = "explicit" if explicit is not None else "inherited"
+            else:
+                page, mcid, form = default, item, "integer"
+            where = anchors.get(getattr(page, "objgen", None))
+            fallback = anchors.get(getattr(default, "objgen", None))
+            _require(where and (default is None or fallback), "unknown logical page")
+            key = page.get("/StructParents")
+            row = rows.get(key) if type(key) is int else None
+            _require(
+                isinstance(row, qpdf_engine.Array)
+                and type(mcid) is int
+                and 0 <= mcid < len(row)
+                and getattr(row[mcid], "objgen", None) == owner.objgen,
+                "wrong existing mark owner",
+            )
+            address = where[1], key, mcid
+            _require(address not in marks, "repeated logical mark")
+            marks[address] = path, slot, bytes(owner.S), fallback, form
+    return marks
 
-    Parse BDC operands, including named property lists. Counting detached
-    leaves alone would also count spans that do have physical marks.
-    """
+
+def _page_marks(pdf):
+    """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
-        return {}
+        return {}, {}
     rows = _parents(tree)
-    logical = {e.objgen for _, e in logical_elements(tree)}
+    elements = dict(logical_elements(tree))
+    logical = {e.objgen for e in elements.values()}
     anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
+    _require(len(anchors) == len(pdf.pages), "duplicate structure page")
+    marks = _logical_marks(elements, anchors, rows)
     slots = {}
+    seen_keys = set()
     for index, page in enumerate(pdf.pages):
         key = page.obj.get("/StructParents")
+        _require(type(key) is int and key not in seen_keys, "invalid structure page key")
+        seen_keys.add(key)
         row = rows.get(key)
-        _require(type(key) is int and isinstance(row, qpdf_engine.Array), "invalid page row")
+        _require(isinstance(row, qpdf_engine.Array), "invalid page row")
         missing = {i for i, elem in enumerate(row) if elem is not None}
         for item in qpdf_engine.parse_content_stream(page):
             if str(item.operator) != "BDC":
@@ -239,7 +276,7 @@ def _isolated_slots(pdf):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    return slots
+    return slots, marks
 
 
 def _placement_marks(src, dst):
@@ -483,8 +520,16 @@ def verify_placements(data, answer):
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         if answer.static_loss is not None:
-            slots = _isolated_slots(src)
-            _require(slots == _isolated_slots(dst), "changed isolated text slots")
+            slots, original = _page_marks(src)
+            saved_slots, saved = _page_marks(dst)
+            _require(slots == saved_slots, "changed isolated text slots")
+            # _placement_marks checked each added MCID at its actual logical
+            # position. All remaining references must be carried over exactly.
+            _require(
+                len(saved) == len(original) + len(marks)
+                and all(saved.get(key) == value for key, value in original.items()),
+                "changed existing logical marks",
+            )
             _require(
                 len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
             )
