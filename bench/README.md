@@ -406,6 +406,15 @@ the widget is blank. This checks only the generated marks. The gate
 does not interpret the original page commands or judge the meaning of tags.
 It does not decide whether a saved appearance expresses the field value.
 
+For each static success, check the inert input before accepting a new
+or cached visual comparison. Each terminal field must have a distinct
+full name and at least one widget. Match every widget by page and
+annotation index to PDFium's forms overlay, including all widgets of
+a shared field. Compare the entire UTF-16 name in memory. An extra
+widget, a missing slot or an unreadable or conflicting name fails
+verification. The receipt and errors contain no field names. This
+checks field bindings. A saved drawing can still misrepresent a field value.
+
 Before any rendering or reuse of a computed visual, both controls are
 compared against the files they were built from: every page and annotation
 of each side is visited, and only the slots the inerting strips are lifted

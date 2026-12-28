@@ -1040,3 +1040,95 @@ def test_a_stream_payload_is_not_an_incoming_reference():
         "discarded_widget_lists": 1,
         "unlinked_widgets": 0,
     }
+
+
+def _shared_control():
+    """Two page slots share one nested field. Slot zero is a link."""
+    objects = action_form(actions=False)
+    objects[1] = objects[1].replace(b"6 0 R 5 0 R", b"11 0 R")
+    objects[2] = objects[2].replace(b"[3 0 R] /Count 1", b"[3 0 R 4 0 R] /Count 2")
+    objects[4] = objects[3].replace(b"5 0 R 6 0 R", b"6 0 R")
+    objects[3] = objects[3].replace(b"5 0 R 6 0 R", b"9 0 R 5 0 R")
+    objects[9] = b"<< /Subtype /Link /Rect [1 1 4 4] >>"
+    objects[10] = b"<< /Parent 11 0 R /FT /Tx /T <feff4e2d> /Kids [6 0 R 5 0 R] >>"
+    objects[11] = b"<< /T (group) /Kids [10 0 R] >>"
+    for num in (5, 6):
+        objects[num] = b"<< /Parent 10 0 R /Subtype" + objects[num].split(b"/Subtype", 1)[1]
+    return build(objects, 1)
+
+
+def test_overlay_binds_one_terminal_to_each_of_its_actual_slots():
+    data = _shared_control()
+    gate.verify_overlay(data)
+    gate.verify_overlay(build(action_form(actions=False), 1))
+
+
+@pytest.mark.parametrize("name", [b"(one)", b"()", b"(has.period)", b"<efbbbfff>", b"<610062>"])
+def test_overlay_rejects_ambiguous_names_even_when_artwork_survives(name):
+    objects = action_form(actions=False)
+    objects[6] = objects[6].replace(b"(two)", name)
+    with pytest.raises(gate.VerificationError, match="identity"):
+        gate.verify_overlay(build(objects, 1))
+
+
+def test_overlay_never_opens_forms_on_an_active_input(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("active input reached forms")
+
+    monkeypatch.setattr(gate.renderer.PdfDocument, "init_forms", forbidden)
+    with pytest.raises(gate.VerificationError, match="not inert"):
+        gate.verify_overlay(build(action_form(), 1))
+
+
+def test_overlay_checks_all_slots_before_visual_reuse(tmp_path, monkeypatch):
+    data = build(action_form(actions=False), 1)
+    corpus = pinned(monkeypatch, tmp_path, {"shared": data})
+    monkeypatch.setattr(gate, "git_state", lambda: ("a" * 40, False))
+
+    def conflict(control):
+        raise gate.VerificationError("overlay identity mismatch")
+
+    monkeypatch.setattr(gate, "verify_overlay", conflict)
+    out = tmp_path / "receipt.json"
+    status = gate.main(["--commit", "a" * 40, "--corpus", str(corpus), "--out", str(out)])
+    result = json.loads(out.read_text())
+    modes = result["inputs"][sha(data)]["modes"]
+    assert modes["strict"]["visual"] in result["visuals"]
+    assert modes["static"]["output"] == modes["strict"]["output"]
+    assert status == 1 and not result["full acceptance"]
+    assert any("overlay identity mismatch" in msg for msg in result["failures"])
+    assert "visual" not in modes["static"]
+
+
+@pytest.mark.parametrize(
+    ("pages", "reason"),
+    [
+        ([], "page count"),
+        ([{1: "group.中"}, {}], "unexpected overlay widget"),
+        ([{0: "group.中"}, {0: "group.中"}], "unexpected overlay widget"),
+        ([{0: "unused", 1: "group.中"}, {0: "group.中"}], "missing overlay widget"),
+        ([{1: "group.中"}, {0: "group.文"}], "identity mismatch"),
+        ([{1: "group.中"}, {0: "group"}], "identity mismatch"),
+        ([{1: "group.中"}, {0: "group.中suffix"}], "identity mismatch"),
+    ],
+)
+def test_overlay_requires_the_whole_name_in_the_right_slot(pages, reason):
+    with pytest.raises(gate.VerificationError, match=reason) as exc:
+        gate._overlay_slots(_shared_control(), pages)
+    assert "group" not in str(exc.value)
+
+
+def test_overlay_checks_the_utf16_length_including_the_terminator():
+    # A two-unit supplementary character occurs in an otherwise ASCII name.
+    objects = action_form(actions=False)
+    objects[5] = objects[5].replace(b"(one)", b"<feff0061d83dde000062>")
+    data = build(objects, 1)
+    gate._overlay_slots(data, [{0: "a\U0001f600b", 1: "two"}])
+    gate.verify_overlay(data)
+
+
+def test_overlay_checks_unclaimed_terminals():
+    objects = action_form(actions=False)
+    objects[3] = objects[3].replace(b"5 0 R 6 0 R", b"5 0 R")
+    with pytest.raises(gate.VerificationError, match="unclaimed"):
+        gate.verify_overlay(build(objects, 1))

@@ -1011,6 +1011,97 @@ def inert_control(data: bytes, record: dict) -> bytes:
     return control
 
 
+def _overlay_slots(data: bytes, pages: list[dict[int, str]]) -> None:
+    """Compare every widget position, including any seen only by the overlay."""
+    from pdfacts.core import runtime
+
+    raw = renderer.raw
+    inert_walk(data)
+    runtime.start()
+    with runtime.engine(), renderer.PdfDocument(data) as pdf:
+        if len(pdf) != len(pages):
+            raise VerificationError("overlay page count mismatch")
+        pdf.init_forms()
+        for index, expected in enumerate(pages):
+            page = pdf[index]
+            try:
+                pending = dict(expected)
+                count = raw.FPDFPage_GetAnnotCount(page)
+                if count < 0:
+                    raise VerificationError("unreadable overlay annotations")
+                for slot in range(count):
+                    annot = raw.FPDFPage_GetAnnot(page, slot)
+                    if not annot:
+                        raise VerificationError("missing overlay annotation")
+                    try:
+                        if raw.FPDFAnnot_GetSubtype(annot) != raw.FPDF_ANNOT_WIDGET:
+                            continue
+                        name = pending.pop(slot, None)
+                        if name is None:
+                            raise VerificationError("unexpected overlay widget")
+                        # Allocate from the checked field, never an unchecked
+                        # return length. Compare the terminator as well.
+                        encoded = name.encode("utf-16-le") + b"\0\0"
+                        size = len(encoded)
+                        buf = (raw.FPDF_WCHAR * (size // 2))()
+                        buf[-1] = 0xFFFF
+                        used = raw.FPDFAnnot_GetFormFieldName(pdf.formenv, annot, buf, size)
+                        if used != size or bytes(buf) != encoded:
+                            raise VerificationError("overlay field identity mismatch")
+                    finally:
+                        raw.FPDFPage_CloseAnnot(annot)
+                if pending:
+                    raise VerificationError("missing overlay widget")
+            finally:
+                page.close()
+
+
+def verify_overlay(data: bytes) -> None:
+    """Check full names on an inert static input, without recording them."""
+    with pdfacts.open(data) as doc:
+        fields = pdfacts.fields(doc)
+        if not isinstance(fields, tuple) or not fields:
+            raise VerificationError("missing overlay field identity")
+        owners = {}
+        names = set()
+        for field in fields:
+            name = field.name
+            if (
+                not isinstance(name, str)
+                or not name
+                or "\0" in name
+                or "\ufffd" in name
+                or name in names
+                or field.ref in owners
+            ):
+                raise VerificationError("ambiguous overlay field identity")
+            owners[field.ref] = name
+            names.add(name)
+        claimed = set()
+        pages = []
+        for index in range(doc.page_count):
+            widgets = pdfacts.widgets(doc, index)
+            if not isinstance(widgets, tuple):
+                raise VerificationError("unreadable overlay widgets")
+            slots = {}
+            for widget in widgets:
+                field = widget.field
+                slot = widget.ref.annotation_index
+                if (
+                    not isinstance(field, pdfacts.Field)
+                    or field.ref not in owners
+                    or field.name != owners[field.ref]
+                    or slot in slots
+                ):
+                    raise VerificationError("inconsistent overlay field identity")
+                claimed.add(field.ref)
+                slots[slot] = field.name
+            pages.append(slots)
+        if claimed != owners.keys():
+            raise VerificationError("unclaimed overlay field identity")
+    _overlay_slots(data, pages)
+
+
 def render(data: bytes, index: int, forms: bool, scale: float, *, printing: bool) -> np.ndarray:
     """One page as RGB, PDFium's forms enabled only where the caller asks;
     annotations are drawn on both sides of a comparison alike."""
@@ -1601,8 +1692,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "original": rendering_untouched(data, original_control),
                     "copy": rendering_untouched(record["_data"], copy_control),
                 }
+                if mode == "static":
+                    verify_overlay(original_control)
             except VerificationError as error:
-                failures.append(f"{mode} {key}: the control was changed: {error}")
+                failures.append(f"{mode} {key}: control verification failed: {error}")
                 continue
             except pdfacts.PdfactsError as error:
                 failures.append(
