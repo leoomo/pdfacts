@@ -181,6 +181,67 @@ def _parents(tree):
     return entries
 
 
+def _isolated_slots(pdf):
+    """Compare the complete page mark inventory with each parent row.
+
+    Parse BDC operands, including named property lists. Counting detached
+    leaves alone would also count spans that do have physical marks.
+    """
+    tree = pdf.Root.get("/StructTreeRoot")
+    if tree is None:
+        return {}
+    rows = _parents(tree)
+    logical = {e.objgen for _, e in logical_elements(tree)}
+    anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
+    slots = {}
+    for index, page in enumerate(pdf.pages):
+        key = page.obj.get("/StructParents")
+        row = rows.get(key)
+        _require(type(key) is int and isinstance(row, qpdf_engine.Array), "invalid page row")
+        missing = {i for i, elem in enumerate(row) if elem is not None}
+        for item in qpdf_engine.parse_content_stream(page):
+            if str(item.operator) != "BDC":
+                continue
+            _, properties = item.operands
+            if isinstance(properties, qpdf_engine.Name):
+                node = page.obj
+                seen = set()
+                while "/Resources" not in node:
+                    _require(node.objgen not in seen and "/Parent" in node, "missing resources")
+                    seen.add(node.objgen)
+                    node = node.Parent
+                properties = node.Resources.Properties[str(properties)]
+            if "/MCID" in properties:
+                mcid = properties.MCID
+                _require(type(mcid) is int and mcid in missing, "unexpected physical mark")
+                missing.remove(mcid)
+        for mcid in missing:
+            elem = row[mcid]
+            _require(
+                elem.is_indirect
+                and elem.objgen not in logical
+                and set(elem.keys())
+                in (
+                    {"/S", "/K", "/Pg", "/C"},
+                    {"/S", "/K", "/Pg", "/C", "/Type"},
+                )
+                and elem.S == qpdf_engine.Name.Span
+                and "/Span" not in tree.get("/RoleMap", {})
+                and type(elem.K) is int
+                and elem.K == mcid
+                and elem.Pg.objgen == page.obj.objgen,
+                "unverified gap in parent row",
+            )
+            layout = tree.ClassMap[str(elem.C)]
+            _require(
+                layout.O == qpdf_engine.Name.Layout
+                and set(layout.keys()) <= {"/O", "/LineHeight", "/TextDecorationType"},
+                "unverified isolated span layout",
+            )
+            slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
+    return slots
+
+
 def _placement_marks(src, dst):
     """Join original widget references to saved marks by logical slot, never by paint order."""
     pages = []
@@ -345,6 +406,12 @@ def verify_placements(data, answer):
     ):
         _require(len(src.pages) == len(dst.pages), "page count changed")
         marks = _placement_marks(src, dst)
+        if answer.static_loss is not None:
+            slots = _isolated_slots(src)
+            _require(slots == _isolated_slots(dst), "changed isolated text slots")
+            _require(
+                len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
+            )
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
             _page(before.obj, after.obj, index, markers, generated, checked, marks)
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")

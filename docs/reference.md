@@ -2126,6 +2126,7 @@ class StaticLoss:
     normalized_markers: tuple[AnnotationRef, ...] = ()
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
+    isolated_text_slots: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2149,6 +2150,8 @@ What a static snapshot removes and which navigation it preserves.
   lists omitted on save. The widgets themselves count only once.
 - `discarded_empty_extensions`: Number of direct, empty private dictionaries
   omitted with the form, from 0 to 16. Their names are not reported.
+- `isolated_text_slots`: Preserved parent array positions for isolated
+  text spans with no page mark. The copy leaves this structure defect in place.
 
 ### Edited
 

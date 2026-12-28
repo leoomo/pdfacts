@@ -547,6 +547,8 @@ result = pdfacts.EditSession(data).add(operation).apply()
 loss = result.static_loss
 assert loss is not None
 print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.unlinked_widgets)
+if loss.isolated_text_slots:
+    print("Empty text positions preserved", loss.isolated_text_slots)
 if loss.discarded_empty_extensions:
     print("Empty form extensions removed", loss.discarded_empty_extensions)
 for marker in loss.normalized_markers:
@@ -565,6 +567,9 @@ names and widgets without logical links on tagged pages. The first loop
 identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork.
+`isolated_text_slots` counts existing empty positions in the structure
+index. They remain outside the reading order. The copy preserves this
+defect and supplies no missing text.
 `discarded_empty_extensions` counts empty private dictionaries removed
 with the form. It defaults to zero. A private entry may have meaning to
 the application that created it, even when empty. The next two loops

@@ -173,6 +173,8 @@ class StaticLoss:
       lists omitted on save. The widgets themselves count only once.
     - `discarded_empty_extensions`: Number of direct, empty private dictionaries
       omitted with the form, from 0 to 16. Their names are not reported.
+    - `isolated_text_slots`: Preserved parent array positions for isolated
+      text spans with no page mark. The copy leaves this structure defect in place.
     """
 
     fields: int
@@ -187,6 +189,7 @@ class StaticLoss:
     normalized_markers: tuple[AnnotationRef, ...] = ()
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
+    isolated_text_slots: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -200,6 +203,7 @@ class StaticLoss:
             self.discarded_bookmarks,
             self.discarded_widget_lists,
             self.discarded_empty_extensions,
+            self.isolated_text_slots,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -806,6 +810,9 @@ def flattened(
             if mode == "static":
                 if written.removed is None or written.static is None:
                     raise FlattenFailedError(detail="missing static copy plan")
+                isolated = written.static.isolated_text_slots
+                if type(isolated) is not int or isolated < 0:
+                    raise FlattenFailedError(detail="invalid isolated text slot count")
                 extensions = written.static.discarded_empty_extensions
                 if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
                     raise FlattenFailedError(detail="invalid static extension count")
@@ -844,6 +851,7 @@ def flattened(
                     discarded_bookmarks=len(written.static.navigation.detached),
                     discarded_widget_lists=written.static.discarded_widget_lists,
                     discarded_empty_extensions=extensions,
+                    isolated_text_slots=isolated,
                 )
         drawings = tuple(
             (i, w.index, w.widget, w.generated)

@@ -578,6 +578,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         ],
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
+        "isolated_text_slots": loss.isolated_text_slots,
     }
     # An event named /V is distinct from the current value. Record
     # the storage of the field declarations separately from the triggers.

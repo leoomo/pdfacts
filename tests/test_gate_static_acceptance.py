@@ -1132,3 +1132,55 @@ def test_overlay_checks_unclaimed_terminals():
     objects[3] = objects[3].replace(b"5 0 R 6 0 R", b"5 0 R")
     with pytest.raises(gate.VerificationError, match="unclaimed"):
         gate.verify_overlay(build(objects, 1))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("wrong", [0, 2])
+def test_isolated_slots_are_counted_from_both_files(monkeypatch, packed, wrong):
+    from dataclasses import replace
+
+    from test_static_detached_marks import isolated, source
+
+    data = source(isolated(), packed)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success" and not record["verifications"]
+    assert record["loss"]["isolated_text_slots"] == 1
+    apply = p.EditSession.apply
+
+    def miscount(session):
+        result = apply(session)
+        return replace(result, static_loss=replace(result.static_loss, isolated_text_slots=wrong))
+
+    monkeypatch.setattr(p.EditSession, "apply", miscount)
+    assert gate.run_mode(data, "static")["verifications"] == [
+        "placement check failed: wrong isolated text count"
+    ]
+
+
+def test_equal_count_does_not_cover_a_different_gap():
+    from dataclasses import replace
+
+    from test_static_detached_marks import PARAGRAPHS, isolated, snapshot
+
+    o = isolated()
+    o[31] = o[31].replace(b"58 0 R", b"58 0 R 59 0 R")
+    o[59] = o[58].replace(b"/K 6", b"/K 7")
+    o[6] = stream(PARAGRAPHS)
+    data = build(o, 1)
+    o[6] = stream(PARAGRAPHS.replace(b"/MCID 6", b"/MCID 7"))
+    other = snapshot(build(o, 1))
+    first = snapshot(data)
+    assert first.static_loss.isolated_text_slots == other.static_loss.isolated_text_slots == 1
+    with pytest.raises(gate.VerificationError, match="changed isolated text slots"):
+        gate.verify_placements(data, replace(first, data=other.data))
+
+
+def test_named_page_property_marks_are_not_gaps():
+    from test_static_detached_marks import PARAGRAPHS, isolated
+
+    o = isolated()
+    o[5] = o[5].replace(b"/XObject", b"/Properties << /Named << /MCID 6 >> >> /XObject")
+    o[6] = stream(PARAGRAPHS.replace(b"<< /MCID 6 >>", b"/Named"))
+    record = gate.run_mode(build(o, 1), "static")
+    assert record["outcome"] == "success" and not record["verifications"]
+    assert record["loss"]["isolated_text_slots"] == 0

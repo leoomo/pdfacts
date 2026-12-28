@@ -118,6 +118,10 @@ may break callers.
   field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
   triggers still use `Edited.removed_actions`. Other modes are unchanged.
 
+- Static snapshots preserve verified empty span positions outside the
+  reading order (#471). `StaticLoss.isolated_text_slots` reports how
+  many positions lack a physical mark. It defaults to zero.
+
 - Static snapshots can accept one verified control character in a
   terminal field name (#468). If dropping it, replacing it with a space
   or truncating the name could alias another field, the copy is refused.

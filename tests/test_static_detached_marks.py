@@ -209,3 +209,91 @@ def test_shared_row_or_unverified_role_and_class(number, old, new):
         o[56] = o[56].replace(b"/Section", b"/Link")
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(o, 1))
+
+
+def isolated():
+    o = detached()
+    o[58] = b"<< /S /Span /C /Body /Pg 3 0 R /K 6 >>"
+    o[6] = stream(PARAGRAPHS.split(b" /Span")[0])
+    return o
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_isolated_slot_survives_without_becoming_a_mark(packed):
+    data = source(isolated(), packed)
+    saved = snapshot(data)
+    assert saved.static_loss.isolated_text_slots == 1
+    with q.open(io.BytesIO(saved.data), attempt_recovery=False) as doc:
+        tree = doc.Root.StructTreeRoot
+        row = tree.ParentTree.Nums[1]
+        assert row[6].K == 6 and row[6].Pg.objgen == doc.pages[0].obj.objgen
+        assert row[6].S == q.Name.Span and row[6].C == q.Name.Body
+        assert "/P" not in row[6] and tree.ClassMap.Body.LineHeight == 12
+        assert tree.K.K[4].K.MCID == 7 and row[7].objgen == tree.K.K[4].objgen
+        assert all(b"/MCID 6" not in s.read_bytes() for s in doc.pages[0].Contents)
+        assert not doc.get_warnings()
+
+
+@pytest.mark.parametrize(
+    "number,old,new",
+    [
+        (58, b"/K 6", b"/K [6]"),
+        (58, b"/Span", b"/BodyText"),
+        (58, b"/Span", b"/P"),
+        (20, b"/LineHeight", b"/ActualText (text) /LineHeight"),
+        (20, b"/LineHeight", b"/TextDecorationType (text) /LineHeight"),
+        (58, b"/K 6", b"/K 62 0 R"),
+        (58, b"/K 6", b"/K 5"),
+        (58, b"/Pg 3", b"/Pg 4"),
+        (58, b"/C", b"/Alt (missing) /C"),
+        (58, b"/C", b"/ActualText (missing) /C"),
+        (58, b"/C", b"/Obj 11 0 R /C"),
+        (58, b"/Span", b"/Figure"),
+        (20, b"/LineHeight 12", b"/LineHeight (text)"),
+        (6, b"/MCID 5", b"/MCID 6"),
+    ],
+)
+def test_no_guessing_reserved_positions(number, old, new):
+    o = isolated()
+    if number == 6:
+        o[6] = stream(PARAGRAPHS.split(b" /Span")[0].replace(old, new))
+    else:
+        assert old in o[number]
+        o[number] = o[number].replace(old, new)
+    if new == b"/K 62 0 R":
+        o[62] = b"6"
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_present_mark_with_class_is_not_a_gap():
+    o = isolated()
+    o[6] = stream(PARAGRAPHS)
+    loss = snapshot(build(o, 1)).static_loss
+    assert loss.isolated_text_slots == 0
+    with pytest.raises(TypeError):
+        replace(loss, isolated_text_slots=True)
+    with pytest.raises(ValueError):
+        replace(loss, isolated_text_slots=-1)
+
+
+@pytest.mark.parametrize("wrong", [0, 2, -1, True])
+def test_wrong_gap_count_is_rejected(monkeypatch, wrong):
+    write = QpdfDocument.write_flattened
+
+    def changed(*args):
+        written = write(*args)
+        assert written.static.isolated_text_slots == 1
+        return replace(written, static=replace(written.static, isolated_text_slots=wrong))
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
+    with pytest.raises(p.FlattenFailedError, match="isolated"):
+        snapshot(build(isolated(), 1))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_an_isolated_span_cannot_have_a_second_owner(packed):
+    o = isolated()
+    o[59] = b"[58 0 R]"
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(source(o, packed))

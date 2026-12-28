@@ -3471,11 +3471,33 @@ mark. Each ID must occur exactly once in the page content and point
 back to that leaf through the same page array. An element can use a
 single role mapping or a named layout class. Preserve both bindings.
 
-Reject repeated elements, extra incoming references, missing physical
-marks and branches containing annotation or widget references. Verify
-the structure again after reopening and compare it with the original
-plan. The detached figure check and the rules for default, strict
+Reject repeated elements, extra incoming references and branches containing
+annotation or widget references. Reject missing physical marks except for
+the isolated positions described below. Verify the structure again
+after reopening and compare it with the original plan. The detached figure check and the rules for default, strict
 and compatible copies remain unchanged.
+
+### Isolated text positions in static copies
+
+On the post-1.0 branch (#471, approved 2026-12-28), a page parent
+array can reserve a position for an isolated text span with no physical
+mark. Preserve this existing structure defect and report the count in
+`StaticLoss.isolated_text_slots`, zero when absent.
+
+Require one indirect, unremapped Span outside the logical tree with
+only its explicit page, a single literal integer child matching its
+array position, a named Layout class and an optional StructElem type.
+The layout may specify a numeric line height and a standard text
+decoration. Require exactly one incoming reference from the page
+parent array. Reject an ancestor, a second owner, a widget link, text,
+alternate text or any other payload. A span with a physical mark still
+requires the usual checks and does not count as an empty position.
+
+Keep the position reserved when assigning widget marks. Never add
+page content or a reading position for the span. On reopen recheck
+the owners, layout and page content and compare all missing positions
+by page index, parent key and marked content ID as well as the count.
+Other flattening modes keep their existing rules.
 
 ### Text editing events in static copies
 

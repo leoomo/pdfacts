@@ -300,6 +300,7 @@ class StaticEvidence:
     navigation: StaticNavigation
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
+    isolated_text_slots: int = 0
 
 
 class AppearanceBinding(NamedTuple):

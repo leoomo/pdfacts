@@ -1317,7 +1317,9 @@ class QpdfDocument:
                 if plan.widgets:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
-            graph.receipts(pdf, evidence, syntax.normalized, syntax.generated)
+            if evidence is not None and tags is not None:
+                evidence = replace(evidence, isolated_text_slots=len(tags.isolated))
+            graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1406,7 +1408,7 @@ class QpdfDocument:
                 page = pdf.get_object(pages[item.page])
                 _saved_off(_resources_of(page)[0], item.key, art)
             graph.structure(pdf.Root)
-            graph.receipts(pdf, written.static, written.normalized, written.generated)
+            graph.receipts(pdf, written.static, written.normalized, written.generated, tags)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3166,7 +3168,7 @@ class _FlatGraph(_FormResources):
         self.digest.update(b"Opening")
         self.add(action)
 
-    def receipts(self, pdf, evidence: StaticEvidence | None, markers, generated):
+    def receipts(self, pdf, evidence: StaticEvidence | None, markers, generated, tags):
         """Freeze evidence the output alone cannot reconstruct after widget removal."""
         # The feature plan checks each input slot and drawing in page order.
         # Bind the fresh resource names in that order too, even for equal ink.
@@ -3189,6 +3191,18 @@ class _FlatGraph(_FormResources):
             for value in (entry.page, entry.annotation, *entry.widget, entry.key):
                 self._bytes(b"M", str(value).encode("ascii"))
 
+        # Bind the actual gaps again on reopen. Object numbers may change,
+        # but their page positions, parent keys and slots must not.
+        isolated = tags.isolated if tags is not None else set()
+        _static_check(
+            type(evidence.isolated_text_slots) is int
+            and evidence.isolated_text_slots == len(isolated),
+            "changed isolated text slot count",
+        )
+        for position in sorted(isolated):
+            self.digest.update(b"IsolatedText")
+            for number in position:
+                self.digest.update(number.to_bytes(4))
         count = evidence.discarded_empty_extensions
         if not count:
             return
@@ -4589,7 +4603,9 @@ class _StaticCopy:
             )
             if ref in self.tags.detached and b"/C" in written:
                 # The tree walk proved this class resolves to a Layout dictionary.
-                self._attributes(self.tags.tree.ClassMap[str(obj.C)])
+                layout = self.tags.tree.ClassMap[str(obj.C)]
+                self._attributes(layout)
+                self.tags.check_single_span(written, obj, layout)
         navigation_action = self.nav.dictionary(written, obj)
         if b"/A" in written and ref not in self.nav.owners:
             _static_check(
@@ -5358,7 +5374,8 @@ class _StructureStrike:
 class _FlatTags:
     """Bind the two directions of each structural link before assigning any IDs.
 
-    Each used page slot needs one child in /K and one physical mark.
+    Each used page slot needs one child in /K. Only a proven isolated
+    text slot in a static copy can lack its physical mark.
     A static copy can preserve a detached owner outside the reading
     order after checking its entire subtree separately. Annotation
     keys bind exactly one /OBJR to a page annotation or the separately
@@ -5370,6 +5387,9 @@ class _FlatTags:
         self.static = static
         self.detached = {}
         self.detached_marks = {}
+        self.positions = pages
+        self.single_spans = {}
+        self.isolated = set()
         self.tree = tree = pdf.Root.StructTreeRoot
         info = pdf.Root.get("/MarkInfo")
         _tag_check(
@@ -5614,6 +5634,33 @@ class _FlatTags:
     def _spend(self, count):
         self.remaining -= count
         _tag_check(self.remaining >= 0, "excessive tagged structure")
+
+    def check_single_span(self, written, obj, layout):
+        # The detached walk already proved the unremapped role, page
+        # backlink and single owner. Require a literal child even when
+        # the engine would resolve an indirect number to the same value.
+        if (
+            obj.S == pikepdf.Name.Span
+            and "/P" not in obj
+            and isinstance(written.get(b"/K"), _RawNumber)
+            and _static_keys(layout) <= {"/O", "/LineHeight", "/TextDecorationType"}
+            and ("/LineHeight" not in layout or _number(layout.LineHeight) is not None)
+            and (
+                "/TextDecorationType" not in layout
+                or _name_or_none(layout.TextDecorationType)
+                in (b"None", b"Underline", b"Overline", b"LineThrough")
+            )
+        ):
+            self.single_spans.setdefault(obj.Pg.objgen, set()).add(obj.K)
+
+    def verify_marks(self, page, marked):
+        missing = self.marked[page] - marked
+        _tag_check(
+            missing.issubset(self.single_spans.get(page, ())),
+            "missing marked page content",
+        )
+        for mcid in missing:
+            self.isolated.add((self.positions[page], self.page_keys[page], mcid))
 
     def _numbers(self, node, depth):
         """Check sorted disjoint ranges, including every child's actual endpoints."""
@@ -6598,16 +6645,13 @@ class _FlatContent:
         data = b" ".join(self.read(s) for s in streams)
         if len(data) > 8 * 1024 * 1024:
             raise EngineFailure(FailureKind.FORMAT, "excessive page content")
-        expected = self.tags.marked[page.objgen] if self.tags is not None else None
-        detached = self.tags.detached_marks.get(page.objgen, ()) if self.tags else ()
         self.check(
             data,
             resources,
-            expected,
+            page_ref=page.objgen,
             raw_res=raw_res,
             page_profile=profile,
             saved=saved,
-            detached=detached,
         )
         return streams, profile
 
@@ -6868,16 +6912,17 @@ class _FlatContent:
         self,
         data,
         resources,
-        expected=None,
         *,
+        page_ref=None,
         raw_res=None,
         form=None,
         page_profile=None,
         saved=None,
         paint=None,
         empty=False,
-        detached=(),
     ) -> int:
+        expected = self.tags.marked[page_ref] if self.tags and page_ref is not None else None
+        detached = self.tags.detached_marks.get(page_ref, ()) if self.tags else ()
         if resources is None:
             resources = pikepdf.Dictionary()
         if not isinstance(resources, pikepdf.Dictionary):
@@ -7084,8 +7129,8 @@ class _FlatContent:
             or any(long)
         ):
             raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
-        if expected is not None and marked != expected:
-            raise EngineFailure(FailureKind.FORMAT, "missing marked page content")
+        if expected is not None:
+            self.tags.verify_marks(page_ref, marked)
         _group_check(
             not placements
             and (paint is None or paint.painted)
