@@ -1,6 +1,8 @@
 """Synthetic checkbox drawings with page and local names bound in reverse (#558, #566)."""
 
+import io
 from dataclasses import replace
+from decimal import ROUND_DOWN, ROUND_UP, Inexact, localcontext
 
 import pikepdf as q
 import pytest
@@ -281,3 +283,38 @@ def test_verify_shadowed_states_and_shared_profile_on_reopen(monkeypatch, group,
         with pytest.raises(p.FlattenFailedError) as refused:
             snapshot(data)
         assert refused.value.detail == failure
+
+
+def decimal_checkbox(size, vertical):
+    rect = b"16 " + size if vertical else size + b" 16"
+    box = b"[0 0 20 20.25]" if vertical else b"[0 0 20.25 20]"
+    objects = drawings(True, True, DRAW.replace(b"16 16 re", rect + b" re"))
+    for number in (40, 41):
+        objects[number] = objects[number].replace(b"[0 0 20 20]", box)
+    return build(objects, 1)
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize("rounding,trap", [(ROUND_DOWN, False), (ROUND_UP, True)])
+def test_exact_overprint_extents_under_caller_decimal_context(vertical, rounding, trap):
+    good = decimal_checkbox(b"18.1", vertical)
+    outside = decimal_checkbox(b"18.4", vertical)
+    with localcontext(prec=2, rounding=rounding, Emin=-1, Emax=1) as ctx:
+        ctx.traps[Inexact] = trap
+        with pytest.raises(p.FlattenFailedError, match="unsupported grouped artwork overprint"):
+            snapshot(outside)
+        result = snapshot(good)
+        assert result.static_loss.overprint_widgets == (FIRST, SECOND)
+        gate.verify_placements(good, result)
+
+
+@pytest.mark.parametrize("size,expected", [(b"18.1", True), (b"18.25", False), (b"18.4", False)])
+@pytest.mark.parametrize("trap", [False, True])
+def test_gate_alone_checks_exact_extent(size, expected, trap):
+    from static_copy import _outline_program
+
+    with q.open(io.BytesIO(decimal_checkbox(size, False))) as doc:
+        source = doc.get_object((40, 0))
+        with localcontext(prec=2, rounding=ROUND_DOWN, Emin=0, Emax=0) as ctx:
+            ctx.traps[Inexact] = trap
+            assert _outline_program(source, b"/Ink", b"/Base", b"/Edge") is expected

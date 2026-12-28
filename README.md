@@ -632,11 +632,10 @@ names and widgets without logical links on tagged pages. A
 a Form subtype. It keeps its placement, resources and stream bytes.
 The blank count includes only widgets omitted for lack of artwork.
 
-`overprint_widgets` lists input checkboxes with a
-[verified saved overprinting outline](docs/conventions.md#saved-checkbox-overprint-in-static-copies),
-including matching drawings outside page groups. The copy keeps the
-original colour profile and local graphics states. Check separations
-before sending the copy to press. Display and print previews can miss
+`overprint_widgets` lists input checkboxes with a verified saved
+overprinting outline, including matching drawings outside page groups.
+The copy keeps the original colour profile and local graphics states.
+Check separations before sending the copy to press. Previews can miss
 a change to an overprint flag. An empty tuple says nothing about other
 uses of overprint in the document.
 

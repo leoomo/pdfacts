@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
 from itertools import chain
 from types import MappingProxyType
 from typing import NamedTuple, cast
@@ -6891,7 +6892,9 @@ def _outline(data, stream):
     drawing = _OUTLINE.fullmatch(b" ".join(data.split()))
     if not drawing or tuple(stream.get("/Matrix", (1, 0, 0, 1, 0, 0))) != (1, 0, 0, 1, 0, 0):
         return None
-    x, y, w, h = map(Decimal, drawing["rect"].decode("ascii").split())
+    # Bounded decimal tokens represent exact positions. The caller's
+    # decimal context must never round a protruding edge into the box.
+    x, y, w, h = map(Fraction, drawing["rect"].decode("ascii").split())
     left, bottom, right, top = stream.BBox
     # The centreline is inside the ordered box. Keep the original clip,
     # including any part of the outer half of the stroke that it trims.

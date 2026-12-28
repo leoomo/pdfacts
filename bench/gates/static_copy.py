@@ -5,6 +5,7 @@ import io
 import re
 import zlib
 from decimal import Decimal
+from fractions import Fraction
 from itertools import product
 
 import pikepdf as qpdf_engine
@@ -99,10 +100,12 @@ def _require(ok, reason):
 
 def _check_fit(widget, form, call, generated):
     """Project the actual four corners, independently of the library's fit."""
-    sx, sy, dx, dy = (Decimal(x.decode("ascii")) for x in call.groups()[:4])
+    # A caller's decimal rounding or traps must not decide the fit
+    # before the independent outline check can examine the saved path.
+    sx, sy, dx, dy = (Fraction(x.decode("ascii")) for x in call.groups()[:4])
     _require(sx > 0 and sy > 0, "reflected or degenerate call")
-    left, bottom, right, top = map(Decimal, form.BBox)
-    a, b, c, d, e, f = map(Decimal, form.get("/Matrix", _IDENTITY))
+    left, bottom, right, top = map(Fraction, form.BBox)
+    a, b, c, d, e, f = map(Fraction, form.get("/Matrix", _IDENTITY))
     if generated:
         _require(
             sx == sy == 1 and left == bottom == 0 and "/Matrix" not in form,
@@ -114,10 +117,10 @@ def _check_fit(widget, form, call, generated):
     ]
     xs, ys = zip(*corners, strict=True)
     actual = min(xs), min(ys), max(xs), max(ys)
-    x, y, r, t = map(Decimal, widget.Rect)
+    x, y, r, t = map(Fraction, widget.Rect)
     expected = min(x, r), min(y, t), max(x, r), max(y, t)
     # Generated widths and translations round separately at six decimals.
-    limit = Decimal("0.000002" if generated else "0.000001")
+    limit = Fraction("0.000002" if generated else "0.000001")
     _require(
         all(abs(u - v) <= limit for u, v in zip(actual, expected, strict=True)), "wrong bounds"
     )
@@ -666,7 +669,8 @@ def _outline_program(source, color, base, edge):
         for n in [width, limit, *rect]
     ):
         return False
-    line, miter, x, y, dx, dy = (Decimal(n.decode()) for n in [width, limit, *rect])
+    # The strict centreline comparisons require both sums to be exact.
+    line, miter, x, y, dx, dy = (Fraction(Decimal(n.decode())) for n in [width, limit, *rect])
     x0, y0, x1, y1 = source.BBox
     return (
         0 < line < min(dx, dy)
