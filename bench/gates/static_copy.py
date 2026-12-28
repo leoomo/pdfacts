@@ -439,7 +439,45 @@ def _hairline(widget, commands, offset):
     return offset + len(expected)
 
 
-def _page(before, after, index, markers, generated, checked, marks, layer, static):
+def _resources(page):
+    """Read the nearest dictionary without materializing inherited entries."""
+    seen = set()
+    while "/Resources" not in page and "/Parent" in page:
+        page = page.Parent
+        _require(page.is_indirect and page.objgen not in seen, "ambiguous resource ancestry")
+        seen.add(page.objgen)
+    return page.get("/Resources")
+
+
+def _retained(before, after, additions):
+    """Project out only verified new bindings in the two copied namespaces."""
+    original, saved = _resources(before), _resources(after)
+    if additions:
+        _require(
+            isinstance(original, qpdf_engine.Dictionary)
+            and isinstance(saved, qpdf_engine.Dictionary),
+            "missing page resources",
+        )
+        original = qpdf_engine.Dictionary(dict(original.items()))
+        saved = qpdf_engine.Dictionary(dict(saved.items()))
+        for key, names in additions.items():
+            prior = original.get(key, qpdf_engine.Dictionary())
+            current = saved.get(key)
+            _require(
+                isinstance(prior, qpdf_engine.Dictionary)
+                and isinstance(current, qpdf_engine.Dictionary)
+                and names.isdisjoint(prior.keys())
+                and set(current.keys()) == set(prior.keys()) | names,
+                "unexpected page resource bindings",
+            )
+            # Containers can be private copies. Preserve the identities of
+            # their contents across all pages, including unused aliases.
+            original[key] = qpdf_engine.Dictionary(dict(prior.items()))
+            saved[key] = qpdf_engine.Dictionary({k: current[k] for k in prior.keys()})
+    return original, saved
+
+
+def _page(before, after, index, markers, generated, bindings, marks, layer, static):
     widgets = [
         (i, w)
         for i, w in enumerate(before.get("/Annots", []))
@@ -457,14 +495,11 @@ def _page(before, after, index, markers, generated, checked, marks, layer, stati
         commands = suffix.read_raw_bytes()
         _require(commands.startswith(prefix), "page graphics not restored")
         saved = saved[1:-1]
-    _require(
-        [fingerprint(s) for s in _contents(before)] == [fingerprint(s) for s in saved],
-        "original page content changed",
-    )
     if not widgets:
-        return
+        return saved, {}
     offset = len(prefix)
     used = set()
+    additions = {"/XObject": used}
     for position, widget in widgets:
         ref = (index, position, *widget.objgen)
         tagged = "/StructParent" in widget
@@ -475,6 +510,7 @@ def _page(before, after, index, markers, generated, checked, marks, layer, stati
             offset = mark.end()
         screen = layer is not None and widget.get("/F", 0) == 0
         if screen:
+            additions["/Properties"] = {"/PdfactsScreen"}
             opening = b"/OC /PdfactsScreen BDC\n"
             props = after.Resources.get("/Properties")
             _require(
@@ -497,7 +533,7 @@ def _page(before, after, index, markers, generated, checked, marks, layer, stati
                 offset = _hairline(widget, commands, offset)
             else:
                 offset = _form_call(
-                    after, widget, source, ref, commands, offset, used, markers, checked
+                    after, widget, source, ref, commands, offset, used, markers, bindings
                 )
         if screen:
             _require(commands.startswith(b"EMC\n", offset), "unclosed screen placement")
@@ -506,9 +542,10 @@ def _page(before, after, index, markers, generated, checked, marks, layer, stati
             _require(commands.startswith(b"EMC\n", offset), "unclosed structure wrapper")
             offset += len(b"EMC\n")
     _require(offset == len(commands), "extra placement commands")
+    return saved, additions
 
 
-def _form_call(after, widget, source, ref, commands, offset, used, markers, checked):
+def _form_call(after, widget, source, ref, commands, offset, used, markers, bindings):
     call = _CALL.match(commands, offset)
     _require(call, "missing or invalid drawing")
     offset = call.end()
@@ -522,18 +559,15 @@ def _form_call(after, widget, source, ref, commands, offset, used, markers, chec
     )
     if source is not None:
         _require(isinstance(source, qpdf_engine.Stream), "unreadable selected source")
-        normalize = "/Subtype" not in source
-        if normalize:
+        if "/Subtype" not in source:
+            # This marker alone is deliberately copied and given a subtype.
             markers.append(ref)
-        # Shared artwork needs one graph comparison per object pair,
-        # but its placement still has to fit every rectangle.
-        pair = source.objgen, form.objgen
-        if pair not in checked:
             _require(
-                fingerprint(source, normalize=normalize) == fingerprint(form),
+                fingerprint(source, normalize=True) == fingerprint(form),
                 "selected artwork or its resources changed",
             )
-            checked.add(pair)
+        else:
+            bindings.append((source, form))
     _check_fit(widget, form, call, source is None)
     return offset
 
@@ -541,7 +575,7 @@ def _form_call(after, widget, source, ref, commands, offset, used, markers, chec
 def verify_placements(data, answer):
     """Account for each widget once, in page and annotation order."""
     markers, generated = [], []
-    checked = set()
+    bindings = []
     with (
         qpdf_engine.open(
             io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
@@ -567,18 +601,33 @@ def verify_placements(data, answer):
             _require(
                 len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
             )
+        source_graph, saved_graph = [], []
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
-            _page(
+            streams, additions = _page(
                 before.obj,
                 after.obj,
                 index,
                 markers,
                 generated,
-                checked,
+                bindings,
                 marks,
                 layer,
                 answer.static_loss is not None,
             )
+            original, retained = _retained(before.obj, after.obj, additions)
+            source_graph.extend(
+                (original, before.obj.get("/Group"), qpdf_engine.Array(_contents(before.obj)))
+            )
+            saved_graph.extend((retained, after.obj.get("/Group"), qpdf_engine.Array(streams)))
+        # One traversal preserves sharing between calls, original content
+        # and page resources even when all indirect numbers have changed.
+        for source, form in bindings:
+            source_graph.append(source)
+            saved_graph.append(form)
+        _require(
+            fingerprint(tuple(source_graph)) == fingerprint(tuple(saved_graph)),
+            "original page content, resources, group or selected artwork changed",
+        )
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")
 
     def identities(items):

@@ -401,21 +401,30 @@ controls omit the verified index leaf. They retain the logical elements
 and their identifiers. The check for a surviving `/Names` anywhere in a
 control still applies.
 
-For each success the gate also compares the original page streams in order,
-then reads only the writer's unfiltered placement commands. It resolves
-each call in that page's resources, compares the selected saved drawing and
-its resources, and accounts for blank slots, normalized markers and generated
-drawings in annotation order. A matching stream elsewhere cannot stand in for
-the one called. Projecting the four corners through the Form and page matrices
+For every successful copy, resolve inherited page resources at the nearest
+ancestor when absent on the page. Account for each added XObject name
+with a placement call and for the screen layer property with a verified
+screen placement. Compare the remaining bindings, transparency groups,
+original page streams in order and selected saved Forms in a single graph.
+This checks shared targets across pages even when object numbers change.
+The writer can copy the resource dictionaries it extends. Check normalized
+markers separately because their private copies acquire a Form subtype.
+
+Read only the writer's unfiltered placement commands for geometry. Match
+the blank slots, normalized markers and generated drawings in annotation
+order. Projecting the four corners through the Form and page matrices
 must recover the widget rectangle to one millionth of a page unit, or two
-millionths for a generated box whose size and position round separately.
+millionths for a compatible generated box whose size and position round
+separately. For a static checkbox hairline compare the exact stroke at
+its input slot against the original rectangle.
+
 For a tagged widget, match its original object reference to the same
 child slot in the saved reading order. Its mark must identify the actual
 page and the next appended parent-array entry in paint order. Check that
 entry's owner and the identifier in the placement command, even when
-the widget is blank. This checks only the generated marks. The gate
-does not interpret the original page commands or judge the meaning of tags.
-It does not decide whether a saved appearance expresses the field value.
+the widget is blank. Static copies also retain existing logical marks in
+their original page and parent slots. The gate does not judge the meaning
+of tags or decide whether a saved appearance expresses the field value.
 
 For each static success, check the inert input before accepting a new
 or cached visual comparison. Each terminal field must have a distinct
