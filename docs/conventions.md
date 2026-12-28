@@ -3389,6 +3389,26 @@ existing ICC and ordinary mode rules remain unchanged.
   DeviceGray. Track fill and stroke through saves and restores.
   Exclude other colour selections, blend or opacity changes, shading,
   text, images and nested calls in the placed artwork.
+- A saved text or combo box on these pages can instead have one local
+  font and a clipped text object (#503, approved 2026-12-28). Require
+  a single normal Form with one incoming reference, identity matrix,
+  direct resources and the PDF and Text procedure sets. Check the
+  resource name against the single indirect WinAnsi TrueType font.
+  Require matching descriptor and base names, nonsymbolic flags, a
+  direct width array covering the declared range, and exclusive
+  descriptor and font program references. Check the complete decoded
+  program within both font and aggregate limits, its static monochrome
+  table directory and embedding flags. This does not certify individual
+  glyph outlines or substitute a font from editing defaults.
+- Require a rectangular clip inside the Form box within a saved
+  graphics state in a single `/Tx` sequence. A white rectangle inside
+  the box may precede the sequence. Require explicit black DeviceGray
+  text, a positive size and one or more `Td` and `Tj` pairs with origins
+  inside the clip and nonempty strings in range. Limit the decoded
+  artwork to 64 KiB and numeric tokens to 12 bytes. Keep the entire
+  stream, including any background when every code is a space. The
+  stored appearance remains authoritative. No text is regenerated.
+  Viewers can antialias page text and form text differently.
 - An empty text marker is a separate case. Require the exact nonpainting
   sequence and the empty text and decoration checks of the preceding
   section for each widget. Preserve the stream. Never infer blankness

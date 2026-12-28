@@ -572,6 +572,13 @@ identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork.
 
+On supported DeviceRGB transparency pages, static mode keeps the
+saved artwork of verified text and combo boxes. A label made of spaces
+can still have a visible white background. The copy keeps that paint,
+the clip and the embedded font together. Check small lettering in
+the intended viewer or printer. Glyph edges can render differently
+when a form becomes page content.
+
 Static mode can draw a gray hairline along the boundary of a plain,
 printable checkbox explicitly set to `Off` when its normal Off artwork
 is missing. Check every position in `generated_appearances` even when
