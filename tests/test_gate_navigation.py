@@ -229,3 +229,31 @@ def test_removed_destination_never_excuses_a_changed_link():
     with pytest.raises(gate.VerificationError):
         gate.rendering_untouched(data, data)
     assert gate.navigation_digest(data) != gate.navigation_digest(_local_link(b"[16 0 R /Fit]"))
+
+
+@pytest.mark.parametrize(
+    "number,old,new",
+    [
+        (31, b"(Section)", b"(Changed)"),
+        (32, b"5 5 80 40", b"5 5 90 40"),
+        (33, b"/P 16", b"/P 3"),
+        (34, b"/V 1", b"/V 2"),
+        (16, b"(other)", b"(front)"),
+        (16, b"/B [33 0 R]", b"/B [32 0 R]"),
+        (16, b"/B [33 0 R]", b"/B [36 0 R]"),
+    ],
+)
+def test_navigation_binds_article_and_page_indices(number, old, new):
+    from test_static_navigation import article, article_pdf
+
+    o = article()
+    data = article_pdf(o)
+    result = gate.run_mode(data, "static")
+    assert result["outcome"] == "success" and not result["verifications"]
+    before = gate.navigation_digest(data)
+    assert before == gate.navigation_digest(result["_data"])
+    # The same bead contents under a different identity must not pass.
+    o[36] = o[33]
+    assert old in o[number]
+    o[number] = o[number].replace(old, new)
+    assert before != gate.navigation_digest(article_pdf(o))

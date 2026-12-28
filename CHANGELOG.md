@@ -229,6 +229,14 @@ may break callers.
   identifiers on elements whose widget references become marked page
   content. The index must match the live reading order exactly (#450).
 
+### Fixed
+
+- Static copies check retained catalog entries, document information
+  and remaining page entries on every reopen (#487). This includes
+  article threads and their page references even when the form has
+  no private declarations. The existing graph limits apply to these
+  entries too. Default, strict and compatible are unchanged.
+
 ## Unreleased
 
 ### Added

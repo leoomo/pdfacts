@@ -389,3 +389,78 @@ def test_changed_latin_domain_on_reopen_is_rejected(monkeypatch):
     with pytest.raises(p.FlattenFailedError, match="differ from plan"):
         snapshot(web_input(raw))
     assert calls == [True]
+
+
+def article():
+    """A two-page article cycle. Page two has no widget."""
+    o = form(False)
+    o[1] = o[1].replace(b"/Pages", b"/Threads 30 0 R /SpiderInfo 34 0 R /Pages")
+    o[2] = o[2].replace(b"3 0 R]", b"3 0 R 16 0 R]").replace(b"/Count 1", b"/Count 2")
+    o[3] = o[3].replace(b"/Annots", b"/B [32 0 R] /ID (front) /Annots")
+    o[16] = b"<< /Type /Page /Parent 2 0 R /Resources << >> /B [33 0 R] /ID (other) >>"
+    o[30] = b"[31 0 R]"
+    o[31] = b"<< /F 32 0 R /I << /Title (Section) >> >>"
+    o[32] = b"<< /T 31 0 R /N 33 0 R /V 33 0 R /P 3 0 R /R [5 5 80 40] >>"
+    o[33] = b"<< /N 32 0 R /V 32 0 R /P 16 0 R /R [5 5 90 40] >>"
+    o[34] = b"<< /V 1 /C [] >>"
+    o[35] = b"<< /Title (Document) >>"
+    return o
+
+
+def article_pdf(objects):
+    return build(objects, 1).replace(b"trailer\n<<", b"trailer\n<< /Info 35 0 R")
+
+
+def test_retained_article_on_widget_and_nonwidget_pages():
+    data = article_pdf(article())
+    result = snapshot(data)
+    assert result.static_loss.discarded_empty_extensions == 0
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        first = doc.Root.Threads[0].F
+        assert first.objgen != (32, 0)
+        assert first.objgen == first.N.N.objgen == doc.pages[0].obj.B[0].objgen
+        assert first.N.objgen == first.V.objgen == doc.pages[1].obj.B[0].objgen
+        assert first.N.P.objgen == doc.pages[1].obj.objgen
+        assert bytes(doc.docinfo.Title) == b"Document"
+        assert not doc.get_warnings()
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"(Section)", b"(Changed)"),
+        (b"(Document)", b"(Replaced)"),
+        (b"5 5 90 40", b"5 5 70 40"),
+        (b"(other)", b"(front)"),
+        (b"/V 1 ", b"/V 2 "),
+    ],
+)
+def test_reopen_checks_retained_entries_without_private_declarations(monkeypatch, old, new):
+    write = QpdfDocument.write_flattened
+
+    def change(*args):
+        result = write(*args)
+        assert result.data.count(old) == 1 and len(old) == len(new)
+        return replace(result, data=result.data.replace(old, new))
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", change)
+    with pytest.raises(p.FlattenFailedError, match="differ from plan"):
+        snapshot(article_pdf(article()))
+
+
+def test_retained_graph_uses_existing_depth_limit():
+    o = article()
+    o[1] = o[1].replace(b"/Pages", b"/Other 40 0 R /Pages")
+    # Each dictionary is shallow. Only the complete graph exceeds the bound.
+    for n in range(40, 74):
+        o[n] = b"<< /Child %d 0 R >>" % (n + 1)
+    o[74] = b"<< >>"
+    data = article_pdf(o)
+    with pytest.raises(p.FlattenFailedError, match="excessive flattened page resources"):
+        snapshot(data)
+    for operation in (
+        p.FlattenForms(),
+        p.FlattenForms(mode="strict"),
+        p.FlattenForms(mode="compatible"),
+    ):
+        assert p.EditSession(data).add(operation).apply().static_loss is None

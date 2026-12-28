@@ -3229,10 +3229,11 @@ class _FlatGraph(_FormResources):
             for number in position:
                 self.digest.update(number.to_bytes(4))
         count = evidence.discarded_empty_extensions
-        if not count:
-            return
-        _static_check(type(count) is int and 1 <= count <= MAX_EMPTY_EXTENSIONS)
+        _static_check(type(count) is int and 0 <= count <= MAX_EMPTY_EXTENSIONS)
         self.digest.update(b"EmptyExtensions" + bytes([count]))
+
+        # Retained document entries are independent of what the form lost.
+        # Reuse the planned graph so shared resources keep their identities.
         self.add(pdf.trailer.get("/Info"))
         # A page reference in the graph stands for its index. Check its
         # other entries separately, under the same byte and work limits.

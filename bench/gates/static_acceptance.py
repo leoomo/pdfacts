@@ -119,6 +119,8 @@ NAVIGATION_KEYS = (
     "/ViewerPreferences",
     "/OpenAction",
     "/PageLayout",
+    "/Threads",
+    "/SpiderInfo",
 )
 
 
@@ -422,6 +424,11 @@ def _navigation(data: bytes) -> tuple[str, list[dict]]:
         items = _bookmarks(pdf, positions, anchors)
         roots = {key: pdf.Root[key] for key in NAVIGATION_KEYS if key in pdf.Root}
         for index, page in enumerate(pdf.pages):
+            # Page anchors stop the walk at page references. Compare article
+            # beads and capture IDs in the same graph as their catalog roots.
+            for key in ("/B", "/ID"):
+                if key in page.obj:
+                    roots[index, key] = page.obj[key]
             # Widget removal shifts annotation slots. Use the retained order
             # and the actual source page, even for links without a /P.
             slot = 0
