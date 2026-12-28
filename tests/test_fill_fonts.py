@@ -14,12 +14,20 @@ from test_fill_text import CHECK, FRAME, TEXT, _ink, _objects
 OTHER = p.FieldRef(object_number=61, generation=0, path=None)
 
 
-def _font(*, rights=0, missing=False, blank=False, width=1000, variable=False):
-    """Synthetic font. Two distinguishable rectangles stand for two Han codes."""
+def _font_builder():
+    """Give the synthetic head table a fixed date in seconds since 1904."""
     from fontTools.fontBuilder import FontBuilder
-    from fontTools.pens.ttGlyphPen import TTGlyphPen
 
     builder = FontBuilder(1000, isTTF=True)
+    builder.font["head"].created = builder.font["head"].modified = 3_029_529_600
+    return builder
+
+
+def _font(*, rights=0, missing=False, blank=False, width=1000, variable=False):
+    """Synthetic font. Two distinguishable rectangles stand for two Han codes."""
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    builder = _font_builder()
     order = [".notdef", "second", "latin", "first", "digit", "space"]
     builder.setupGlyphOrder(order)
     cmap = {ord("三"): "second", 65: "latin", 49: "digit", 32: "space"}

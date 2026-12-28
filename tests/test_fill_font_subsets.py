@@ -10,7 +10,7 @@ from fontTools.ttLib import TTFont
 
 import pdfacts as p
 from synthetic.builder import build
-from test_fill_fonts import OTHER, _font, _input, _pair, _ref
+from test_fill_fonts import OTHER, _font, _font_builder, _input, _pair, _ref
 from test_fill_text import CHECK, FRAME, TEXT, _ink, _objects
 
 
@@ -129,10 +129,9 @@ def test_keep_original_global_box_colour_and_center_after_dropping_tall_glyph():
 
 def _composite_font():
     """Two levels of unencoded components. A detached dot sits above a bar."""
-    from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-    builder = FontBuilder(1000, isTTF=True)
+    builder = _font_builder()
     order = [".notdef", "unused", "bar", "dot", "accent", "word"]
     builder.setupGlyphOrder(order)
     builder.setupCharacterMap({65: "unused", ord("张"): "word"})
@@ -430,3 +429,11 @@ def test_subsetting_and_its_verification_use_the_session_deadline(clock, monkeyp
     with pytest.raises(p.LimitExceededError) as error:
         _fill(_input(), _font(), limits=p.Limits(deadline_seconds=3))
     assert error.value.limit == "deadline_seconds"
+
+
+@pytest.mark.parametrize("build_font", [_font, _composite_font])
+def test_synthetic_font_bytes_do_not_depend_on_the_build_clock(monkeypatch, build_font):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1609459200")
+    first = build_font()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1704067200")
+    assert build_font() == first

@@ -264,3 +264,14 @@ def test_each_untyped_sibling_keeps_its_own_call():
             CLIPPED,
             PLAIN,
         ]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_saved_space_fixture_and_copy_repeat_across_epochs(monkeypatch, legacy):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1609459200")
+    first = build(two_pages(legacy=legacy), 1)
+    copy = snapshot(first)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1704067200")
+    second = build(two_pages(legacy=legacy), 1)
+    assert first == second
+    assert snapshot(second).data == copy.data
