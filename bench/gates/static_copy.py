@@ -316,10 +316,61 @@ def _page_marks(pdf):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    return holes, slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors)
+    links = _annotation_links(pdf, elements, rows, rows.keys() - seen_keys)
+    return holes, slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors, links)
 
 
-def _reading_metadata(pdf, tree, elements, detached, anchors):
+def _object_references(elements):
+    for path, owner in elements:
+        for slot, item in enumerate(_kids(owner)):
+            if (
+                isinstance(item, qpdf_engine.Dictionary)
+                and item.get("/Type") == qpdf_engine.Name.OBJR
+            ):
+                yield path, owner, slot, item
+
+
+def _annotation_links(pdf, elements, rows, remaining):
+    """Match each object reference to its parent entry and retained page slot."""
+    locations = {}
+    for index, page in enumerate(pdf.pages):
+        slot = 0
+        for annot in page.obj.get("/Annots", ()):
+            widget = annot.get("/Subtype") == qpdf_engine.Name.Widget
+            if "/StructParent" in annot:
+                _require(
+                    annot.is_indirect and annot.objgen not in locations, "ambiguous annotation"
+                )
+                locations[annot.objgen] = index, slot
+            if not widget:
+                slot += 1
+
+    links = {}
+    for path, owner, slot, item in _object_references(elements.items()):
+        obj = item.get("/Obj")
+        _require(
+            isinstance(obj, qpdf_engine.Dictionary) and obj.is_indirect,
+            "invalid annotation reference",
+        )
+        key = obj.get("/StructParent")
+        _require(
+            type(key) is int
+            and key in remaining
+            and getattr(rows[key], "objgen", None) == owner.objgen,
+            "wrong annotation parent",
+        )
+        remaining.remove(key)
+        location = locations.pop(obj.objgen, None)
+        if obj.get("/Subtype") == qpdf_engine.Name.Widget:
+            _require(location is not None, "missing widget annotation")
+        else:
+            # A structure-only note must remain absent from every page.
+            links[path, slot, location] = item
+    _require(not locations and not remaining, "unmatched annotation entry")
+    return links
+
+
+def _reading_metadata(pdf, tree, elements, detached, anchors, links):
     """Compare every logical position, including ancestors with no page marks."""
     # Parent links, page targets and identifier mappings must still point to
     # the same positions. Never descend from them into rewritten children.
@@ -342,7 +393,8 @@ def _reading_metadata(pdf, tree, elements, detached, anchors):
     # Share one traversal with detached owners and the role and class maps.
     # A separate digest per position would lose shared attribute identities.
     roots.extend(detached.values())
-    return positions, tuple(detached), fingerprint(tuple(roots), anchors=anchors)
+    roots.extend(links.values())
+    return positions, tuple(detached), tuple(links), fingerprint(tuple(roots), anchors=anchors)
 
 
 def _placement_marks(src, dst):
@@ -363,23 +415,15 @@ def _placement_marks(src, dst):
     before, after = _parents(original), _parents(saved)
     retained = dict(logical_elements(saved))
     slots = {}
-    for path, owner in logical_elements(original):
-        if owner.S != qpdf_engine.Name.Form:
+    for path, owner, position, item in _object_references(logical_elements(original)):
+        if owner.S != qpdf_engine.Name.Form or item.Obj.get("/Subtype") != qpdf_engine.Name.Widget:
             continue
-        for position, item in enumerate(_kids(owner)):
-            if (
-                not isinstance(item, qpdf_engine.Dictionary)
-                or item.get("/Type") != qpdf_engine.Name.OBJR
-            ):
-                continue
-            if item.Obj.get("/Subtype") != qpdf_engine.Name.Widget:
-                continue
-            target = retained.get(path)
-            _require(target is not None and target.S == owner.S, "missing logical Form")
-            children = _kids(target)
-            ref = item.Obj.objgen
-            _require(ref not in slots and position < len(children), "ambiguous widget slot")
-            slots[ref] = owner.objgen, target.objgen, children[position]
+        target = retained.get(path)
+        _require(target is not None and target.S == owner.S, "missing logical Form")
+        children = _kids(target)
+        ref = item.Obj.objgen
+        _require(ref not in slots and position < len(children), "ambiguous widget slot")
+        slots[ref] = owner.objgen, target.objgen, children[position]
 
     marks = {}
     for index, widgets in pages:
@@ -648,19 +692,19 @@ def verify_placements(data, answer):
         _require(len(src.pages) == len(dst.pages), "page count changed")
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
+        holes, slots, original, metadata = _page_marks(src)
+        saved_holes, saved_slots, saved, saved_metadata = _page_marks(dst)
+        _require(holes == saved_holes, "changed unused parent slots")
+        _require(slots == saved_slots, "changed isolated text slots")
+        _require(metadata == saved_metadata, "changed detached page marks or reading metadata")
+        # _placement_marks checked each added MCID at its actual logical
+        # position. All remaining references must be carried over exactly.
+        _require(
+            len(saved) == len(original) + len(marks)
+            and all(saved.get(key) == value for key, value in original.items()),
+            "changed existing logical marks",
+        )
         if answer.static_loss is not None:
-            holes, slots, original, metadata = _page_marks(src)
-            saved_holes, saved_slots, saved, saved_metadata = _page_marks(dst)
-            _require(holes == saved_holes, "changed unused parent slots")
-            _require(slots == saved_slots, "changed isolated text slots")
-            _require(metadata == saved_metadata, "changed detached page marks or reading metadata")
-            # _placement_marks checked each added MCID at its actual logical
-            # position. All remaining references must be carried over exactly.
-            _require(
-                len(saved) == len(original) + len(marks)
-                and all(saved.get(key) == value for key, value in original.items()),
-                "changed existing logical marks",
-            )
             _require(
                 len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
             )

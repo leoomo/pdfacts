@@ -424,10 +424,16 @@ For a tagged widget, match its original object reference to the same
 child slot in the saved reading order. Its mark must identify the actual
 page and the next appended parent-array entry in paint order. Check that
 entry's owner and the identifier in the placement command, even when
-the widget is blank. Static copies also retain existing logical marks in
-their original page and parent slots. For page marks outside the logical
-order, compare the owners in page and slot order as a single graph with
-the role and class maps. Check shared owners, ancestors, figure text and
+the widget is blank. In every mode match retained annotation references
+by logical position, parent key, page and slot among surviving annotations.
+Include their dictionaries and artwork in the reading metadata graph.
+The compatible structure-only strikeout and its popup must stay off the
+page annotation list. Check every parent key exactly once.
+
+Keep existing logical marks in their original page and parent slots. For page
+marks outside the logical order, compare the owners in page and slot
+order as a single graph with the role and class maps.
+Check shared owners, ancestors, figure text and
 layout across renumbering. Include catalog language, marking information
 and the metadata of each logical element in this comparison. Match
 parent and page references by position. Compare child counts and array
