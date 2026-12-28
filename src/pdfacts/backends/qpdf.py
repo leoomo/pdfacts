@@ -1316,9 +1316,7 @@ class QpdfDocument:
                 if plan.widgets:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
-            graph.normalized(syntax.normalized)
-            if evidence is not None:
-                graph.extension_removal(pdf, evidence.discarded_empty_extensions)
+            graph.static_losses(pdf, evidence, syntax.normalized)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1407,9 +1405,7 @@ class QpdfDocument:
                 page = pdf.get_object(pages[index])
                 _saved_off(_resources_of(page)[0], key, art)
             graph.structure(pdf.Root)
-            graph.normalized(written.normalized)
-            if written.static is not None:
-                graph.extension_removal(pdf, written.static.discarded_empty_extensions)
+            graph.static_losses(pdf, written.static, written.normalized)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3169,16 +3165,24 @@ class _FlatGraph(_FormResources):
         self.digest.update(b"Opening")
         self.add(action)
 
-    def normalized(self, entries):
-        # Bind the receipt to the plan as well as hashing the actual page
-        # commands, resource dictionaries and stream bytes on both reads.
-        for entry in entries:
+    def static_losses(self, pdf, evidence: StaticEvidence | None, markers):
+        """Freeze facts the output alone cannot reconstruct once the fields are gone."""
+        if evidence is None:
+            _static_check(not markers)
+            return
+        # Fixed-size input counts, independent of the resource byte budget.
+        # The reader checks the actual navigation and actions separately.
+        _static_check(type(evidence.unlinked) is bool)
+        self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
+        for count in (evidence.alternate_names, evidence.discarded_widget_lists):
+            _static_check(type(count) is int and 0 <= count < 2**32)
+            self.digest.update(count.to_bytes(4))
+        for entry in markers:
             self.digest.update(b"NormalizedMarker")
             for value in (entry.page, entry.annotation, *entry.widget, entry.key):
                 self._bytes(b"M", str(value).encode("ascii"))
 
-    def extension_removal(self, pdf, count):
-        """Bind the loss count and check for extra data outside the page plan."""
+        count = evidence.discarded_empty_extensions
         if not count:
             return
         _static_check(type(count) is int and 1 <= count <= MAX_EMPTY_EXTENSIONS)
