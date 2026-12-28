@@ -537,8 +537,9 @@ in a page preview. Flattening does not sanitize a file.
 
 For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
 of a supported form, you can explicitly discard text-field
-keystroke and format actions. Inspect the receipt and preview the copy
-before sharing it. Here `data` still holds the interactive original.
+keystroke, format and validation actions. Inspect the receipt and
+preview the copy before sharing it. Here `data` still holds the
+interactive original.
 
 ```python
 operation = pdfacts.FlattenForms(mode="static")
@@ -564,9 +565,11 @@ They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork. The next two loops
 report triggers on separate fields and on widgets. All references
 identify objects in the input.
-`K` means keystroke and `F` means
-format. No script runs. The painted text may differ from the stored
-value or the display after a viewer runs a formatter.
+`K` means keystroke, `F` means format and `V` means validation.
+No script runs. A validation entry means the copy lost that check.
+It tells you nothing about whether the original value would pass.
+The painted text may differ from the stored value or the display
+after a viewer runs a formatter.
 
 The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-static-blank/docs/conventions.md#blank-text-in-static-copies)
 on supported packed forms. If a plain text widget has no artwork,

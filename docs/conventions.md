@@ -3458,6 +3458,38 @@ the structure again after reopening and compare it with the original
 plan. The detached figure check and the rules for default, strict
 and compatible copies remain unchanged.
 
+### Text editing events in static copies
+
+On the post-1.0 development branch, #413 extends the event and storage
+rules of [static form copies](#static-form-copies) and
+[static field and page plans](#static-field-and-page-plans). Only
+explicit static mode discards these events.
+
+- A verified text widget or separate terminal text field can carry
+  validation (`/AA` entry `/V`) as well as keystroke and format actions.
+  The event key is distinct from the field's stored value `/V`.
+  Never run the action, infer its result or draw a replacement value.
+  Keep all the checks on saved artwork and proven blanks.
+- Within each owner, report each discarded binding once, in the order
+  `K` (keystroke), `F` (format), `V` (validation). Omit absent events.
+  Keep the widget and field lists separate. Neither one reports the
+  script, the text or a validation result. The action kind remains
+  `JavaScript`.
+- In addition to a direct string, the action's `/JS` may reference
+  a private, nonempty stream. Verify the written reference, object
+  number and generation. Require a single binding to the action and
+  a single incoming reference to its stream across the entire input.
+  Require a direct length and allow only an optional single
+  `/FlateDecode`, by name or in a one-element array. Reject parameters,
+  incomplete data and bytes following the compressed member. Bound
+  both the stored and decoded sizes by 8 MiB and the remaining budget.
+  Charge the decoded bytes to the shared 32 MiB budget.
+- Check the bindings against the independent action inventory. Reject
+  calculation, action chains, aliases across event kinds, detached
+  script streams claimed by another object and unverified owners.
+  Reject a saved copy with a remaining field trigger or script action.
+  Ordinary, strict and compatible flattening keep their previous rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

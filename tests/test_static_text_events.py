@@ -173,3 +173,16 @@ def test_lost_validation_receipt_or_reintroduced_binding(monkeypatch, what):
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(event_form(), 1))
     assert calls == [True]
+
+
+def test_action_streams_share_the_decoded_budget_with_the_saved_artwork():
+    o = event_form()
+    eight_mib = stream(zlib.compress(b"x" * (8 * 1024 * 1024)), b"/Filter /FlateDecode")
+    for action, payload in [(10, 20), (11, 21), (12, 22), (14, 15)]:
+        o[action] = VALIDATE.replace(b"15 0 R", b"%d 0 R" % payload)
+        o[payload] = eight_mib
+    # Four legal streams use up all 32 MiB before the page and Form.
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+    o[15] = stream(PAYLOAD)
+    assert len(snapshot(build(o, 1)).removed_actions) == 4

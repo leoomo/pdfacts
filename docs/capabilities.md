@@ -1205,6 +1205,44 @@ figure and both logical widget positions. Action-free controls
 matched at every pixel inside and outside the widgets at scales
 1, 1.5, 2 and 3. A missing physical mark stopped the copy.
 
+### Validation and streamed text events (#413)
+
+All 104 original hashes matched. The 62 unencrypted originals with
+widgets yielded 20 default, 20 strict, 21 compatible and 27 static
+copies. The union rose from 34 at #412 to 35. The other modes kept
+their exact results against both #389 and #412, including refusals.
+All 26 earlier static copies kept their bytes and loss receipts.
+The other 77 static refusals stayed identical to #412. All successes
+reopened with matching page geometry and no form fields or widgets.
+Repeated static operations gave the same bytes and receipts.
+
+The additional two-page original had 79 fields, 79 alternate names and
+90 widgets without logical links. The copy kept its local opening view,
+structure and nine page streams. It reused 38 selected drawings and
+one empty marker and left 51 blanks unpainted. It lost 52 widget
+bindings (26 keystroke, 25 format, one validation) and six bindings
+on separate fields (three keystroke and three format). The validation
+action had its own compressed script stream. Neither the action nor
+that payload survived. No script ran.
+
+Only verified action-free controls reached form rendering. Flattening
+the input control gave the same catalog graph as removing navigation
+from the copy. Public RGB rendering matched ordinary PDFium rendering.
+Each changed pixel was inside saved artwork. No blank or empty marker
+differed from the page underneath.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,003,664 | 12 | 0 | 1 |
+| 1.5 | 2,255,718 | 15 | 0 | 1 |
+| 2 | 4,011,288 | 63 | 0 | 1 |
+| 3 | 9,022,872 | 30 | 0 | 1 |
+
+Separate byte-built tests cover receipt order, validation without a
+formatter, ownership, decoding limits, revisions and changed copies.
+Plain and packed synthetic controls matched exactly inside and outside
+the widget rectangles at all four scales.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

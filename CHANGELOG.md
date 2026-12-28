@@ -160,6 +160,10 @@ may break callers.
 - Static copies can preserve verified paragraph and span subtrees
   outside the logical reading order without reattaching them (#411).
 
+- Static copies can discard verified text validation triggers and
+  privately owned script streams (#413). Widget and field receipts
+  now accept `V` after `K` and `F`. No value is validated or changed.
+
 ## Unreleased
 
 ### Added
