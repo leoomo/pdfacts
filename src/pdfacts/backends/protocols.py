@@ -232,6 +232,10 @@ class FlatPage:
     widgets: tuple[FlatWidget, ...]
 
 
+# Written field events supported by static copies, in public receipt order.
+STATIC_FORM_EVENTS = (b"K", b"F", b"V")
+
+
 class RemovedTrigger(NamedTuple):
     """Input positions and both ends of a written field binding."""
 

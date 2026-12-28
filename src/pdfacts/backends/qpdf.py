@@ -38,6 +38,7 @@ from pdfacts.backends.fonts import (
 from pdfacts.backends.protocols import (
     FONT_BYTES,
     MAX_EMPTY_EXTENSIONS,
+    STATIC_FORM_EVENTS,
     Action,
     ActionPlace,
     ActionScript,
@@ -1287,9 +1288,10 @@ class QpdfDocument:
             if static:
                 snapshot = _static_plan(pdf, self._data, self._compressed(), pages, tags, graph)
                 buttons = snapshot.buttons
-                removed = tuple(snapshot.bindings)
-                action_objects = frozenset(snapshot.definitions)
-                bound = snapshot.bound
+                interactions = snapshot.interactions
+                removed = tuple(interactions.bindings)
+                action_objects = frozenset(interactions.definitions)
+                bound = interactions.owners
                 if tags is not None and tags.widgets:
                     tags.plan(pages)
                     graph.replacements = tags.replacements
@@ -3676,6 +3678,104 @@ def _static_form_keys(form, written):
     return keys
 
 
+class _StaticInteractions:
+    """Collect removal evidence in the existing raw walk, in either discovery order.
+
+    Owners include explicit empty /AA dictionaries. Bindings count written
+    slots. Definitions include unused actions. Only the complete incoming
+    counts can establish which definitions are private to the form.
+    """
+
+    _keys = frozenset(b"/" + event for event in STATIC_FORM_EVENTS)
+
+    def __init__(self):
+        self.owners = set()
+        self.bindings = []
+        self.definitions = set()
+        self.stream_actions = set()
+
+    def events(self, obj, aa, page, index, *, separate_widget):
+        # A separate widget may explicitly have no bindings while its
+        # terminal field has events. Do not copy the parent's events down.
+        ref = obj.objgen
+        _static_check(
+            isinstance(aa, dict)
+            and aa.keys() <= self._keys
+            and isinstance(obj.AA, pikepdf.Dictionary)
+            and not obj.AA.is_indirect
+            and (aa or separate_widget and "/AA" in obj.Parent),
+            "unsupported static field events",
+        )
+        self.owners.add(ref)
+        for name, value in aa.items():
+            self.bindings.append(
+                RemovedTrigger(page, index, ref, name[1:], _strict_ref_pair(value))
+            )
+
+    def dictionary(self, walk, written, obj):
+        if (
+            b"/JS" in written
+            or _subtype_is(obj.get("/Type"), b"Action")
+            or _name_or_none(obj.get("/S")) in _ACTION_KINDS
+            or isinstance(obj.get("/S"), pikepdf.String)
+        ):
+            _static_check(
+                not walk.saved
+                and isinstance(obj, pikepdf.Dictionary)
+                and obj.is_indirect
+                and written.keys() <= {b"/S", b"/JS", b"/Type"}
+                and written.get(b"/Type", b"/Action") == b"/Action"
+                and written.get(b"/S") == b"/JavaScript"
+                and b"/JS" in written,
+                "unsupported static action definition",
+            )
+            ref = obj.objgen
+            self._payload(walk, ref, written[b"/JS"], obj.get("/JS"))
+            self.definitions.add(ref)
+
+    def _payload(self, walk, ref, token, value):
+        """Check storage only. Never interpret, execute or return the script."""
+        error = "unsupported static action definition"
+        if isinstance(value, pikepdf.String):
+            _static_check(token is _RAW_OTHER and not value.is_indirect, error)
+            return
+        _static_check(
+            isinstance(value, pikepdf.Stream)
+            and value.is_indirect
+            and _strict_ref_pair(token) == value.objgen,
+            error,
+        )
+        # The complete graph walk must find exactly one reference to
+        # this stream. The definition must in turn have one live trigger.
+        walk._exclusive(value)
+        self.stream_actions.add(ref)
+        written = walk.raw.dict_at(value.objgen)
+        _static_check(
+            written.keys() <= {b"/Length", b"/Filter"}
+            and (
+                b"/Filter" not in written
+                or written[b"/Filter"] in (b"/FlateDecode", [b"/FlateDecode"])
+            ),
+            error,
+        )
+        limit = min(8 * 1024 * 1024, walk.remaining)
+        _static_check(0 < _static_integer(value, written, "/Length") <= limit, error)
+        _check_decode_refs(value, walk.raw)
+        data, _, _ = _stream_under_bound(value, limit, _Filters(), complete=True)
+        _static_check(data, error)
+        walk.remaining -= len(data)
+
+    def verify(self, incoming):
+        uses = Counter(row.action for row in self.bindings)
+        _static_check(
+            uses.keys() <= self.definitions
+            and all(uses[r] == 1 for r in self.stream_actions)
+            and all(incoming[r] == uses[r] for r in self.definitions)
+            and len({(row.action, row.event) for row in self.bindings}) == len(uses),
+            "shared or unverified static action",
+        )
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -3701,11 +3801,8 @@ class _StaticCopy:
         )
         self.fields = {}
         self.terminals = {w.owner for page in pages or () for w in page.widgets}
-        self.bound = set()
+        self.interactions = _StaticInteractions()
         self.labels = 0
-        self.definitions = set()
-        self.stream_actions = set()
-        self.bindings = []
         self.incoming = Counter()
         self.containers = set()
         self.widget_lists = {
@@ -3795,14 +3892,7 @@ class _StaticCopy:
                 all(self.incoming[r] == n for r, n in tags.detached.items()),
                 "shared detached page mark",
             )
-        uses = Counter(row.action for row in self.bindings)
-        _static_check(
-            uses.keys() <= self.definitions
-            and all(uses[r] == 1 for r in self.stream_actions)
-            and all(self.incoming[r] == uses[r] for r in self.definitions)
-            and len({(row.action, row.event) for row in self.bindings}) == len(uses),
-            "shared or unverified static action",
-        )
+        self.interactions.verify(self.incoming)
 
     def _retained(self, graph):
         self.nav = _StaticNavigation(self.pdf, graph, self.saved, self.tags)
@@ -4469,58 +4559,8 @@ class _StaticCopy:
                 and not _subtype_is(obj.get("/Subtype"), b"Widget"),
                 "unaccounted field or action in static copy",
             )
-        if navigation_action:
-            return
-        if (
-            b"/JS" in written
-            or _subtype_is(obj.get("/Type"), b"Action")
-            or _name_or_none(obj.get("/S")) in _ACTION_KINDS
-            or isinstance(obj.get("/S"), pikepdf.String)
-        ):
-            _static_check(
-                not self.saved
-                and isinstance(obj, pikepdf.Dictionary)
-                and obj.is_indirect
-                and written.keys() <= {b"/S", b"/JS", b"/Type"}
-                and written.get(b"/Type", b"/Action") == b"/Action"
-                and written.get(b"/S") == b"/JavaScript"
-                and b"/JS" in written,
-                "unsupported static action definition",
-            )
-            self._payload(ref, written[b"/JS"], obj.get("/JS"))
-            self.definitions.add(ref)
-
-    def _payload(self, ref, token, value):
-        """Check storage only. Never interpret, execute or return the script."""
-        error = "unsupported static action definition"
-        if isinstance(value, pikepdf.String):
-            _static_check(token is _RAW_OTHER and not value.is_indirect, error)
-            return
-        _static_check(
-            isinstance(value, pikepdf.Stream)
-            and value.is_indirect
-            and _strict_ref_pair(token) == value.objgen,
-            error,
-        )
-        # The complete graph walk must find exactly one reference to
-        # this stream. The definition must in turn have one live trigger.
-        self._exclusive(value)
-        self.stream_actions.add(ref)
-        written = self.raw.dict_at(value.objgen)
-        _static_check(
-            written.keys() <= {b"/Length", b"/Filter"}
-            and (
-                b"/Filter" not in written
-                or written[b"/Filter"] in (b"/FlateDecode", [b"/FlateDecode"])
-            ),
-            error,
-        )
-        limit = min(8 * 1024 * 1024, self.remaining)
-        _static_check(0 < _static_integer(value, written, "/Length") <= limit, error)
-        _check_decode_refs(value, self.raw)
-        data, _, _ = _stream_under_bound(value, limit, _Filters(), complete=True)
-        _static_check(data, error)
-        self.remaining -= len(data)
+        if not navigation_action:
+            self.interactions.dictionary(self, written, obj)
 
     @staticmethod
     def _layout(attr, keys):
@@ -4768,24 +4808,8 @@ class _StaticCopy:
             )
         if b"/AA" in written:
             _static_check(kind == b"Tx", "unsupported static field events")
-            self._events(obj, written[b"/AA"], page, index)
-
-    def _events(self, obj, aa, page, index):
-        # A separate widget may explicitly have no bindings while its
-        # terminal field has events. Do not copy the parent's events down.
-        ref = obj.objgen
-        _static_check(
-            isinstance(aa, dict)
-            and aa.keys() <= {b"/K", b"/F", b"/V"}
-            and isinstance(obj.AA, pikepdf.Dictionary)
-            and not obj.AA.is_indirect
-            and (aa or ref in self.widgets and ref not in self.terminals and "/AA" in obj.Parent),
-            "unsupported static field events",
-        )
-        self.bound.add(ref)
-        for name, value in aa.items():
-            self.bindings.append(
-                RemovedTrigger(page, index, ref, name[1:], _strict_ref_pair(value))
+            self.interactions.events(
+                obj, written[b"/AA"], page, index, separate_widget=widget and not terminal
             )
 
 

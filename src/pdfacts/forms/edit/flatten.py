@@ -11,6 +11,7 @@ from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
 from pdfacts.backends.protocols import (
     MAX_EMPTY_EXTENSIONS,
+    STATIC_FORM_EVENTS,
     ActionPlace,
     ActiveContent,
     FlatPage,
@@ -92,9 +93,7 @@ class FlattenForms:
             raise ValueError("mode must be 'strict', 'compatible' or 'static'")
 
 
-# Receipt order, independent of dictionary and object traversal order.
-_EVENT_ORDER = ("K", "F", "V")
-_EVENT_BYTES = tuple(event.encode("ascii") for event in _EVENT_ORDER)
+_EVENT_ORDER = tuple(event.decode("ascii") for event in STATIC_FORM_EVENTS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -677,13 +676,16 @@ def _receipt(
             retained.remove(binding)
             continue
         if (
-            trigger.event not in _EVENT_BYTES
+            trigger.event is None
+            or trigger.event not in STATIC_FORM_EVENTS
             or action.kind != b"JavaScript"
             or (trigger.page, trigger.annotation, trigger.owner) not in expected
         ):
             raise FlattenFailedError(detail=failure)
         found.add(
-            (trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in)
+            RemovedTrigger(
+                trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in
+            )
         )
     if retained or len(found) != len(removed) or found != set(removed):
         raise FlattenFailedError(detail=failure)
@@ -691,7 +693,7 @@ def _receipt(
     on_fields = []
     for i, index, ref, event, _ in sorted(
         removed,
-        key=lambda r: (r.page or 0, r.annotation or 0, r.owner, _EVENT_BYTES.index(r.event)),
+        key=lambda r: (r.page or 0, r.annotation or 0, r.owner, STATIC_FORM_EVENTS.index(r.event)),
     ):
         if i is None or index is None:
             on_fields.append(

@@ -89,6 +89,65 @@ def test_separate_terminal_field_receipt_order():
             replace(loss, field_actions=invalid)
 
 
+def shared_events():
+    o = nested()
+    o[5] = o[5].replace(b"/K 10 0 R", b"/F 11 0 R /V 26 0 R /K 10 0 R")
+    o[6] = o[6].replace(b"/DA", b"/AA << >> /DA")
+    o[12] = o[12].replace(b"/AA <<", b"/AA << /V 26 0 R")
+    o[26] = ACTION
+    o[27] = ACTION  # Unused, still part of the definition inventory.
+    return o
+
+
+@pytest.mark.parametrize("packed_input", [False, True])
+def test_shared_definitions_count_once_per_written_owner_and_event(packed_input):
+    o = shared_events()
+    result = snapshot(packed_form(o) if packed_input else build(o, 1))
+    owner = p.FieldRef(object_number=12, generation=0, path=None)
+    assert result.removed_actions == tuple(
+        p.RemovedAction(widget=FIRST, event=k, kind="JavaScript") for k in ("K", "F", "V")
+    )
+    assert result.static_loss.field_actions == tuple(
+        p.RemovedFieldAction(field=owner, event=k, kind="JavaScript") for k in ("K", "F", "V")
+    )
+    # All incoming counts are still correct, but definitions now span different events.
+    o[5] = o[5].replace(b"/F 11 0 R /V 26", b"/F 26 0 R /V 11")
+    with pytest.raises(p.FlattenFailedError, match="shared or unverified static action"):
+        snapshot(packed_form(o) if packed_input else build(o, 1))
+
+
+@pytest.mark.parametrize("damage", ["missing", "extra", "duplicate", "unused", "saved"])
+def test_independent_inventory_must_match_each_binding_and_definition(monkeypatch, damage):
+    read = QpdfDocument.active_content
+    changed = []
+
+    def altered(self):
+        actual = read(self)
+        if damage == "saved" and not changed:
+            changed.append("input")
+            return actual
+        changed.append(damage)
+        rows = actual.triggers
+        if damage == "saved":
+            (opening,) = rows
+            return replace(actual, triggers=(opening, opening))
+        if damage == "unused":
+            assert actual.actions[-1].written_in == (27, 0)
+            return replace(actual, actions=actual.actions[:-1])
+        widget = next(t for t in rows if t.owner == (5, 0) and t.event == b"V")
+        field = next(t for t in rows if t.owner == (12, 0) and t.event == b"V")
+        if damage == "missing":
+            return replace(actual, triggers=tuple(t for t in rows if t != field))
+        if damage == "extra":
+            return replace(actual, triggers=(*rows, widget))
+        return replace(actual, triggers=tuple(widget if t == field else t for t in rows))
+
+    monkeypatch.setattr(QpdfDocument, "active_content", altered)
+    with pytest.raises(p.FlattenFailedError, match="unverified static copy actions"):
+        snapshot(packed_form(shared_events()))
+    assert changed == (["input", "saved"] if damage == "saved" else [damage])
+
+
 @pytest.mark.parametrize(
     "number,old,new",
     [
