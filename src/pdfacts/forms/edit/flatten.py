@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, appearances
 from pdfacts.annotation.model import AnnotationAppearance
@@ -333,16 +333,59 @@ def _unchecked(widget: Widget, rect: Rect) -> OffAppearance:
     )
 
 
+@dataclass(slots=True)
+class _FieldPlan:
+    """Evidence from this terminal field's widgets, across all pages."""
+
+    owner: Field
+    on_names: set[Name] = field(default_factory=set)
+    blank: bool = False
+    saved: bool = False
+    generated: bool = False
+
+    def record(self, widget: FlatWidget, on: Name | None) -> None:
+        if on is not None:
+            self.on_names.add(on)
+        if widget.artwork is None:
+            self.blank = True
+        elif widget.generated is not None:
+            self.generated = True
+        else:
+            self.saved = True
+
+    def check(self, static: bool) -> None:
+        if not (self.blank or self.saved or self.generated):
+            raise FlattenFailedError(detail="field without a page widget")
+        owner = self.owner
+        if owner.type not in (FieldType.CHECKBOX, FieldType.RADIO):
+            return
+        if (
+            owner.type is FieldType.CHECKBOX
+            and len(self.on_names) != 1
+            and not self.generated
+            and not (static and owner.value is None and owner.default_value is None)
+            and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
+        ):
+            raise FlattenFailedError(detail="incompatible checkbox states")
+        if owner.value is not None and (
+            not isinstance(owner.value, Name)
+            or owner.value.raw != b"Off"
+            and owner.value not in self.on_names
+        ):
+            raise FlattenFailedError(detail="unmatched button value")
+
+
 def _selected(
     widget: Widget,
     normal: list[AppearanceStream],
-    owner: Field,
-    names: set[Name],
+    plan: _FieldPlan,
     *,
     pressed_off: bool,
     compatible: bool,
     rect: Rect,
-) -> AnnotationAppearance | OffAppearance | None:
+) -> tuple[AnnotationAppearance | OffAppearance | None, Name | None]:
+    """Select the drawing and its button's On name without changing the field."""
+    owner = plan.owner
     art = widget.appearance
     # Absence here is only a candidate. The writer must also prove absence
     # in the original syntax, including every declaration above this field.
@@ -355,7 +398,7 @@ def _selected(
         and owner.value in (None, "")
         and owner.default_value in (None, "")
     ):
-        return None
+        return None, None
     if not isinstance(art, AnnotationAppearance):
         suffix = ""
         # Report only the explicit selection and the known normal keys.
@@ -385,12 +428,12 @@ def _selected(
                 # The sole On state must be a usable Form, never the source of ink.
                 row = normal[0]
                 _place(rect, AnnotationAppearance(ref=row.ref, bbox=row.bbox, matrix=row.matrix))
-                names.add(widget.states[0])
-                return _unchecked(widget, rect)
+                return _unchecked(widget, rect), widget.states[0]
             suffix = " (checkbox /AS /Off has no matching normal state)"
             if pressed_off:
                 suffix += " (the readable pressed Off stream cannot replace normal artwork)"
         raise _artwork_error(widget, "no verified normal appearance", suffix)
+    on = None
     if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
         states = widget.states
         if (
@@ -400,9 +443,8 @@ def _selected(
         ):
             raise _artwork_error(widget, "ambiguous button appearances")
         on = next(s for s in states if s.raw != b"Off")
-        if not 1 <= len(on.raw) <= 85 or (owner.type is FieldType.RADIO and on in names):
+        if not 1 <= len(on.raw) <= 85 or (owner.type is FieldType.RADIO and on in plan.on_names):
             raise _artwork_error(widget, "ambiguous button state")
-        names.add(on)
         wanted = on.raw if owner.value == on else b"Off"
         if not isinstance(widget.state, Name) or widget.state.raw != wanted:
             raise _artwork_error(widget, "inconsistent field and widget states")
@@ -415,14 +457,13 @@ def _selected(
         or (rows[0].ref, rows[0].bbox, rows[0].matrix) != (art.ref, art.bbox, art.matrix)
     ):
         raise _artwork_error(widget, "unverifiable selected normal appearance")
-    return art
+    return art, on
 
 
 def _page(
     doc: Document,
     index: int,
-    owners: dict[FieldRef, Field],
-    names: dict[FieldRef, set[Name]],
+    owners: dict[FieldRef, _FieldPlan],
     seen: set,
     *,
     compatible: bool,
@@ -462,11 +503,8 @@ def _page(
     result = []
     for widget in group:
         owner = widget.field
-        if (
-            not isinstance(owner, Field)
-            or owners.get(owner.ref) != owner
-            or _ref(widget.ref) in seen
-        ):
+        plan = owners.get(owner.ref) if isinstance(owner, Field) else None
+        if plan is None or plan.owner != owner or _ref(widget.ref) in seen:
             raise FlattenFailedError(detail="ambiguous or repeated widget")
         seen.add(_ref(widget.ref))
         flags = widget.annotation_flags
@@ -481,11 +519,11 @@ def _page(
         if not isinstance(rect, Rect):
             raise FlattenFailedError(detail="unknown widget rectangle")
         _check_bounds(rect)
-        art = _selected(
+        rows = normal[widget.ref]
+        art, on = _selected(
             widget,
-            normal[widget.ref],
-            owner,
-            names[owner.ref],
+            rows,
+            plan,
             pressed_off=widget.ref in pressed_off,
             compatible=compatible,
             rect=rect,
@@ -505,14 +543,13 @@ def _page(
         boxes.append((rect, blank))
         # A non-uniform checkbox group also needs evidence for the
         # unselected state. Reuse this page's bounded appearance read.
-        on = on_stream = None
-        if owner.type is FieldType.CHECKBOX and isinstance(widget.states, tuple):
-            on = next(s for s in widget.states if s.raw != b"Off")
-            rows = normal[widget.ref]
+        checkbox = on if plan.owner.type is FieldType.CHECKBOX else None
+        on_stream = None
+        if checkbox is not None:
             if len(rows) == (1 if isinstance(art, OffAppearance) else 2):
                 for row in rows:
                     if (
-                        row.state == on
+                        row.state == checkbox
                         and isinstance(row.data, bytes)
                         and isinstance(row.ref, ObjectRef)
                         and isinstance(row.bbox, Rect)
@@ -524,17 +561,17 @@ def _page(
             placement = _place(rect, art)
         except FlattenFailedError as exc:
             raise _artwork_error(widget, exc.detail) from exc
-        result.append(
-            FlatWidget(
-                widget.ref.annotation_index,
-                _ref(widget.ref),
-                _ref(owner.ref),
-                artwork,
-                placement,
-                on.raw if on is not None else None,
-                on_stream,
-            )
+        item = FlatWidget(
+            widget.ref.annotation_index,
+            _ref(widget.ref),
+            _ref(plan.owner.ref),
+            artwork,
+            placement,
+            checkbox.raw if checkbox is not None else None,
+            on_stream,
         )
+        plan.record(item, on)
+        result.append(item)
     added = sum(len(w.generated.data) for w in result if w.generated is not None)
     if added:
         # The appearance reader charges each shared input stream once on this page.
@@ -552,7 +589,7 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     found = fields(doc)
     if not isinstance(found, tuple) or not found:
         raise FlattenFailedError(detail="no verifiable AcroForm fields")
-    owners = {}
+    owners: dict[FieldRef, _FieldPlan] = {}
     for owner in found:
         _ref(owner.ref)
         if (
@@ -572,19 +609,17 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
             raise FlattenFailedError(detail="unsupported field type or signature")
         if owner.type is FieldType.TEXT and owner.field_flags & (1 << 13 | 1 << 20):
             raise FlattenFailedError(detail="password and file selection fields are unsupported")
-        owners[owner.ref] = owner
-    names = defaultdict(set)
+        owners[owner.ref] = _FieldPlan(owner)
     seen = set()
     pages = tuple(
-        _page(doc, i, owners, names, seen, compatible=mode == "compatible")
-        for i in range(doc.page_count)
+        _page(doc, i, owners, seen, compatible=mode == "compatible") for i in range(doc.page_count)
     )
-    drawing = {w.owner for page in pages for w in page.widgets if w.generated is not None}
-    blank = {w.owner for page in pages for w in page.widgets if w.artwork is None}
-    if blank:
-        if any(w.owner in blank and w.artwork is not None for page in pages for w in page.widgets):
-            raise FlattenFailedError(detail="mixed present and absent text appearances")
-    if blank or drawing or static:
+    # Finish page checks first, then resolve constraints across siblings.
+    plans = owners.values()
+    if any(plan.blank and (plan.saved or plan.generated) for plan in plans):
+        raise FlattenFailedError(detail="mixed present and absent text appearances")
+    blank = any(plan.blank for plan in plans)
+    if static or blank or any(plan.generated for plan in plans):
         # PDFium can source a value from another field with the same name.
         # In particular it drops invalid UTF-8 bytes that we report as U+FFFD.
         distinct = set()
@@ -602,24 +637,8 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
                 reason = "with blank text" if blank else "requiring checkbox artwork"
                 raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
             distinct.add(name)
-    for ref, owner in owners.items():
-        if ref not in names:
-            raise FlattenFailedError(detail="field without a page widget")
-        if owner.type in (FieldType.CHECKBOX, FieldType.RADIO):
-            if (
-                owner.type is FieldType.CHECKBOX
-                and len(names[ref]) != 1
-                and _ref(ref) not in drawing
-                and not (static and owner.value is None and owner.default_value is None)
-                and (not isinstance(owner.value, Name) or owner.value.raw != b"Off")
-            ):
-                raise FlattenFailedError(detail="incompatible checkbox states")
-            if owner.value is not None and (
-                not isinstance(owner.value, Name)
-                or owner.value.raw != b"Off"
-                and owner.value not in names[ref]
-            ):
-                raise FlattenFailedError(detail="unmatched button value")
+    for plan in plans:
+        plan.check(static)
     return pages
 
 
