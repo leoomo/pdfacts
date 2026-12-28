@@ -342,3 +342,34 @@ def test_invalid_retained_or_discarded_relationship(old, new):
     assert o != nested()
     with pytest.raises(p.FlattenFailedError):
         static(o)
+
+
+@pytest.mark.parametrize("owner", [5, 12, 13, 14, 15])
+@pytest.mark.parametrize(
+    "target",
+    [b"31 0 R", b"<< /S /Hide /T (private) >>", b"<< /O /Layout /LineHeight 12 >>"],
+)
+def test_primary_form_action_is_not_a_structure_attribute(owner, target):
+    o = nested()
+    if target == b"31 0 R":
+        o[31] = b"<< /S /Hide /T (private) /Next 32 0 R >>"
+        o[32] = b"<< /S /Hide /T (other) >>"
+    o[owner] = o[owner].replace(b"<<", b"<< /A " + target, 1)
+    with pytest.raises(p.FlattenFailedError) as err:
+        snapshot(build(o, 1))
+    if owner in (5, 15):
+        slot = 0 if owner == 5 else 2
+        assert (
+            err.value.detail
+            == f"unsupported static widget action (/A entry at input page 0, annotation {slot})"
+        )
+    else:
+        assert err.value.detail == "unsupported form field or action (field /A entry)"
+
+
+def test_attribute_failure_still_identifies_the_actual_structure_element():
+    o = nested()
+    o[21] = o[21].replace(b"/O /Layout", b"/O /List")
+    with pytest.raises(p.FlattenFailedError) as err:
+        snapshot(build(o, 1))
+    assert err.value.detail == "unverified static structure attribute"

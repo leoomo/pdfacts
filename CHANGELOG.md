@@ -237,6 +237,11 @@ may break callers.
 
 ### Fixed
 
+- Static flattening identifies a refused primary widget action by its
+  input page and annotation slot, even when the action definition comes
+  first in storage. Structure attributes retain their own checks. No
+  additional actions are supported or executed (#494).
+
 - Static copies check retained catalog entries, document information
   and remaining page entries on every reopen (#487). This includes
   article threads and their page references even when the form has

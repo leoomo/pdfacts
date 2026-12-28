@@ -143,3 +143,18 @@ def test_refuse_unrepresentable_losses_before_returning_a_copy():
     o[14] = b"<< /T (top) /TU (top) /Kids [13 0 R] >>"
     with pytest.raises(p.FlattenFailedError, match="alternate name"):
         snapshot(build(o, 1))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("definition", [4, 31])
+def test_merged_widget_action_is_not_a_structure_attribute(packed, definition):
+    o = grouped()
+    assert definition not in o
+    o[5] = o[5].replace(b"/Subtype", b"/A %d 0 R /Subtype" % definition)
+    o[definition] = b"<< /S /Hide /T (private) >>"
+    with pytest.raises(p.FlattenFailedError) as err:
+        snapshot(encode(o, packed))
+    assert (
+        err.value.detail
+        == "unsupported static widget action (/A entry at input page 0, annotation 0)"
+    )

@@ -3894,6 +3894,9 @@ class _StaticInteractions:
         )
 
 
+_FIELD_ACTION = "unsupported form field or action (field /A entry)"
+
+
 class _StaticOwnership:
     """Match the live field tree to page slots before checking the full reference counts.
 
@@ -3984,6 +3987,17 @@ class _StaticOwnership:
         """One forward edge, one backlink per child, one page slot per widget."""
         ref = node.objgen
         _static_check(ref not in self.expected, "repeated static field or widget")
+        # Classify /A by the live owner before visiting definitions in storage
+        # order. A widget cannot use the structure element's attribute slot.
+        if "/A" in node:
+            if ref not in self.widgets:
+                raise EngineFailure(FailureKind.FORMAT, _FIELD_ACTION)
+            page, index, _ = self.widgets[ref]
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                "unsupported static widget action "
+                f"(/A entry at input page {page}, annotation {index})",
+            )
         kids = node.get("/Kids")
         _static_check(kids is None or isinstance(kids, pikepdf.Array))
         if kids is not None:
@@ -5149,10 +5163,8 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
             raise EngineFailure(
                 FailureKind.FORMAT, "unsupported form field or action (field /AA entry)"
             )
-        if local_view and "/A" in node:
-            raise EngineFailure(
-                FailureKind.FORMAT, "unsupported form field or action (field /A entry)"
-            )
+        if local_view and static is None and "/A" in node:
+            raise EngineFailure(FailureKind.FORMAT, _FIELD_ACTION)
         seen.add(node.objgen)
         above = node.get("/Parent")
         if above is not None and not isinstance(above, pikepdf.Dictionary):
