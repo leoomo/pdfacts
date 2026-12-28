@@ -3572,6 +3572,9 @@ class _StaticNavigation:
         return True
 
 
+_STATIC_TEXT_ROLES = tuple(b"/P /Span /Sect /H /H1 /H2 /H3 /H4 /H5 /H6".split())
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -4213,13 +4216,22 @@ class _StaticCopy:
     def _dictionary(self, written, obj):
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
+        if ref == self.roles:
+            # The raw table includes unused keys and distinguishes an
+            # indirect target from a literal name. Keep the mapping one hop.
+            for key, target in written.items():
+                if b" " in key:
+                    _static_check(
+                        target in _STATIC_TEXT_ROLES and target not in written,
+                        "unverified static text role mapping",
+                    )
         if self._role(ref) == "element":
             name = written.get(b"/S")
             _static_check(
                 isinstance(name, bytes)
                 and (name != b"/Form" or self.saved or ref in self.form_elements)
                 and (
-                    name.isascii()
+                    (name.isascii() and b" " not in name)
                     or self.roles is not None
                     and name.decode("utf-8") in self.tags.tree.RoleMap
                 ),
@@ -13349,13 +13361,22 @@ def _rawname(
             last = hm.end()
         out += body[last:]
         body = bytes(out)
-    if role and not body.isascii() and len(body) <= 127:
+    if role and (not body.isascii() or b" " in body) and len(body) <= 127:
         try:
             label = body.decode("utf-8")
         except UnicodeDecodeError:
             pass
         else:
-            if label.isprintable() and " " not in label:
+            # Preserve significant spaces, including consecutive ones.
+            # Only a role map key or an element's /S gets this context.
+            if b" " in body and (
+                end - pos - 1 > 254
+                or not label.strip(" ")
+                or "\ufffd" in label
+                or re.search(rb"#(?![0-9A-Fa-f]{2})", buf[pos + 1 : end])
+            ):
+                raise _CannotCount("unverified escaped text role")
+            if label.isprintable():
                 return b"/" + body, end
     if (
         isinstance(off_key, _StaticStateKey)
