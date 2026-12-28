@@ -579,7 +579,6 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     again = pdfacts.EditSession(data).add(operation).apply()
     if again != answer:
         raise VerificationError("a repeated write is not identical")
-    verify_placements(data, answer)
     before = action_inventory(data)
     with pdfacts.open(data) as original, pdfacts.open(answer.data) as copy:
         if original.page_count != copy.page_count or copy.page_count != answer.page_count:
@@ -609,6 +608,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if before_items != after_items:
             raise VerificationError("a bookmark or its /SE identity changed")
         record["bookmarks"] = len(after_items)
+    # A changed bookmark target role also changes the reading metadata.
+    # Report the more specific navigation error first.
+    verify_placements(data, answer)
     after = action_inventory(answer.data)
     if after["unbound"]:
         raise VerificationError("the copy holds an action no trigger reaches")
