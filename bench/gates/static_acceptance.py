@@ -235,7 +235,11 @@ def structure_ids(data: bytes) -> dict:
         if tree is None or "/IDTree" not in tree:
             return {}
         leaf = tree.IDTree
-        if not isinstance(leaf, qpdf_engine.Dictionary) or not leaf.is_indirect:
+        if (
+            not isinstance(leaf, qpdf_engine.Dictionary)
+            or not leaf.is_indirect
+            or {key for key, _ in leaf.items()} != {"/Names"}
+        ):
             raise VerificationError("invalid structure identifier leaf")
         pairs = leaf.get("/Names")
         if (
@@ -995,6 +999,13 @@ def inert_control(data: bytes, record: dict) -> bytes:
             del obj["/AA"]
         if removed_fields != field_expected:
             raise VerificationError("the removed field triggers are not the receipt's")
+        # No /Names may survive in a rendering control. The verified leaf
+        # only points back to existing logical children. Keep those children
+        # and their IDs. The actual output retains the entire index.
+        tree = pdf.Root.get("/StructTreeRoot")
+        if tree is not None and "/IDTree" in tree:
+            structure_ids(data)
+            del tree["/IDTree"]
         for key in STRIPPED_ROOT_KEYS:
             if key in pdf.Root:
                 del pdf.Root[key]

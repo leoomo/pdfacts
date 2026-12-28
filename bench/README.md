@@ -379,7 +379,10 @@ widgets, blanks, tooltips, retained links, live and discarded bookmarks.
 For an indexed static copy the gate maps each structure identifier to
 its path of child positions and its role in the reading order. Both
 must survive renumbering and widget replacement. The comparison stays
-in memory and stores no identifiers in the receipt.
+in memory and stores no identifiers in the receipt. Only the rendering
+controls omit the verified index leaf. They retain the logical elements
+and their identifiers. The check for a surviving `/Names` anywhere in a
+control still applies.
 
 For each success the gate also compares the original page streams in order,
 then reads only the writer's unfiltered placement commands. It resolves

@@ -929,3 +929,39 @@ def test_structure_inventory_rejects_malformed_indices(old, new):
     o[40] = o[40].replace(old, new)
     with pytest.raises(gate.VerificationError, match="structure identifier"):
         gate.structure_ids(build(o, 1))
+
+
+def test_only_controls_strip_the_verified_structure_index():
+    from test_static_structure_ids import encode, indexed
+
+    data = encode(indexed(), True)
+    record = gate.run_mode(data, "static")
+    output = record["_data"]
+    assert gate.structure_ids(data) == gate.structure_ids(output) != {}
+    original = gate.inert_control(data, record)
+    copy = gate.inert_control(output, {"actions": []})
+    for source, control in [(data, original), (output, copy)]:
+        gate.rendering_untouched(source, control)
+        gate.inert_walk(control)
+        assert not gate.structure_ids(control)
+        with q.open(io.BytesIO(control), attempt_recovery=False) as doc:
+            assert bytes(doc.Root.StructTreeRoot.K[0].ID) == b"heading"
+    assert gate.same_copy(
+        p.EditSession(original).add(p.FlattenForms(mode="static")).apply().data, copy
+    )
+
+
+@pytest.mark.parametrize("change", ["extra", "swapped", "shared"])
+def test_a_structure_index_cannot_hide_actions_or_leave_a_name_tree(change):
+    from test_static_structure_ids import encode, indexed
+
+    o = indexed()
+    record = gate.run_mode(encode(o, False), "static")
+    if change == "extra":
+        o[40] = o[40].replace(b"/Names", b"/JS (never) /Names")
+    elif change == "swapped":
+        o[40] = o[40].replace(b"25 0 R", b"21 0 R")
+    else:
+        o[1] = o[1].replace(b"/Pages", b"/Alias 40 0 R /Pages")
+    with pytest.raises(gate.VerificationError, match="not inert|structure identifier"):
+        gate.inert_control(encode(o, False), record)
