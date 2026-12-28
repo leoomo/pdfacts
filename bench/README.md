@@ -464,7 +464,13 @@ and /SE element — its /S, the page its /Pg names, and the presence of a /K —
 agree, and the substitution itself is verified by the rendering comparison.
 For a static copy, flattening the original-side control is proven to give
 the copy-side control's graph. The library's own render of the copy is
-verified separately against the same direct rendering. Changes outside
+verified separately against the same direct rendering. Distinct outputs
+can yield identical controls when navigation is removed. Reuse the two
+control views in that case, but compare each distinct output through the
+public display API at every requested scale. Each pair's `public outputs`
+maps output hashes to page, pixel and difference counts. A missing scale,
+mismatched shape or changed pixel prevents acceptance. Identical output
+bytes with the same control pair share the public check. Changes outside
 widgets, inside blank rectangles, against the public render, or
 contradicting a blank rectangle, fail the run; changes where the compatible
 mode drew artwork or where saved artwork is painted are recorded and never

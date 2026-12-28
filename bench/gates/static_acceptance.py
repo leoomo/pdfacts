@@ -1262,6 +1262,55 @@ def compare_visual(
     return {**results, "failures": failures, "findings": findings}
 
 
+def _public_difference(page, reference: np.ndarray, scale: float) -> int:
+    bitmap = page.render(pixel_format="rgb", scale=scale)
+    if (bitmap.height, bitmap.width, bitmap.channels) != reference.shape:
+        raise VerificationError(f"public render shape mismatch at {scale}")
+    public = (
+        np.frombuffer(bitmap.data, dtype=np.uint8)
+        .reshape((bitmap.height, bitmap.row_length))[:, : bitmap.width * 3]
+        .reshape((bitmap.height, bitmap.width, 3))
+    )
+    return int((public != reference).any(axis=2).sum())
+
+
+def _public_view(output: bytes, control: bytes, scales: Sequence[float]) -> dict:
+    """Same inert pair, different public PDF. Only the display check needs repeating."""
+    totals = {str(scale): Counter() for scale in scales}
+    with pdfacts.open(output) as copy:
+        for index in range(copy.page_count):
+            for scale in scales:
+                reference = render(control, index, False, scale, printing=False)
+                counts = totals[str(scale)]
+                counts["pages"] += 1
+                counts["pixels"] += reference.shape[0] * reference.shape[1]
+                counts["public difference"] += _public_difference(
+                    copy.pages[index], reference, scale
+                )
+    return totals
+
+
+def _record_public(visual: dict, output: str, measurements: dict, scales: Sequence[float]) -> None:
+    """Bind a complete public comparison to the exact output that was rendered."""
+    evidence = {}
+    metrics = ("pages", "pixels", "public difference")
+    for scale in scales:
+        key = str(scale)
+        expected = visual["scales"][key]
+        row = measurements.get(key, {})
+        for metric in metrics:
+            if type(row.get(metric)) is not int:
+                raise VerificationError(f"incomplete public comparison at {scale}")
+        if row["pages"] != expected["pages"] or row["pixels"] != expected["pixels"]:
+            raise VerificationError(f"incomplete public comparison at {scale}")
+        if row["public difference"]:
+            raise VerificationError(
+                f"public difference at {scale} on {row['public difference']} pixels"
+            )
+        evidence[key] = {k: row[k] for k in metrics}
+    visual.setdefault("public outputs", {})[output] = evidence
+
+
 def _measure_view(
     original_control: bytes,
     copy_control: bytes,
@@ -1297,13 +1346,9 @@ def _measure_view(
                     int(np.max(np.abs(before.astype(np.int16) - after.astype(np.int16)))),
                 )
                 if not printing:
-                    bitmap = copy.pages[index].render(pixel_format="rgb", scale=scale)
-                    public = (
-                        np.frombuffer(bitmap.data, dtype=np.uint8)
-                        .reshape((bitmap.height, bitmap.row_length))[:, : bitmap.width * 3]
-                        .reshape((bitmap.height, bitmap.width, 3))
+                    counts["public difference"] += _public_difference(
+                        copy.pages[index], after, scale
                     )
-                    counts["public difference"] += int((public != after).any(axis=2).sum())
                 shared = regions["blank"] & regions["paint"]
                 counts["shared mask"] += int(shared.sum())
                 counts["shared changed"] += int((shared & changed).sum())
@@ -1542,6 +1587,10 @@ def aggregate(receipt: dict) -> None:
         if record["outcome"] == "success" and not record.get("visual")
     )
     print(f"visuals: {verified} successes compared, {skipped} skipped (not passes)")
+    outputs = sum(len(v["public outputs"]) for v in receipt["visuals"].values())
+    print(
+        f"public display: {outputs} outputs checked across {len(receipt['visuals'])} control pairs"
+    )
     for marker, visual in receipt["visuals"].items():
         for view in ("scales", "print scales"):
             print(
@@ -1802,11 +1851,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     failures.append(f"{mode} {key}: the control does not copy to the same bytes")
                     continue
                 record["control copy"] = how
-            marker = f"{sha(original_control)}:{sha(copy_control)}"
-            if marker in receipt["visuals"]:
-                record["visual"] = marker
+            if sha(record["_data"]) != record["output"]:
+                failures.append(f"{mode} {key}: public output hash mismatch")
                 continue
+            marker = f"{sha(original_control)}:{sha(copy_control)}"
+            cached = receipt["visuals"].get(marker)
             try:
+                if cached is not None:
+                    if record["output"] not in cached["public outputs"]:
+                        measurements = _public_view(record["_data"], copy_control, scales)
+                        _record_public(cached, record["output"], measurements, scales)
+                    record["visual"] = marker
+                    continue
                 facts = page_facts(original_control)
                 generated = [set() for _ in facts]
                 for page, position, _, _ in record["generated"]:
@@ -1815,7 +1871,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     original_control, copy_control, record["_data"], facts, generated, scales
                 )
             except VerificationError as error:
-                receipt["gaps"].append(f"{mode} {key}: {error}")
+                if cached is not None:
+                    failures.append(f"{mode} {key}: {error}")
+                else:
+                    receipt["gaps"].append(f"{mode} {key}: {error}")
                 continue
             except pdfacts.PdfactsError as error:
                 failures.append(
@@ -1836,6 +1895,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         missing_results.append(f"{view} {scale}")
             if missing_results:
                 receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
+                continue
+            try:
+                _record_public(visual, record["output"], visual["scales"], scales)
+            except VerificationError as error:
+                failures.append(f"{mode} {key}: {error}")
                 continue
             visual["control"] = "constructed" if mode == "static" else "input"
             receipt["visuals"][marker] = visual
