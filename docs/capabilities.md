@@ -1188,6 +1188,23 @@ Separately, four constructed checkbox and radio examples matched
 pixel for pixel at every scale. The down appearance in each case
 used different artwork from the selected normal appearance.
 
+### Detached marked text in static copies (#411)
+
+Two of 104 original files reached a later check on navigation.
+Both still failed. One page had five physical paragraph marks in
+three separate trees outside the reading order. Another had two
+parent slots with no corresponding page marks. Neither file
+contributed a successful copy. Of the 62 unencrypted originals
+with widgets, default and strict each converted 20, compatible
+converted 21 and static converted 26. The combined count remained
+34. All prior copies and loss reports matched.
+
+Separately, constructed two-page inputs with ordinary and packed
+objects preserved four text slots, their child order, a detached
+figure and both logical widget positions. Action-free controls
+matched at every pixel inside and outside the widgets at scales
+1, 1.5, 2 and 3. A missing physical mark stopped the copy.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

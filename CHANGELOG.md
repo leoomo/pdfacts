@@ -157,6 +157,9 @@ may break callers.
   the unused state names contain high bytes or when siblings have
   distinct On names and the field has no value or default (#408).
 
+- Static copies can preserve verified paragraph and span subtrees
+  outside the logical reading order without reattaching them (#411).
+
 ## Unreleased
 
 ### Added

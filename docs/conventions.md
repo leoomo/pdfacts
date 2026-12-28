@@ -3435,6 +3435,29 @@ Neither condition permits a missing normal Off stream, down or rollover
 artwork in its place, or a generated outline. Default, strict and
 compatible copies keep their previous rules.
 
+### Detached text in static copies
+
+On the post-1.0 branch (#411), a page parent array can point to
+a separate text subtree outside the logical reading order. Preserve
+each slot, its page, the stored child order and the absence of a link
+to the document's reading order. Do not attach, move or create text.
+
+Follow the parent references to a separate root, then check every
+child and backlink. Require indirect elements on a single page,
+a depth of at most 24 edges and the existing structure work budget.
+Sections and paragraphs can group other elements. A leaf must be a
+paragraph or span with one or more marked content IDs. A paragraph
+requires a physical paragraph mark. A span accepts a span or paragraph
+mark. Each ID must occur exactly once in the page content and point
+back to that leaf through the same page array. An element can use a
+single role mapping or a named layout class. Preserve both bindings.
+
+Reject repeated elements, extra incoming references, missing physical
+marks and branches containing annotation or widget references. Verify
+the structure again after reopening and compare it with the original
+plan. The detached figure check and the rules for default, strict
+and compatible copies remain unchanged.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
