@@ -515,10 +515,10 @@ def _page(
                         on_stream = _ref(row.ref)
         try:
             if isinstance(art, OffAppearance):
-                stream = None
+                artwork: OffAppearance | tuple[int, int] | None = art
                 placement = b"1 0 0 1 " + _numbers(rect.x0, rect.y0)
             else:
-                stream = _ref(art.ref) if art is not None else None
+                artwork = _ref(art.ref) if art is not None else None
                 placement = _place(rect, art) if art is not None else b""
         except FlattenFailedError as exc:
             raise _artwork_error(widget, exc.detail) from exc
@@ -527,11 +527,10 @@ def _page(
                 widget.ref.annotation_index,
                 _ref(widget.ref),
                 _ref(owner.ref),
-                stream,
+                artwork,
                 placement,
                 on.raw if on is not None else None,
                 on_stream,
-                art if isinstance(art, OffAppearance) else None,
             )
         )
     added = sum(len(w.generated.data) for w in result if w.generated is not None)
@@ -579,11 +578,9 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
         for i in range(doc.page_count)
     )
     drawing = {w.owner for page in pages for w in page.widgets if w.generated is not None}
-    blank = {
-        w.owner for page in pages for w in page.widgets if w.stream is None and w.generated is None
-    }
+    blank = {w.owner for page in pages for w in page.widgets if w.artwork is None}
     if blank:
-        if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
+        if any(w.owner in blank and w.artwork is not None for page in pages for w in page.widgets):
             raise FlattenFailedError(detail="mixed present and absent text appearances")
     if blank or drawing or static:
         # PDFium can source a value from another field with the same name.
@@ -772,7 +769,7 @@ def flattened(
                     normalized_markers=tuple(normalized),
                     fields=len({w.owner for w in placements}),
                     widgets=len(placements),
-                    blank_widgets=sum(w.stream is None for w in placements),
+                    blank_widgets=sum(w.artwork is None for w in placements),
                     alternate_names=written.static.alternate_names,
                     unlinked_widgets=len(placements) if written.static.unlinked else 0,
                     field_actions=field_actions,

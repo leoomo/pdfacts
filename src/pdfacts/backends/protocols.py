@@ -218,11 +218,18 @@ class FlatWidget:
     index: int
     widget: tuple[int, int]
     owner: tuple[int, int]
-    stream: tuple[int, int] | None
+    artwork: tuple[int, int] | OffAppearance | None
     placement: bytes
     checkbox_on: bytes | None
     on_stream: tuple[int, int] | None
-    generated: OffAppearance | None = None
+
+    @property
+    def stream(self) -> tuple[int, int] | None:
+        return self.artwork if isinstance(self.artwork, tuple) else None
+
+    @property
+    def generated(self) -> OffAppearance | None:
+        return self.artwork if isinstance(self.artwork, OffAppearance) else None
 
 
 @dataclass(frozen=True, slots=True)

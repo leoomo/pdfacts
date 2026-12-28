@@ -3830,7 +3830,7 @@ class _StaticCopy:
         self.form_keys = None
         self.page_refs = graph.positions
         self.edit_encodings = set()
-        self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
+        self.blanks = {w.widget for page in pages or () for w in page.widgets if w.artwork is None}
         table = pdf.get_xref_table()
         self.remaining = 32 * 1024 * 1024
         self.packed = (
@@ -5654,7 +5654,7 @@ class _FlatTags:
             self._spend(len(plan.widgets))
             for w in plan.widgets:
                 _tag_check(
-                    self.static or w.stream is not None or w.generated is not None,
+                    self.static or w.artwork is not None,
                     "no painting for a tagged text widget",
                 )
                 link = self.widgets.pop(w.widget, None)
@@ -6670,7 +6670,7 @@ class _FlatContent:
         if placement.generated is not None:
             _off_check(profile is None, "generated checkbox on a transparency group page")
             return self.draw_off(placement.generated), False
-        if placement.stream is None:
+        if placement.artwork is None:
             self.blank_text(annot, placement.owner)
             return None, False
         stream = _selected_appearance(annot)
@@ -6694,14 +6694,7 @@ class _FlatContent:
             self.empty_marker(annot)
             self.blank_text(annot, placement.owner, marker=True)
             self.marker_stream(stream, saved=False)
-            body = stream.read_raw_bytes()
-            _static_check(len(body) == stream.Length)
-            copy = self.pdf.make_stream(body)
-            for key, value in stream.items():
-                if key != "/Length":
-                    copy[key] = value
-            copy.Subtype = pikepdf.Name.Form
-            return copy, True
+            return stream, True
         self.form(stream, appearance=profile)
         if self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
@@ -6716,6 +6709,35 @@ class _FlatContent:
         elif stream.objgen in self.markers:
             self.empty_marker(annot)
         return stream, False
+
+    def placement(self, annot, widget, profile, page_index):
+        """Check the selected object before copying it or freezing the page graph."""
+        stream, normalize = self.appearance(annot, widget, profile, page_index)
+        failure = "resolved artwork differs from the widget plan"
+        if widget.artwork is None:
+            _static_check(stream is None and not normalize, failure)
+            return None, False
+        _static_check(isinstance(stream, pikepdf.Stream), failure)
+        if widget.generated is not None:
+            _static_check(not normalize, failure)
+            return stream, False
+        _static_check(
+            stream.objgen == widget.stream
+            and normalize == (self.static and "/Subtype" not in stream),
+            failure,
+        )
+        if not normalize:
+            return stream, False
+        # The checked marker must be private, but the object number must
+        # still match the original selection until that copy is made.
+        body = stream.read_raw_bytes()
+        _static_check(len(body) == stream.Length)
+        copy = self.pdf.make_stream(body)
+        for key, value in stream.items():
+            if key != "/Length":
+                copy[key] = value
+        copy.Subtype = pikepdf.Name.Form
+        return copy, True
 
     def empty_marker(self, annot):
         # Validate each use even when a shared stream was already parsed.
@@ -7138,7 +7160,7 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if marked:
             mcid = syntax.tags.mcids[placement.widget]
             commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
-        stream, normalized = syntax.appearance(annot, placement, profile, page_index)
+        stream, normalized = syntax.placement(annot, placement, profile, page_index)
         if stream is None:
             if marked:
                 # The verified empty widget keeps its place but paints nothing.
@@ -7151,7 +7173,6 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if placement.generated is not None or normalized:
             binding = AppearanceBinding(page_index, index, placement.widget, key)
             if normalized:
-                _static_check(placement.generated is None)
                 syntax.normalized.append(binding)
             else:
                 syntax.generated.append((binding, placement.generated))
