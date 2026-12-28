@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
 from itertools import chain
 from types import MappingProxyType
 from typing import NamedTuple, cast
@@ -1353,7 +1354,11 @@ class QpdfDocument:
                 )
             syntax.verify_space_fonts()
             if snapshot is not None:
-                evidence = replace(evidence, encoding_uses=snapshot.encodings.verify(graph))
+                evidence = replace(
+                    evidence,
+                    encoding_uses=snapshot.encodings.verify(graph),
+                    overprint=tuple(syntax.overprint),
+                )
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
@@ -1476,6 +1481,20 @@ class QpdfDocument:
                 raise EngineFailure(
                     FailureKind.FORMAT, "flattened page or resources differ from plan"
                 )
+            if snapshot is not None:
+                for item in written.static.overprint:
+                    page = pdf.get_object(pages[item.page])
+                    objects = _resources_of(page)[0].get("/XObject")
+                    _static_check(isinstance(objects, pikepdf.Dictionary))
+                    form = objects.get(item.key)
+                    _static_check(isinstance(form, pikepdf.Stream))
+                    if item.page in groups:
+                        _static_check(item.key in groups[item.page])
+                    else:
+                        # An untagged page without a group need not have
+                        # gone through the saved page content walk.
+                        syntax.form(form)
+                    _static_check(form.objgen in syntax.outlines, "changed overprint binding")
             if any(
                 isinstance(obj, pikepdf.Dictionary)
                 and (obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
@@ -3271,6 +3290,10 @@ class _FlatGraph(_FormResources):
         ):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
+        for entry in evidence.overprint:
+            self.digest.update(b"Overprint")
+            for value in (entry.page, entry.annotation, *entry.widget, entry.key):
+                self._bytes(b"W", str(value).encode("ascii"))
         for entry in markers:
             _static_check(type(entry.space) is bool)
             self.digest.update(b"NormalizedSpace" if entry.space else b"NormalizedMarker")
@@ -6869,10 +6892,46 @@ def _rgb_header(data):
     _group_check({b"wtpt", b"rXYZ", b"gXYZ", b"bXYZ", b"rTRC", b"gTRC", b"bTRC"} <= tags)
 
 
+_OVERPRINT = "unsupported grouped artwork overprint"
+_INK_NUMBER = rb"-?(?:[0-9]{1,8}|[0-9]{0,8}\.[0-9]{1,12})"
+_INK_NAME = rb"/[A-Za-z0-9_.-]{1,85}"
+_OUTLINE = re.compile(
+    rb"(?P<ink>" + _INK_NAME + rb") cs 1 1 1 scn (?P<base>" + _INK_NAME + rb") gs "
+    rb"(?P<rect>" + b" ".join([_INK_NUMBER] * 4) + rb") re f "
+    rb"(?P=ink) CS 0 0 0 SCN (?P<width>" + _INK_NUMBER + rb") w "
+    rb"(?P<miter>" + _INK_NUMBER + rb") M 0 j 0 J \[\] ?0 d "
+    rb"(?P<edge>" + _INK_NAME + rb") gs (?P=rect) re S"
+)
+
+
+def _outline(data, stream):
+    """Match both path finishes before the usual checked operator walk."""
+    if len(data) > 2048 or b"[]" not in data:
+        return None
+    drawing = _OUTLINE.fullmatch(b" ".join(data.split()))
+    if not drawing or tuple(stream.get("/Matrix", (1, 0, 0, 1, 0, 0))) != (1, 0, 0, 1, 0, 0):
+        return None
+    # Bounded decimal tokens represent exact positions. The caller's
+    # decimal context must never round a protruding edge into the box.
+    x, y, w, h = map(Fraction, drawing["rect"].decode("ascii").split())
+    left, bottom, right, top = stream.BBox
+    # The centreline is inside the ordered box. Keep the original clip,
+    # including any part of the outer half of the stroke that it trims.
+    if (
+        0 < Decimal(drawing["width"].decode()) < min(w, h)
+        and Decimal(drawing["miter"].decode()) >= 1
+        and min(left, right) < x < x + w < max(left, right)
+        and min(bottom, top) < y < y + h < max(bottom, top)
+    ):
+        return drawing.group("ink", "base", "edge")
+    return None
+
+
 class _GroupPaint:
     """Track selected and set fill/stroke colours, including saves and restores."""
 
-    def __init__(self, ink, states):
+    def __init__(self, ink, states, outline=None):
+        self.outline = outline
         self.ink = ink
         self.states = states
         # ICC artwork must select the matching profile explicitly.
@@ -7046,6 +7105,8 @@ class _FlatContent:
         self.markers = set()
         self.empty_streams = set()
         self.rgb_text = set()
+        self.outlines = set()
+        self.overprint = []
         self.saved_fonts = {}
         self.space_owners = snapshot.ownership.space_owners if snapshot else set()
         self.space_fonts = {}
@@ -7127,7 +7188,7 @@ class _FlatContent:
                     _nav_check(_unit_component(entries[key.encode()], state.get(key)))
         self.form(stream)
 
-    def _profile(self, space, entry):
+    def _profile_stream(self, space, entry):
         if isinstance(entry, tuple):
             _group_check(
                 isinstance(space, pikepdf.Array) and _strict_ref_pair(entry) == space.objgen
@@ -7144,7 +7205,10 @@ class _FlatContent:
             and isinstance(space[1], pikepdf.Stream)
             and _strict_ref_pair(entry[1]) == space[1].objgen
         )
-        profile = space[1]
+        return space[1]
+
+    def _profile(self, space, entry):
+        profile = self._profile_stream(space, entry)
         if profile.objgen not in self.profiles:
             written = self.raw.dict_at(profile.objgen)
             _group_keys(profile, written, {b"/Length", b"/Filter", b"/N"})
@@ -7363,24 +7427,29 @@ class _FlatContent:
 
     def _paint_state(self, obj, entry):
         raw = _group_dict(obj, entry, self.raw)
-        _group_keys(
-            obj,
-            raw,
-            {b"/Type", b"/BM", b"/SMask", b"/OP", b"/op", b"/OPM", b"/CA", b"/ca", b"/SA", b"/AIS"},
-        )
+        keys = {
+            b"/Type",
+            b"/BM",
+            b"/SMask",
+            b"/OP",
+            b"/op",
+            b"/OPM",
+            b"/CA",
+            b"/ca",
+            b"/SA",
+            b"/AIS",
+        }
+        _group_keys(obj, raw, keys)
         for key, value in (("/Type", b"ExtGState"), ("/BM", b"Normal"), ("/SMask", b"None")):
             if key in obj:
                 _group_check(raw[key.encode()] == b"/" + value and _name_or_none(obj[key]) == value)
         for key in ("/OP", "/op", "/AIS", "/SA"):
             if key in obj:
                 _group_check(raw[key.encode()] is _RAW_OTHER and isinstance(obj[key], bool))
-                if key != "/SA":
-                    _group_check(
-                        not obj[key],
-                        "unsupported grouped artwork overprint"
-                        if key != "/AIS"
-                        else "unsupported grouped alpha source",
-                    )
+                if key == "/AIS":
+                    _group_check(not obj[key], "unsupported grouped alpha source")
+                elif key != "/SA" and obj[key]:
+                    _group_check(self.static, _OVERPRINT)
         for key in ("/CA", "/ca", "/OPM"):
             if key in obj:
                 token = raw[key.encode()]
@@ -7388,6 +7457,12 @@ class _FlatContent:
                 _group_check(
                     _integer(obj[key]) in (0, 1) if key == "/OPM" else _number(obj[key]) == 1
                 )
+
+        # Enabled states require the complete explicit opaque declaration
+        # and a corresponding, fully specified state for the white fill.
+        if raw.keys() == keys and obj.SA:
+            return obj.OP, obj.op, obj.OPM
+        return None
 
     def _paint(self, resources, written, profile):
         raw = _group_dict(resources, written.get(b"/Resources"), self.raw)
@@ -7410,8 +7485,15 @@ class _FlatContent:
                 b"/CMYK",
             )
         )
-        _group_check(self._profile(space, colors.get(ink)) == profile)
-        names = set()
+        if profile is not None:
+            _group_check(self._profile(space, colors.get(ink)) == profile)
+        else:
+            # Outside groups identify the ICCBased declaration and retain
+            # its bytes without imposing a new profile decode on the page.
+            local = self._profile_stream(space, colors.get(ink))
+            _group_check(_integer(local.get("/N")) == 3)
+        names = {}
+        enabled = False
         if "/ExtGState" in resources:
             states = resources.ExtGState
             entries = _group_dict(states, raw[b"/ExtGState"], self.raw)
@@ -7419,9 +7501,17 @@ class _FlatContent:
             for key, obj in states.items():
                 name = _pdf_name_key_bytes(key)
                 _group_check(2 <= len(name) <= 86)
-                self._paint_state(obj, entries.get(name))
-                names.add(name)
-        return _GroupPaint(ink, names)
+                names[name] = self._paint_state(obj, entries.get(name))
+                enabled |= obj.get("/OP") is True or obj.get("/op") is True
+        outline = None
+        if enabled:
+            _group_check(
+                len(names) == 2 and set(names.values()) == {(False, False, 1), (True, True, 0)},
+                _OVERPRINT,
+            )
+            by_state = {state: name for name, state in names.items()}
+            outline = ink, by_state[False, False, 1], by_state[True, True, 0]
+        return _GroupPaint(ink, names, outline)
 
     def buttons(self, field, members, different):
         """Check written declarations only after exact page/tree membership."""
@@ -7598,7 +7688,7 @@ class _FlatContent:
                     and _strict_ref_pair(entries.get(raw_key)) == stream.objgen
                 )
 
-    def _off(self, child, written, member):
+    def _off(self, child, written, member, *, bindings_only=False):
         failure = "incompatible checkbox states"
         ap = child.get("/AP")
         if not isinstance(ap, pikepdf.Dictionary) or not isinstance(
@@ -7645,8 +7735,9 @@ class _FlatContent:
                         b"/DecodeParms",
                     },
                 )
-            # The selected stream is also checked against the page plan.
-            self.form(stream)
+            if not bindings_only:
+                # The selected stream is also checked against the page plan.
+                self.form(stream)
 
     def draw_off(self, art):
         self.remaining -= len(art.data)
@@ -7933,6 +8024,16 @@ class _FlatContent:
                     )
         self.active.add(stream.objgen)
         data = self.read(stream, marker=screen_marker, text=isinstance(paint, _SavedText))
+        if isinstance(paint, _GroupPaint) and paint.outline is not None:
+            _group_check(_outline(data, stream) == paint.outline, _OVERPRINT)
+            self.outlines.add(stream.objgen)
+        elif self.static and appearance is None and (shape := _outline(data, stream)):
+            # An optional classification only. Unrelated ungrouped artwork
+            # still goes through the full ordinary content walk below.
+            with suppress(EngineFailure):
+                local = self._paint(resources, self.raw.dict_at(stream.objgen), None)
+                if local.outline == shape:
+                    self.outlines.add(stream.objgen)
         if self.static and _text_marker(data):
             self.empty_streams.add(stream.objgen)
         if isinstance(paint, _SavedText):
@@ -8194,6 +8295,30 @@ class _FlatContent:
         elif stream.objgen in self.markers:
             self.group_marker_owner(annot)
         return stream, False
+
+    def overprint_owner(self, annot, widget, grouped):
+        # A cached stream can appear at several different input slots.
+        # Prove the selected Off binding at each one, including its type.
+        try:
+            ft, flags, _, _ = self.fields[widget.owner]
+            _group_check(
+                ft == pikepdf.Name.Btn
+                and not flags & ((1 << 15) | (1 << 16))
+                and widget.checkbox_on
+                and widget.stream is not None,
+                _OVERPRINT,
+            )
+            written = self.raw.value_at(
+                annot.objgen, off_path=self.static_off_paths.get(annot.objgen, ())
+            )
+            # The normal placement just checked this drawing. Disclosure
+            # never asks to parse an unused On program.
+            self._off(annot, written, widget, bindings_only=True)
+        except EngineFailure:
+            if grouped:
+                raise
+            return False
+        return True
 
     def placement(self, annot, widget, profile, page_index):
         """Check the selected object before copying it or freezing the page graph."""
@@ -8716,6 +8841,10 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             number += 1
         if profile is not None:
             placed.append(key)
+        if stream.objgen in syntax.outlines and syntax.overprint_owner(
+            annot, placement, profile is not None
+        ):
+            syntax.overprint.append(AppearanceBinding(page_index, index, placement.widget, key))
         if placement.generated is not None or normalized:
             binding = AppearanceBinding(
                 page_index, index, placement.widget, key, placement.owner in syntax.space_owners

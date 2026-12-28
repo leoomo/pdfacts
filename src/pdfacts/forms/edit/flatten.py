@@ -15,6 +15,7 @@ from pdfacts.backends.protocols import (
     STATIC_FORM_EVENTS,
     ActionPlace,
     ActiveContent,
+    AppearanceBinding,
     FlatPage,
     FlatPlacement,
     Flattened,
@@ -60,6 +61,9 @@ class FlattenForms:
     a missing normal Off drawing can receive a gray vector hairline
     on its boundary. Print thickness depends on the device. Each such
     input widget appears in `Edited.generated_appearances`.
+    `Edited.static_loss.overprint_widgets` identifies saved checkbox
+    outlines with verified overprint settings. Check separations before
+    printing. A preview cannot establish the ink on a physical press.
     `Edited.removed_actions` lists widget triggers. A primary click can
     contain multiple hide or show instructions. The copy keeps the
     opening view without resolving their targets or applying any step.
@@ -231,6 +235,10 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `overprint_widgets`: Input checkboxes whose saved Off outlines use
+      the verified overprint pattern. The copy keeps the local settings
+      and ICC profile. Check colour separations before printing.
+      Other artwork can also use overprint.
     - `normalized_spaces`: Input widgets whose stored single space keeps
       its drawing and font. The copy adds a Form subtype and drops the
       widget's editing defaults. These are never counted as blanks.
@@ -279,6 +287,7 @@ class StaticLoss:
     overlapping_markers: tuple[AnnotationRef, ...] = ()
     normalized_spaces: tuple[AnnotationRef, ...] = ()
     retained_strikeouts: int = 0
+    overprint_widgets: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (
@@ -324,6 +333,7 @@ class StaticLoss:
             self.screen_only_widgets,
             self.overlapping_markers,
             self.normalized_spaces,
+            self.overprint_widgets,
         )
         if any(type(group) is not tuple for group in groups):
             raise TypeError("expected tuples of input widgets")
@@ -1198,6 +1208,15 @@ def _static_receipts(
         previous = position
         target = spaces if item.space else normalized
         target.append(_widget_ref(item.page, item.annotation, item.widget))
+    overprint = []
+    for item in evidence.overprint:
+        if not isinstance(item, AppearanceBinding) or item.space is not False:
+            raise FlattenFailedError(detail="invalid overprint binding")
+        slot = item.page, item.annotation, item.widget
+        widget = widgets.get(slot)
+        if widget is None or not widget.checkbox_on or widget.stream is None:
+            raise FlattenFailedError(detail="changed overprint owner")
+        overprint.append(_widget_ref(*slot))
     unused = evidence.discarded_field_declarations
     # _plan requires every terminal field to own at least one widget.
     fields_count = len(terminals)
@@ -1217,6 +1236,7 @@ def _static_receipts(
             discarded_field_alternate_names=unused,
             normalized_markers=tuple(normalized),
             normalized_spaces=tuple(spaces),
+            overprint_widgets=tuple(overprint),
             overlapping_markers=tuple(overlapping),
             fields=fields_count,
             widgets=len(widgets),

@@ -3,6 +3,7 @@
 import hashlib
 import io
 import re
+import zlib
 from decimal import (
     Context,
     Decimal,
@@ -12,6 +13,7 @@ from decimal import (
     Overflow,
     localcontext,
 )
+from fractions import Fraction
 from itertools import product
 
 import pikepdf as qpdf_engine
@@ -661,7 +663,146 @@ def _retained(before, after, additions):
     return original, saved
 
 
-def _page(before, after, index, markers, generated, bindings, marks, layer, static):
+def _outline_program(source, color, base, edge):
+    """Independently account for the two finishes in a short saved stream."""
+    if source.get("/Length", 0) > 8 * 1024 * 1024:
+        return False
+    data = source.read_raw_bytes()
+    codec = source.get("/Filter")
+    if codec is not None and not (isinstance(codec, qpdf_engine.Array) and not len(codec)):
+        if isinstance(codec, qpdf_engine.Array) and len(codec) == 1:
+            codec = codec[0]
+        if codec != qpdf_engine.Name.FlateDecode:
+            return False
+        inflater = zlib.decompressobj()
+        data = inflater.decompress(data, 2049)
+        if not inflater.eof:
+            return False
+    if len(data) > 2048:
+        return False
+    # Peel off the fill, the line settings and the stroke. Both local gs
+    # names, including their order, come from the actual state dictionaries.
+    words = data.replace(b"[]0", b"[] 0").split()
+    if len(words) != 39 or words[:8] != [color, b"cs", b"1", b"1", b"1", b"scn", base, b"gs"]:
+        return False
+    if words[12:20] != [b"re", b"f", color, b"CS", b"0", b"0", b"0", b"SCN"]:
+        return False
+    width, w, limit, *settings = words[20:33]
+    if w != b"w" or settings != [b"M", b"0", b"j", b"0", b"J", b"[]", b"0", b"d", edge, b"gs"]:
+        return False
+    rect = words[8:12]
+    if words[33:] != [*rect, b"re", b"S"] or not all(
+        re.fullmatch(rb"-?[0-9]{0,8}(?:\.[0-9]{1,12})?", n) and n != b"-"
+        for n in [width, limit, *rect]
+    ):
+        return False
+    # The strict centreline comparisons require both sums to be exact.
+    line, miter, x, y, dx, dy = (Fraction(Decimal(n.decode())) for n in [width, limit, *rect])
+    x0, y0, x1, y1 = source.BBox
+    return (
+        0 < line < min(dx, dy)
+        and miter >= 1
+        and min(x0, x1) < x < x + dx < max(x0, x1)
+        and min(y0, y1) < y < y + dy < max(y0, y1)
+    )
+
+
+def _overprint(source, widget, group):
+    """Derive the report from the input. The joint graph comparison below
+    binds these exact streams, including their shared and shadowed resources,
+    to the actual reopened placement names.
+    """
+    local = source.get("/Resources")
+    if not isinstance(local, qpdf_engine.Dictionary):
+        return False
+    states = local.get("/ExtGState")
+    if not isinstance(states, qpdf_engine.Dictionary) or not any(
+        isinstance(s, qpdf_engine.Dictionary) and (s.get("/OP") is True or s.get("/op") is True)
+        for s in states.values()
+    ):
+        return False
+    checked = _checkbox_outline(source, widget, group, local, states)
+    _require(group is None or checked, "unverified grouped overprint")
+    return checked
+
+
+def _checkbox_outline(source, widget, group, local, states):
+    if (
+        widget.get("/AS") != qpdf_engine.Name.Off
+        or not isinstance(widget.AP.N, qpdf_engine.Dictionary)
+        or widget.AP.N.Off.objgen != source.objgen
+        or len(widget.AP.N) != 2
+        or not all(isinstance(s, qpdf_engine.Stream) for s in widget.AP.N.values())
+        or len({s.objgen for s in widget.AP.N.values()}) != 2
+        or tuple(source.get("/Matrix", _IDENTITY)) != _IDENTITY
+        or set(local.keys()) != {"/ColorSpace", "/ExtGState"}
+        or len(states) != 2
+    ):
+        return False
+    owner = widget
+    kind = flags = None
+    for _ in range(33):
+        if kind is None:
+            kind = owner.get("/FT")
+        if flags is None:
+            flags = owner.get("/Ff")
+        if "/Parent" not in owner:
+            break
+        owner = owner.Parent
+    else:
+        return False
+    if kind != qpdf_engine.Name.Btn or (flags or 0) & ((1 << 15) | (1 << 16)):
+        return False
+    spaces = local.ColorSpace
+    if not isinstance(spaces, qpdf_engine.Dictionary) or len(spaces) != 1:
+        return False
+    ((name, space),) = spaces.items()
+    if (
+        not isinstance(space, qpdf_engine.Array)
+        or len(space) != 2
+        or space[0] != qpdf_engine.Name.ICCBased
+        or not isinstance(space[1], qpdf_engine.Stream)
+        or type(space[1].get("/N")) is not int
+        or space[1].N != 3
+        or name in ("/DeviceRGB", "/DeviceGray", "/DeviceCMYK", "/Pattern", "/G", "/RGB", "/CMYK")
+    ):
+        return False
+    if group is not None:
+        _require(
+            isinstance(group.get("/CS"), qpdf_engine.Array)
+            and len(group.CS) == 2
+            and group.CS[0] == qpdf_engine.Name.ICCBased
+            and group.CS[1].objgen == space[1].objgen,
+            "overprint profile differs from group",
+        )
+    by_mode = {}
+    for key, state in states.items():
+        if not isinstance(state, qpdf_engine.Dictionary) or len(state) != 10:
+            return False
+        mode = state.get("/OPM")
+        if (
+            type(mode) is not int
+            or mode not in (0, 1)
+            or state.get("/OP") is not (mode == 0)
+            or state.get("/op") is not (mode == 0)
+            or state.get("/Type") != qpdf_engine.Name.ExtGState
+            or state.get("/SMask") != qpdf_engine.Name("/None")
+            or state.get("/BM") != qpdf_engine.Name.Normal
+            or state.get("/SA") is not True
+            or state.get("/AIS") is not False
+            or any(state.get(k) != 1 or isinstance(state[k], bool) for k in ("/ca", "/CA"))
+        ):
+            return False
+        by_mode[mode] = key
+    if len(by_mode) != 2 or not all(
+        re.fullmatch(r"/[A-Za-z0-9_.-]{1,85}", k) for k in [name, *by_mode.values()]
+    ):
+        return False
+    return _outline_program(source, name.encode(), by_mode[1].encode(), by_mode[0].encode())
+
+
+def _page(before, after, index, markers, generated, bindings, marks, layer, overprint):
+    static = overprint is not None
     widgets = [
         (i, w)
         for i, w in enumerate(before.get("/Annots", []))
@@ -719,6 +860,8 @@ def _page(before, after, index, markers, generated, bindings, marks, layer, stat
                 offset = _form_call(
                     after, widget, source, ref, commands, offset, used, markers, bindings
                 )
+                if static and _overprint(source, widget, before.get("/Group")):
+                    overprint.append(ref)
         if screen:
             _require(commands.startswith(b"EMC\n", offset), "unclosed screen placement")
             offset += len(b"EMC\n")
@@ -852,6 +995,7 @@ def verify_placements(data, answer):
 
 def _verify_placements(data, answer):
     untyped, generated, overlapping = [], [], []
+    overprint = [] if answer.static_loss is not None else None
     bindings = []
     with (
         qpdf_engine.open(
@@ -903,7 +1047,7 @@ def _verify_placements(data, answer):
                 bindings,
                 marks,
                 layer,
-                answer.static_loss is not None,
+                overprint,
             )
             original, retained = _retained(before.obj, after.obj, additions)
             source_graph.extend(
@@ -936,6 +1080,9 @@ def _verify_placements(data, answer):
         return [(w.page_index, w.annotation_index, w.object_number, w.generation) for w in items]
 
     if answer.static_loss is not None:
+        _require(
+            overprint == identities(answer.static_loss.overprint_widgets), "wrong overprint widgets"
+        )
         _require(
             overlapping == identities(answer.static_loss.overlapping_markers),
             "wrong overlapping markers",

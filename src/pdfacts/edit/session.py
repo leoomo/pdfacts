@@ -149,6 +149,7 @@ class Edited:
             + loss.screen_only_widgets
             + loss.overlapping_markers
             + loss.normalized_spaces
+            + loss.overprint_widgets
         )
         if (
             len(drawn) + len(listed) + loss.blank_widgets > loss.widgets

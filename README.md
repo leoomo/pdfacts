@@ -596,6 +596,8 @@ for label, count in (
         print(label, count)
 if loss.discarded_document_scripts:
     print("Check the saved view against the intended result. Scripts did not run.")
+for widget in loss.overprint_widgets:
+    print("Check overprint separations", widget.page_index, widget.annotation_index)
 for widget in loss.overlapping_markers:
     print("Overlapping marker kept", widget.page_index, widget.annotation_index)
 for widget in loss.normalized_spaces:
@@ -630,6 +632,13 @@ names and widgets without logical links on tagged pages. A
 `normalized_markers` entry identifies an empty text marker that gained
 a Form subtype. It keeps its placement, resources and stream bytes.
 The blank count includes only widgets omitted for lack of artwork.
+
+`overprint_widgets` lists input checkboxes with a verified saved
+overprinting outline, including matching drawings outside page groups.
+The copy keeps the original colour profile and local graphics states.
+Check separations before sending the copy to press. Previews can miss
+a change to an overprint flag. An empty tuple says nothing about other
+uses of overprint in the document.
 
 `overlapping_markers` lists each intersecting text widget whose saved
 drawing was verified to paint nothing. The copy keeps each drawing.

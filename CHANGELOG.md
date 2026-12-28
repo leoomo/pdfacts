@@ -11,6 +11,10 @@ may break callers.
 - Static form copies can preserve one verified structure-only strikeout
   and its closed popup. Check `StaticLoss.retained_strikeouts` before
   sharing. Hidden text and author details can remain in the file (#567).
+- Static copies can preserve a verified saved Off checkbox outline
+  with overprint in a matching RGB ICC page group (#566).
+  `StaticLoss.overprint_widgets` lists the original positions, including
+  matching ungrouped checkboxes. Check colour separations before printing.
 
 - Static navigation refusals identify unsupported catalog name
   collections and locate rejected link addresses without revealing

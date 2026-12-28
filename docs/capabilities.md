@@ -1164,6 +1164,18 @@ scale. Neither a blank nor that outline reproduces this display
 reliably. These measurements do not identify a normal drawing from
 pressed artwork or predict results for other viewers.
 
+### Saved checkbox overprint (#566)
+
+The byte-built cases in `tests/test_static_ink_bindings.py` give the
+page and the checkbox opposite bindings under the same two names.
+The tests check the original widget positions for shared and separate
+drawings across pages. They exercise altered settings, cloned bindings,
+substituted profiles, extra operations and missing or incorrect reports.
+The independent placement check derives the two paint operations and
+local state bindings from the input and compares the retained graph
+through renumbering. A matching RGB preview alone cannot establish
+overprint preservation or the result on a particular press.
+
 ### Static checkbox hairlines (#482)
 
 The later [hairline rule](conventions.md#checkbox-hairlines-in-static-copies)
