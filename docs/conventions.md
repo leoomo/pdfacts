@@ -3800,6 +3800,41 @@ target to a field or change which artwork is visible because of it.
   order, then `A`, `K`, `F`, `V` at each widget. The tuple defaults to
   empty for text events. Separate field receipts stay unchanged.
 
+### Reset clicks and document scripts in static copies (#536)
+
+On 2026-12-28 the maintainer approved the following static-only exceptions
+for a copy of the saved view. Never execute actions, reset a value or
+predict what a document script would display. Keep the existing rules for
+field events, drawings, navigation, permissions and resource limits.
+Refuse action chains and combinations with Hide instructions here.
+
+- A merged terminal widget without `/AA` can carry a primary `/A`
+  reference to a private indirect ResetForm action. Require exactly
+  `/S /ResetForm`, integer `/Flags 1`, a direct nonempty `/Fields` array
+  of distinct direct strings and optionally `/Type /Action`. The names
+  specify **exclusions**. Bind each to one live terminal by the original
+  dot-joined component bytes and the decoded full name. Require printable
+  names with nonblank parts, no embedded separator in a component and
+  at most 4,096 bytes per name. Charge both indexes and exclusion strings
+  to the shared budget. Count every incoming reference, even unused ones.
+  With verified resets, a separate merged blank text widget without a
+  primary action may have a direct empty event dictionary.
+- Independently, the catalog's exclusive indirect `/Names` may hold
+  the passive `/AP` collection below and a single `/JavaScript` collection.
+  Apply the same leaf, key, storage and combined pair limits. Require
+  exactly one script pair pointing to an exclusive indirect action with
+  `/S /JavaScript`, a direct string `/JS` and optionally `/Type /Action`.
+  Remove only that collection from the index. Check the retained index
+  and its drawings on reopen.
+- Match the original trigger slots and definitions against the independent
+  action inventory. Verify reset flags and exclusion order, and the script
+  leaf and action identity. Refuse shared actions or surviving definitions.
+  Report each reset in input order as a `RemovedAction` with event `A`,
+  kind `ResetForm`, empty `hide` and its count in `reset_exclusions`.
+  Count a discarded document script in `StaticLoss.discarded_document_scripts`.
+  Both counts default to zero. Report no names or payloads. The saved
+  view can differ from a viewer's display after running scripts.
+
 ### Passive name indexes and bookmark presentation in static copies
 
 On the post-1.0 development branch (#409), the following rules extend

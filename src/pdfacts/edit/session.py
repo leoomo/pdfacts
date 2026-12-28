@@ -54,7 +54,8 @@ class Edited:
       These references identify the original widgets, absent from the copy.
     - `removed_actions`: Triggers discarded by static flattening, in input
       page and annotation order, then primary click, keystroke, format
-      and validation. Each click reports the ordered hide/show instructions.
+      and validation. A click reports its ordered hide/show instructions
+      or the number of fields excluded from a reset.
       Empty by default.
       Review these before sharing the copy. Their order is independent
       of generated artwork. They do not describe the effects of running code.
@@ -118,6 +119,8 @@ class Edited:
             obj = (ref.object_number, ref.generation)
             if action.event == "A" and self.static_loss is None:
                 raise ValueError("a primary click requires a static loss receipt")
+            if self.static_loss and action.reset_exclusions > self.static_loss.fields:
+                raise ValueError("more reset exclusions than fields")
             if position == previous and prior is not None:
                 if (
                     ref != prior.widget

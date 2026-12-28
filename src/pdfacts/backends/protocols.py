@@ -271,6 +271,16 @@ class WidgetVisibility(NamedTuple):
     steps: tuple[tuple[tuple[int, int], bool], ...]
 
 
+class WidgetReset(NamedTuple):
+    """Private ordered target evidence for one exclusive reset click."""
+
+    page: int
+    annotation: int
+    owner: tuple[int, int]
+    action: tuple[int, int]
+    exclusions: tuple[tuple[bytes, tuple[int, int]], ...]
+
+
 class RemovedTrigger(NamedTuple):
     """Input positions and both ends of a written field binding."""
 
@@ -316,6 +326,8 @@ class StaticEvidence:
     discarded_field_declarations: int = 0
     discarded_widget_dates: int = 0
     visibility: tuple[WidgetVisibility, ...] = ()
+    resets: tuple[WidgetReset, ...] = field(default=(), repr=False)
+    document_script: tuple[tuple[int, int], tuple[int, int]] | None = None
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
 
 

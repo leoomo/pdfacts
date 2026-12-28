@@ -558,8 +558,8 @@ in a page preview. Flattening does not sanitize a file.
 
 For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
 of a supported form, you can explicitly discard text-field
-keystroke, format and validation actions and verified widget clicks
-that would hide or show content. Inspect the receipt and
+keystroke, format and validation actions, verified visibility or reset
+clicks and a supported document script. Inspect the receipt and
 preview the copy before sharing it. Here `data` still holds the
 interactive original.
 
@@ -573,6 +573,7 @@ if loss.discarded_field_declarations:
     print("Unused field records removed", loss.discarded_field_declarations)
     print("Unused field labels lost", loss.discarded_field_alternate_names)
 for label, count in (
+    ("Document scripts removed", loss.discarded_document_scripts),
     ("Decorations without a reading position", loss.unowned_artifacts),
     ("Empty text positions preserved", loss.isolated_text_slots),
     ("Empty form extensions removed", loss.discarded_empty_extensions),
@@ -595,7 +596,9 @@ for binding in loss.field_actions:
 for action in result.removed_actions:
     ref = action.widget
     print(ref.page_index, ref.annotation_index, action.event, action.kind)
-    if action.event == "A":
+    if action.kind == "ResetForm":
+        print("Fields excluded from reset", action.reset_exclusions)
+    elif action.kind == "Hide":
         print("Hide instructions", action.hide_count, "show instructions", action.show_count)
 with pdfacts.open(result.data) as copy:
     preview = copy.pages[0].render(scale=2)
@@ -657,10 +660,17 @@ report triggers on separate fields and on widgets. All references
 identify objects in the input.
 
 `A` identifies a removed primary click. The copy keeps the opening
-view. In `action.hide`, each `True` means hide and each `False` means
+view. For `Hide`, each `True` in `action.hide` means hide and each `False` means
 show, in instruction order. The counts tell you how many instructions
 were lost. No target is looked up or reported. Check that the opening
 view alone contains everything you want to share.
+
+For `ResetForm`, `reset_exclusions` counts the fields the click would
+leave alone. Several clicks can exclude the same field. The copy keeps
+the saved artwork without resetting anything. `discarded_document_scripts`
+counts document scripts removed. A reader that runs scripts when opening
+the original may display different content. No field name, script text
+or script name appears in these receipts.
 
 `K` means keystroke, `F` means format and `V` means validation.
 No script runs. A validation entry means the copy lost that check.

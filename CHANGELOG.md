@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static copies can discard verified reset clicks and one document
+  script while keeping the saved view (#536). Each reset reports
+  `RemovedAction.reset_exclusions`. The script is counted separately
+  in `StaticLoss.discarded_document_scripts`. Both counts default to zero.
+
 - Static copies preserve numbered page decorations at verified empty
   positions in the structure index. `StaticLoss.unowned_artifacts`
   reports how many such marks remain outside the reading order (#535).

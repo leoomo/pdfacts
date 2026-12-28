@@ -22,6 +22,7 @@ from pdfacts.backends.protocols import (
     OffAppearance,
     RemovedTrigger,
     StaticNavigation,
+    WidgetReset,
     WidgetVisibility,
 )
 from pdfacts.core.document import Document, _open
@@ -29,7 +30,7 @@ from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequired
 from pdfacts.core.geometry import Matrix, Rect
 from pdfacts.core.limits import Limits
 from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef, PageRef
-from pdfacts.core.strings import Name
+from pdfacts.core.strings import Name, decode_text_string
 from pdfacts.core.values import Unknown
 from pdfacts.forms.edit.text import _colour, _numbers
 from pdfacts.forms.model import Field, FieldType, Widget
@@ -44,8 +45,8 @@ class FlattenForms:
       `"compatible"` also permits drawing a missing normal Off state for
       a verified unchecked checkbox. The outline can differ from a viewer's.
       `"static"` uses saved artwork where present and removes
-      verified text-field actions and primary widget visibility actions
-      without running them. A verified
+      verified text events, visibility or reset clicks and a supported
+      document script without running them. A verified
       local opening view, bookmarks and links can remain in the copy.
       Web links are still clickable. No link is followed.
 
@@ -61,6 +62,8 @@ class FlattenForms:
     `Edited.removed_actions` lists widget triggers. A primary click can
     contain multiple hide or show instructions. The copy keeps the
     opening view without resolving their targets or applying any step.
+    Reset clicks report the number of fields excluded from the reset.
+    No field is reset. A discarded document script is counted separately.
     Saved artwork can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
@@ -115,9 +118,12 @@ class RemovedAction:
     - `widget`: The indirect widget in the input, before flattening.
     - `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
       format or `"V"` for validation.
-    - `kind`: `"Hide"` for a primary click or `"JavaScript"` for a field event.
+    - `kind`: `"Hide"` or `"ResetForm"` for a primary click, or `"JavaScript"`
+      for a field event.
+    - `reset_exclusions`: Number of distinct fields excluded from a reset,
+      zero for other events. No field names are reported.
     - `hide`: In instruction order, True for hide and False for show.
-      A click has 1 to 32 entries. Field events have none. These are
+      A visibility click has 1 to 32 entries. Other actions have none. These are
       declarations only. No target is looked up or reported.
     """
 
@@ -125,6 +131,7 @@ class RemovedAction:
     event: str
     kind: str
     hide: tuple[bool, ...] = ()
+    reset_exclusions: int = 0
 
     @property
     def hide_count(self) -> int:
@@ -147,6 +154,19 @@ class RemovedAction:
             raise ValueError("expected an indirect input widget")
         if type(self.hide) is not tuple or any(type(flag) is not bool for flag in self.hide):
             raise TypeError("hide must be a tuple of booleans")
+        if type(self.reset_exclusions) is not int:
+            raise TypeError("reset_exclusions must be an integer")
+        if type(self.kind) is str and self.kind == "ResetForm":
+            if (
+                type(self.event) is not str
+                or self.event != "A"
+                or self.hide
+                or not 1 <= self.reset_exclusions <= 4096
+            ):
+                raise ValueError("expected a primary reset with a bounded exclusion list")
+            return
+        if self.reset_exclusions:
+            raise ValueError("unexpected reset exclusions")
         if type(self.event) is str and self.event == "A":
             if (
                 type(self.kind) is not str
@@ -219,6 +239,8 @@ class StaticLoss:
       omitted with the form, from 0 to 16. Their names are not reported.
     - `isolated_text_slots`: Preserved parent array positions for isolated
       text spans with no page mark. The copy leaves this structure defect in place.
+    - `discarded_document_scripts`: Number of document script entries removed,
+      zero or one. The saved view can differ from a viewer after scripts run.
     - `unowned_artifacts`: Numbered page decorations preserved at empty
       parent positions. The copy leaves these marks outside the reading order.
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
@@ -244,6 +266,7 @@ class StaticLoss:
     discarded_field_alternate_names: int = 0
     discarded_widget_dates: int = 0
     unowned_artifacts: int = 0
+    discarded_document_scripts: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -259,6 +282,7 @@ class StaticLoss:
             self.discarded_empty_extensions,
             self.isolated_text_slots,
             self.unowned_artifacts,
+            self.discarded_document_scripts,
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
             self.discarded_widget_dates,
@@ -274,6 +298,7 @@ class StaticLoss:
             or self.discarded_field_declarations != self.discarded_field_alternate_names
             or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
             or (self.discarded_field_declarations and self.unlinked_widgets)
+            or self.discarded_document_scripts > 1
             or self.discarded_widget_lists > self.widgets
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
@@ -797,7 +822,7 @@ def _distinct_names(found: tuple[Field, ...], *, static: bool) -> bool:
     return True
 
 
-def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
+def _plan(doc: Document, mode: str) -> tuple[tuple[FlatPage, ...], tuple[Field, ...]]:
     _ready(doc)
     static = mode == "static"
     found = fields(doc)
@@ -855,7 +880,7 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
         raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
     for plan in plans:
         plan.check(static)
-    return pages
+    return pages, found
 
 
 def _widget_ref(page: int, index: int, ref: tuple[int, int]) -> AnnotationRef:
@@ -875,6 +900,9 @@ def _receipt(
     definitions: frozenset[tuple[int, int]],
     navigation: StaticNavigation,
     visibility: tuple[WidgetVisibility, ...] = (),
+    resets: tuple[WidgetReset, ...] = (),
+    document_script: tuple[tuple[int, int], tuple[int, int]] | None = None,
+    terminals: tuple[Field, ...] = (),
 ) -> tuple[tuple[RemovedAction, ...], tuple[RemovedFieldAction, ...]]:
     """Match both ends of each binding. Navigation has no removal receipt."""
     failure = "unverified static copy actions"
@@ -885,8 +913,13 @@ def _receipt(
     clicks = {(v.page, v.annotation, v.owner): v.steps for v in visibility}
     instructions = {ref for v in visibility for ref, _ in v.steps}
     actions.update((ref, b"Hide") for ref in instructions)
+    reset_slots = {(r.page, r.annotation, r.owner): r for r in resets}
+    actions.update((r.action, b"ResetForm") for r in resets)
+    terminal_names = {_ref(f.ref): f.name for f in terminals} if resets else {}
     if (
-        len(clicks) != len(visibility)
+        len(reset_slots) != len(resets)
+        or not reset_slots.keys().isdisjoint(clicks)
+        or len(clicks) != len(visibility)
         or len(instructions) != sum(len(v.steps) for v in visibility)
         or active.misread
         or active.warnings
@@ -899,7 +932,12 @@ def _receipt(
         or len(active.actions) != len(actions)
         or {(a.written_in, a.kind) for a in active.actions} != actions
         or any(a.next is not None for a in active.actions if a.kind != b"Hide")
-        or len(active.triggers) != len(removed) + len(retained) + len(clicks)
+        or len(active.triggers)
+        != len(removed)
+        + len(retained)
+        + len(clicks)
+        + len(resets)
+        + int(document_script is not None)
     ):
         raise FlattenFailedError(detail=failure)
     widgets = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
@@ -912,6 +950,51 @@ def _receipt(
         if not 0 <= trigger.action < len(active.actions):
             raise FlattenFailedError(detail=failure)
         action = active.actions[trigger.action]
+        if trigger.place == ActionPlace.DOCUMENT_JAVASCRIPT:
+            if (
+                document_script is None
+                or document_script != (trigger.owner, action.written_in)
+                or trigger.page is not None
+                or trigger.annotation is not None
+                or trigger.event is not None
+                or action.kind != b"JavaScript"
+            ):
+                raise FlattenFailedError(detail=failure)
+            document_script = None
+            continue
+        if action.kind == b"ResetForm":
+            slot = (trigger.page, trigger.annotation, trigger.owner)
+            reset = reset_slots.pop(slot, None)
+            if (
+                trigger.place != ActionPlace.ANNOTATION
+                or trigger.event != b"A"
+                or slot not in widgets
+                or reset is None
+                or reset.action != action.written_in
+                or type(action.flags) is not int
+                or action.flags != 1
+                or not reset.exclusions
+                or action.fields != tuple(name for name, _ in reset.exclusions)
+                or len({ref for _, ref in reset.exclusions}) != len(reset.exclusions)
+            ):
+                raise FlattenFailedError(detail=failure)
+            for raw, ref in reset.exclusions:
+                name = decode_text_string(raw)
+                if (
+                    terminal_names.get(ref) != name
+                    or not name.isprintable()
+                    or any(not part.strip() for part in name.split("."))
+                ):
+                    raise FlattenFailedError(detail=failure)
+            on_widgets.append(
+                RemovedAction(
+                    widget=_widget_ref(*slot),
+                    event="A",
+                    kind="ResetForm",
+                    reset_exclusions=len(reset.exclusions),
+                )
+            )
+            continue
         if action.kind == b"Hide":
             slot = (trigger.page, trigger.annotation, trigger.owner)
             steps = clicks.pop(slot, None)
@@ -982,6 +1065,8 @@ def _receipt(
         )
     if (
         clicks
+        or reset_slots
+        or document_script is not None
         or len(sequences) != len(active.sequences)
         or retained
         or len(found) != len(removed)
@@ -1021,7 +1106,7 @@ def flattened(
     loss = None
     removed: tuple[RemovedAction, ...] = ()
     with _open(data, password, limits, deadline) as source:
-        pages = _plan(source, mode)
+        pages, terminals = _plan(source, mode)
         geometry = tuple(page.geometry for page in source.pages)
         if any(isinstance(page.user_unit, Unknown) for page in geometry):
             raise FlattenFailedError(detail="unknown page unit")
@@ -1047,6 +1132,9 @@ def flattened(
                     written.action_objects,
                     written.static.navigation,
                     written.static.visibility,
+                    written.static.resets,
+                    written.static.document_script,
+                    terminals,
                 )
                 placements = [w for page in pages for w in page.widgets]
                 slots = {
@@ -1103,6 +1191,7 @@ def flattened(
                     discarded_empty_extensions=extensions,
                     isolated_text_slots=isolated,
                     unowned_artifacts=artifacts,
+                    discarded_document_scripts=int(written.static.document_script is not None),
                     screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
                 )
         drawings = tuple(

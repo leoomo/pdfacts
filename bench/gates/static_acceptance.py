@@ -230,6 +230,43 @@ def _click_inventory(content):
     return clicks
 
 
+def _reset_inventory(content, document):
+    """Match the exact terminal names independently of raw storage ownership."""
+    from pdfacts.core.strings import decode_text_string
+
+    resets = {}
+    names = None
+    for trigger in content.triggers:
+        action = content.actions[trigger.action]
+        if action.kind != b"ResetForm":
+            continue
+        if names is None:
+            fields = pdfacts.fields(document)
+            if not isinstance(fields, tuple):
+                return None
+            names = {field.name for field in fields}
+            if len(names) != len(fields):
+                return None
+        slot = (trigger.page, trigger.annotation, *trigger.owner)
+        if (
+            trigger.place.value != "annotation"
+            or trigger.event != b"A"
+            or slot in resets
+            or action.next is not None
+            or type(action.flags) is not int
+            or action.flags != 1
+            or not isinstance(action.fields, tuple)
+            or not action.fields
+            or not all(isinstance(s, bytes) for s in action.fields)
+        ):
+            return None
+        excluded = {decode_text_string(s) for s in action.fields}
+        if len(excluded) != len(action.fields) or not excluded <= names:
+            return None
+        resets[slot] = len(excluded)
+    return resets
+
+
 def action_inventory(data: bytes) -> dict:
     """The triggers of a file, by where they hang and what kind they are, and
     the actions no trigger reaches. Nothing is executed."""
@@ -275,6 +312,7 @@ def action_inventory(data: bytes) -> dict:
             "triggers": triggers,
             "bindings": bindings,
             "clicks": _click_inventory(content),
+            "resets": _reset_inventory(content, document),
             "chained": bool(content.sequences),
             "actions": len(content.actions),
             "unbound": sum(unbound.values()),
@@ -481,7 +519,47 @@ def link_count(data: bytes) -> int:
     return count
 
 
-def _navigation(data: bytes) -> tuple[str, list[dict]]:
+def _discard_script(pdf, count, incoming):
+    """Project just the verified script leaf in this private input view."""
+    names = pdf.Root.get("/Names")
+    if type(count) is not int or count not in (0, 1):
+        raise VerificationError("invalid document script count")
+    if not count:
+        if names is not None and "/JavaScript" in names:
+            raise VerificationError("unreported document script")
+        return
+    leaf = names.get("/JavaScript") if isinstance(names, qpdf_engine.Dictionary) else None
+    pairs = leaf.get("/Names") if isinstance(leaf, qpdf_engine.Dictionary) else None
+    if not (
+        isinstance(pairs, qpdf_engine.Array)
+        and not pairs.is_indirect
+        and len(pairs) == 2
+        and isinstance(pairs[0], qpdf_engine.String)
+        and not pairs[0].is_indirect
+        and 0 < len(bytes(pairs[0])) <= 4096
+        and {k for k, _ in names.items()} == {"/AP", "/JavaScript"}
+        and {k for k, _ in leaf.items()} == {"/Names"}
+    ):
+        raise VerificationError("unverified document script leaf")
+    action = pairs[1]
+    if not (
+        all(
+            isinstance(obj, qpdf_engine.Dictionary)
+            and obj.is_indirect
+            and incoming[obj.objgen] == 1
+            for obj in (names, names.get("/AP"), leaf, action)
+        )
+        and {k for k, _ in action.items()} == set(action.keys()) <= {"/S", "/JS", "/Type"}
+        and action.get("/S") == qpdf_engine.Name.JavaScript
+        and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+        and isinstance(action.get("/JS"), qpdf_engine.String)
+        and not action.JS.is_indirect
+    ):
+        raise VerificationError("unverified document script ownership")
+    del names["/JavaScript"]
+
+
+def _navigation(data: bytes, *, discard_scripts=0) -> tuple[str, list[dict]]:
     """Compare retained roots together, with page and logical positions stable across saves."""
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
@@ -489,6 +567,8 @@ def _navigation(data: bytes) -> tuple[str, list[dict]]:
         positions = {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
         anchors = {ref: ("page", index) for ref, index in positions.items()}
         items = _bookmarks(pdf, positions, anchors)
+        if discard_scripts:
+            _discard_script(pdf, discard_scripts, walk_references(pdf))
         roots = {key: pdf.Root[key] for key in NAVIGATION_KEYS if key in pdf.Root}
         for index, page in enumerate(pdf.pages):
             # Page anchors stop the walk at page references. Compare article
@@ -543,6 +623,7 @@ def run_mode(data: bytes, mode: str) -> dict:
                 action.event,
                 action.kind,
                 *([list(action.hide)] if action.hide else []),
+                *([action.reset_exclusions] if action.reset_exclusions else []),
             ]
             for action in answer.removed_actions
         ],
@@ -601,7 +682,12 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             retained.append(kept)
         record["pages"] = copy.page_count
         record["retained"] = retained
-        original_digest, before_items = _navigation(data)
+        scripts = (
+            before["triggers"]["document javascript", "JavaScript"]
+            if operation.mode == "static"
+            else 0
+        )
+        original_digest, before_items = _navigation(data, discard_scripts=scripts)
         record["navigation"], after_items = _navigation(answer.data)
         if record["navigation"] != original_digest:
             raise VerificationError("the navigation of the copy differs from the input's")
@@ -636,7 +722,13 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         raise VerificationError("a static copy without its loss receipt")
     # Match the inventory independently of the raw control walk. A field
     # without a page slot must be in the separate field receipt.
-    expected_clicks = [(*slot, "A", "Hide", flags) for slot, flags in sorted(clicks.items())]
+    resets = before["resets"]
+    if resets is None or clicks and (resets or scripts):
+        raise VerificationError("unverified primary reset trigger")
+    expected_clicks = sorted(
+        [(*slot, "A", "Hide", flags) for slot, flags in clicks.items()]
+        + [(*slot, "A", "ResetForm", count) for slot, count in resets.items()]
+    )
     widget_rows = [_widget_trigger(row) for row in record["actions"]]
     if [row for row in widget_rows if row[4] == "A"] != expected_clicks or [
         (
@@ -646,7 +738,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             v.widget.generation,
             v.event,
             v.kind,
-            v.hide,
+            v.reset_exclusions if v.kind == "ResetForm" else v.hide,
         )
         for v in answer.removed_actions
         if v.event == "A"
@@ -656,8 +748,10 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     removed.update((None, None, *row) for row in record["field_actions"])
     if (
         removed != before["bindings"]
-        or before["triggers"].total() != sum(navigation.values()) + removed.total() + len(clicks)
-        or removed.total() + len(clicks) != len(answer.removed_actions) + len(loss.field_actions)
+        or before["triggers"].total()
+        != sum(navigation.values()) + removed.total() + len(expected_clicks) + scripts
+        or removed.total() + len(expected_clicks)
+        != len(answer.removed_actions) + len(loss.field_actions)
     ):
         raise VerificationError("the loss receipt does not hold every removed trigger")
     record["loss"] = {
@@ -681,6 +775,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
+        "discarded_document_scripts": loss.discarded_document_scripts,
         "screen_only_widgets": [
             [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
             for ref in loss.screen_only_widgets
@@ -709,6 +804,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # The omitted entries are the input's old ones: each carries a GoTo
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
+        "discarded_document_scripts": scripts,
         **annotation_losses(data),
         "discarded_empty_extensions": empty_extensions(data),
     }
@@ -1110,7 +1206,72 @@ def _widget_trigger(row):
         and all(type(flag) is bool for flag in row[6])
     ):
         return (*row[:6], tuple(row[6]))
+    if (
+        len(row) == 7
+        and tuple(row[4:6]) == ("A", "ResetForm")
+        and type(row[6]) is int
+        and 1 <= row[6] <= 4096
+    ):
+        return tuple(row)
     raise VerificationError("invalid widget trigger receipt")
+
+
+def _reset_targets(pdf):
+    """Build full names from the page side, excluding pure widget children."""
+    targets = {}
+    for page in pdf.pages:
+        for widget in page.obj.get("/Annots", ()):
+            if widget.get("/Subtype") != qpdf_engine.Name.Widget:
+                continue
+            node = widget if "/T" in widget else widget.get("/Parent")
+            owner = getattr(node, "objgen", None)
+            parts = []
+            while node is not None:
+                if not (
+                    isinstance(node, qpdf_engine.Dictionary)
+                    and node.is_indirect
+                    and isinstance(node.get("/T"), qpdf_engine.String)
+                    and not node.T.is_indirect
+                    and len(parts) <= 32
+                ):
+                    raise VerificationError("unverified reset field chain")
+                part = bytes(node.T)
+                if not 0 < len(part) <= 4096 or b"." in part:
+                    raise VerificationError("invalid reset field name")
+                parts.append(part)
+                node = node.get("/Parent")
+            key = b".".join(reversed(parts))
+            if not 0 < len(key) <= 4096 or targets.setdefault(key, owner) != owner:
+                raise VerificationError("ambiguous reset field name")
+    return targets
+
+
+def _reset_count(widget, incoming, seen, targets):
+    action = widget.A
+    names = action.get("/Fields")
+    if not (
+        "/T" in widget
+        and "/AA" not in widget
+        and action.is_indirect
+        and action.objgen not in seen
+        and incoming[action.objgen] == 1
+        and {k for k, _ in action.items()}
+        == set(action.keys())
+        <= {"/Type", "/S", "/Fields", "/Flags"}
+        and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+        and type(action.get("/Flags")) is int
+        and action.Flags == 1
+        and isinstance(names, qpdf_engine.Array)
+        and not names.is_indirect
+        and 0 < len(names) <= len(targets)
+        and all(isinstance(n, qpdf_engine.String) and not n.is_indirect for n in names)
+    ):
+        raise VerificationError("unverified widget reset in the control")
+    excluded = {bytes(n) for n in names}
+    if len(excluded) != len(names) or not excluded <= targets.keys():
+        raise VerificationError("unresolved widget reset in the control")
+    seen.add(action.objgen)
+    return len(excluded)
 
 
 def _click_steps(action, incoming, seen):
@@ -1152,13 +1313,24 @@ def inert_control(data: bytes, record: dict) -> bytes:
     ) as pdf:
         pages = {page.obj.objgen for page in pdf.pages}
         removed: list[tuple] = []
-        incoming = walk_references(pdf) if any(row[4] == "A" for row in expected) else Counter()
+        scripts = record.get("loss", {}).get("discarded_document_scripts", 0)
+        incoming = (
+            walk_references(pdf) if scripts or any(row[4] == "A" for row in expected) else Counter()
+        )
+        _discard_script(pdf, scripts, incoming)
+        targets = _reset_targets(pdf) if any(row[5] == "ResetForm" for row in expected) else {}
         seen = set()
         for page_index, page in enumerate(pdf.pages):
             for position, annot in enumerate(page.obj.get("/Annots", [])):
                 if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/A" in annot:
-                    flags = _click_steps(annot.A, incoming, seen)
-                    click = (page_index, position, *annot.objgen, "A", "Hide", flags)
+                    slot = (page_index, position, *annot.objgen, "A")
+                    if (
+                        isinstance(annot.A, qpdf_engine.Dictionary)
+                        and annot.A.get("/S") == qpdf_engine.Name.ResetForm
+                    ):
+                        click = (*slot, "ResetForm", _reset_count(annot, incoming, seen, targets))
+                    else:
+                        click = (*slot, "Hide", _click_steps(annot.A, incoming, seen))
                     if len(removed) >= len(expected) or expected[len(removed)] != click:
                         raise VerificationError("a primary trigger the receipt does not hold")
                     removed.append(click)
@@ -1768,7 +1940,8 @@ def _proof(record: dict, *, losses_only: bool) -> dict:
                 widget=_widget(*row[:4]),
                 event=row[4],
                 kind=row[5],
-                hide=row[6] if len(row) == 7 else [],
+                hide=row[6] if row[5] == "Hide" else [],
+                reset_exclusions=row[6] if row[5] == "ResetForm" else 0,
             )
             for row in record["actions"]
         ],

@@ -485,6 +485,12 @@ as preserved, distinctly from actions. The field triggers a static copy
 discards carry their events (keystroke, format, validation) and the /V and
 /DV storage of the field tree is counted per owner. Separate counts
 for indirect strings appear only when present. No text is recorded.
+For reset clicks the gate matches the excluded names to terminal fields,
+checks the written byte strings against the page-side parent chains and
+compares counts per input slot. For a document script it checks ownership
+and removes only the verified leaf from the input navigation comparison.
+The passive appearance index must match before both rendering controls
+drop navigation. Neither script contents nor field names enter the report.
 The empty private form extensions are counted independently. Bookmark identity through the
 widget-to-structure substitution is validated by walking the outline trees
 of the input and the copy in parallel: every bookmark's title, target page

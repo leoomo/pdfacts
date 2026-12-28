@@ -96,6 +96,7 @@ from pdfacts.backends.protocols import (
     TextStyle,
     WalkedPath,
     WidgetEntry,
+    WidgetReset,
     WidgetVisibility,
     Written,
 )
@@ -1307,7 +1308,7 @@ class QpdfDocument:
                 bound = interactions.owners
                 if tags is not None and tags.widgets:
                     tags.plan(pages)
-                    graph.replacements = tags.replacements
+                    graph.replacements.update(tags.replacements)
                 evidence = StaticEvidence(
                     snapshot.ownership.labels,
                     tags is not None and tags.unlinked,
@@ -1315,6 +1316,8 @@ class QpdfDocument:
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
                     discarded_widget_dates=snapshot.ownership.dates,
                     visibility=tuple(interactions.visibility),
+                    resets=tuple(interactions.resets),
+                    document_script=snapshot.nav.script,
                     screen_only=screen,
                     discarded_empty_extensions=len(snapshot.form_keys - _FORM_KEYS),
                 )
@@ -1351,7 +1354,10 @@ class QpdfDocument:
             # Freeze the expected result before touching the page tree.
             expected = graph.digest.digest()
             for ref, (key, value) in graph.replacements.items():
-                pdf.get_object(ref)[key] = value
+                if value is None:
+                    del pdf.get_object(ref)[key]
+                else:
+                    pdf.get_object(ref)[key] = value
             for page, (contents, resources, kept) in changes:
                 page.Contents = contents
                 page.Resources = resources
@@ -3075,8 +3081,9 @@ class _FormResources:
                 raise EngineFailure(
                     FailureKind.FORMAT, f"excessive {self.kind} resource dictionary"
                 )
-            self.digest.update(b"D" + len(obj).to_bytes(4))
-            for key, value in sorted(self._entries(obj)):
+            entries = sorted(self._entries(obj))
+            self.digest.update(b"D" + len(entries).to_bytes(4))
+            for key, value in entries:
                 self._bytes(b"K", key.encode("utf-8", "surrogateescape"))
                 self.add(value, depth + 1)
         elif isinstance(obj, pikepdf.Array):
@@ -3163,12 +3170,14 @@ class _FlatGraph(_FormResources):
         self.deferred_outline = False
 
     def _entries(self, obj):
-        # Substitute only the planned /K and /ParentTree in the input
-        # fingerprint. Verification always reads the actual dictionaries.
+        # Project the planned structure replacements and single script
+        # deletion. Verification always reads the actual dictionaries.
         change = self.replacements.get(obj.objgen)
         if change is None:
             return obj.items()
         key, value = change
+        if value is None:
+            return ((k, v) for k, v in obj.items() if k != key)
         return ((k, value if k == key else v) for k, v in obj.items())
 
     def opening(self, root, raw):
@@ -3229,6 +3238,13 @@ class _FlatGraph(_FormResources):
         self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
         for click in evidence.visibility:
             self._bytes(b"Click", str(tuple(click)).encode("ascii"))
+        if evidence.document_script is not None:
+            self._bytes(b"DocumentScript", str(evidence.document_script).encode("ascii"))
+        for reset in evidence.resets:
+            self._bytes(b"Reset", str(reset[:4]).encode("ascii"))
+            for name, owner in reset.exclusions:
+                self._bytes(b"Excluded", name)
+                self._bytes(b"Owner", str(owner).encode("ascii"))
         if evidence.screen_only:
             self.digest.update(b"ScreenOnly")
             self.add(self.optional)
@@ -3452,8 +3468,12 @@ class _StaticNavigation:
             self._action(root, ActionPlace.DOCUMENT)
             self.opening_ref = root.OpenAction.objgen
         _nav_check("/Dests" not in root)
+        self.script = None
+        self.script_index = None
         if "/Names" in root:
-            self._indexes(root.Names)
+            self._indexes(root.Names, saved)
+            if self.script is not None:
+                graph.replacements[self.script_index] = ("/JavaScript", None)
         if "/Outlines" in root:
             outlines = root.Outlines
             top = _nav_ref(outlines)
@@ -3549,14 +3569,21 @@ class _StaticNavigation:
             last = value
             yield value, pairs[i + 1]
 
-    def _indexes(self, tree):
+    def _indexes(self, tree, saved):
         self.expected[_nav_ref(tree)] = 1
         kinds = _static_keys(tree)
-        _nav_check(kinds and kinds <= {"/Dests", "/AP"})
+        if "/JavaScript" in kinds:
+            _nav_check(not saved and kinds == {"/AP", "/JavaScript"})
+            self.script_index = tree.objgen
+        else:
+            _nav_check(kinds and kinds <= {"/Dests", "/AP"})
         for kind in sorted(kinds):
             for key, target in self._pairs(tree.get(kind), kind):
                 if kind == "/Dests":
                     self.destinations.add(key)
+                elif kind == "/JavaScript":
+                    _nav_check(self.script is None)
+                    self.script = (tree.JavaScript.objgen, _nav_ref(target))
                 else:
                     _nav_check(
                         isinstance(target, pikepdf.Stream)
@@ -3848,6 +3875,9 @@ class _StaticInteractions:
         self.clicks = {}
         self.instructions = {}
         self.visibility = []
+        self.reset_lists = {}
+        self.resets = []
+        self.empty_merged = False
 
     def primary(self, widget, slot, written):
         ref = _strict_ref_pair(written)
@@ -3878,11 +3908,59 @@ class _StaticInteractions:
         following = _strict_ref_pair(written[b"/Next"]) if b"/Next" in written else None
         self.instructions[obj.objgen] = (hide, following)
 
-    def _visibility(self, incoming):
+    def _reset(self, walk, written, obj):
+        error = "unverified reset exclusion list"
+        tokens = written.get(b"/Fields")
+        names = obj.get("/Fields")
+        _static_check(
+            not walk.saved
+            and isinstance(obj, pikepdf.Dictionary)
+            and obj.is_indirect
+            and written.keys() <= {b"/S", b"/Type", b"/Fields", b"/Flags"}
+            and written.get(b"/Type", b"/Action") == b"/Action"
+            and _static_integer(obj, written, "/Flags") == 1
+            and isinstance(tokens, list)
+            and isinstance(names, pikepdf.Array)
+            and not names.is_indirect
+            and 0 < len(tokens) == len(names) <= len(walk.ownership.terminals),
+            error,
+        )
+        exclusions = []
+        for token, name in zip(tokens, names, strict=True):
+            _static_check(
+                token is _RAW_OTHER and isinstance(name, pikepdf.String) and not name.is_indirect,
+                error,
+            )
+            data = bytes(name)
+            _static_check(0 < len(data) <= min(4096, walk.storage.remaining), error)
+            walk.storage.remaining -= len(data)
+            exclusions.append(data)
+        _static_check(len(set(exclusions)) == len(exclusions), error)
+        self.reset_lists[obj.objgen] = exclusions
+
+    def _clicks(self, walk):
+        incoming = walk.incoming
+        if self.reset_lists or walk.nav.script is not None:
+            _static_check(not self.instructions, "mixed primary widget interactions")
+        targets = walk.ownership.reset_names(walk.storage) if self.reset_lists else {}
+        _static_check(not self.empty_merged or targets, "unsupported static field events")
+
         # Consume each definition exactly once, in trigger order rather
         # than storage order. Even an unlisted referrer counts as sharing.
         error = "unowned, shared or cyclic widget visibility instruction"
         for owner, (page, index, ref) in self.clicks.items():
+            if ref in self.reset_lists:
+                names = self.reset_lists.pop(ref)
+                _static_check(
+                    incoming[ref] == 1
+                    and owner in walk.ownership.terminals
+                    and owner not in self.owners
+                    and all(name in targets for name in names),
+                    "unowned reset or unresolved field name",
+                )
+                exclusions = tuple((name, targets[name]) for name in names)
+                self.resets.append(WidgetReset(page, index, owner, ref, exclusions))
+                continue
             steps = []
             while ref is not None:
                 _static_check(
@@ -3897,8 +3975,10 @@ class _StaticInteractions:
             self.visibility.append(WidgetVisibility(page, index, owner, tuple(steps)))
         _static_check(not self.instructions, error)
         self.visibility.sort()
+        _static_check(not self.reset_lists, "unowned reset action")
+        self.resets.sort()
 
-    def events(self, obj, aa, page, index, *, separate_widget):
+    def events(self, obj, aa, page, index, *, separate_widget, merged_blank):
         # A separate widget may explicitly have no bindings while its
         # terminal field has events. Do not copy the parent's events down.
         ref = obj.objgen
@@ -3907,9 +3987,11 @@ class _StaticInteractions:
             and aa.keys() <= self._keys
             and isinstance(obj.AA, pikepdf.Dictionary)
             and not obj.AA.is_indirect
-            and (aa or separate_widget and "/AA" in obj.Parent),
+            and (aa or separate_widget and "/AA" in obj.Parent or merged_blank),
             "unsupported static field events",
         )
+        if not aa and merged_blank:
+            self.empty_merged = True
         self.owners.add(ref)
         for name, value in aa.items():
             self.bindings.append(
@@ -3917,6 +3999,9 @@ class _StaticInteractions:
             )
 
     def dictionary(self, walk, written, obj):
+        if written.get(b"/S") == b"/ResetForm":
+            self._reset(walk, written, obj)
+            return
         if written.get(b"/S") == b"/Hide":
             self._instruction(walk, written, obj)
             return
@@ -3972,14 +4057,26 @@ class _StaticInteractions:
         _static_check(data, error)
         walk.storage.remaining -= len(data)
 
-    def verify(self, incoming):
-        self._visibility(incoming)
+    def verify(self, walk):
+        self._clicks(walk)
+        incoming = walk.incoming
         uses = Counter(row.action for row in self.bindings)
+        if walk.nav.script is not None:
+            _, action = walk.nav.script
+            _static_check(
+                action in self.definitions
+                and action not in self.stream_actions
+                and action not in uses
+                and incoming[action] == 1,
+                "unverified document script",
+            )
+            uses[action] = 1
         _static_check(
             uses.keys() <= self.definitions
             and all(uses[r] == 1 for r in self.stream_actions)
             and all(incoming[r] == uses[r] for r in self.definitions)
-            and len({(row.action, row.event) for row in self.bindings}) == len(uses),
+            and len({(row.action, row.event) for row in self.bindings})
+            == len(uses) - int(walk.nav.script is not None),
             "shared or unverified static action",
         )
 
@@ -4089,7 +4186,11 @@ class _StaticOwnership:
             if not (
                 isinstance(action, pikepdf.Dictionary)
                 and action.is_indirect
-                and action.get("/S") == pikepdf.Name.Hide
+                and (
+                    action.get("/S") == pikepdf.Name.Hide
+                    or action.get("/S") == pikepdf.Name.ResetForm
+                    and "/Fields" in action
+                )
             ):
                 page, index, _ = self.widgets[ref]
                 raise EngineFailure(
@@ -4121,6 +4222,33 @@ class _StaticOwnership:
             # A widget's local alignment cannot establish its own default.
             aligned or (ref not in self.widgets and "/Q" in node),
         )
+
+    def reset_names(self, storage):
+        """Use only the already verified live tree. Strings are not object edges."""
+        names = {}
+        error = "ambiguous reset field identity"
+        for ref in self.terminals:
+            node = self.pdf.get_object(ref)
+            parts = []
+            size = 0
+            while True:
+                storage.charge()
+                part = node.get("/T")
+                _static_check(isinstance(part, pikepdf.String) and not part.is_indirect, error)
+                data = bytes(part)
+                size += len(data) + bool(parts)
+                _static_check(
+                    data and b"." not in data and size <= min(4096, storage.remaining), error
+                )
+                parts.append(data)
+                if "/Parent" not in node:
+                    break
+                node = node.Parent
+            storage.remaining -= size
+            name = b".".join(reversed(parts))
+            _static_check(name not in names, error)
+            names[name] = ref
+        return names
 
     def text_pair(self, owner, members):
         """Recognize a candidate only from the actual placements, before the raw walk."""
@@ -4849,7 +4977,7 @@ class _StaticCopy:
                 all(self.incoming[r] == n for r, n in tags.detached.items()),
                 "shared detached page mark",
             )
-        self.interactions.verify(self.incoming)
+        self.interactions.verify(self)
         if self.screen_pages:
             if self.saved:
                 # The group list, order, two usage applications and one
@@ -4985,7 +5113,6 @@ class _StaticCopy:
         _static_check(
             not written.keys()
             & {
-                b"/JavaScript",
                 b"/XFA",
                 b"/CO",
                 b"/EmbeddedFiles",
@@ -4994,6 +5121,7 @@ class _StaticCopy:
                 b"/Perms",
                 b"/ByteRange",
             }
+            and (b"/JavaScript" not in written or ref == self.nav.script_index)
             and (
                 b"/StructParents" not in written
                 or self.tags is not None
@@ -5030,7 +5158,7 @@ class _StaticCopy:
                 "unexpected optional content",
             )
         self.form_count += int(b"/AcroForm" in written)
-        if b"/Fields" in written:
+        if b"/Fields" in written and written.get(b"/S") != b"/ResetForm":
             # The catalog has one form with one field array. Inspect its
             # original slot here, including when either object is packed.
             _static_check(
@@ -5369,7 +5497,12 @@ class _StaticCopy:
         if b"/AA" in written:
             _static_check(kind == b"Tx", "unsupported static field events")
             self.interactions.events(
-                obj, written[b"/AA"], page, index, separate_widget=widget and not terminal
+                obj,
+                written[b"/AA"],
+                page,
+                index,
+                separate_widget=widget and not terminal,
+                merged_blank=widget and terminal and ref in members.blanks and "/A" not in obj,
             )
 
 
@@ -5386,7 +5519,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
         raise EngineFailure(FailureKind.FORMAT, f"{actions} (form /A entry)")
     if not isinstance(names, pikepdf.Dictionary):
         raise EngineFailure(FailureKind.FORMAT, actions)
-    if "/JavaScript" in names:
+    if "/JavaScript" in names and static is None:
         raise EngineFailure(FailureKind.FORMAT, f"{actions} (script indicator in /Names)")
     by_owner = {}
     for plan in pages:

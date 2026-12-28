@@ -2035,8 +2035,8 @@ Paint a supported AcroForm into a new PDF.
   `"compatible"` also permits drawing a missing normal Off state for
   a verified unchecked checkbox. The outline can differ from a viewer's.
   `"static"` uses saved artwork where present and removes
-  verified text-field actions and primary widget visibility actions
-  without running them. A verified
+  verified text events, visibility or reset clicks and a supported
+  document script without running them. A verified
   local opening view, bookmarks and links can remain in the copy.
   Web links are still clickable. No link is followed.
 
@@ -2052,6 +2052,8 @@ input widget appears in `Edited.generated_appearances`.
 `Edited.removed_actions` lists widget triggers. A primary click can
 contain multiple hide or show instructions. The copy keeps the
 opening view without resolving their targets or applying any step.
+Reset clicks report the number of fields excluded from the reset.
+No field is reset. A discarded document script is counted separately.
 Saved artwork can disagree with the field value
 or with what a viewer would show after formatting. A verified blank
 text widget without artwork leaves the page beneath it visible, even
@@ -2095,6 +2097,7 @@ class RemovedAction:
     event: str
     kind: str
     hide: tuple[bool, ...] = ()
+    reset_exclusions: int = 0
 ```
 
 One trigger removed from a static copy. Contains no action payload.
@@ -2102,9 +2105,12 @@ One trigger removed from a static copy. Contains no action payload.
 - `widget`: The indirect widget in the input, before flattening.
 - `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
   format or `"V"` for validation.
-- `kind`: `"Hide"` for a primary click or `"JavaScript"` for a field event.
+- `kind`: `"Hide"` or `"ResetForm"` for a primary click, or `"JavaScript"`
+  for a field event.
+- `reset_exclusions`: Number of distinct fields excluded from a reset,
+  zero for other events. No field names are reported.
 - `hide`: In instruction order, True for hide and False for show.
-  A click has 1 to 32 entries. Field events have none. These are
+  A visibility click has 1 to 32 entries. Other actions have none. These are
   declarations only. No target is looked up or reported.
 
 #### RemovedAction.hide_count
@@ -2162,6 +2168,7 @@ class StaticLoss:
     discarded_field_alternate_names: int = 0
     discarded_widget_dates: int = 0
     unowned_artifacts: int = 0
+    discarded_document_scripts: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2193,6 +2200,8 @@ What a static snapshot removes and which navigation it preserves.
   omitted with the form, from 0 to 16. Their names are not reported.
 - `isolated_text_slots`: Preserved parent array positions for isolated
   text spans with no page mark. The copy leaves this structure defect in place.
+- `discarded_document_scripts`: Number of document script entries removed,
+  zero or one. The saved view can differ from a viewer after scripts run.
 - `unowned_artifacts`: Numbered page decorations preserved at empty
   parent positions. The copy leaves these marks outside the reading order.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
@@ -2224,7 +2233,8 @@ A file written by the edit session, checked against its operations.
   These references identify the original widgets, absent from the copy.
 - `removed_actions`: Triggers discarded by static flattening, in input
   page and annotation order, then primary click, keystroke, format
-  and validation. Each click reports the ordered hide/show instructions.
+  and validation. A click reports its ordered hide/show instructions
+  or the number of fields excluded from a reset.
   Empty by default.
   Review these before sharing the copy. Their order is independent
   of generated artwork. They do not describe the effects of running code.
