@@ -3435,6 +3435,52 @@ Neither condition permits a missing normal Off stream, down or rollover
 artwork in its place, or a generated outline. Default, strict and
 compatible copies keep their previous rules.
 
+### Passive name indexes and bookmark presentation in static copies
+
+On the post-1.0 development branch (#409), the following rules extend
+[static navigation](#navigation-and-marked-content-in-static-copies).
+Default, strict and compatible calls keep their existing behaviour.
+
+- A catalog `/Names` dictionary may contain `/Dests`, `/AP` or both.
+  Require an exclusively owned indirect dictionary and a separate,
+  exclusively owned indirect leaf for each collection. Each leaf holds
+  only a direct, nonempty `/Names` array of pairs. Limit the two leaves
+  together to 4,096 pairs. In each, require strictly increasing direct
+  string keys of 1 to 4,096 bytes, compared as bytes. Check the written
+  slots, resolved objects and incoming references. A key may occur in
+  both collections. Only `/Dests` can resolve a named jump.
+- Each appearance value must be an indirect Form stream owned solely
+  by its index slot. Verify every definition, including unused ones.
+  Require a positive-area bounding box, an invertible matrix if present,
+  direct numeric arrays, a direct length and at most one Flate filter
+  without parameters. The direct resources may contain `/ProcSet [/PDF]`
+  and up to 64 direct graphics states in a direct `/ExtGState` map.
+  Allow only the state type, normal blend, false alpha-is-shape and
+  stroke and fill alpha in [0, 1]. Apply the usual Form content,
+  resource and work checks. Limit both stored and decoded data to
+  8 MiB per stream within the shared budgets. Keep the original stream
+  bytes and resources in the catalog. Never select one of these
+  definitions as a widget drawing or place it on a page.
+- Bookmark `/C` may be a direct array of three literal numbers in
+  [0, 1]. The style `/F` may be a literal integer from 0 to 3, covering
+  italic and bold. Preserve the presence or absence of both entries.
+  Reopen and check the actual graph, including keys, stream bindings,
+  bookmark styles, titles, order and destinations by page position.
+- In addition to isolated obsolete subtrees at the outline root, a
+  live parent with children may have one unreachable old sibling list.
+  Require one head, reciprocal links through the tail, the same parent
+  and complete coverage of the old siblings. Verify each descendant
+  list, count and parent link. Apply the same depth and item bounds
+  across both walks. Every obsolete item must have its own verified
+  indirect local jump. Reject incoming edges from outside the obsolete
+  component, including references from other unused objects. Never
+  reconnect a list or repair a target. Count every omitted item once
+  in `StaticLoss.discarded_bookmarks` and verify its removal.
+
+Other name collections, embedded files, script indexes, remote jumps,
+action chains and ambiguous ownership still prevent a static copy.
+Retained web links can still be clicked. No action runs during copying.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

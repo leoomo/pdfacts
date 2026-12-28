@@ -3258,6 +3258,10 @@ def _static_keys(obj):
     return {key for key, _ in obj.items()}
 
 
+def _unit_component(token, value):
+    return isinstance(token, _RawNumber) and _number(value) is not None and 0 <= value <= 1
+
+
 class _StaticNavigation:
     """Bind the saved navigation to pages and reject unaccounted incoming edges.
 
@@ -3271,10 +3275,11 @@ class _StaticNavigation:
         self.pages = graph.positions
         root = pdf.Root
         self.catalog = root.objgen
-        self.names = set()
-        self.leaf = None
+        self.destinations = set()
+        self.appearances = []
+        self.leaves = {}
         self.links = set()
-        self.items = set()
+        self.items = {}  # Outline item to depth, including closed children.
         self.owners = set()
         self.actions = {}
         self.expected = Counter()
@@ -3286,28 +3291,7 @@ class _StaticNavigation:
             self.opening_ref = root.OpenAction.objgen
         _nav_check("/Dests" not in root)
         if "/Names" in root:
-            tree = root.Names
-            _nav_ref(tree)
-            _nav_check(_static_keys(tree) == {"/Dests"})
-            leaf = tree.get("/Dests")
-            self.leaf = _nav_ref(leaf)
-            _nav_check(_static_keys(leaf) == {"/Names"})
-            self.expected[tree.objgen] = self.expected[self.leaf] = 1
-            pairs = leaf.get("/Names")
-            _nav_check(
-                isinstance(pairs, pikepdf.Array)
-                and not pairs.is_indirect
-                and 0 < len(pairs) <= 8192
-                and len(pairs) % 2 == 0
-            )
-            last = b""
-            for i in range(0, len(pairs), 2):
-                key = pairs[i]
-                _nav_check(isinstance(key, pikepdf.String) and not key.is_indirect)
-                value = bytes(key)
-                _nav_check(last < value and len(value) <= 4096)
-                self.names.add(value)
-                last = value
+            self._indexes(root.Names)
         if "/Outlines" in root:
             outlines = root.Outlines
             top = _nav_ref(outlines)
@@ -3318,18 +3302,7 @@ class _StaticNavigation:
             )
             self._children(outlines, 0, False)
             if not saved:
-                # Earlier saves may leave an entire old subtree. Its top
-                # must have no sibling edge and the same catalog outline
-                # parent. Only internal incoming edges are permitted.
-                for obj in pdf.objects:
-                    if (
-                        isinstance(obj, pikepdf.Dictionary)
-                        and obj.objgen not in self.items
-                        and isinstance(obj.get("/Parent"), pikepdf.Dictionary)
-                        and obj.Parent.objgen == top
-                    ):
-                        _nav_check("/Next" not in obj and "/Prev" not in obj)
-                        self._item(obj, top, 1, True)
+                self._obsolete(pdf, top)
         graph.digest.update(b"Navigation")
         for key in ("/Names", "/Outlines", "/PageMode", "/PageLayout", "/ViewerPreferences"):
             graph.add(root.get(key))
@@ -3384,33 +3357,101 @@ class _StaticNavigation:
             len(self.items) - len(self.detached),
         )
 
+    def _indexes(self, tree):
+        # A key may occur in both namespaces. Only a destination authorizes
+        # a named jump. Each leaf and each passive Form has just one owner.
+        self.expected[_nav_ref(tree)] = 1
+        kinds = _static_keys(tree)
+        _nav_check(kinds and kinds <= {"/Dests", "/AP"})
+        remaining = 8192
+        for kind in sorted(kinds):
+            leaf = tree.get(kind)
+            ref = _nav_ref(leaf)
+            _nav_check(ref not in self.expected and _static_keys(leaf) == {"/Names"})
+            self.expected[ref] = 1
+            self.leaves[ref] = kind
+            pairs = leaf.get("/Names")
+            _nav_check(
+                isinstance(pairs, pikepdf.Array)
+                and not pairs.is_indirect
+                and 0 < len(pairs) <= remaining
+                and len(pairs) % 2 == 0
+            )
+            remaining -= len(pairs)
+            last = b""
+            for i in range(0, len(pairs), 2):
+                key = pairs[i]
+                _nav_check(isinstance(key, pikepdf.String) and not key.is_indirect)
+                value = bytes(key)
+                _nav_check(last < value and len(value) <= 4096)
+                last = value
+                if kind == "/Dests":
+                    self.destinations.add(value)
+                else:
+                    stream = pairs[i + 1]
+                    _nav_check(
+                        isinstance(stream, pikepdf.Stream)
+                        and stream.is_indirect
+                        and stream.objgen not in self.expected
+                    )
+                    self.expected[stream.objgen] = 1
+                    self.appearances.append(stream.objgen)
+
+    def _obsolete(self, pdf, top):
+        # Find complete older lists at live parents before walking any of
+        # them. A component cannot acquire an owner from another stale list.
+        groups = {}
+        for obj in pdf.objects:
+            if not isinstance(obj, pikepdf.Dictionary) or obj.objgen in self.items:
+                continue
+            parent = obj.get("/Parent")
+            if isinstance(parent, pikepdf.Dictionary) and (
+                parent.objgen == top or parent.objgen in self.items
+            ):
+                groups.setdefault(parent.objgen, []).append(obj)
+        for parent, candidates in groups.items():
+            if parent == top and all(
+                not _static_keys(obj) & {"/Prev", "/Next"} for obj in candidates
+            ):
+                # Previously supported separate old top-level subtrees.
+                for item in candidates:
+                    self._item(item, top, 1, True)
+                continue
+            heads = [obj for obj in candidates if "/Prev" not in _static_keys(obj)]
+            _nav_check(len(heads) == 1 and "/First" in pdf.get_object(parent))
+            self._siblings(heads[0], parent, self.items.get(parent, 0), True)
+            _nav_check(all(obj.objgen in self.items for obj in candidates))
+
     def _children(self, parent, depth, detached):
-        count = _integer(parent.get("/Count", 0))
+        keys = _static_keys(parent)
+        count = _integer(parent.get("/Count")) if "/Count" in keys else 0
         _nav_check(count is not None and depth <= 24)
-        if "/First" not in parent:
-            _nav_check("/Last" not in parent and count == 0)
+        if "/First" not in keys:
+            _nav_check("/Last" not in keys and count == 0)
             return 0
+        first = parent.get("/First")
         last = _nav_ref(parent.get("/Last"))
-        item = parent.First
-        self.expected[_nav_ref(item)] += 1
+        self.expected[_nav_ref(first)] += 1
         self.expected[last] += 1
+        end, visible = self._siblings(first, parent.objgen, depth, detached)
+        _nav_check(end == last and abs(count) == visible and (depth or count >= 0))
+        return visible if count > 0 else 0
+
+    def _siblings(self, item, parent, depth, detached):
         prev = None
         visible = 0
         while True:
             ref = _nav_ref(item)
             if prev is None:
-                _nav_check("/Prev" not in item)
+                _nav_check("/Prev" not in _static_keys(item))
             else:
                 _nav_check(_nav_ref(item.get("/Prev")) == prev)
                 self.expected[prev] += 1
-            visible += self._item(item, parent.objgen, depth + 1, detached)
-            if "/Next" not in item:
-                _nav_check(ref == last)
-                break
-            prev, item = ref, item.Next
+            visible += self._item(item, parent, depth + 1, detached)
+            if "/Next" not in _static_keys(item):
+                return ref, visible
+            prev, item = ref, item.get("/Next")
             self.expected[_nav_ref(item)] += 1
-        _nav_check(abs(count) == visible and (depth or count >= 0))
-        return visible if count > 0 else 0
 
     def _item(self, item, parent, depth, detached):
         ref = _nav_ref(item)
@@ -3420,9 +3461,21 @@ class _StaticNavigation:
             and _nav_ref(item.get("/Parent")) == parent
             and isinstance(item.get("/Title"), pikepdf.String)
             and _static_keys(item)
-            <= {"/Parent", "/Title", "/A", "/Dest", "/First", "/Last", "/Count", "/Prev", "/Next"}
+            <= {
+                "/Parent",
+                "/Title",
+                "/A",
+                "/Dest",
+                "/First",
+                "/Last",
+                "/Count",
+                "/Prev",
+                "/Next",
+                "/C",
+                "/F",
+            }
         )
-        self.items.add(ref)
+        self.items[ref] = depth
         self.expected.setdefault(ref, 0)
         self.expected[parent] += 1
         self._target(item, ActionPlace.OUTLINE_ITEM, detached=detached)
@@ -3473,7 +3526,9 @@ class _StaticNavigation:
 
     def _destination(self, dest, written, *, named=True):
         if named and isinstance(dest, pikepdf.String):
-            _nav_check(written is _RAW_OTHER and not dest.is_indirect and bytes(dest) in self.names)
+            _nav_check(
+                written is _RAW_OTHER and not dest.is_indirect and bytes(dest) in self.destinations
+            )
             return
         _nav_check(isinstance(dest, pikepdf.Array))
         _destination_array(dest, written, self.pages)
@@ -3481,13 +3536,29 @@ class _StaticNavigation:
     def dictionary(self, written, obj):
         ref = obj.objgen
         if b"/Names" in written:
-            if ref == self.leaf:
+            if ref in self.leaves:
                 pairs = written[b"/Names"]
                 _nav_check(isinstance(pairs, list) and len(pairs) == len(obj.Names))
                 for i in range(1, len(pairs), 2):
-                    self._destination(obj.Names[i], pairs[i], named=False)
+                    _nav_check(pairs[i - 1] is _RAW_OTHER)
+                    if self.leaves[ref] == "/Dests":
+                        self._destination(obj.Names[i], pairs[i], named=False)
+                    else:
+                        _nav_check(_strict_ref_pair(pairs[i]) == obj.Names[i].objgen)
             else:
-                _nav_check(ref == self.catalog and self.leaf is not None)
+                _nav_check(ref == self.catalog and self.leaves)
+        if ref in self.items:
+            if b"/F" in written:
+                _nav_check(_static_integer(obj, written, "/F") in range(4))
+            if b"/C" in written:
+                colour = written[b"/C"]
+                _nav_check(
+                    isinstance(colour, list)
+                    and len(colour) == 3
+                    and isinstance(obj.get("/C"), pikepdf.Array)
+                    and len(obj.C) == 3
+                    and all(_unit_component(colour[i], obj.C[i]) for i in range(3))
+                )
         if b"/Next" in written:
             _nav_check(ref in self.items)
         if b"/Dest" in written:
@@ -5534,6 +5605,67 @@ class _FlatContent:
             tags.strike.verify(self)
         elif snapshot is None or not snapshot.packed:
             self.raw.precheck_objstm_containers()
+        if snapshot is not None:
+            for ref in snapshot.nav.appearances:
+                self._named_form(pdf.get_object(ref))
+
+    def _named_form(self, stream):
+        """Retain a self-contained definition without ever selecting or placing it."""
+        written = self.raw.dict_at(stream.objgen)
+        allowed = {
+            b"/Type",
+            b"/Subtype",
+            b"/FormType",
+            b"/BBox",
+            b"/Matrix",
+            b"/Resources",
+            b"/Length",
+            b"/Filter",
+        }
+        resources = written.get(b"/Resources")
+        _nav_check(
+            written.keys() <= allowed
+            and written.get(b"/Subtype") == b"/Form"
+            and written.get(b"/Type", b"/XObject") == b"/XObject"
+            and (b"/FormType" not in written or _static_integer(stream, written, "/FormType") == 1)
+            and 0 <= _static_integer(stream, written, "/Length") <= 8 * 1024 * 1024
+            and written.get(b"/Filter", b"/FlateDecode") in (b"/FlateDecode", [b"/FlateDecode"])
+            and isinstance(resources, dict)
+            and resources.keys() <= {b"/ExtGState", b"/ProcSet"}
+            and resources.get(b"/ProcSet", [b"/PDF"]) == [b"/PDF"],
+            "named appearance",
+        )
+        for key, size in ((b"/BBox", 4), (b"/Matrix", 6)):
+            if key == b"/Matrix" and key not in written:
+                continue
+            numbers = written.get(key)
+            _nav_check(
+                isinstance(numbers, list)
+                and len(numbers) == size
+                and all(isinstance(v, _RawNumber) for v in numbers)
+            )
+        x0, y0, x1, y1 = stream.BBox
+        a, b, c, d, _, _ = stream.get("/Matrix", (1, 0, 0, 1, 0, 0))
+        _nav_check(x0 < x1 and y0 < y1 and a * d != b * c)
+        # Inspect unused bindings as well. The shared content checker
+        # resolves actual gs operands and charges the existing Form budgets.
+        states = resources.get(b"/ExtGState", {})
+        _nav_check(isinstance(states, dict) and len(states) <= 64)
+        for name, entries in states.items():
+            _nav_check(
+                name.isascii()
+                and 1 <= len(name) - 1 <= 85
+                and isinstance(entries, dict)
+                and entries.keys() <= {b"/Type", b"/BM", b"/AIS", b"/CA", b"/ca"}
+                and entries.get(b"/Type", b"/ExtGState") == b"/ExtGState"
+                and entries.get(b"/BM", b"/Normal") == b"/Normal"
+            )
+            state = stream.Resources.ExtGState[name.decode("ascii")]
+            _nav_check(b"/AIS" not in entries or state.get("/AIS") is False)
+            for key in ("/CA", "/ca"):
+                if key.encode() in entries:
+                    _nav_check(_unit_component(entries[key.encode()], state.get(key)))
+        self.form(stream)
 
     def _profile(self, space, entry):
         if isinstance(entry, tuple):

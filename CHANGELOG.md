@@ -157,6 +157,11 @@ may break callers.
   the unused state names contain high bytes or when siblings have
   distinct On names and the field has no value or default (#408).
 
+- Static copies preserve checked named appearances separately from
+  named destinations and keep bookmark colours and style flags (#409).
+  Verified obsolete sibling lists are omitted and counted in
+  `StaticLoss.discarded_bookmarks`.
+
 ## Unreleased
 
 ### Added

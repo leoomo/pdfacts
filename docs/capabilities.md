@@ -1188,6 +1188,58 @@ Separately, four constructed checkbox and radio examples matched
 pixel for pixel at every scale. The down appearance in each case
 used different artwork from the selected normal appearance.
 
+## Passive indexes and bookmarks in static copies
+
+The synthetic byte-built cases in `tests/test_static_passive_indexes.py`
+exercise the same key in two collections, packed and conventional inputs,
+renumbered targets, styled bookmarks and unreachable sibling lists.
+They reject aliases, extra actions, invalid colours, incomplete lists
+and changed saved keys, resources, stream bytes or style. In a separate
+action-free synthetic control, an unused red drawing stayed in the
+catalog. The selected blue drawing and the blank background matched
+at all four scales. No named appearance supplied widget artwork.
+
+On all 104 original hashes, #409 kept 20 default, 20 strict and 21
+compatible successes. Each of these calls kept its bytes and refusal
+details against #389 and #410. Static copies increased from 26 at
+#410 to 28. Both gains already worked in another mode, so the union
+stayed at 34 of 62 eligible files. The 14 encrypted files and 28
+without fields remained in the comparison. All 28 static copies
+repeated exactly. All earlier successes kept their bytes and existing
+receipt entries.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details |
+| --- | ---: | ---: | ---: | ---: |
+| #389 | 4 | 24 | 63 | 13 |
+| #410 | 26 | 2 | 75 | 1 |
+
+The changed refusal against #410 reached the existing revision check.
+An earlier cross-reference stream lacked the required catalog reference.
+This input had a named appearance collection. No real conversion is
+attributed to that collection. Four navigation refusals remain, covering
+other index types, an embedded file collection and unsupported structure
+associations on bookmarks.
+
+The two additional static copies kept 12 original page streams,
+59 selected drawings and their logical positions across five pages.
+The checks covered all 14 live bookmarks, including five with explicit
+presentation, the local page bindings and three web links. One old
+sibling list, including its descendant, accounted for seven discarded
+bookmarks. The copies lost 55 editable fields, 59 widgets and 55 alternate
+names. Neither input had a field or widget trigger to remove.
+
+Only verified action-free controls were rendered. A separate snapshot
+of each input control matched the surviving graph of its output control.
+Public RGB rendering matched ordinary PDFium output. The additional
+copies had no blank or empty-marker rectangles to measure.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,509,160 | 0 | 0 | 0 |
+| 1.5 | 5,639,295 | 0 | 0 | 0 |
+| 2 | 10,028,220 | 1 | 0 | 1 |
+| 3 | 22,557,180 | 0 | 0 | 0 |
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
