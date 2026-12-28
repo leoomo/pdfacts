@@ -49,6 +49,7 @@ import time
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from itertools import chain
 from pathlib import Path
 
@@ -783,11 +784,42 @@ def inert_walk(data: bytes) -> None:
             check(obj)
 
 
+def _link_slot(annot, pages):
+    """Only explicit local destinations with directly checkable coordinates."""
+    if "/Dest" not in annot:
+        return "/A"
+    dest = annot.Dest
+    sizes = {"/Fit": 2, "/FitV": 3, "/FitH": 3, "/XYZ": 5}
+    if (
+        any(key in ("/A", "/AA") for key, _ in annot.items())
+        or not isinstance(dest, qpdf_engine.Array)
+        or dest.is_indirect
+        or not 2 <= len(dest) <= 5
+        or not isinstance(dest[0], qpdf_engine.Dictionary)
+        or not dest[0].is_indirect
+        or dest[0].objgen not in pages
+        or dest[0].get("/Type") != qpdf_engine.Name.Page
+        or not isinstance(dest[1], qpdf_engine.Name)
+        or sizes.get(str(dest[1])) != len(dest)
+    ):
+        raise VerificationError("unverified local link destination")
+    for pos in range(2, len(dest)):
+        # Null cannot be distinguished here from a dangling reference.
+        value = dest[pos]
+        if (
+            type(value) not in (int, Decimal)
+            or not -1_000_000 <= value <= 1_000_000
+            or (pos == 4 and value < 0)
+        ):
+            raise VerificationError("unverified local link coordinate")
+    return "/Dest"
+
+
 def rendering_untouched(original: bytes, control: bytes) -> dict:
     """That the inert control kept everything a rendering can see, compared
     against the file it was built from: every page's own dictionary, and
     every annotation, read as written. Only the slots the inerting strips
-    are lifted out of the comparison — a link's /A and a widget's /AA at the
+    are lifted out of the comparison — a link's /A or /Dest and a widget's /AA at the
     annotation's own level, and the /P back-reference, read as the page's
     position; every other key, nested keys included, is compared as
     written. Returns what was compared, so nothing is skipped in silence."""
@@ -815,7 +847,7 @@ def rendering_untouched(original: bytes, control: bytes) -> dict:
                     digest = sha(obj.read_raw_bytes())
             # The action slots the inerting strips are left out wherever the
             # traversal reaches them: the /AA of a field or of a widget
-            # (receipt-matched, also over /Parent and /Kids), and the /A of a
+            # (receipt-matched, also over /Parent and /Kids), and the /A or /Dest of a
             # retained link. The /P back-reference is page identity, verified
             # at the annotation level, and a page reached over it is compared
             # at the page level.
@@ -890,7 +922,7 @@ def rendering_untouched(original: bytes, control: bytes) -> dict:
                 # The action slot the inerting strips is gone from the
                 # control, and nothing was added where the input had none.
                 action = (
-                    "/A"
+                    _link_slot(annot_one, pages_before)
                     if subtype == qpdf_engine.Name.Link
                     else ("/AA" if subtype == qpdf_engine.Name.Widget else None)
                 )
@@ -919,6 +951,7 @@ def inert_control(data: bytes, record: dict) -> bytes:
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
     ) as pdf:
+        pages = {page.obj.objgen for page in pdf.pages}
         removed: list[tuple] = []
         for page_index, page in enumerate(pdf.pages):
             for position, annot in enumerate(page.obj.get("/Annots", [])):
@@ -940,7 +973,12 @@ def inert_control(data: bytes, record: dict) -> bytes:
                             (page_index, position, *annot.objgen, event[1], "JavaScript")
                         )
                     del annot["/AA"]
-                elif annot.get("/Subtype") == qpdf_engine.Name.Link and "/A" in annot:
+                elif annot.get("/Subtype") == qpdf_engine.Name.Link:
+                    if _link_slot(annot, pages) == "/Dest":
+                        del annot["/Dest"]
+                        continue
+                    if "/A" not in annot:
+                        continue
                     # A retained link's action is a web address or a local
                     # destination the library verified; both are inert once
                     # the whole action dictionary is gone.

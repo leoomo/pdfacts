@@ -148,3 +148,84 @@ def test_nonstream_keys_in_nested_resource_dictionaries_are_not_bookmark_edges()
     for n in (44, 45):
         changed = build({**o, n: b"<< /Kind /Changed >>"}, 1)
         assert before != gate.navigation_digest(changed)
+
+
+def test_packed_local_destination_allows_both_independent_views(tmp_path, monkeypatch):
+    from test_gate_screen import _extended_screen
+    from test_gate_static_acceptance import end_to_end, sha
+
+    data = _extended_screen(7)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"extended": data})
+    assert status == 0, (receipt["failures"], receipt["gaps"])
+    mode = receipt["inputs"][sha(data)]["modes"]["static"]
+    assert mode["outcome"] == "success" and mode["loss"]["isolated_text_slots"] == 1
+    assert mode["loss"]["screen_only_widgets"] == [[1, 0, 12, 0]]
+    visual = receipt["visuals"][mode["visual"]]
+    for view in ("scales", "print scales"):
+        for scale in gate.SCALES:
+            assert visual[view][str(scale)]["changed"] == 0
+
+
+def _local_link(target):
+    o = navigation()
+    o[18] = o[18].replace(b"/A 19 0 R", b"/Dest " + target)
+    del o[19]
+    return build(o, 1)
+
+
+@pytest.mark.parametrize("target", [b"[3 0 R /Fit]", b"[16 0 R /FitH 5.5]", b"[3 0 R /XYZ 1 2 0]"])
+def test_local_destination_only_stripped_in_controls(target):
+    data = _local_link(target)
+    result = gate.run_mode(data, "static")
+    assert result["outcome"] == "success" and result["verifications"] == []
+    assert gate.navigation_digest(data) == gate.navigation_digest(result["_data"])
+    for original, record in ((data, result), (result["_data"], {"actions": []})):
+        with pytest.raises(gate.VerificationError):
+            gate.inert_walk(original)
+        control = gate.inert_control(original, record)
+        gate.inert_walk(control)
+        assert gate.rendering_untouched(original, control)["pages"] == 2
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        b"[3 0 R /Fit] /A << /S /GoTo /D [3 0 R /Fit] >>",
+        b"[3 0 R /Fit] /AA << >>",
+        b"[3 0 R /Fit] /Extra << /Dest [3 0 R /Fit] >>",
+        b"[3 0 R /Fit 0]",
+        b"[2 0 R /Fit]",
+        b"[<< /Type /Page >> /Fit]",
+        b"[3 0 R /FitH true]",
+        b"[16 0 R /FitV 1000001]",
+        b"[3 0 R /XYZ 1 2 -1]",
+        b"[3 0 R /XYZ 1 2 99 0 R]",
+        b"[3 0 R /FitR 1 2 3 4]",
+        b"(named)",
+        b"[]",
+    ],
+)
+def test_bad_or_ambiguous_destinations_never_reach_a_renderer(target):
+    data = _local_link(target)
+    record = {
+        "actions": [
+            (0, 0, 5, 0, "K", "JavaScript"),
+            (0, 0, 5, 0, "F", "JavaScript"),
+            (0, 2, 6, 0, "F", "JavaScript"),
+        ]
+    }
+    with pytest.raises(gate.VerificationError):
+        gate.inert_control(data, record)
+
+
+def test_removed_destination_never_excuses_a_changed_link():
+    data = _local_link(b"[3 0 R /Fit]")
+    moved = data.replace(b"80 10 95 25", b"81 10 95 25")
+    assert moved != data
+    record = gate.run_mode(data, "static")
+    control = gate.inert_control(moved, record)
+    with pytest.raises(gate.VerificationError, match="changed an annotation"):
+        gate.rendering_untouched(data, control)
+    with pytest.raises(gate.VerificationError):
+        gate.rendering_untouched(data, data)
+    assert gate.navigation_digest(data) != gate.navigation_digest(_local_link(b"[16 0 R /Fit]"))
