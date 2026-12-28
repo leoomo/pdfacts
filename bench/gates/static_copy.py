@@ -73,7 +73,7 @@ _CALL = re.compile(
     + _NUMBER
     + rb" cm (/PdfactsW[0-9]+) Do Q\n"
 )
-_MARK = re.compile(rb"/Form << /MCID [0-9]+ >> BDC\n")
+_MARK = re.compile(rb"/Form << /MCID ([0-9]+) >> BDC\n")
 _IDENTITY = (1, 0, 0, 1, 0, 0)
 
 
@@ -113,7 +113,136 @@ def _contents(page):
     return [streams] if isinstance(streams, qpdf_engine.Stream) else list(streams)
 
 
-def _page(before, after, index, markers, generated, checked):
+def _kids(elem):
+    if "/K" not in elem:
+        return ()
+    return elem.K if isinstance(elem.K, qpdf_engine.Array) else (elem.K,)
+
+
+def logical_elements(tree):
+    """Yield elements by child positions, including any intervening content slots."""
+    pending = [(tree, ())]
+    seen = set()
+    remaining = 131072
+    while pending:
+        elem, path = pending.pop()
+        _require(elem.objgen not in seen and len(path) <= 24, "ambiguous logical path")
+        seen.add(elem.objgen)
+        if path:
+            yield path, elem
+        kids = _kids(elem)
+        remaining -= len(kids)
+        _require(remaining >= 0, "excessive logical tree")
+        for slot, child in enumerate(kids):
+            if isinstance(child, qpdf_engine.Dictionary) and "/S" in child:
+                pending.append((child, (*path, slot)))
+
+
+def _parents(tree):
+    """Read both branched source number trees and flat saved ones."""
+    entries = {}
+    pending = [(tree.ParentTree, 0)]
+    remaining = 131072
+    while pending:
+        node, depth = pending.pop()
+        _require(
+            isinstance(node, qpdf_engine.Dictionary)
+            and depth <= 16
+            and ("/Nums" in node) != ("/Kids" in node),
+            "ambiguous parent tree",
+        )
+        values = node.Nums if "/Nums" in node else node.Kids
+        _require(isinstance(values, qpdf_engine.Array) and len(values), "invalid parent entries")
+        remaining -= 1 + len(values)
+        _require(remaining >= 0, "excessive parent tree")
+        if "/Kids" in node:
+            pending.extend((child, depth + 1) for child in values)
+            continue
+        _require(len(values) % 2 == 0, "odd parent tree entries")
+        for i in range(0, len(values), 2):
+            key = values[i]
+            _require(type(key) is int and key not in entries, "ambiguous parent key")
+            entries[key] = values[i + 1]
+    return entries
+
+
+def _placement_marks(src, dst):
+    """Join original widget references to saved marks by logical slot, never by paint order."""
+    pages = []
+    for index, page in enumerate(src.pages):
+        tagged = [
+            w
+            for w in page.obj.get("/Annots", [])
+            if w.get("/Subtype") == qpdf_engine.Name.Widget and "/StructParent" in w
+        ]
+        if tagged:
+            pages.append((index, tagged))
+    if not pages:
+        return {}
+    original = src.Root.StructTreeRoot
+    saved = dst.Root.StructTreeRoot
+    before, after = _parents(original), _parents(saved)
+    retained = dict(logical_elements(saved))
+    slots = {}
+    for path, owner in logical_elements(original):
+        if owner.S != qpdf_engine.Name.Form:
+            continue
+        for position, item in enumerate(_kids(owner)):
+            if (
+                not isinstance(item, qpdf_engine.Dictionary)
+                or item.get("/Type") != qpdf_engine.Name.OBJR
+            ):
+                continue
+            if item.Obj.get("/Subtype") != qpdf_engine.Name.Widget:
+                continue
+            target = retained.get(path)
+            _require(target is not None and target.S == owner.S, "missing logical Form")
+            children = _kids(target)
+            ref = item.Obj.objgen
+            _require(ref not in slots and position < len(children), "ambiguous widget slot")
+            slots[ref] = owner.objgen, target.objgen, children[position]
+
+    marks = {}
+    for index, widgets in pages:
+        page = dst.pages[index].obj
+        key = src.pages[index].obj.StructParents
+        _require(
+            type(page.get("/StructParents")) is int
+            and page.StructParents == key
+            and isinstance(before.get(key), qpdf_engine.Array)
+            and isinstance(after.get(key), qpdf_engine.Array),
+            "wrong page key",
+        )
+        start = len(before[key])
+        row = after[key]
+        _require(len(row) == start + len(widgets), "wrong number of page marks")
+        for mcid, widget in enumerate(widgets, start):
+            ref = widget.objgen
+            _require(ref in slots, "missing widget association")
+            old, new, child = slots.pop(ref)
+            parent = widget.StructParent
+            _require(
+                parent in before
+                and parent not in after
+                and before[parent].objgen == old
+                and getattr(row[mcid], "objgen", None) == new,
+                "wrong mark owner",
+            )
+            _require(
+                isinstance(child, qpdf_engine.Dictionary)
+                and set(child.keys()) == {"/Type", "/Pg", "/MCID"}
+                and child.get("/Type") == qpdf_engine.Name.MCR
+                and type(child.get("/MCID")) is int
+                and child.MCID == mcid
+                and getattr(child.get("/Pg"), "objgen", None) == page.objgen,
+                "wrong logical mark",
+            )
+            marks[ref] = mcid
+    _require(not slots, "unused widget association")
+    return marks
+
+
+def _page(before, after, index, markers, generated, checked, marks):
     widgets = [
         (i, w)
         for i, w in enumerate(before.get("/Annots", []))
@@ -145,6 +274,7 @@ def _page(before, after, index, markers, generated, checked):
         if tagged:
             mark = _MARK.match(commands, offset)
             _require(mark, "missing structure wrapper")
+            _require(mark[1] == str(marks[widget.objgen]).encode("ascii"), "wrong page mark")
             offset = mark.end()
         if "/AP" in widget:
             source = widget.AP.N
@@ -199,8 +329,9 @@ def verify_placements(data, answer):
         ) as dst,
     ):
         _require(len(src.pages) == len(dst.pages), "page count changed")
+        marks = _placement_marks(src, dst)
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
-            _page(before.obj, after.obj, index, markers, generated, checked)
+            _page(before.obj, after.obj, index, markers, generated, checked, marks)
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")
 
     def identities(items):

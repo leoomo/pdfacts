@@ -100,3 +100,88 @@ def test_a_receipt_names_the_source_object_at_that_position(kind):
         result = replace(result, static_loss=loss)
     with pytest.raises(gate.VerificationError, match="placement check failed: wrong"):
         gate.verify_placements(data, result)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"/MCID 2 >> BDC", b"/MCID 3 >> BDC"),
+        (b"/MCID 1 >> BDC", b"/MCID 0 >> BDC"),
+        (b"/MCID 3 >> BDC", b"/MCID 9 >> BDC"),
+    ],
+)
+def test_marks_must_follow_paint_order_even_for_blank_widgets(old, new):
+    data = build(slots(), 1)
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+    assert result.data.count(old) == 1
+    with pytest.raises(gate.VerificationError, match="placement"):
+        gate.verify_placements(data, replace(result, data=result.data.replace(old, new)))
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "swap",
+        "page",
+        "parent",
+        "extra",
+        "type",
+        "wrapper",
+        "reorder",
+        "page-key",
+        "parent-key",
+        "empty",
+        "child-key",
+        "extra-child",
+    ],
+)
+def test_marks_need_the_original_logical_slot_and_parent_row(kind):
+    import io
+
+    import pikepdf as q
+
+    data = build(slots(), 1)
+    result = p.EditSession(data).add(p.FlattenForms(mode="static")).apply()
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        tree = doc.Root.StructTreeRoot
+        left, right = tree.K
+        row = tree.ParentTree.Nums[1]
+        assert list(left.K[i].MCID for i in [0, 2]) == [3, 2]
+        if kind == "swap":
+            left.K[0].MCID, left.K[2].MCID = 2, 3
+        elif kind == "page":
+            left.K[0].Pg = left
+        elif kind == "parent":
+            row[1] = left
+        elif kind == "extra":
+            row.append(right)
+        elif kind == "type":
+            left.K[0].MCID = True
+        elif kind == "wrapper":
+            left.K[0].Type = q.Name.OBJR
+        elif kind == "reorder":
+            tree.K = q.Array([right, left])
+        elif kind == "page-key":
+            doc.pages[0].obj.StructParents = 7
+        elif kind == "parent-key":
+            tree.ParentTree.Nums[0] = 7
+        elif kind == "empty":
+            tree.ParentTree.Nums = q.Array()
+        elif kind == "child-key":
+            left.K[0].Stm = doc.pages[0].obj.Contents[-1]
+        else:
+            left.K[0].Obj = right
+        out = io.BytesIO()
+        doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+    with pytest.raises(gate.VerificationError, match="placement"):
+        gate.verify_placements(data, replace(result, data=out.getvalue()))
+
+
+@pytest.mark.parametrize("branching", [False, True])
+@pytest.mark.parametrize("mode", ["default", "strict", "compatible"])
+def test_reversed_logical_pages_keep_distinct_page_local_ids(branching, mode):
+    from test_flatten_tagged import tagged
+
+    data = build(tagged(branching=branching), 1)
+    record = gate.run_mode(data, mode)
+    assert record["outcome"] == "success" and not record["verifications"]

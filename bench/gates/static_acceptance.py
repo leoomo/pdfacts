@@ -61,7 +61,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 
 from gates.m4a import commit_argument  # noqa: E402
-from gates.static_copy import VerificationError, fingerprint, sha, verify_placements  # noqa: E402
+from gates.static_copy import (  # noqa: E402
+    VerificationError,
+    fingerprint,
+    logical_elements,
+    sha,
+    verify_placements,
+)
 
 MANIFEST = ROOT / "bench" / "corpus" / "manifest.csv"
 MODES = ("default", "strict", "compatible", "static")
@@ -250,27 +256,11 @@ def structure_ids(data: bytes) -> dict:
         ):
             raise VerificationError("invalid structure identifier pairs")
         positions = {}
-        pending = [(tree, ())]
-        seen = set()
-        remaining = 131072
-        while pending:
-            elem, path = pending.pop()
-            if elem.objgen in seen or len(path) > 24:
-                raise VerificationError("ambiguous structure identifier path")
-            seen.add(elem.objgen)
-            if path and "/ID" in elem:
+        for path, elem in logical_elements(tree):
+            if "/ID" in elem:
                 if not isinstance(elem.ID, qpdf_engine.String) or elem.ID.is_indirect:
                     raise VerificationError("invalid structure identifier")
                 positions[elem.objgen] = (bytes(elem.ID), path, bytes(elem.S))
-            if "/K" not in elem:
-                continue
-            kids = elem.K if isinstance(elem.K, qpdf_engine.Array) else (elem.K,)
-            remaining -= len(kids)
-            if remaining < 0:
-                raise VerificationError("excessive structure identifier walk")
-            for slot, child in enumerate(kids):
-                if isinstance(child, qpdf_engine.Dictionary) and "/S" in child:
-                    pending.append((child, (*path, slot)))
         result = {}
         previous = b""
         for i in range(0, len(pairs), 2):

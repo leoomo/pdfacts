@@ -392,7 +392,12 @@ drawings in annotation order. A matching stream elsewhere cannot stand in for
 the one called. Projecting the four corners through the Form and page matrices
 must recover the widget rectangle to one millionth of a page unit, or two
 millionths for a generated box whose size and position round separately.
-This checks placement independently of rendering, including invisible marks.
+For a tagged widget, match its original object reference to the same
+child slot in the saved reading order. Its mark must identify the actual
+page and the next appended parent-array entry in paint order. Check that
+entry's owner and the identifier in the placement command, even when
+the widget is blank. This checks only the generated marks. The gate
+does not interpret the original page commands or judge the meaning of tags.
 It does not decide whether a saved appearance expresses the field value.
 
 Before any rendering or reuse of a computed visual, both controls are
