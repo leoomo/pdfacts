@@ -100,14 +100,12 @@ FORBIDDEN_KEYS = (
 )
 # The /S kinds of an action dictionary, and the /O owners of inert
 # marked-content attributes.
-ACTION_KINDS = (
-    qpdf_engine.Name.JavaScript,
-    qpdf_engine.Name.GoTo,
-    qpdf_engine.Name.URI,
-    qpdf_engine.Name.Launch,
-    qpdf_engine.Name.Named,
-    qpdf_engine.Name.ResetForm,
-    qpdf_engine.Name.SubmitForm,
+ACTION_KINDS = tuple(
+    qpdf_engine.Name("/" + kind)
+    for kind in (
+        "GoTo GoToR GoToE GoToDp Launch Thread URI Sound Movie Hide Named SubmitForm "
+        "ResetForm ImportData SetOCGState Rendition Trans GoTo3DView JavaScript RichMediaExecute"
+    ).split()
 )
 INERT_ATTRIBUTE_OWNERS = (qpdf_engine.Name.Table, qpdf_engine.Name.Layout)
 # The navigation a control strips, and the keys its digest walks.
@@ -197,11 +195,35 @@ def action_inventory(data: bytes) -> dict:
         content = access.active_content()
         if content.warnings or content.misread:
             raise VerificationError("the active content is not readable as written")
-        triggers = Counter(
-            (str(trigger.place.value), content.actions[trigger.action].kind.decode())
-            for trigger in content.triggers
-        )
-        bound = {t.action for t in content.triggers}
+        triggers = Counter()
+        bindings = Counter()
+        bound = set()
+        for trigger in content.triggers:
+            place = trigger.place.value
+            kind = content.actions[trigger.action].kind.decode()
+            triggers[place, kind] += 1
+            bound.add(trigger.action)
+            if place == "field" and kind == "JavaScript":
+                bindings[
+                    trigger.page,
+                    trigger.annotation,
+                    *trigger.owner,
+                    trigger.event.decode(),
+                    kind,
+                ] += 1
+        # A following action need not have its own trigger. Visit shared
+        # sequences once, including cycles back to a trigger's action.
+        pending = list(bound)
+        visited = set()
+        while pending:
+            sequence = content.actions[pending.pop()].next
+            if sequence is None or sequence in visited:
+                continue
+            visited.add(sequence)
+            for index in content.sequences[sequence]:
+                if index not in bound:
+                    bound.add(index)
+                    pending.append(index)
         unbound = Counter(
             action.kind.decode()
             for index, action in enumerate(content.actions)
@@ -209,6 +231,8 @@ def action_inventory(data: bytes) -> dict:
         )
         return {
             "triggers": triggers,
+            "bindings": bindings,
+            "chained": bool(content.sequences),
             "actions": len(content.actions),
             "unbound": sum(unbound.values()),
             "unbound kinds": unbound,
@@ -544,32 +568,34 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     after = action_inventory(answer.data)
     if after["unbound"]:
         raise VerificationError("the copy holds an action no trigger reaches")
-    plain = {
-        place: count
-        for (place, kind), count in before["triggers"].items()
-        if kind in ("GoTo", "URI")
-    }
-    kept_triggers = {
-        place: count
-        for (place, kind), count in after["triggers"].items()
-        if kind in ("GoTo", "URI")
-    }
-    if plain != kept_triggers:
-        raise VerificationError("a retained navigation trigger was lost or moved")
+    if after["chained"]:
+        raise VerificationError("the copy holds an action chain")
     if operation.mode != "static":
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
+    if before["chained"]:
+        raise VerificationError("a static input has an action chain")
+    navigation = {
+        key: count for key, count in before["triggers"].items() if key[1] in ("GoTo", "URI")
+    }
+    if after["triggers"] != navigation:
+        raise VerificationError("a navigation trigger changed or another trigger remains")
     check_no_field_records(answer.data)
     if structure_ids(data) != structure_ids(answer.data):
         raise VerificationError("a structure identifier changed its logical position or role")
     loss = answer.static_loss
     if loss is None:
         raise VerificationError("a static copy without its loss receipt")
-    script_triggers = sum(
-        count for (place, kind), count in before["triggers"].items() if kind not in ("GoTo", "URI")
-    )
-    if script_triggers != len(answer.removed_actions) + len(loss.field_actions):
+    # Match the inventory independently of the raw control walk. A field
+    # without a page slot must be in the separate field receipt.
+    removed = Counter(tuple(row) for row in record["actions"])
+    removed.update((None, None, *row) for row in record["field_actions"])
+    if (
+        removed != before["bindings"]
+        or before["triggers"].total() != sum(navigation.values()) + removed.total()
+        or removed.total() != len(answer.removed_actions) + len(loss.field_actions)
+    ):
         raise VerificationError("the loss receipt does not hold every removed trigger")
     record["loss"] = {
         "fields": loss.fields,
