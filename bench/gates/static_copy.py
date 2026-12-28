@@ -378,7 +378,31 @@ def _screen_layer(src, dst, loss):
     return group.objgen
 
 
-def _page(before, after, index, markers, generated, checked, marks, layer):
+def _hairline(widget, commands, offset):
+    """Derive the exact stroke from the source decimals, without the writer's fit."""
+    field = widget.get("/Parent", widget)
+    _require(
+        widget.F == 4
+        and field.FT == qpdf_engine.Name.Btn
+        and field.get("/Ff", 0) == 0
+        and field.get("/V", qpdf_engine.Name.Off) == qpdf_engine.Name.Off
+        and field.get("/DV", qpdf_engine.Name.Off) == qpdf_engine.Name.Off
+        and len(widget.AP.N) == 1
+        and all(isinstance(v, qpdf_engine.Stream) for _, v in widget.AP.N.items())
+        and "/BS" not in widget
+        and "/Border" not in widget
+        and set(widget.get("/MK", {}).keys()) <= {"/R", "/CA"},
+        "unverified hairline source",
+    )
+    x, y, right, top = map(Decimal, widget.Rect)
+    values = (x, y, right - x, top - y)
+    operands = b" ".join(format(n.normalize() if n else 0, "f").encode("ascii") for n in values)
+    expected = b"q 0 w 0.666667 G " + operands + b" re S Q\n"
+    _require(commands.startswith(expected, offset), "incorrect hairline at input slot")
+    return offset + len(expected)
+
+
+def _page(before, after, index, markers, generated, checked, marks, layer, static):
     widgets = [
         (i, w)
         for i, w in enumerate(before.get("/Annots", []))
@@ -431,33 +455,13 @@ def _page(before, after, index, markers, generated, checked, marks, layer):
                 if source is None:
                     _require(widget.AS == qpdf_engine.Name.Off, "unknown selected state")
                     generated.append(ref)
-            call = _CALL.match(commands, offset)
-            _require(call, "missing or invalid drawing")
-            offset = call.end()
-            name = call[5].decode("ascii")
-            _require(name not in used, "repeated placement name")
-            used.add(name)
-            form = after.Resources.XObject.get(name)
-            _require(
-                isinstance(form, qpdf_engine.Stream)
-                and form.get("/Subtype") == qpdf_engine.Name.Form,
-                "unresolved page Form",
-            )
-            if source is not None:
-                _require(isinstance(source, qpdf_engine.Stream), "unreadable selected source")
-                normalize = "/Subtype" not in source
-                if normalize:
-                    markers.append(ref)
-                # Shared artwork needs one graph comparison per object pair,
-                # but its placement still has to fit every rectangle.
-                pair = source.objgen, form.objgen
-                if pair not in checked:
-                    _require(
-                        fingerprint(source, normalize=normalize) == fingerprint(form),
-                        "selected artwork or its resources changed",
-                    )
-                    checked.add(pair)
-            _check_fit(widget, form, call, source is None)
+            if source is None and static:
+                _require(not screen, "nonprinting hairline")
+                offset = _hairline(widget, commands, offset)
+            else:
+                offset = _form_call(
+                    after, widget, source, ref, commands, offset, used, markers, checked
+                )
         if screen:
             _require(commands.startswith(b"EMC\n", offset), "unclosed screen placement")
             offset += len(b"EMC\n")
@@ -465,6 +469,36 @@ def _page(before, after, index, markers, generated, checked, marks, layer):
             _require(commands.startswith(b"EMC\n", offset), "unclosed structure wrapper")
             offset += len(b"EMC\n")
     _require(offset == len(commands), "extra placement commands")
+
+
+def _form_call(after, widget, source, ref, commands, offset, used, markers, checked):
+    call = _CALL.match(commands, offset)
+    _require(call, "missing or invalid drawing")
+    offset = call.end()
+    name = call[5].decode("ascii")
+    _require(name not in used, "repeated placement name")
+    used.add(name)
+    form = after.Resources.XObject.get(name)
+    _require(
+        isinstance(form, qpdf_engine.Stream) and form.get("/Subtype") == qpdf_engine.Name.Form,
+        "unresolved page Form",
+    )
+    if source is not None:
+        _require(isinstance(source, qpdf_engine.Stream), "unreadable selected source")
+        normalize = "/Subtype" not in source
+        if normalize:
+            markers.append(ref)
+        # Shared artwork needs one graph comparison per object pair,
+        # but its placement still has to fit every rectangle.
+        pair = source.objgen, form.objgen
+        if pair not in checked:
+            _require(
+                fingerprint(source, normalize=normalize) == fingerprint(form),
+                "selected artwork or its resources changed",
+            )
+            checked.add(pair)
+    _check_fit(widget, form, call, source is None)
+    return offset
 
 
 def verify_placements(data, answer):
@@ -489,7 +523,17 @@ def verify_placements(data, answer):
                 len(slots) == answer.static_loss.isolated_text_slots, "wrong isolated text count"
             )
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
-            _page(before.obj, after.obj, index, markers, generated, checked, marks, layer)
+            _page(
+                before.obj,
+                after.obj,
+                index,
+                markers,
+                generated,
+                checked,
+                marks,
+                layer,
+                answer.static_loss is not None,
+            )
         _require(not src.get_warnings() and not dst.get_warnings(), "unreadable page or artwork")
 
     def identities(items):

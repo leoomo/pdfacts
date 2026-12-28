@@ -1043,7 +1043,7 @@ with widgets disabled. Areas use outward-rounded widget rectangles.
 | 2 | 8,022,576 | 468,484 | 8,661 | 0 | 0 |
 | 3 | 18,045,744 | 1,044,662 | 18,940 | 0 | 0 |
 
-**Why missing normal Off still fails in static mode**
+**Why #396 left missing normal Off unsupported**
 
 Of the 31 previously uncovered files, 19 lacked signature indicators
 and visibility restrictions. In this diagnostic group, five files had
@@ -1068,6 +1068,35 @@ caption was present. The compatible vector outline differs at each
 scale. Neither a blank nor that outline reproduces this display
 reliably. These measurements do not identify a normal drawing from
 pressed artwork or predict results for other viewers.
+
+### Static checkbox hairlines (#482)
+
+The later [hairline rule](conventions.md#checkbox-hairlines-in-static-copies)
+allows a verified explicit Off with no normal Off artwork or custom
+decoration. Inspect `Edited.generated_appearances` even when the
+result lists removed text triggers. The operation retains every
+selected saved drawing in the supported group.
+
+The byte-built controls in `test_static_hairline.py` and
+`test_gate_hairline.py` cover packed fields, mixed saved and generated
+siblings, reading positions, graphics isolation, omitted text, screen
+layers, actions and incorrect receipts. The offline check reconstructs
+each stroke from the original rectangle at its exact slot. The ordinary
+output and PDFium's inert widget overlay on a synthetic 20 by 20 checkbox
+with fractional coordinates agreed at all four scales, separately for
+display and print. The table counts changed pixels inside and outside
+the widget when just that stroke was altered. Each view gave the same
+counts. The fixed stroke was one user unit wide.
+
+| Scale | Missing, inside / outside | Shifted right one unit | Fixed width |
+| --- | ---: | ---: | ---: |
+| 1 | 99 / 65 | 84 / 50 | 95 / 64 |
+| 1.5 | 177 / 63 | 155 / 99 | 228 / 128 |
+| 2 | 237 / 83 | 205 / 129 | 308 / 168 |
+| 3 | 357 / 123 | 306 / 194 | 581 / 375 |
+
+These are synthetic checks with PDFium's print flag. A physical
+printer determines the actual hairline width.
 
 ## Combined static appearance and page checks
 

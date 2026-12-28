@@ -47,14 +47,16 @@ class Edited:
     - `data`: The written file.
     - `page_count`: Pages in the written file.
     - `warnings`: What QPDF reported while it read and wrote.
-    - `generated_appearances`: Input widgets for which compatible flattening
-      drew new artwork, in page and annotation order. Empty by default.
+    - `generated_appearances`: Input widgets for which flattening drew
+      a new checkbox outline, in page and annotation order. Compatible
+      mode creates a frame and static mode can draw a device hairline.
+      Empty by default. A static copy can also have removed actions.
       These references identify the original widgets, absent from the copy.
     - `removed_actions`: Triggers discarded by static flattening, in input
       page and annotation order, then keystroke, format and validation.
       Empty by default.
-      Review these before sharing the copy. They are separate from warnings
-      and generated artwork and do not describe the effects of running code.
+      Review these before sharing the copy. Their order is independent
+      of generated artwork. They do not describe the effects of running code.
     - `static_loss`: Counts of discarded form features, triggers owned by
       separate fields and input widgets with normalized text markers.
       Present on every static copy, even without events.
@@ -75,6 +77,7 @@ class Edited:
             raise TypeError("generated_appearances must be a tuple")
         previous = (-1, -1)
         seen = set()
+        drawn = set()
         for ref in self.generated_appearances:
             if not isinstance(ref, AnnotationRef):
                 raise TypeError("generated_appearances holds AnnotationRef values")
@@ -93,12 +96,16 @@ class Edited:
                 )
             previous = position
             seen.add(obj)
+            drawn.add(position)
         if type(self.removed_actions) is not tuple:
             raise TypeError("removed_actions must be a tuple")
         if self.static_loss is not None and not isinstance(self.static_loss, StaticLoss):
             raise TypeError("static_loss must be a StaticLoss or None")
-        if (self.removed_actions or self.static_loss is not None) and self.generated_appearances:
-            raise ValueError("a static copy cannot generate appearances")
+        if drawn and self.static_loss is None and self.removed_actions:
+            raise ValueError("widget triggers with drawings require a static loss receipt")
+        # Drawings and text triggers are independently ordered. A checkbox
+        # cannot also be a text marker, screen-only widget or trigger owner.
+        previous = (-1, -1)
         prior = None
         for action in self.removed_actions:
             if not isinstance(action, RemovedAction):
@@ -111,17 +118,33 @@ class Edited:
                     action.event
                 ):
                     raise ValueError("expected one widget and unique triggers in event order")
-            elif ref.page_index >= self.page_count or position <= previous or obj in seen:
+            elif (
+                ref.page_index >= self.page_count
+                or position <= previous
+                or position in drawn
+                or obj in seen
+            ):
                 raise ValueError("expected unique input widgets in page and annotation order")
             previous = position
             seen.add(obj)
             prior = action
-        if self.static_loss is not None and (
-            len(seen) > self.static_loss.widgets
-            or any(ref.page_index >= self.page_count for ref in self.static_loss.normalized_markers)
+        if self.static_loss is None:
+            return
+        loss = self.static_loss
+        listed = loss.normalized_markers + loss.screen_only_widgets
+        if (
+            len(drawn) + len(listed) + loss.blank_widgets > loss.widgets
+            or any(
+                ref.page_index >= self.page_count or (ref.page_index, ref.annotation_index) in drawn
+                for ref in listed
+            )
+            or not {(ref.object_number, ref.generation) for ref in listed}.isdisjoint(
+                (ref.object_number, ref.generation) for ref in self.generated_appearances
+            )
+            or len(seen) > loss.widgets
             or any(
                 (item.field.object_number, item.field.generation) in seen
-                for item in self.static_loss.field_actions
+                for item in loss.field_actions
             )
         ):
             raise ValueError("inconsistent static action owners")

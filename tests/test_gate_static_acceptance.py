@@ -1085,7 +1085,7 @@ def test_overlay_checks_all_slots_before_visual_reuse(tmp_path, monkeypatch):
     corpus = pinned(monkeypatch, tmp_path, {"shared": data})
     monkeypatch.setattr(gate, "git_state", lambda: ("a" * 40, False))
 
-    def conflict(control):
+    def conflict(control, generated):
         raise gate.VerificationError("overlay identity mismatch")
 
     monkeypatch.setattr(gate, "verify_overlay", conflict)

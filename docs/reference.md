@@ -2034,18 +2034,22 @@ Paint a supported AcroForm into a new PDF.
 - `mode`: `"strict"` (the default) uses only existing normal appearances.
   `"compatible"` also permits drawing a missing normal Off state for
   a verified unchecked checkbox. The outline can differ from a viewer's.
-  `"static"` snapshots saved artwork on supported forms and removes
+  `"static"` uses saved artwork where present and removes
   verified text-field actions without running them. A verified
   local opening view, bookmarks and links can remain in the copy.
   Web links are still clickable. No link is followed.
 
-Inspect `Edited.static_loss` and `Edited.removed_actions` before
-sharing a static copy. The former counts lost form features and
+Before sharing a static copy, inspect `Edited.static_loss`,
+`Edited.generated_appearances` and `Edited.removed_actions`.
+`Edited.static_loss` counts lost form features and
 lists field triggers, normalized markers and screen-only widgets. A verified
 empty text marker without a subtype keeps its bytes and placement
-as a Form. Static mode never draws a missing checkbox Off state.
-`Edited.removed_actions` lists widget triggers. Only
-the saved appearance is painted. It can disagree with the field value
+as a Form. A plain printable checkbox explicitly set to Off with
+a missing normal Off drawing can receive a gray vector hairline
+on its boundary. Print thickness depends on the device. Each such
+input widget appears in `Edited.generated_appearances`.
+`Edited.removed_actions` lists widget triggers.
+Saved artwork can disagree with the field value
 or with what a viewer would show after formatting. A verified blank
 text widget without artwork leaves the page beneath it visible, even
 on supported packed inputs. Static copies lose interactive tooltips
@@ -2177,14 +2181,16 @@ A file written by the edit session, checked against its operations.
 - `data`: The written file.
 - `page_count`: Pages in the written file.
 - `warnings`: What QPDF reported while it read and wrote.
-- `generated_appearances`: Input widgets for which compatible flattening
-  drew new artwork, in page and annotation order. Empty by default.
+- `generated_appearances`: Input widgets for which flattening drew
+  a new checkbox outline, in page and annotation order. Compatible
+  mode creates a frame and static mode can draw a device hairline.
+  Empty by default. A static copy can also have removed actions.
   These references identify the original widgets, absent from the copy.
 - `removed_actions`: Triggers discarded by static flattening, in input
   page and annotation order, then keystroke, format and validation.
   Empty by default.
-  Review these before sharing the copy. They are separate from warnings
-  and generated artwork and do not describe the effects of running code.
+  Review these before sharing the copy. Their order is independent
+  of generated artwork. They do not describe the effects of running code.
 - `static_loss`: Counts of discarded form features, triggers owned by
   separate fields and input widgets with normalized text markers.
   Present on every static copy, even without events.

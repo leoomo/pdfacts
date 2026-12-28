@@ -218,7 +218,9 @@ def test_missing_off_has_a_viewer_edge_beyond_the_box_and_no_pressed_fill():
     assert shown.getpixel((80, 40)) != cyan
     assert compatible(o).generated_appearances == (REF,)
     decorated = missing(b"/BS << /W 2 >> /MK << /BC [1 0 0] /BG [1] >>")
-    for case in (o, decorated, missing(b"", b""), group(), group(both=False)):
+    for case in (o, missing(b"", b""), group(both=False)):
+        assert len(static(case).generated_appearances) == 1
+    for case in (decorated, group()):
         with pytest.raises(p.FlattenFailedError, match="normal appearance"):
             static(case)
 

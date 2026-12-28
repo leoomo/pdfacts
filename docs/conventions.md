@@ -2842,8 +2842,10 @@ On the development branch after 1.0, #382 makes one opt-in exception
 to the saved artwork requirement in [Flattening forms](#flattening-forms)
 and the [pressed Off rule](#a-pressed-off-stream-and-a-missing-normal-state).
 `FlattenForms()` and `FlattenForms(mode="strict")` keep those rules.
-Only `FlattenForms(mode="compatible")` may draw a missing normal Off
-state. The mode is keyword-only. Identical operations collapse. Conflicting
+`FlattenForms(mode="compatible")` may draw a missing normal Off
+state as an inset frame. Static mode has a separate
+[hairline rule](#checkbox-hairlines-in-static-copies).
+The mode is keyword-only. Identical operations collapse. Conflicting
 modes or any other operation in the same session fail in either order.
 To fill first, save the fill and start a new session on its bytes.
 
@@ -2900,8 +2902,8 @@ resources and exact drawing bytes against the original plan, as well
 as the page placements, structure and other saved entries.
 `Edited.generated_appearances` is a keyword-only tuple of indirect
 input widget `AnnotationRef` values in increasing page and annotation
-order, each once. It is empty for strict flattening, compatible
-flattening without generation and other operations. The receipt belongs
+order, each once. It is empty for strict flattening, any flattening
+without generation and other operations. The receipt belongs
 to the checked edit result. Input facts and QPDF warnings stay unchanged.
 
 ### Structure-only strikeout
@@ -2970,9 +2972,10 @@ input stays unchanged.
 
 The original subset requires printable, visible, selected normal
 artwork even for an empty text field. For later exceptions see
-[screen-only text](#screen-only-text-in-static-copies) and the blank
+[screen-only text](#screen-only-text-in-static-copies),
+[checkbox hairlines](#checkbox-hairlines-in-static-copies) and the blank
 text rules below. The operation paints that artwork without
-evaluating scripts, formatting values or drawing missing states.
+evaluating scripts or formatting values.
 Painted text need not match a field value or a viewer's display after
 processing a keystroke or format event. Review the saved appearance
 before sharing it. Flattening cannot sanitize or redact a document.
@@ -3020,8 +3023,7 @@ its `event` (`"K"` for keystroke or `"F"` for format) and `kind`
 (`"JavaScript"`). Order is by input page and annotation, then keystroke
 before format. Nothing points to an action index in the copy. The
 receipt includes no script, URL, field name or value. Check it before
-sharing. It is independent of warnings and `generated_appearances`,
-which remains empty in this mode.
+sharing. It is independent of warnings and `generated_appearances`.
 
 ### Blank text in static copies
 
@@ -3042,7 +3044,8 @@ existing rules.
   bytes. A null, dangling reference, byte order mark, whitespace, rich
   text, border, background or other decoration fails this proof.
   `/MK` can be an empty dictionary. Use the existing selected artwork
-  whenever present. Missing checkbox artwork still fails.
+  whenever present. Only the [hairline rule](#checkbox-hairlines-in-static-copies)
+  permits missing checkbox artwork in static copies.
 - A blank widget can also carry the verified `/AA` entries of #386.
   Count each removed keystroke or format binding in input order,
   even on an entirely blank form. Never run an action. Paint nothing
@@ -3429,10 +3432,9 @@ placement, contents, resources, structure and navigation with the plan.
 values in page and annotation order, empty by default. These widgets
 do not count as omitted blanks or generated artwork.
 
-A missing normal Off state still stops a static copy. A pressed or
-rollover drawing cannot establish the normal outline. Only the explicit
-[compatible mode](#compatible-flattening) offers a generated outline,
-which can differ from a viewer's display.
+A missing normal Off state requires the separate
+[hairline proof](#checkbox-hairlines-in-static-copies). A pressed or
+rollover drawing cannot establish the normal outline.
 
 **Interaction with reading positions, editing resources and page groups**
 
@@ -3497,6 +3499,52 @@ the widget's actual normal Off drawing under two further conditions.
 Neither condition permits a missing normal Off stream, down or rollover
 artwork in its place, or a generated outline. Default, strict and
 compatible copies keep their previous rules.
+
+### Checkbox hairlines in static copies
+
+On the post-1.0 branch (#482, approved 2026-12-28), static mode can
+draw a missing normal Off outline only under the following conditions.
+Saved normal artwork always wins. The default and strict modes still
+require it. Compatible mode keeps its [inset frame](#compatible-flattening).
+
+- Require an unambiguous top-level checkbox with zero field flags and
+  no export array. The field can be merged with its widget or own
+  a complete group. Check the original declarations and resolved
+  objects, including packed entries, field membership, page slots and
+  any repeated child declarations. Both `/V` and `/DV` must be absent
+  or the name `/Off`. Never infer a value. Every sibling selects
+  `/AS /Off` explicitly. On names must all agree or all be distinct.
+- At each missing state require `/F 4` and direct `/AP` and `/N`
+  dictionaries with exactly one readable normal On Form. Keep the
+  existing raw name and stream checks. Match the unused name as bytes
+  (1 to 85 decoded bytes), including in any direct down or rollover
+  maps. Their keys may only be Off and that On name, with distinct
+  stream references within each map. Never use another state's ink.
+  Refuse damaged or null entries, a missing selector or any uncertainty.
+- Require no `/Border`, `/BS`, background, border color, icon or
+  rotation. An `/MK` dictionary can carry a string On caption and
+  zero rotation. Require an unrotated unit-scale page without a
+  transparency group or default color-space overrides. Use an ordered
+  rectangle with at most six fractional digits and both sides greater
+  than two user units. Reserve one additional user unit on each side
+  inside the visible page and against all other annotation rectangles.
+  Apply the clearance to both outlines of a neighboring pair.
+- After restoring page graphics, stroke the exact widget rectangle
+  in annotation order using isolated `q 0 w 0.666667 G x y width height re S Q`.
+  Leave the interior transparent. Keep any verified marked-content slot
+  around this command. Never create a reading position or a layer for it.
+  The width is a device hairline. Physical print thickness and the
+  appearance at arbitrary zoom depend on the device and viewer.
+- Charge the stroke to the page appearance budget and the shared
+  content and work limits. Keep all visibility, action, ownership,
+  document protection and saved-copy checks. Bind the input page,
+  annotation index and indirect identity to the exact byte interval
+  in the planned suffix. Reopen and check that interval and the entire
+  page graph. An identical drawing elsewhere cannot substitute.
+- Report each original widget once in `Edited.generated_appearances`
+  in page and annotation order, independently of `Edited.removed_actions`.
+  A generated widget counts as painted. It cannot count as a blank,
+  normalized marker, screen-only widget or text trigger owner.
 
 ### Detached text in static copies
 
