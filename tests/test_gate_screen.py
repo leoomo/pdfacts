@@ -135,3 +135,54 @@ def test_receipt_must_match_the_actual_nonprinting_slot():
             replace(answer.static_loss, screen_only_widgets=wrong)
     with pytest.raises(ValueError):
         replace(answer.static_loss, normalized_markers=(FIRST,))
+
+
+def _extended_screen(target, *, grouped=False):
+    from test_static_detached_marks import isolated, source
+    from test_static_extension_order import container, index_members
+
+    o = isolated()
+    # The screen-only widget is stored before the stream holding the
+    # parent array and its isolated Span. References keep their own slots.
+    member, flags = (11, b"/F 4") if grouped else (12, b"/F 68")
+    o[62] = container(member, o.pop(member).replace(flags, b"/F 0"), target)
+    return index_members(source(o, packed=True), {62: member})
+
+
+def test_forward_extension_keeps_screen_and_isolated_slots():
+    from test_flatten_static_blank import snapshot
+
+    data = _extended_screen(7)
+    answer = snapshot(data)
+    gate.verify_placements(data, answer)
+    assert answer.static_loss.isolated_text_slots == 1
+    (ref,) = answer.static_loss.screen_only_widgets
+    assert (ref.page_index, ref.annotation_index, ref.object_number) == (1, 0, 12)
+
+
+def test_packed_screen_and_blank_with_field_events(tmp_path, monkeypatch):
+    from test_flatten_static_blank import objects
+    from test_static_extension_order import graph
+
+    text = objects()[5].replace(b"/F 4", b"/F 0")
+    data = graph({13: 14, 14: 7, 15: 14}, extra={5: text}, split=True)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"extended": data})
+    assert status == 0, (receipt["failures"], receipt["gaps"])
+    mode = receipt["inputs"][sha(data)]["modes"]["static"]
+    assert mode["outcome"] == "success", mode
+    assert mode["loss"]["screen_only_widgets"] == [[0, 0, 5, 0]]
+    assert mode["loss"]["blank_widgets"] == 1 and len(mode["actions"]) == 3
+    visual = receipt["visuals"][mode["visual"]]
+    for view in ("scales", "print scales"):
+        for scale in gate.SCALES:
+            assert visual[view][str(scale)]["changed"] == 0
+
+
+def test_forward_extension_does_not_override_page_or_cycle_checks():
+    import pdfacts
+    from test_flatten_static_blank import snapshot
+
+    with pytest.raises(pdfacts.FlattenFailedError, match="object stream extension"):
+        snapshot(_extended_screen(62))
+    with pytest.raises(pdfacts.FlattenFailedError, match="screen layer resources"):
+        snapshot(_extended_screen(7, grouped=True))

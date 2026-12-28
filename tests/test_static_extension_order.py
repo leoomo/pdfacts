@@ -37,13 +37,18 @@ def graph(edges, *, extra=None, split=False, tail=0):
     indices = {n: i for i, (n, _) in enumerate(base)}
     indices.update(dict.fromkeys(members.values(), 0))
     data = build_with_object_stream(items, base, indices, 1, deflate=True)
+    data = index_members(data, members)
+    return sections(data, split=True) if split else data
+
+
+def index_members(data, members):
     # The builder indexes 7. Give each additional stream its own type-2 row.
     xref = data.index(b"8 0 obj\n<< /Type /XRef")
     start = data.index(b"stream\n", xref) + 7
     rows = bytearray(data)
     for number, member in members.items():
         struct.pack_into(">BIH", rows, start + 7 * member, 2, number, 0)
-    return sections(bytes(rows), split=True) if split else bytes(rows)
+    return bytes(rows)
 
 
 @pytest.mark.parametrize("split", [False, True])
