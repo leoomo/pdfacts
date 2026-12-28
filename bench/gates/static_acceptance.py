@@ -991,16 +991,21 @@ def inert_control(data: bytes, record: dict) -> bytes:
         for key in STRIPPED_ROOT_KEYS:
             if key in pdf.Root:
                 del pdf.Root[key]
-        plan = fingerprint(pdf.Root)
-        out = io.BytesIO()
-        pdf.save(
-            out,
-            object_stream_mode=qpdf_engine.ObjectStreamMode.disable,
-            deterministic_id=True,
-            fix_metadata_version=False,
-            compress_streams=False,
-            stream_decode_level=qpdf_engine.StreamDecodeLevel.none,
-        )
+        return _save_control(pdf)
+
+
+def _save_control(pdf) -> bytes:
+    """Check the entire intended graph after saving an in-memory reference."""
+    plan = fingerprint(pdf.Root)
+    out = io.BytesIO()
+    pdf.save(
+        out,
+        object_stream_mode=qpdf_engine.ObjectStreamMode.disable,
+        deterministic_id=True,
+        fix_metadata_version=False,
+        compress_streams=False,
+        stream_decode_level=qpdf_engine.StreamDecodeLevel.none,
+    )
     control = out.getvalue()
     with qpdf_engine.open(
         io.BytesIO(control), inherit_page_attributes=False, attempt_recovery=False
@@ -1056,8 +1061,9 @@ def _overlay_slots(data: bytes, pages: list[dict[int, str]]) -> None:
                 page.close()
 
 
-def verify_overlay(data: bytes) -> None:
-    """Check full names on an inert static input, without recording them."""
+def verify_overlay(data: bytes) -> set[tuple[int, int]]:
+    """Check full names in memory and return slots without saved appearances."""
+    blanks = set()
     with pdfacts.open(data) as doc:
         fields = pdfacts.fields(doc)
         if not isinstance(fields, tuple) or not fields:
@@ -1094,12 +1100,15 @@ def verify_overlay(data: bytes) -> None:
                     or slot in slots
                 ):
                     raise VerificationError("inconsistent overlay field identity")
+                if widget.appearance is None:
+                    blanks.add((index, slot))
                 claimed.add(field.ref)
                 slots[slot] = field.name
             pages.append(slots)
         if claimed != owners.keys():
             raise VerificationError("unclaimed overlay field identity")
     _overlay_slots(data, pages)
+    return blanks
 
 
 def render(data: bytes, index: int, forms: bool, scale: float, *, printing: bool) -> np.ndarray:
@@ -1165,6 +1174,73 @@ def masks(entries: Sequence[tuple], drawn: set[int], width: int, height: int, ge
         ] = True
     outside = ~(blank | paint | generated)
     return {"blank": blank, "paint": paint, "drawn": generated, "outside": outside}
+
+
+def _hidden_blanks(data: bytes, slots: set[tuple[int, int]]) -> bytes:
+    """Match the omitted page slots independently, then set just Hidden."""
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        found = set()
+        for index, page in enumerate(pdf.pages):
+            for position, annot in enumerate(page.obj.get("/Annots", [])):
+                if annot.get("/Subtype") != qpdf_engine.Name.Widget or "/AP" in annot:
+                    continue
+                flags = annot.get("/F")
+                if not annot.is_indirect or type(flags) is not int or flags not in (4, 68):
+                    raise VerificationError("unexpected widget in omission control")
+                found.add((index, position))
+                annot.F = flags | 2
+        if not found or found != slots:
+            raise VerificationError("inconsistent omission slots")
+        return _save_control(pdf)
+
+
+def compare_omissions(data: bytes, slots: set[tuple[int, int]], scales: Sequence[float]) -> dict:
+    """Measure the joint visible contribution of omitted widgets in each scene."""
+    inert_walk(data)
+    facts = page_facts(data)
+    hidden = _hidden_blanks(data, slots)
+    if verify_overlay(hidden) != slots:
+        raise VerificationError("omission control changed widget slots")
+    affected = sorted({i for i, _ in slots})
+    results = {"widgets": len(slots), "pages": len(affected)}
+    with pdfacts.open(data) as original:
+        for printing, view in ((False, "scales"), (True, "print scales")):
+            totals = {}
+            for scale in scales:
+                counts = Counter()
+                for index in affected:
+                    before = render(data, index, True, scale, printing=printing)
+                    after = render(hidden, index, True, scale, printing=printing)
+                    if before.shape != after.shape:
+                        raise VerificationError("omission control render shape mismatch")
+                    height, width = before.shape[:2]
+                    geometry = original.pages[index].geometry
+                    blank = masks(facts[index], set(), width, height, geometry)["blank"]
+                    changed = (before != after).any(axis=2)
+                    counts["pages"] += 1
+                    counts["pixels"] += int(changed.size)
+                    counts["blank region"] += int(blank.sum())
+                    counts["inside"] += int((blank & changed).sum())
+                    counts["outside"] += int((~blank & changed).sum())
+                totals[str(scale)] = dict(counts)
+            results[view] = totals
+    return results
+
+
+def _check_omissions(report: dict, slots: set[tuple[int, int]], scales: Sequence[float]) -> None:
+    pages = len({page for page, _ in slots})
+    if report["widgets"] != len(slots) or report["pages"] != pages:
+        raise VerificationError("incomplete omission inventory")
+    for view in ("scales", "print scales"):
+        for scale in scales:
+            row = report.get(view, {}).get(str(scale), {})
+            area = row.get("blank region", 0)
+            if row.get("pages") != pages or not 0 < area <= row.get("pixels", 0):
+                raise VerificationError(f"incomplete omission comparison in {view} at {scale}")
+            if row["inside"] or row["outside"]:
+                raise VerificationError(f"omission changed pixels in {view} at {scale}")
 
 
 def compare_visual(
@@ -1572,6 +1648,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "options": {"scales": scales},
         "inputs": {},
         "visuals": {},
+        "omissions": {},
         "gaps": [],
         "failures": [],
         "findings": [],
@@ -1693,7 +1770,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "copy": rendering_untouched(record["_data"], copy_control),
                 }
                 if mode == "static":
-                    verify_overlay(original_control)
+                    blanks = verify_overlay(original_control)
+                    if len(blanks) != record.get("loss", {}).get("blank_widgets"):
+                        raise VerificationError("inconsistent omission count")
+                    if blanks:
+                        report = compare_omissions(original_control, blanks, scales)
+                        receipt["omissions"][key] = report
+                        _check_omissions(report, blanks, scales)
             except VerificationError as error:
                 failures.append(f"{mode} {key}: control verification failed: {error}")
                 continue

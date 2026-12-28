@@ -415,6 +415,19 @@ widget, a missing slot or an unreadable or conflicting name fails
 verification. The receipt and errors contain no field names. This
 checks field bindings. A saved drawing can still misrepresent a field value.
 
+For static inputs with omitted blank widgets, the `omissions` section
+also records a comparison between two inert **input** controls. Match
+the omitted slots to the loss count and to widgets without an appearance
+dictionary. Set just the Hidden bit on those slots in the second control,
+verify the reopened graph and field identities, and keep forms enabled
+on both sides. Check each affected page at every requested scale for
+display and print before accepting even a cached output comparison.
+Count changes inside the union of the omitted rectangles and elsewhere.
+Any change or incomplete measurement fails the run. Matching images
+establish only the joint visible contribution in that scene. A matching
+background or an opaque neighbour can conceal paint. The checks on
+declarations, placements and the final copy still apply.
+
 Before any rendering or reuse of a computed visual, both controls are
 compared against the files they were built from: every page and annotation
 of each side is visited, and only the slots the inerting strips are lifted
