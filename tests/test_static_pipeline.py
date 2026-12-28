@@ -292,8 +292,10 @@ def test_field_receipt_is_checked_and_cannot_reassign_a_widget():
         k.event = "F"
     with pytest.raises(TypeError):
         replace(k, field=FIRST)
+    v = replace(k, event="V")
+    assert replace(loss, field_actions=(k, f, v)).field_actions == (k, f, v)
     with pytest.raises(ValueError):
-        replace(k, event="V")
+        replace(k, event="C")
     with pytest.raises(ValueError):
         replace(k, field=p.FieldRef(object_number=None, generation=None, path=(0,)))
     for actions in ((k, k), (f, k)):

@@ -1205,6 +1205,294 @@ figure and both logical widget positions. Action-free controls
 matched at every pixel inside and outside the widgets at scales
 1, 1.5, 2 and 3. A missing physical mark stopped the copy.
 
+### Validation and streamed text events (#413)
+
+All 104 original hashes matched. The 62 unencrypted originals with
+widgets yielded 20 default, 20 strict, 21 compatible and 27 static
+copies. The union rose from 34 at #412 to 35. The other modes kept
+their exact results against both #389 and #412, including refusals.
+All 26 earlier static copies kept their bytes and loss receipts.
+The other 77 static refusals stayed identical to #412. All successes
+reopened with matching page geometry and no form fields or widgets.
+Repeated static operations gave the same bytes and receipts.
+
+The additional two-page original had 79 fields, 79 alternate names and
+90 widgets without logical links. The copy kept its local opening view,
+structure and nine page streams. It reused 38 selected drawings and
+one empty marker and left 51 blanks unpainted. It lost 52 widget
+bindings (26 keystroke, 25 format, one validation) and six bindings
+on separate fields (three keystroke and three format). The validation
+action had its own compressed script stream. Neither the action nor
+that payload survived. No script ran.
+
+Only verified action-free controls reached form rendering. Flattening
+the input control gave the same catalog graph as removing navigation
+from the copy. Public RGB rendering matched ordinary PDFium rendering.
+Each changed pixel was inside saved artwork. No blank or empty marker
+differed from the page underneath.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,003,664 | 12 | 0 | 1 |
+| 1.5 | 2,255,718 | 15 | 0 | 1 |
+| 2 | 4,011,288 | 63 | 0 | 1 |
+| 3 | 9,022,872 | 30 | 0 | 1 |
+
+Separate byte-built tests cover receipt order, validation without a
+formatter, ownership, decoding limits, revisions and changed copies.
+Plain and packed synthetic controls matched exactly inside and outside
+the widget rectangles at all four scales.
+
+## Passive indexes and bookmarks in static copies
+
+The synthetic byte-built cases in `tests/test_static_passive_indexes.py`
+exercise the same key in two collections, packed and conventional inputs,
+renumbered targets, styled bookmarks and unreachable sibling lists.
+They reject aliases, extra actions, invalid colours, incomplete lists
+and changed saved keys, resources, stream bytes or style. In a separate
+action-free synthetic control, an unused red drawing stayed in the
+catalog. The selected blue drawing and the blank background matched
+at all four scales. No named appearance supplied widget artwork.
+
+On all 104 original hashes, #409 kept 20 default, 20 strict and 21
+compatible successes. Each of these calls kept its bytes and refusal
+details against #389 and #410. Static copies increased from 26 at
+#410 to 28. Both gains already worked in another mode, so the union
+stayed at 34 of 62 eligible files. The 14 encrypted files and 28
+without fields remained in the comparison. All 28 static copies
+repeated exactly. All earlier successes kept their bytes and existing
+receipt entries.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details |
+| --- | ---: | ---: | ---: | ---: |
+| #389 | 4 | 24 | 63 | 13 |
+| #410 | 26 | 2 | 75 | 1 |
+
+The changed refusal against #410 reached the existing revision check.
+An earlier cross-reference stream lacked the required catalog reference.
+This input had a named appearance collection. No real conversion is
+attributed to that collection. Four navigation refusals remain, covering
+other index types, an embedded file collection and unsupported structure
+associations on bookmarks.
+
+The two additional static copies kept 12 original page streams,
+59 selected drawings and their logical positions across five pages.
+The checks covered all 14 live bookmarks, including five with explicit
+presentation, the local page bindings and three web links. One old
+sibling list, including its descendant, accounted for seven discarded
+bookmarks. The copies lost 55 editable fields, 59 widgets and 55 alternate
+names. Neither input had a field or widget trigger to remove.
+
+Only verified action-free controls were rendered. A separate snapshot
+of each input control matched the surviving graph of its output control.
+Public RGB rendering matched ordinary PDFium output. The additional
+copies had no blank or empty-marker rectangles to measure.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,509,160 | 0 | 0 | 0 |
+| 1.5 | 5,639,295 | 0 | 0 | 0 |
+| 2 | 10,028,220 | 1 | 0 | 1 |
+| 3 | 22,557,180 | 0 | 0 | 0 |
+
+### Custom text roles with spaces (#417)
+
+Six of the 62 eligible originals had spaces in custom role names.
+Two reached the name check. One still failed on field declarations.
+The other already worked in the ordinary modes. Static coverage rose
+from 29 to 30. The union stayed at 35. Across all 104 original hashes,
+default and strict each kept 20 successes and compatible kept 21.
+Every earlier success retained its bytes and receipt.
+
+The additional three-page copy kept four such definitions with
+22 uses, ten page streams, five local bookmarks and all 40 widget
+drawings in their logical positions. It removed 27 editable fields,
+40 widgets and 27 alternate names. There were no field or widget
+events, blank rectangles or empty markers. On verified inert controls
+the public RGB output matched ordinary PDFium rendering. All pixel
+differences occurred inside drawings.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,505,496 | 0 | 0 | 0 |
+| 1.5 | 3,383,577 | 366 | 0 | 1 |
+| 2 | 6,016,932 | 15 | 0 | 1 |
+| 3 | 13,534,308 | 767 | 0 | 1 |
+
+Separately, plain and packed constructed forms matched exactly at
+all four scales.
+
+### Parent declarations in static copies (#418)
+
+Across the 62 eligible originals, four documents had 11 non-widget
+parents repeating the print flag of 39 immediate widget children.
+One input reached the grouped artwork overprint check and still
+failed there. The other three stopped at earlier checks.
+
+The four calls on each of 104 original hashes yielded the same 91
+successful copies as #417 across 313 page instances. The bytes and
+receipts were identical. Default and strict each covered 20 originals,
+compatible 21 and static 30. The union stayed at 35 of 62. The only
+change was the one later refusal. No new real copy required rendering.
+
+Separately, three constructed controls covered a group of merged
+fields in plain and compressed objects and a nested form with blank
+text widgets. After removing actions from the controls, all three
+matched their static copies inside and outside the widgets at 1, 1.5,
+2 and 3 times scale.
+
+### Split initial cross-reference streams in static copies
+
+The byte-built inputs in `tests/test_static_split_identity.py` (#416)
+distinguish a complementary pair of streams in one save from a later
+revision. They cover direct identifiers in different string encodings,
+packed metadata, a replacement widget and a changed second identifier.
+The refusal cases include incomplete or conflicting identity, missing
+or overlapping rows, misplaced stream records, external references,
+skipped saves and protection indicators.
+
+A separate synthetic form had a blue drawing, a blank widget on cyan
+paper and an unused red drawing in the catalog. Both documents passed
+the action-free checks before rendering. At 1, 1.5, 2 and 3 times scale,
+all 81,250 RGB pixels matched between the interactive input and ordinary
+output, including both widget rectangles and the surrounding page.
+Public rendering matched ordinary PDFium output. The red drawing stayed
+in the index and never appeared on the page.
+
+Before integration with #419 and #420, the 104 original hashes
+yielded 20 default, 20 strict and 21 compatible successes. All three
+modes kept every refusal detail against both baselines.
+All earlier successes kept their bytes and existing receipts.
+All 29 static results repeated exactly. Reopening checked page geometry
+and removal of the interactive form for all 90 successful calls.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details | Union over 62 at baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| #389 | 4 | 25 | 63 | 12 | 24 |
+| #414 | 29 | 0 | 74 | 1 | 35 |
+
+The union remained 35 of 62. The stream mentioned under #409 belongs
+to the same initial save as the primary trailer. The input now reaches
+the object stream extension check. An `/Extends` reference points
+forward to a stream stored later in the file. The other input with this
+split still fails the widget visibility check. Both remain refused.
+There was no new real output for a rendering comparison.
+
+### Obsolete bookmarks between live siblings (#423)
+
+Among 62 eligible originals, four had obsolete bookmarks. Two had
+obsolete entries pointing into a gap between consecutive live
+siblings. One of those files failed before the navigation check.
+The other had two separate old entries between the same neighbours.
+It passed the outline check and still failed on a role name in a
+superseded object.
+
+Across all 104 original hashes the default, strict, compatible and
+static calls kept 20, 20, 21 and 30 successes respectively. The union
+stayed at 35 of 62. All 91 earlier copies kept their bytes and receipts
+against #422. One refusal changed detail. No real output changed.
+
+Separately, four byte-built controls covered plain and packed storage
+and runs under open and closed parents. The verified inert controls
+matched inside and outside the widgets at 1, 1.5, 2 and 3 times scale
+across 650,000 pixels.
+
+### Structure roles across saves (#424)
+
+In one original, nine earlier element dictionaries referred to the
+same page and the same mapped role as their current versions. Their
+former parents differed. These entries now pass the history check.
+The current structure still refers to missing marked content, so
+the conversion stops.
+
+Across 104 originals the default, strict, compatible and static modes
+kept 20, 20, 21 and 30 successes, with 35 distinct successes among
+62 eligible inputs. Against #423, all 91 earlier copies kept identical
+bytes and receipts. One refusal changed detail. No real output changed.
+
+In a separate construction test, four inert controls with two updates
+covered ordinary objects and object streams. All 325,000 pixels matched
+inside and outside the widgets at 1, 1.5, 2 and 3 times scale.
+
+### Empty private form declarations in static copies (#421)
+
+`tests/test_static_form_declarations.py` builds direct and indirect
+forms in conventional, packed and incremental files. It checks the
+active declaration count, including replacements, as well as blanks,
+markers and painted widgets. It exercises ambiguous owners, malformed
+names, duplicate or hidden entries, unsupported actions, protection
+indicators, the count bound and changed receipts or saved objects.
+Two separate action-free synthetic controls paired a blue drawing
+with a blank or a marker on cyan paper. At four scales all 162,500
+pixels matched the constructed colours and the interactive views.
+
+The comparison covered all 104 original hashes, including 14 encrypted
+files and 28 without fields. Default, strict and compatible calls kept
+20, 20 and 21 successes with identical bytes and refusal details against
+both baselines. All earlier successes retained their existing receipt
+fields. The new count was zero on all previous static successes.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details |
+| --- | ---: | ---: | ---: | ---: |
+| #389 | 4 | 27 | 63 | 10 |
+| #422 | 30 | 1 | 73 | 0 |
+
+Static copies increased from 30 to 31 of 62 eligible files. The union
+rose from 35 to 36. All 31 static outputs repeated exactly. Reopening
+checked all 92 successful calls across 315 pages.
+
+The new two-page copy discarded one empty private dictionary, 15
+editable fields, 16 widgets and 14 alternate names. No field or widget
+action was removed. It retained nine page streams, 14 typed nonpainting
+text markers and two saved button drawings. No widget lacked artwork.
+The widgets had no reading positions. Independent checks found the
+original structure, all four parent tree entries, both link bindings
+and their destinations intact. The web link remains clickable.
+
+Only verified inert controls were rendered. Removing the two link
+actions in memory on both sides preserved the artwork. Copying the
+input control independently reproduced the output control's graph.
+The text marker rectangles matched the underlying page. Public RGB
+rendering matched ordinary PDFium output throughout.
+
+| Scale | Pixels compared | Changes inside buttons | Inside markers | Outside widgets |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,003,664 | 0 | 0 | 0 |
+| 1.5 | 2,255,718 | 0 | 0 | 0 |
+| 2 | 4,011,288 | 0 | 0 | 0 |
+| 3 | 9,022,872 | 0 | 0 | 0 |
+
+### Bookmarks associated with logical elements (#426)
+
+Two originals already convertible in other modes now also produce
+static copies. Their 22 bookmarks retain their titles, destinations
+and logical positions across renumbering. The two copies retain four
+links, 26 original page streams and 215 saved drawings in 12 pages.
+The 215 widget references became marked content in the same reading
+positions. The links remain clickable. No action ran during the test.
+
+The four-scale comparison used separate controls with navigation and
+actions removed, verified before rendering. All differences were inside
+the drawings and at most one channel level. The public renderer agreed
+with the direct rendering of each static control.
+
+| Scale | Pixels | Changed inside | Changed outside |
+| --- | ---: | ---: | ---: |
+| 1 | 6,021,984 | 1 | 0 |
+| 1.5 | 13,534,308 | 2 | 0 |
+| 2 | 24,067,728 | 2 | 0 |
+| 3 | 54,137,232 | 38 | 0 |
+
+Across 104 original hashes the default, strict, compatible and static
+calls succeeded on 20, 20, 21 and 33 originals respectively. The union
+stayed at 36 of the 62 eligible files. All 92 earlier copies retained
+their bytes and receipts against #428. No other outcome changed.
+
+Separately, four constructed forms with ordinary and packed objects
+matched across 325,000 pixels at the same four scales. A control that
+redirects a saved bookmark to another heading on the same page fails
+the graph comparison.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

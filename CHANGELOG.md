@@ -160,6 +160,45 @@ may break callers.
 - Static copies can preserve verified paragraph and span subtrees
   outside the logical reading order without reattaching them (#411).
 
+- Static copies can discard verified text validation triggers and
+  privately owned script streams (#413). Widget and field receipts
+  now accept `V` after `K` and `F`. No value is validated or changed.
+
+- Static copies preserve checked named appearances separately from
+  named destinations and keep bookmark colours and style flags (#409).
+  Verified obsolete sibling lists are omitted and counted in
+  `StaticLoss.discarded_bookmarks`.
+
+- Static copies keep escaped spaces in verified custom text roles
+  without changing the role names or their mappings (#417).
+
+- Static copies count alternate names on intermediate field groups
+  and accept redundant print flags verified on every child widget
+  (#418).
+
+- Static copies can verify a split initial cross-reference table when
+  only the primary stream supplies the catalog and document information
+  references (#416). Both streams must identify the same save and
+  account for all rows. Later revisions keep their existing checks.
+
+- Static copies can account for unreachable bookmark runs between
+  consecutive live siblings without changing the live outline (#423).
+
+- Static copies can verify earlier structure elements with escaped or
+  UTF-8 role names when the current element confirms the same role and
+  page (#424). Only the current structure is retained.
+
+- Static copies can discard up to 16 verified empty private dictionaries
+  from the form (#421). `StaticLoss.discarded_empty_extensions` reports
+  their count, defaulting to zero. No private names are reported.
+
+- Static copies preserve a live bookmark's link to a verified logical
+  element on its explicit destination page, including when that
+  element contains widgets converted to marked content (#426).
+- Static copies accept redundant text type and flag declarations on
+  separate widgets. A local left alignment is accepted only when no
+  field or form alignment is present (#432).
+
 ## Unreleased
 
 ### Added

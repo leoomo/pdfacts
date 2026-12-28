@@ -10,6 +10,8 @@ from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, app
 from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
 from pdfacts.backends.protocols import (
+    MAX_EMPTY_EXTENSIONS,
+    STATIC_FORM_EVENTS,
     ActionPlace,
     ActiveContent,
     FlatPage,
@@ -91,12 +93,15 @@ class FlattenForms:
             raise ValueError("mode must be 'strict', 'compatible' or 'static'")
 
 
+_EVENT_ORDER = tuple(event.decode("ascii") for event in STATIC_FORM_EVENTS)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RemovedAction:
     """One trigger removed from a static copy. Contains no action payload.
 
     - `widget`: The indirect widget in the input, before flattening.
-    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
     - `kind`: `"JavaScript"`, the only supported action kind.
     """
 
@@ -119,8 +124,8 @@ class RemovedAction:
 def _event(event: str, kind: str) -> None:
     if type(event) is not str or type(kind) is not str:
         raise TypeError("event and kind must be strings")
-    if event not in ("K", "F") or kind != "JavaScript":
-        raise ValueError("expected a JavaScript keystroke or format action")
+    if event not in _EVENT_ORDER or kind != "JavaScript":
+        raise ValueError("expected a JavaScript keystroke, format or validation action")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,7 +133,7 @@ class RemovedFieldAction:
     """A trigger on a separate input field that a static copy discards.
 
     - `field`: Its indirect field owner in the original file.
-    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
     - `kind`: `"JavaScript"`. No payload or field text is included.
     """
 
@@ -155,7 +160,7 @@ class StaticLoss:
     - `unlinked_widgets`: Widgets on tagged pages without a logical association.
       The copy introduces no reading position for them.
     - `field_actions`: Triggers on separate fields in input object order,
-      keystroke before format. See also `Edited.removed_actions` for widgets.
+      then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
@@ -165,6 +170,8 @@ class StaticLoss:
       omitted blank drawings and generated checkbox artwork.
     - `discarded_widget_lists`: Unreferenced copies of complete page widget
       lists omitted on save. The widgets themselves count only once.
+    - `discarded_empty_extensions`: Number of direct, empty private dictionaries
+      omitted with the form, from 0 to 16. Their names are not reported.
     """
 
     fields: int
@@ -178,6 +185,7 @@ class StaticLoss:
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
     discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -190,6 +198,7 @@ class StaticLoss:
             self.retained_bookmarks,
             self.discarded_bookmarks,
             self.discarded_widget_lists,
+            self.discarded_empty_extensions,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -198,6 +207,7 @@ class StaticLoss:
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
             or self.discarded_widget_lists > self.widgets
+            or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
         ):
@@ -223,14 +233,14 @@ class StaticLoss:
                 raise ValueError("expected unique indirect widgets in page and annotation order")
             position = slot
             marked.add(obj)
-        previous = (0, 0, False)
+        previous = (0, 0, -1)
         owners = set()
         for item in self.field_actions:
             if not isinstance(item, RemovedFieldAction):
                 raise TypeError("field_actions holds RemovedFieldAction values")
             owner = _ref(item.field)
             owners.add(owner)
-            order = (*owner, item.event == "F")
+            order = (*owner, _EVENT_ORDER.index(item.event))
             if order <= previous or len(owners) > self.fields or owner in marked:
                 raise ValueError("expected unique field triggers in input object and event order")
             previous = order
@@ -666,20 +676,24 @@ def _receipt(
             retained.remove(binding)
             continue
         if (
-            trigger.event not in (b"K", b"F")
+            trigger.event is None
+            or trigger.event not in STATIC_FORM_EVENTS
             or action.kind != b"JavaScript"
             or (trigger.page, trigger.annotation, trigger.owner) not in expected
         ):
             raise FlattenFailedError(detail=failure)
         found.add(
-            (trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in)
+            RemovedTrigger(
+                trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in
+            )
         )
     if retained or len(found) != len(removed) or found != set(removed):
         raise FlattenFailedError(detail=failure)
     on_widgets = []
     on_fields = []
     for i, index, ref, event, _ in sorted(
-        removed, key=lambda r: (r.page or 0, r.annotation or 0, r.owner, r.event == b"F")
+        removed,
+        key=lambda r: (r.page or 0, r.annotation or 0, r.owner, STATIC_FORM_EVENTS.index(r.event)),
     ):
         if i is None or index is None:
             on_fields.append(
@@ -725,6 +739,9 @@ def flattened(
             if mode == "static":
                 if written.removed is None or written.static is None:
                     raise FlattenFailedError(detail="missing static copy plan")
+                extensions = written.static.discarded_empty_extensions
+                if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
+                    raise FlattenFailedError(detail="invalid static extension count")
                 removed, field_actions = _receipt(
                     access.active_content(),
                     pages,
@@ -767,6 +784,7 @@ def flattened(
                     retained_bookmarks=written.static.navigation.bookmarks,
                     discarded_bookmarks=len(written.static.navigation.detached),
                     discarded_widget_lists=written.static.discarded_widget_lists,
+                    discarded_empty_extensions=extensions,
                 )
         if tuple(
             (i, w.generated)

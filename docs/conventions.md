@@ -3458,6 +3458,243 @@ the structure again after reopening and compare it with the original
 plan. The detached figure check and the rules for default, strict
 and compatible copies remain unchanged.
 
+### Text editing events in static copies
+
+On the post-1.0 development branch, #413 extends the event and storage
+rules of [static form copies](#static-form-copies) and
+[static field and page plans](#static-field-and-page-plans). Only
+explicit static mode discards these events.
+
+- A verified text widget or separate terminal text field can carry
+  validation (`/AA` entry `/V`) as well as keystroke and format actions.
+  The event key is distinct from the field's stored value `/V`.
+  Never run the action, infer its result or draw a replacement value.
+  Keep all the checks on saved artwork and proven blanks.
+- Within each owner, report each discarded binding once, in the order
+  `K` (keystroke), `F` (format), `V` (validation). Omit absent events.
+  Keep the widget and field lists separate. Neither one reports the
+  script, the text or a validation result. The action kind remains
+  `JavaScript`.
+- In addition to a direct string, the action's `/JS` may reference
+  a private, nonempty stream. Verify the written reference, object
+  number and generation. Require a single binding to the action and
+  a single incoming reference to its stream across the entire input.
+  Require a direct length and allow only an optional single
+  `/FlateDecode`, by name or in a one-element array. Reject parameters,
+  incomplete data and bytes following the compressed member. Bound
+  both the stored and decoded sizes by 8 MiB and the remaining budget.
+  Charge the decoded bytes to the shared 32 MiB budget.
+- Check the bindings against the independent action inventory. Reject
+  calculation, action chains, aliases across event kinds, detached
+  script streams claimed by another object and unverified owners.
+  Reject a saved copy with a remaining field trigger or script action.
+  Ordinary, strict and compatible flattening keep their previous rules.
+
+### Passive name indexes and bookmark presentation in static copies
+
+On the post-1.0 development branch (#409), the following rules extend
+[static navigation](#navigation-and-marked-content-in-static-copies).
+Default, strict and compatible calls keep their existing behaviour.
+
+- A catalog `/Names` dictionary may contain `/Dests`, `/AP` or both.
+  Require an exclusively owned indirect dictionary and a separate,
+  exclusively owned indirect leaf for each collection. Each leaf holds
+  only a direct, nonempty `/Names` array of pairs. Limit the two leaves
+  together to 4,096 pairs. In each, require strictly increasing direct
+  string keys of 1 to 4,096 bytes, compared as bytes. Check the written
+  slots, resolved objects and incoming references. A key may occur in
+  both collections. Only `/Dests` can resolve a named jump.
+- Each appearance value must be an indirect Form stream owned solely
+  by its index slot. Verify every definition, including unused ones.
+  Require a positive-area bounding box, an invertible matrix if present,
+  direct numeric arrays, a direct length and at most one Flate filter
+  without parameters. The direct resources may contain `/ProcSet [/PDF]`
+  and up to 64 direct graphics states in a direct `/ExtGState` map.
+  Allow only the state type, normal blend, false alpha-is-shape and
+  stroke and fill alpha in [0, 1]. Apply the usual Form content,
+  resource and work checks. Limit both stored and decoded data to
+  8 MiB per stream within the shared budgets. Keep the original stream
+  bytes and resources in the catalog. Never select one of these
+  definitions as a widget drawing or place it on a page.
+- Bookmark `/C` may be a direct array of three literal numbers in
+  [0, 1]. The style `/F` may be a literal integer from 0 to 3, covering
+  italic and bold. Preserve the presence or absence of both entries.
+  Reopen and check the actual graph, including keys, stream bindings,
+  bookmark styles, titles, order and destinations by page position.
+- In addition to isolated obsolete subtrees at the outline root, a
+  live parent with children may have one unreachable old sibling list.
+  Require one head, reciprocal links through the tail, the same parent
+  and complete coverage of the old siblings. Verify each descendant
+  list, count and parent link. Apply the same depth and item bounds
+  across both walks. Every obsolete item must have its own verified
+  indirect local jump. Reject incoming edges from outside the obsolete
+  component, including references from other unused objects. Never
+  reconnect a list or repair a target. Count every omitted item once
+  in `StaticLoss.discarded_bookmarks` and verify its removal.
+
+Other name collections, embedded files, script indexes, remote jumps,
+action chains and ambiguous ownership still prevent a static copy.
+Retained web links can still be clicked. No action runs during copying.
+
+### Exact custom text roles in static copies (#417)
+
+A static copy can keep escaped spaces in the keys of a verified
+indirect structure role map and in a structure element's matching
+`/S` name. Compare decoded name bytes exactly, including leading,
+trailing and repeated spaces. Do not trim or normalize the label.
+Require printable UTF-8 with a non-space character, no replacement
+character and valid hex escapes. The name after the slash may use
+at most 254 written bytes and 127 decoded bytes.
+
+Each such key, even if unused, must map directly to `/P`, `/Span`,
+`/Sect`, `/H` or `/H1` through `/H6`. The target cannot itself be
+remapped. Check the associations and reading order again after saving.
+This allowance does not extend to other names or change how form
+elements are identified.
+
+### Parent declarations in static copies (#418)
+
+Count each direct alternate name (`/TU`) on a grouping field once in
+`StaticLoss.alternate_names`, just as for terminal fields and widgets.
+Do not pass a label down to each descendant. If the total exceeds the
+sum of terminal fields and widgets, the loss receipt cannot represent
+it. Refuse the copy before writing.
+
+A field without a page widget of its own may repeat the annotation
+print flag `/F 4` only when every immediate child is a verified page
+widget and has its own explicit `/F 4`. Require direct integers on both
+levels. This includes separate widgets of a terminal field and merged
+field widgets under a group. Never inherit an annotation flag. The
+checks for field flags (`/Ff`), empty values and visible artwork still
+apply independently.
+
+### One identity for a split initial table
+
+On the post-1.0 development branch, #416 extends
+[Revisions in static copies](#revisions-in-static-copies) only for the
+lower rows of the first save. The primary cross-reference stream can
+supply both `/Root` and `/Info` when the other stream omits **both**.
+The following checks apply together in that case.
+
+- The first `startxref` for a complete save names the primary stream.
+  Its direct `/Prev` points forward to the second stream within the same
+  save. That stream has no `/Prev`. The two ranges meet without a gap
+  or overlap and cover the entire initial table, including free rows.
+- Each stream indexes its own position. Compressed rows must name an
+  object stream in their own range. Neither live nor superseded values
+  may refer to either cross-reference stream. The catalog and document
+  information references must already have live rows in this save.
+- Each stream supplies a direct `/ID` array of two nonempty direct byte
+  strings. Both strings must match the corresponding bytes in the other
+  stream. A later trailer cannot supply missing entries or resolve a
+  disagreement. A later revision must still link to the preceding
+  primary stream and meet the existing history and protection checks.
+
+The usual checks on stream contents, object slots, the effective table,
+permissions, signatures, warnings and limits still apply. The opening
+rules and default, strict and compatible copies are unchanged.
+
+### Obsolete bookmarks between live siblings (#423)
+
+A static copy may omit an unreachable run whose first and last
+entries still point to live neighbours. First verify the complete
+live outline and its reciprocal links. If every obsolete sibling at
+a live parent has a previous sibling, start each run at the entry
+whose previous sibling is live. Require the same parent throughout,
+reciprocal links within the run and a final link to the current
+successor of that live sibling. The two live neighbours must still
+link directly to each other.
+
+Several separate runs may refer to the same pair of neighbours.
+Never use a discarded item as a live endpoint or infer a historical
+order between runs. Check all descendants, local actions, incoming
+references and counts under the same budgets as the live outline.
+Require complete coverage and no incoming edge from outside a run
+and its descendants. Count each omitted entry once in
+`StaticLoss.discarded_bookmarks`. Verify the surviving outline on
+reopen without reconnecting any old item.
+
+### Historical structure roles in static copies (#424)
+
+For a superseded structure element, a static copy may read a top-level
+`/S` name with spaces or non-ASCII bytes under the spelling limits of
+[exact custom text roles](#exact-custom-text-roles-in-static-copies-417).
+Require the same decoded bytes on the current element at the same
+object reference, a verified current mapping and an explicit reference
+to the same page. This applies both to ordinary objects and to slots in
+object streams, including intermediate saves.
+
+The old dictionary may contain only `/S`, `/Pg`, `/P`, `/K`, `/Type`,
+`/A` and `/C`. Require a non-null `/K`, a generation-zero parent
+reference distinct from the element and, if present, `/Type /StructElem`.
+Never follow a former parent or reuse an earlier mapping. Check the
+entire old value for protection markers. No other old slot receives
+this name allowance. Reading order and page marks still have to agree
+in the current structure and the saved copy.
+
+### Empty private form declarations in static copies (#421)
+
+On the post-1.0 development branch, static mode can discard up to 16
+empty private dictionaries from the active `/AcroForm`. This extends
+only the form-level declarations allowed in a static copy. The same
+verified inventory applies to saved artwork, blank text widgets and
+empty text markers.
+
+- A private key consists of four uppercase ASCII letters, an underscore
+  and 1 to 32 ASCII letters or digits. Compare PDF name bytes after
+  decoding escapes. Duplicate spellings of the same key fail. The name
+  conveys no authority to interpret the dictionary or infer a value.
+- The catalog must identify exactly one form. Require the complete
+  written and resolved key sets to agree, including for a direct form
+  or a form in an object stream. Each private value must be a **direct**
+  dictionary with zero entries in both views. Reject even an indirect
+  empty dictionary, a null, an unresolved reference or a dictionary
+  with a hidden null entry.
+- The ordinary declarations remain `/Fields`, `/DR`, `/DA`, `/Q`,
+  `/SigFlags` and `/NeedAppearances`. Their existing checks still apply,
+  including the checks on default appearance, alignment and resources
+  for empty text. The exception permits no new field or widget keys,
+  actions, calculation order, XFA, signatures or ambiguous bindings.
+- `StaticLoss.discarded_empty_extensions` counts each omitted dictionary
+  once per form. The count defaults to zero and never contains a name
+  or value. Empty entries can still carry application-specific meaning.
+  When the count is positive, bind it to the saved-copy check and compare
+  the remaining catalog, document information and page entries as well
+  as the planned page contents, resources, links and structure. Retain
+  the existing graph and byte limits.
+
+Default, strict and compatible copies keep their existing rules.
+
+### Bookmarks associated with logical elements (#426)
+
+In a static copy a live outline item may have a direct reference
+`/SE` to an indirect element already verified in the logical tree.
+Require an explicit `/Pg` on that element. The item must have a direct
+local `/Dest` array naming the same page. Apply the existing destination
+rules. An action, a name or an entry outside the reading order cannot
+supply this association. An obsolete bookmark cannot use it either.
+
+When such a reference exists, compare the outline after the planned
+structure, including the widget substitutions. On reopening, resolve
+the links to the actual elements in the saved structure. Comparing
+the page alone would miss a move to a different heading on that page.
+Keep the same graph budgets, counts and removal checks.
+
+### Repeated text declarations on separate widgets (#432)
+
+For a static copy, a separate widget may repeat its immediate terminal
+field's literal `/FT /Tx`, its literal integer `/Ff` or both. The field
+must itself declare `/FT /Tx`. The two flag values must agree if the
+widget repeats the flags. Neither an ancestor nor the default zero can
+supply a missing declaration. Check each sibling independently, whatever
+the order of the field and page arrays.
+
+On such a terminal field's widgets a direct `/Q 0` may state the usual
+left alignment when the field, its ancestors and the form all omit
+`/Q`. Keep the checks on values, blank text, markers, ownership and
+saved artwork. A separate widget cannot provide a text value. Default,
+strict and compatible copies keep their existing rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

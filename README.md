@@ -537,8 +537,9 @@ in a page preview. Flattening does not sanitize a file.
 
 For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
 of a supported form, you can explicitly discard text-field
-keystroke and format actions. Inspect the receipt and preview the copy
-before sharing it. Here `data` still holds the interactive original.
+keystroke, format and validation actions. Inspect the receipt and
+preview the copy before sharing it. Here `data` still holds the
+interactive original.
 
 ```python
 operation = pdfacts.FlattenForms(mode="static")
@@ -546,6 +547,8 @@ result = pdfacts.EditSession(data).add(operation).apply()
 loss = result.static_loss
 assert loss is not None
 print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.unlinked_widgets)
+if loss.discarded_empty_extensions:
+    print("Empty form extensions removed", loss.discarded_empty_extensions)
 for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
 for binding in loss.field_actions:
@@ -561,12 +564,17 @@ The counts cover terminal fields, widgets, verified blanks, alternate
 names and widgets without logical links on tagged pages. The first loop
 identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
-includes only widgets omitted for lack of artwork. The next two loops
+includes only widgets omitted for lack of artwork.
+`discarded_empty_extensions` counts empty private dictionaries removed
+with the form. It defaults to zero. A private entry may have meaning to
+the application that created it, even when empty. The next two loops
 report triggers on separate fields and on widgets. All references
 identify objects in the input.
-`K` means keystroke and `F` means
-format. No script runs. The painted text may differ from the stored
-value or the display after a viewer runs a formatter.
+`K` means keystroke, `F` means format and `V` means validation.
+No script runs. A validation entry means the copy lost that check.
+It tells you nothing about whether the original value would pass.
+The painted text may differ from the stored value or the display
+after a viewer runs a formatter.
 
 The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-static-blank/docs/conventions.md#blank-text-in-static-copies)
 on supported packed forms. If a plain text widget has no artwork,

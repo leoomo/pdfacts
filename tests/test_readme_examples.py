@@ -378,6 +378,16 @@ def test_static_copy_example(capsys, blank):
     assert names["preview"].width == 200
 
 
+def test_static_copy_example_with_empty_extension(capsys):
+    from test_flatten_static import form
+
+    objects = form(False)
+    objects[1] = objects[1].replace(b"/Fields", b"/TEST_Empty << >> /Fields")
+    names = continued(block_with(STATIC), build(objects, 1))
+    assert capsys.readouterr().out == "2 2 0 0 0\nEmpty form extensions removed 1\n"
+    assert names["preview"].width == 200
+
+
 def test_static_copy_example_with_empty_marker(capsys):
     from test_flatten_static import form
     from test_static_appearances import marker

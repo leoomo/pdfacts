@@ -232,6 +232,10 @@ class FlatPage:
     widgets: tuple[FlatWidget, ...]
 
 
+# Written field events supported by static copies, in public receipt order.
+STATIC_FORM_EVENTS = (b"K", b"F", b"V")
+
+
 class RemovedTrigger(NamedTuple):
     """Input positions and both ends of a written field binding."""
 
@@ -262,12 +266,16 @@ class StaticNavigation(NamedTuple):
     bookmarks: int
 
 
+MAX_EMPTY_EXTENSIONS = 16
+
+
 @dataclass(frozen=True, slots=True)
 class StaticEvidence:
     alternate_names: int
     unlinked: bool
     navigation: StaticNavigation
     discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
 
 
 class NormalizedMarker(NamedTuple):
