@@ -181,6 +181,13 @@ may break callers.
   references (#416). Both streams must identify the same save and
   account for all rows. Later revisions keep their existing checks.
 
+- Static copies can account for unreachable bookmark runs between
+  consecutive live siblings without changing the live outline (#423).
+
+- Static copies can verify earlier structure elements with escaped or
+  UTF-8 role names when the current element confirms the same role and
+  page (#424). Only the current structure is retained.
+
 - Static copies can discard up to 16 verified empty private dictionaries
   from the form (#421). `StaticLoss.discarded_empty_extensions` reports
   their count, defaulting to zero. No private names are reported.

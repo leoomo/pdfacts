@@ -3594,6 +3594,44 @@ The usual checks on stream contents, object slots, the effective table,
 permissions, signatures, warnings and limits still apply. The opening
 rules and default, strict and compatible copies are unchanged.
 
+### Obsolete bookmarks between live siblings (#423)
+
+A static copy may omit an unreachable run whose first and last
+entries still point to live neighbours. First verify the complete
+live outline and its reciprocal links. If every obsolete sibling at
+a live parent has a previous sibling, start each run at the entry
+whose previous sibling is live. Require the same parent throughout,
+reciprocal links within the run and a final link to the current
+successor of that live sibling. The two live neighbours must still
+link directly to each other.
+
+Several separate runs may refer to the same pair of neighbours.
+Never use a discarded item as a live endpoint or infer a historical
+order between runs. Check all descendants, local actions, incoming
+references and counts under the same budgets as the live outline.
+Require complete coverage and no incoming edge from outside a run
+and its descendants. Count each omitted entry once in
+`StaticLoss.discarded_bookmarks`. Verify the surviving outline on
+reopen without reconnecting any old item.
+
+### Historical structure roles in static copies (#424)
+
+For a superseded structure element, a static copy may read a top-level
+`/S` name with spaces or non-ASCII bytes under the spelling limits of
+[exact custom text roles](#exact-custom-text-roles-in-static-copies-417).
+Require the same decoded bytes on the current element at the same
+object reference, a verified current mapping and an explicit reference
+to the same page. This applies both to ordinary objects and to slots in
+object streams, including intermediate saves.
+
+The old dictionary may contain only `/S`, `/Pg`, `/P`, `/K`, `/Type`,
+`/A` and `/C`. Require a non-null `/K`, a generation-zero parent
+reference distinct from the element and, if present, `/Type /StructElem`.
+Never follow a former parent or reuse an earlier mapping. Check the
+entire old value for protection markers. No other old slot receives
+this name allowance. Reading order and page marks still have to agree
+in the current structure and the saved copy.
+
 ### Empty private form declarations in static copies (#421)
 
 On the post-1.0 development branch, static mode can discard up to 16

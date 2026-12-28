@@ -1378,6 +1378,42 @@ forward to a stream stored later in the file. The other input with this
 split still fails the widget visibility check. Both remain refused.
 There was no new real output for a rendering comparison.
 
+### Obsolete bookmarks between live siblings (#423)
+
+Among 62 eligible originals, four had obsolete bookmarks. Two had
+obsolete entries pointing into a gap between consecutive live
+siblings. One of those files failed before the navigation check.
+The other had two separate old entries between the same neighbours.
+It passed the outline check and still failed on a role name in a
+superseded object.
+
+Across all 104 original hashes the default, strict, compatible and
+static calls kept 20, 20, 21 and 30 successes respectively. The union
+stayed at 35 of 62. All 91 earlier copies kept their bytes and receipts
+against #422. One refusal changed detail. No real output changed.
+
+Separately, four byte-built controls covered plain and packed storage
+and runs under open and closed parents. The verified inert controls
+matched inside and outside the widgets at 1, 1.5, 2 and 3 times scale
+across 650,000 pixels.
+
+### Structure roles across saves (#424)
+
+In one original, nine earlier element dictionaries referred to the
+same page and the same mapped role as their current versions. Their
+former parents differed. These entries now pass the history check.
+The current structure still refers to missing marked content, so
+the conversion stops.
+
+Across 104 originals the default, strict, compatible and static modes
+kept 20, 20, 21 and 30 successes, with 35 distinct successes among
+62 eligible inputs. Against #423, all 91 earlier copies kept identical
+bytes and receipts. One refusal changed detail. No real output changed.
+
+In a separate construction test, four inert controls with two updates
+covered ordinary objects and object streams. All 325,000 pixels matched
+inside and outside the widgets at 1, 1.5, 2 and 3 times scale.
+
 ### Empty private form declarations in static copies (#421)
 
 `tests/test_static_form_declarations.py` builds direct and indirect
