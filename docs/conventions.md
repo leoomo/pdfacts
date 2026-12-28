@@ -3614,6 +3614,24 @@ and its descendants. Count each omitted entry once in
 `StaticLoss.discarded_bookmarks`. Verify the surviving outline on
 reopen without reconnecting any old item.
 
+### Historical structure roles in static copies (#424)
+
+For a superseded structure element, a static copy may read a top-level
+`/S` name with spaces or non-ASCII bytes under the spelling limits of
+[exact custom text roles](#exact-custom-text-roles-in-static-copies-417).
+Require the same decoded bytes on the current element at the same
+object reference, a verified current mapping and an explicit reference
+to the same page. This applies both to ordinary objects and to slots in
+object streams, including intermediate saves.
+
+The old dictionary may contain only `/S`, `/Pg`, `/P`, `/K`, `/Type`,
+`/A` and `/C`. Require a non-null `/K`, a generation-zero parent
+reference distinct from the element and, if present, `/Type /StructElem`.
+Never follow a former parent or reuse an earlier mapping. Check the
+entire old value for protection markers. No other old slot receives
+this name allowance. Reading order and page marks still have to agree
+in the current structure and the saved copy.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

@@ -184,6 +184,10 @@ may break callers.
 - Static copies can account for unreachable bookmark runs between
   consecutive live siblings without changing the live outline (#423).
 
+- Static copies can verify earlier structure elements with escaped or
+  UTF-8 role names when the current element confirms the same role and
+  page (#424). Only the current structure is retained.
+
 ## Unreleased
 
 ### Added
