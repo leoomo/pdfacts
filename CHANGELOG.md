@@ -8,6 +8,12 @@ may break callers.
 
 ### Added
 
+- Static copies can discard an unused text declaration pointing to a
+  verified blank widget with the same style (#504). The new zero-default
+  counts `StaticLoss.discarded_field_declarations` and
+  `StaticLoss.discarded_field_alternate_names` report the lost records
+  and labels separately from the live form.
+
 - `EditSession.add(Fill(field_ref, True))` checks an AcroForm checkbox.
   `False` clears it. The session updates all its widgets with their existing
   state names and verifies one full rewrite. `FillFailedError` explains an

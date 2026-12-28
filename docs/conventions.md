@@ -3110,7 +3110,7 @@ Every successful static snapshot has an immutable `Edited.static_loss`.
 Other operations leave it at `None`. `StaticLoss` reports the number of
 terminal fields and widgets removed, verified blank widgets left without
 paint, direct alternate names (`/TU`) lost and widgets without logical
-links on tagged pages. Count each declaration once, including a label
+links on tagged pages. Count each live declaration once, including a label
 on a parent field with multiple widgets. The form's names, values,
 defaults, options, tooltips, accessibility labels and editing behaviour
 are no longer available as form data. The copy can still contain that
@@ -3131,8 +3131,10 @@ A retained opening view has no removal entry.
   field-tree edge per node, one backlink per child and one annotation
   slot per widget. Verify every edge in the written and resolved graphs,
   including indirect arrays. Additional paths from retained objects or
-  unlisted dictionaries fail. Separate field and annotation arrays cannot
-  be shared. Other page annotations remain outside this static subset.
+  unlisted dictionaries fail, with the limited exception for
+  [unused text declarations](#unused-text-declarations-in-static-copies)
+  below. Separate field and annotation arrays cannot be shared.
+  Other page annotations remain outside this static subset.
 - Accept ordinary text fields, checkboxes, radio buttons, combos and lists
   with verified selected normal appearances. Check inherited type, flags
   and length, actual child membership and button state. Use the existing
@@ -3554,6 +3556,41 @@ require it. Compatible mode keeps its [inset frame](#compatible-flattening).
   in page and annotation order, independently of `Edited.removed_actions`.
   A generated widget counts as painted. It cannot count as a blank,
   normalized marker, screen-only widget or text trigger owner.
+
+### Unused text declarations in static copies
+
+On the post-1.0 branch (#504, approved 2026-12-28), an unused text
+field can still point to a live, empty text widget. Check the current
+object inventory even after multiple saves. Never reconstruct a former
+form or infer an earlier value.
+
+- Require an indirect dictionary with no incoming references anywhere
+  in the current inventory, including unused objects. Its only entries
+  are a literal `/FT /Tx`, integer `/Ff`, direct nonempty strings `/T`,
+  `/TU` and `/DA` of at most 1,024 bytes each and a direct `/Kids`
+  array containing exactly one indirect reference. Check the written
+  and resolved entries. No value, default, appearance, action or
+  extension is allowed.
+- Independently verify the child as a merged root text field and a
+  printable widget with a logical link. Require annotation flags 4,
+  matching field flags, the same direct default appearance bytes and
+  an absent or empty direct appearance characteristics dictionary.
+  Allow only the type, subtype, page, rectangle, annotation flags,
+  structure key, names and the specified style and type entries.
+  Require the complete blank proof and an empty marked sequence at
+  the original position. Nothing in the unused record can supply a
+  parent, field name, action, style or page mark.
+- Count exactly one additional incoming edge per affected widget.
+  A second declaration or a discarded page list targeting that same
+  widget fails. Verify all live memberships independently. The saved
+  inventory allows no leftover fields, including unused declarations.
+- Report `StaticLoss.discarded_field_declarations` and
+  `StaticLoss.discarded_field_alternate_names` separately. Each
+  accepted record loses one auxiliary name. Both counts default to
+  zero and exclude live fields and labels. Bind the count to the
+  planned graph and verify it on reopen. Never report name bytes.
+
+Default, strict and compatible copies keep their existing rules.
 
 ### Detached text in static copies
 

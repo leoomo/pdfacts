@@ -302,6 +302,7 @@ class StaticEvidence:
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
+    discarded_field_declarations: int = 0
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
 
 

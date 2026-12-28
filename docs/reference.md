@@ -2134,6 +2134,8 @@ class StaticLoss:
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
     screen_only_widgets: tuple[AnnotationRef, ...] = ()
+    discarded_field_declarations: int = 0
+    discarded_field_alternate_names: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2141,7 +2143,12 @@ What a static snapshot removes and which navigation it preserves.
 - `fields`: Number of terminal fields, including their editable values.
 - `widgets`: Number of removed widgets.
 - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
-- `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
+- `alternate_names`: Lost /TU declarations in the live form, including
+  tooltips and accessibility labels.
+- `discarded_field_declarations`: Unused text declarations outside the form
+  that pointed to independently verified blank widgets.
+- `discarded_field_alternate_names`: Lost /TU labels on those declarations.
+  Each accepted unused declaration has one. Neither count includes live fields.
 - `unlinked_widgets`: Widgets on tagged pages without a logical association.
   The copy introduces no reading position for them.
 - `field_actions`: Triggers on separate fields in input object order,

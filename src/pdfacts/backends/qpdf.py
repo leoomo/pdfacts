@@ -1328,7 +1328,17 @@ class QpdfDocument:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
             if evidence is not None and tags is not None:
-                evidence = replace(evidence, isolated_text_slots=len(tags.isolated))
+                # Finalize unused declarations only after the normal blank
+                # proof and the linked page placement have both completed.
+                unused = snapshot.ownership.unused_fields
+                _static_check(
+                    unused.keys() <= syntax.blank_nodes and unused.keys() <= tags.mcids.keys()
+                )
+                evidence = replace(
+                    evidence,
+                    isolated_text_slots=len(tags.isolated),
+                    discarded_field_declarations=len(unused),
+                )
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
@@ -3216,7 +3226,11 @@ class _FlatGraph(_FormResources):
             self.add(self.optional)
             for page, index, ref in evidence.screen_only:
                 self._bytes(b"W", str((page, index, ref)).encode("ascii"))
-        for count in (evidence.alternate_names, evidence.discarded_widget_lists):
+        for count in (
+            evidence.alternate_names,
+            evidence.discarded_widget_lists,
+            evidence.discarded_field_declarations,
+        ):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
         for entry in markers:
@@ -3920,6 +3934,7 @@ class _StaticOwnership:
         self.containers = set()
         self.widget_lists = set()
         self.detached_lists = {}
+        self.unused_fields = {}
         self.expected = {}
         self.visited = set()
 
@@ -4042,8 +4057,78 @@ class _StaticOwnership:
                 _static_check(members not in self.detached_lists, "duplicate static widget list")
                 self.detached_lists[members] = obj.objgen
 
+    def unused_field(self, written, obj):
+        # The raw walk visits all members as usual. This is a provisional
+        # edge only, until every current incoming reference has been counted.
+        error = "unaccounted field or action in static copy"
+        children = written.get(b"/Kids")
+        _static_check(
+            isinstance(obj, pikepdf.Dictionary)
+            and obj.is_indirect
+            and written.keys() == {b"/FT", b"/Ff", b"/T", b"/TU", b"/DA", b"/Kids"}
+            and written[b"/FT"] == b"/Tx"
+            and isinstance(children, list)
+            and len(children) == 1
+            and isinstance(children[0], _RawRef)
+            and all(
+                isinstance(obj.get(k), pikepdf.String)
+                and not obj[k].is_indirect
+                and 0 < len(bytes(obj[k])) <= 1024
+                for k in ("/T", "/TU", "/DA")
+            ),
+            error,
+        )
+        target = _strict_ref_pair(children[0])
+        _static_check(
+            target in self.blanks
+            and target in self.linked
+            and target in self.terminals
+            and target not in self.unused_fields,
+            error,
+        )
+        # The live field walk separately proves root membership, the page
+        # slot and literal flags. Never inherit from this edge.
+        widget = self.pdf.get_object(target)
+        _static_check(
+            _static_keys(widget)
+            <= {
+                "/Type",
+                "/Subtype",
+                "/F",
+                "/P",
+                "/Rect",
+                "/MK",
+                "/StructParent",
+                "/FT",
+                "/T",
+                "/TU",
+                "/Ff",
+                "/DA",
+            }
+            and widget.get("/FT") == pikepdf.Name.Tx
+            and _integer(widget.get("/F")) == 4
+            and _integer(widget.get("/Ff")) == _static_integer(obj, written, "/Ff")
+            and isinstance(widget.get("/DA"), pikepdf.String)
+            and not widget.DA.is_indirect
+            and bytes(widget.DA) == bytes(obj.DA)
+            and (
+                "/MK" not in widget
+                or isinstance(widget.MK, pikepdf.Dictionary)
+                and not widget.MK.is_indirect
+                and not _static_keys(widget.MK)
+            ),
+            error,
+        )
+        self.unused_fields[target] = obj.objgen
+
     def verify(self, incoming):
         detached = {w for members in self.detached_lists for w in members}
+        _static_check(
+            detached.isdisjoint(self.unused_fields)
+            and all(not incoming[r] for r in self.unused_fields.values()),
+            "unverified unused field ownership",
+        )
+        detached.update(self.unused_fields)
         _static_check(
             all(not incoming[r] for r in self.detached_lists.values())
             and self.visited == self.expected.keys()
@@ -4833,6 +4918,8 @@ class _StaticCopy:
             )
         if ref in self.ownership.fields:
             self._field(written, obj)
+        elif not self.saved and b"/FT" in written:
+            self.ownership.unused_field(written, obj)
         else:
             _static_check(
                 not written.keys() & {b"/AA", b"/FT"}

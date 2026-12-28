@@ -163,7 +163,12 @@ class StaticLoss:
     - `fields`: Number of terminal fields, including their editable values.
     - `widgets`: Number of removed widgets.
     - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
-    - `alternate_names`: Lost /TU declarations, including tooltip and accessibility labels.
+    - `alternate_names`: Lost /TU declarations in the live form, including
+      tooltips and accessibility labels.
+    - `discarded_field_declarations`: Unused text declarations outside the form
+      that pointed to independently verified blank widgets.
+    - `discarded_field_alternate_names`: Lost /TU labels on those declarations.
+      Each accepted unused declaration has one. Neither count includes live fields.
     - `unlinked_widgets`: Widgets on tagged pages without a logical association.
       The copy introduces no reading position for them.
     - `field_actions`: Triggers on separate fields in input object order,
@@ -200,6 +205,8 @@ class StaticLoss:
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
     screen_only_widgets: tuple[AnnotationRef, ...] = ()
+    discarded_field_declarations: int = 0
+    discarded_field_alternate_names: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -214,6 +221,8 @@ class StaticLoss:
             self.discarded_widget_lists,
             self.discarded_empty_extensions,
             self.isolated_text_slots,
+            self.discarded_field_declarations,
+            self.discarded_field_alternate_names,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -221,6 +230,9 @@ class StaticLoss:
             min(counts) < 0
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
+            or self.discarded_field_declarations != self.discarded_field_alternate_names
+            or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
+            or (self.discarded_field_declarations and self.unlinked_widgets)
             or self.discarded_widget_lists > self.widgets
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
@@ -918,11 +930,22 @@ def flattened(
                         raise FlattenFailedError(detail="changed static marker owner")
                     previous = position
                     normalized.append(_widget_ref(item.page, item.annotation, item.widget))
+                unused = written.static.discarded_field_declarations
+                blanks = sum(w.artwork is None for w in placements)
+                fields_count = len({w.owner for w in placements})
+                if (
+                    type(unused) is not int
+                    or not 0 <= unused <= min(blanks, fields_count)
+                    or (unused and written.static.unlinked)
+                ):
+                    raise FlattenFailedError(detail="invalid unused field count")
                 loss = StaticLoss(
+                    discarded_field_declarations=unused,
+                    discarded_field_alternate_names=unused,
                     normalized_markers=tuple(normalized),
-                    fields=len({w.owner for w in placements}),
+                    fields=fields_count,
                     widgets=len(placements),
-                    blank_widgets=sum(w.artwork is None for w in placements),
+                    blank_widgets=blanks,
                     alternate_names=written.static.alternate_names,
                     unlinked_widgets=len(placements) if written.static.unlinked else 0,
                     field_actions=field_actions,

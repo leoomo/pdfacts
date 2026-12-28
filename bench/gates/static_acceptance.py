@@ -560,6 +560,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
+    check_no_field_records(answer.data)
     if structure_ids(data) != structure_ids(answer.data):
         raise VerificationError("a structure identifier changed its logical position or role")
     loss = answer.static_loss
@@ -585,6 +586,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             for ref in loss.normalized_markers
         ],
         "discarded_widget_lists": loss.discarded_widget_lists,
+        "discarded_field_declarations": loss.discarded_field_declarations,
+        "discarded_field_alternate_names": loss.discarded_field_alternate_names,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
         "screen_only_widgets": [
@@ -702,9 +705,20 @@ def walk_references(pdf) -> set:
     return referenced
 
 
+def check_no_field_records(data: bytes) -> None:
+    """A public empty field list cannot detect unreachable declarations."""
+    with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
+        if "/AcroForm" in pdf.Root or any(
+            isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream))
+            and ("/FT" in obj or obj.get("/Subtype") == qpdf_engine.Name.Widget)
+            for obj in pdf.objects
+        ):
+            raise VerificationError("a static copy retained a field or widget record")
+
+
 def annotation_losses(data: bytes) -> dict[str, int]:
-    """Count unlinked widget slots in tagged inputs and unused copies of
-    complete widget lists. A referenced array can never be a detached copy.
+    """Count unlinked widget slots and independently identify unused
+    copies of page lists and field records outside the live form.
     """
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
@@ -720,6 +734,34 @@ def annotation_losses(data: bytes) -> dict[str, int]:
             if widgets and len(widgets) == len(entries):
                 wanted.add(tuple(w.objgen for w in widgets))
         referenced = walk_references(pdf)
+        roots = {field.objgen for field in pdf.Root.AcroForm.Fields}
+        targets = set()
+        labels = 0
+        # Independently inventory every current field dictionary without
+        # an incoming reference, even if stored outside the catalog graph.
+        for obj in pdf.objects:
+            if (
+                not isinstance(obj, qpdf_engine.Dictionary)
+                or obj.objgen in referenced
+                or "/FT" not in obj
+            ):
+                continue
+            kids = obj.get("/Kids")
+            if (
+                obj.FT != qpdf_engine.Name.Tx
+                or not isinstance(kids, qpdf_engine.Array)
+                or kids.is_indirect
+                or len(kids) != 1
+                or not isinstance(kids[0], qpdf_engine.Dictionary)
+                or kids[0].objgen not in roots
+                or kids[0].objgen in targets
+                or kids[0].get("/Subtype") != qpdf_engine.Name.Widget
+                or "/AP" in kids[0]
+                or "/StructParent" not in kids[0]
+            ):
+                raise VerificationError("unexpected unused field reference")
+            targets.add(kids[0].objgen)
+            labels += int("/TU" in obj)
         detached = sum(
             1
             for obj in pdf.objects
@@ -729,7 +771,12 @@ def annotation_losses(data: bytes) -> dict[str, int]:
             and all(getattr(child, "is_indirect", False) for child in obj)
             and tuple(child.objgen for child in obj) in wanted
         )
-    return {"unlinked_widgets": unlinked, "discarded_widget_lists": detached}
+    return {
+        "unlinked_widgets": unlinked,
+        "discarded_widget_lists": detached,
+        "discarded_field_declarations": len(targets),
+        "discarded_field_alternate_names": labels,
+    }
 
 
 def same_copy(first: bytes, second: bytes) -> str | None:

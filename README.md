@@ -547,6 +547,9 @@ result = pdfacts.EditSession(data).add(operation).apply()
 loss = result.static_loss
 assert loss is not None
 print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.unlinked_widgets)
+if loss.discarded_field_declarations:
+    print("Unused field records removed", loss.discarded_field_declarations)
+    print("Unused field labels lost", loss.discarded_field_alternate_names)
 if loss.isolated_text_slots:
     print("Empty text positions preserved", loss.isolated_text_slots)
 if loss.discarded_empty_extensions:
@@ -571,6 +574,13 @@ names and widgets without logical links on tagged pages. The first loop
 identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork.
+
+A file can also contain old field descriptions that point to live
+blank text boxes. Static mode can drop a description when nothing
+references it, the styles agree and it has no value or action.
+The two extra counts report these records and their lost labels
+separately. The live field count and its labels exclude the old records.
+No name or value from them supplies content for the copy.
 
 Static mode can draw a gray hairline along the boundary of a plain,
 printable checkbox explicitly set to `Off` when its normal Off artwork

@@ -1038,6 +1038,8 @@ def test_a_stream_payload_is_not_an_incoming_reference():
     objects[23] = b"[6 0 R 5 0 R]"
     assert gate.annotation_losses(build(objects, 1)) == {
         "discarded_widget_lists": 1,
+        "discarded_field_declarations": 0,
+        "discarded_field_alternate_names": 0,
         "unlinked_widgets": 0,
     }
 
