@@ -627,6 +627,11 @@ with pdfacts.open(result.data) as copy:
     preview = copy.pages[0].render(scale=2)
 ```
 
+Before distributing a saved static copy, you can [compare it with the
+original](bench/README.md#review-one-static-copy) from a development
+checkout. This optional check compares display and print at four scales.
+A successful write alone does not establish visual agreement.
+
 The counts cover terminal fields, widgets, verified blanks, alternate
 names and widgets without logical links on tagged pages. A
 `normalized_markers` entry identifies an empty text marker that gained

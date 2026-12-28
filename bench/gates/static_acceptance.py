@@ -2207,7 +2207,169 @@ def _static_artwork_failures(visual: dict, scales: Sequence[float]) -> list[str]
     return failures
 
 
-def _static_totals(records: list[dict]) -> None:
+def verify_visuals(
+    data: bytes, key: str, records: dict, receipt: dict, scales: Sequence[float]
+) -> None:
+    """Verify one input's mode results, sharing only complete control comparisons."""
+    failures = receipt["failures"]
+    for mode, record in records.items():
+        if record["outcome"] != "success":
+            continue
+        sizes = record.get("_sizes", ())
+        if not sizes or len(sizes) != record.get("pages"):
+            failures.append(f"{mode} {key}: incomplete page geometry")
+            continue
+        try:
+            original_control = inert_control(data, record)
+            copy_control = inert_control(record["_data"], {"actions": []})
+        except VerificationError as error:
+            receipt["gaps"].append(f"{mode} {key}: no verified control: {error}")
+            continue
+        except pdfacts.PdfactsError as error:
+            receipt["gaps"].append(
+                f"{mode} {key}: no verified control: the library raised {type(error).__name__}"
+            )
+            continue
+        except Exception as error:  # noqa: BLE001 - recorded by type
+            receipt["gaps"].append(
+                f"{mode} {key}: no verified control: unexpected {type(error).__name__}"
+            )
+            continue
+        # Both sides are compared against the files they were built from,
+        # before any rendering or reuse of a computed visual: the
+        # inerting moved nothing a rendering can see, and every page and
+        # annotation was visited. A control that fails this is a fault
+        # of the inerting, not a gap.
+        try:
+            record["integrity"] = {
+                "original": rendering_untouched(data, original_control, record),
+                "copy": rendering_untouched(record["_data"], copy_control),
+            }
+            screen = set()
+            print_control = None
+            if mode == "static":
+                drawn = {(i, j) for i, j, _, _ in record["generated"]}
+                blanks = verify_overlay(original_control, drawn)
+                screen = {(i, j) for i, j, _, _ in record["loss"]["screen_only_widgets"]}
+                if screen:
+                    print_control = _print_control(original_control, screen, blanks, drawn)
+                if len(blanks) != record.get("loss", {}).get("blank_widgets"):
+                    raise VerificationError("inconsistent omission count")
+                if blanks:
+                    report = compare_omissions(
+                        original_control,
+                        blanks,
+                        scales,
+                        screen=screen,
+                        print_control=print_control,
+                        generated=drawn,
+                    )
+                    receipt["omissions"][key] = report
+                    _check_omissions(report, blanks, scales, sizes)
+        except VerificationError as error:
+            failures.append(f"{mode} {key}: control verification failed: {error}")
+            continue
+        except pdfacts.PdfactsError as error:
+            failures.append(
+                f"{mode} {key}: the library raised {type(error).__name__}"
+                " while checking the control"
+            )
+            continue
+        except Exception as error:  # noqa: BLE001 - recorded by type
+            failures.append(
+                f"{mode} {key}: unexpected {type(error).__name__} while checking the control"
+            )
+            continue
+        if mode == "static":
+            # The anchor: flattening the original-side control gives the
+            # copy-side control's graph — both sides carry the same
+            # inerting, so the navigation each retains is stripped alike
+            # before the comparison.
+            try:
+                copied = (
+                    pdfacts.EditSession(original_control)
+                    .add(pdfacts.FlattenForms(mode="static"))
+                    .apply()
+                )
+                how = same_copy(copied.data, copy_control)
+            except pdfacts.PdfactsError as error:
+                failures.append(
+                    f"{mode} {key}: the library raised {type(error).__name__}"
+                    " while copying the control"
+                )
+                continue
+            if how is None:
+                failures.append(f"{mode} {key}: the control does not copy to the same bytes")
+                continue
+            record["control copy"] = how
+        if sha(record["_data"]) != record["output"]:
+            failures.append(f"{mode} {key}: public output hash mismatch")
+            continue
+        marker = f"{sha(original_control)}:{sha(copy_control)}"
+        if print_control is not None:
+            marker += f":print:{sha(print_control)}"
+        cached = receipt["visuals"].get(marker)
+        try:
+            if cached is not None:
+                if missing := _missing_views(cached, sizes, scales):
+                    receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing)}")
+                    continue
+                if record["output"] not in cached["public outputs"]:
+                    measurements = _public_view(record["_data"], copy_control, scales)
+                    _record_public(cached, record["output"], measurements, scales)
+                record["visual"] = marker
+                continue
+            facts = page_facts(original_control, screen)
+            generated = [set() for _ in facts]
+            for page, position, _, _ in record["generated"]:
+                generated[page].add(position)
+            visual = compare_visual(
+                original_control,
+                copy_control,
+                record["_data"],
+                facts,
+                generated,
+                scales,
+                print_control=print_control,
+            )
+        except VerificationError as error:
+            if cached is not None:
+                failures.append(f"{mode} {key}: {error}")
+            else:
+                receipt["gaps"].append(f"{mode} {key}: {error}")
+            continue
+        except pdfacts.PdfactsError as error:
+            failures.append(
+                f"{mode} {key}: the library raised {type(error).__name__} while comparing"
+            )
+            continue
+        except Exception as error:  # noqa: BLE001 - recorded by type
+            failures.append(f"{mode} {key}: unexpected {type(error).__name__} while comparing")
+            continue
+        failures.extend(f"{mode} {key}: {one}" for one in visual.pop("failures"))
+        for one in visual.pop("findings", []):
+            receipt.setdefault("findings", []).append(f"{mode} {key}: {one}")
+        missing_results = _missing_views(visual, sizes, scales)
+        if missing_results:
+            receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
+            continue
+        try:
+            _record_public(visual, record["output"], visual["scales"], scales)
+        except VerificationError as error:
+            failures.append(f"{mode} {key}: {error}")
+            continue
+        visual["control"] = "constructed" if mode == "static" else "input"
+        receipt["visuals"][marker] = visual
+        record["visual"] = marker
+
+    # The same control pair may have been measured for an ordinary
+    # call. Findings belong to the pair, acceptance to each static copy.
+    if (marker := records["static"].get("visual")) is not None:
+        visual = receipt["visuals"][marker]
+        failures.extend(f"static {key}: {one}" for one in _static_artwork_failures(visual, scales))
+
+
+def print_static_totals(records: list[dict]) -> None:
     """Summarize verified disclosures without printing any source positions."""
     totals = Counter()
     names = [field.name for field in dataclasses.fields(pdfacts.StaticLoss)]
@@ -2260,13 +2422,18 @@ def _coverage(receipt: dict) -> None:
     ]
     if not static:
         return
-    _static_totals(static)
+    print_static_totals(static)
+    print_regions(static, receipt["visuals"], receipt["options"]["scales"])
+
+
+def print_regions(static: list[dict], visuals: dict, scales: Sequence[float]) -> None:
+    """Print measured region totals without identifying a document or its controls."""
     for view, label in (("scales", "display"), ("print scales", "print")):
-        for scale in receipt["options"]["scales"]:
+        for scale in scales:
             total = Counter()
             peak = 0
             for record in static:
-                counts = receipt["visuals"][record["visual"]][view][str(scale)]
+                counts = visuals[record["visual"]][view][str(scale)]
                 total.update(counts)
                 peak = max(peak, counts["max channel"])
             print(
@@ -2417,7 +2584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "visuals": {},
         "omissions": {},
         "gaps": [],
-        "failures": [],
+        "failures": failures,
         "findings": [],
         "problems": [],
         "complete": False,
@@ -2508,165 +2675,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key, entry in receipt["inputs"].items():
         if entry["group"] != "eligible":
             continue
-        data = inputs[key]
-        for mode in MODES:
-            record = entry["modes"][mode]
-            if record["outcome"] != "success":
-                continue
-            sizes = record.get("_sizes", ())
-            if not sizes or len(sizes) != record.get("pages"):
-                failures.append(f"{mode} {key}: incomplete page geometry")
-                continue
-            try:
-                original_control = inert_control(data, record)
-                copy_control = inert_control(record["_data"], {"actions": []})
-            except VerificationError as error:
-                receipt["gaps"].append(f"{mode} {key}: no verified control: {error}")
-                continue
-            except pdfacts.PdfactsError as error:
-                receipt["gaps"].append(
-                    f"{mode} {key}: no verified control: the library raised {type(error).__name__}"
-                )
-                continue
-            except Exception as error:  # noqa: BLE001 - recorded by type
-                receipt["gaps"].append(
-                    f"{mode} {key}: no verified control: unexpected {type(error).__name__}"
-                )
-                continue
-            # Both sides are compared against the files they were built from,
-            # before any rendering or reuse of a computed visual: the
-            # inerting moved nothing a rendering can see, and every page and
-            # annotation was visited. A control that fails this is a fault
-            # of the inerting, not a gap.
-            try:
-                record["integrity"] = {
-                    "original": rendering_untouched(data, original_control, record),
-                    "copy": rendering_untouched(record["_data"], copy_control),
-                }
-                screen = set()
-                print_control = None
-                if mode == "static":
-                    drawn = {(i, j) for i, j, _, _ in record["generated"]}
-                    blanks = verify_overlay(original_control, drawn)
-                    screen = {(i, j) for i, j, _, _ in record["loss"]["screen_only_widgets"]}
-                    if screen:
-                        print_control = _print_control(original_control, screen, blanks, drawn)
-                    if len(blanks) != record.get("loss", {}).get("blank_widgets"):
-                        raise VerificationError("inconsistent omission count")
-                    if blanks:
-                        report = compare_omissions(
-                            original_control,
-                            blanks,
-                            scales,
-                            screen=screen,
-                            print_control=print_control,
-                            generated=drawn,
-                        )
-                        receipt["omissions"][key] = report
-                        _check_omissions(report, blanks, scales, sizes)
-            except VerificationError as error:
-                failures.append(f"{mode} {key}: control verification failed: {error}")
-                continue
-            except pdfacts.PdfactsError as error:
-                failures.append(
-                    f"{mode} {key}: the library raised {type(error).__name__}"
-                    " while checking the control"
-                )
-                continue
-            except Exception as error:  # noqa: BLE001 - recorded by type
-                failures.append(
-                    f"{mode} {key}: unexpected {type(error).__name__} while checking the control"
-                )
-                continue
-            if mode == "static":
-                # The anchor: flattening the original-side control gives the
-                # copy-side control's graph — both sides carry the same
-                # inerting, so the navigation each retains is stripped alike
-                # before the comparison.
-                try:
-                    copied = (
-                        pdfacts.EditSession(original_control)
-                        .add(pdfacts.FlattenForms(mode="static"))
-                        .apply()
-                    )
-                    how = same_copy(copied.data, copy_control)
-                except pdfacts.PdfactsError as error:
-                    failures.append(
-                        f"{mode} {key}: the library raised {type(error).__name__}"
-                        " while copying the control"
-                    )
-                    continue
-                if how is None:
-                    failures.append(f"{mode} {key}: the control does not copy to the same bytes")
-                    continue
-                record["control copy"] = how
-            if sha(record["_data"]) != record["output"]:
-                failures.append(f"{mode} {key}: public output hash mismatch")
-                continue
-            marker = f"{sha(original_control)}:{sha(copy_control)}"
-            if print_control is not None:
-                marker += f":print:{sha(print_control)}"
-            cached = receipt["visuals"].get(marker)
-            try:
-                if cached is not None:
-                    if missing := _missing_views(cached, sizes, scales):
-                        receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing)}")
-                        continue
-                    if record["output"] not in cached["public outputs"]:
-                        measurements = _public_view(record["_data"], copy_control, scales)
-                        _record_public(cached, record["output"], measurements, scales)
-                    record["visual"] = marker
-                    continue
-                facts = page_facts(original_control, screen)
-                generated = [set() for _ in facts]
-                for page, position, _, _ in record["generated"]:
-                    generated[page].add(position)
-                visual = compare_visual(
-                    original_control,
-                    copy_control,
-                    record["_data"],
-                    facts,
-                    generated,
-                    scales,
-                    print_control=print_control,
-                )
-            except VerificationError as error:
-                if cached is not None:
-                    failures.append(f"{mode} {key}: {error}")
-                else:
-                    receipt["gaps"].append(f"{mode} {key}: {error}")
-                continue
-            except pdfacts.PdfactsError as error:
-                failures.append(
-                    f"{mode} {key}: the library raised {type(error).__name__} while comparing"
-                )
-                continue
-            except Exception as error:  # noqa: BLE001 - recorded by type
-                failures.append(f"{mode} {key}: unexpected {type(error).__name__} while comparing")
-                continue
-            failures.extend(f"{mode} {key}: {one}" for one in visual.pop("failures"))
-            for one in visual.pop("findings", []):
-                receipt.setdefault("findings", []).append(f"{mode} {key}: {one}")
-            missing_results = _missing_views(visual, sizes, scales)
-            if missing_results:
-                receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
-                continue
-            try:
-                _record_public(visual, record["output"], visual["scales"], scales)
-            except VerificationError as error:
-                failures.append(f"{mode} {key}: {error}")
-                continue
-            visual["control"] = "constructed" if mode == "static" else "input"
-            receipt["visuals"][marker] = visual
-            record["visual"] = marker
-
-        # The same control pair may have been measured for an ordinary
-        # call. Findings belong to the pair, acceptance to each static copy.
-        if (marker := entry["modes"]["static"].get("visual")) is not None:
-            visual = receipt["visuals"][marker]
-            failures.extend(
-                f"static {key}: {one}" for one in _static_artwork_failures(visual, scales)
-            )
+        verify_visuals(inputs[key], key, entry["modes"], receipt, scales)
 
     baseline = comparisons.get("baseline")
     if baseline is not None:
@@ -2701,7 +2710,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         problems.extend(receipt["proof receipts"])
 
     receipt["problems"] = problems
-    receipt["failures"] = failures
     regressions = 0
     for name in ("comparison", "regression"):
         if name in receipt:
