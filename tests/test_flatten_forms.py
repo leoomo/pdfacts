@@ -129,18 +129,22 @@ def test_transformed_appearance_shared_resources_page_graphics_and_annotations()
         assert set(doc.Root.Pages.Resources.XObject.keys()) == {"/PdfactsW0", "/Inner"}
 
 
-def test_mixed_filled_document_and_cross_page_radio():
-    objects = _form(MULTI)
+def filled_form(flags=MULTI, *, split=False):
+    objects = _form(flags, split=split)
     objects[30] = objects[30].replace(b"/Subtype /Widget", b"/Subtype /Widget /F 4")
     session = p.EditSession(build(objects, 1))
     for op in [
-        p.Fill(REF, (A, C)),
+        p.Fill(REF, (A, C) if flags == MULTI else (C,)),
         p.Fill(CHECK, True),
         p.Fill(GROUP, EAST),
         p.Fill(TEXT, "Ready"),
     ]:
         session.add(op)
-    interactive = session.apply().data
+    return session.apply().data
+
+
+def test_mixed_filled_document_and_cross_page_radio():
+    interactive = filled_form()
     flat = _flat(interactive)
     with p.open(flat) as doc:
         assert not p.fields(doc)
