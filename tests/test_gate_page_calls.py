@@ -396,3 +396,26 @@ def test_reading_metadata_stays_at_its_original_position(change):
     else:
         with pytest.raises(gate.VerificationError, match="reading metadata"):
             gate.verify_placements(data, changed)
+
+
+@pytest.mark.parametrize("size", [0, 1, 3])
+def test_unlinked_widgets_preserve_unused_parent_slots(size):
+    import pikepdf as q
+
+    from test_flatten_static_blank import snapshot
+    from test_gate_retained_resources import changed
+    from test_static_pipeline import nested
+
+    o = nested()
+    o[20] = o[20].replace(b"[21 0 R]", b"[21 0 R null null]")
+    data = build(o, 1)
+    result = snapshot(data)
+    gate.verify_placements(data, result)
+
+    def resize(doc):
+        nums = doc.Root.StructTreeRoot.ParentTree.Nums
+        assert list(nums[1])[1:] == [None, None]
+        nums[1] = q.Array([nums[1][0], *([None] * size)])
+
+    with pytest.raises(gate.VerificationError, match="parent slots"):
+        gate.verify_placements(data, changed(result, resize))

@@ -236,7 +236,7 @@ def _page_marks(pdf):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
-        return {}, {}, ()
+        return {}, {}, {}, ()
     rows = _parents(tree)
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
@@ -245,6 +245,7 @@ def _page_marks(pdf):
     marks = _logical_marks(elements, anchors, rows)
     detached = {}
     slots = {}
+    holes = {}
     seen_keys = set()
     for index, page in enumerate(pdf.pages):
         key = page.obj.get("/StructParents")
@@ -252,9 +253,13 @@ def _page_marks(pdf):
         seen_keys.add(key)
         row = rows.get(key)
         _require(isinstance(row, qpdf_engine.Array), "invalid page row")
+        # Replacements only append non-null owners. Preserve all original
+        # gaps, including trailing ones on pages without linked widgets.
+        holes[index, key] = gaps = []
         missing = set()
         for mcid, elem in enumerate(row):
             if elem is None:
+                gaps.append(mcid)
                 continue
             missing.add(mcid)
             address = index, key, mcid
@@ -311,7 +316,7 @@ def _page_marks(pdf):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    return slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors)
+    return holes, slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors)
 
 
 def _reading_metadata(pdf, tree, elements, detached, anchors):
@@ -644,8 +649,9 @@ def verify_placements(data, answer):
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         if answer.static_loss is not None:
-            slots, original, metadata = _page_marks(src)
-            saved_slots, saved, saved_metadata = _page_marks(dst)
+            holes, slots, original, metadata = _page_marks(src)
+            saved_holes, saved_slots, saved, saved_metadata = _page_marks(dst)
+            _require(holes == saved_holes, "changed unused parent slots")
             _require(slots == saved_slots, "changed isolated text slots")
             _require(metadata == saved_metadata, "changed detached page marks or reading metadata")
             # _placement_marks checked each added MCID at its actual logical
