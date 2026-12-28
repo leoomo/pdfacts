@@ -236,7 +236,7 @@ def _page_marks(pdf):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
-        return {}, {}, {}, ()
+        return {}, {}, {}, (), set()
     rows = _parents(tree)
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
@@ -246,6 +246,7 @@ def _page_marks(pdf):
     detached = {}
     slots = {}
     holes = {}
+    artifacts = set()
     seen_keys = set()
     for index, page in enumerate(pdf.pages):
         key = page.obj.get("/StructParents")
@@ -285,8 +286,23 @@ def _page_marks(pdf):
                 properties = node.Resources.Properties[str(properties)]
             if "/MCID" in properties:
                 mcid = properties.MCID
-                _require(type(mcid) is int and mcid in missing, "unexpected physical mark")
-                owner = detached.get((index, key, mcid))
+                _require(type(mcid) is int and 0 <= mcid < len(row), "unexpected physical mark")
+                address = index, key, mcid
+                if row[mcid] is None:
+                    roles = tree.get("/RoleMap", {})
+                    _require(
+                        tag == qpdf_engine.Name.Artifact
+                        and isinstance(item.operands[1], qpdf_engine.Dictionary)
+                        and {k for k, _ in properties.items()} == {"/MCID"}
+                        and roles.get("/Artifact") == qpdf_engine.Name.P
+                        and not any(k in roles for k in ("/P", "/Span", "/Sect"))
+                        and address not in artifacts,
+                        "unexpected physical mark at empty artifact position",
+                    )
+                    artifacts.add(address)
+                    continue
+                _require(mcid in missing, "unexpected physical mark")
+                owner = detached.get(address)
                 if tag == qpdf_engine.Name.Artifact or (
                     owner is not None and owner.get("/S") == qpdf_engine.Name.Artifact
                 ):
@@ -317,7 +333,8 @@ def _page_marks(pdf):
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
     links = _annotation_links(pdf, elements, rows, rows.keys() - seen_keys)
-    return holes, slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors, links)
+    metadata = _reading_metadata(pdf, tree, elements, detached, anchors, links)
+    return holes, slots, marks, metadata, artifacts
 
 
 def _object_references(elements):
@@ -692,10 +709,13 @@ def verify_placements(data, answer):
         _require(len(src.pages) == len(dst.pages), "page count changed")
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
-        holes, slots, original, metadata = _page_marks(src)
-        saved_holes, saved_slots, saved, saved_metadata = _page_marks(dst)
+        holes, slots, original, metadata, artifacts = _page_marks(src)
+        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts = _page_marks(dst)
         _require(holes == saved_holes, "changed unused parent slots")
         _require(slots == saved_slots, "changed isolated text slots")
+        _require(artifacts == saved_artifacts, "changed unowned artifact positions")
+        count = answer.static_loss.unowned_artifacts if answer.static_loss is not None else 0
+        _require(type(count) is int and count == len(artifacts), "wrong unowned artifact count")
         _require(metadata == saved_metadata, "changed detached page marks or reading metadata")
         # _placement_marks checked each added MCID at its actual logical
         # position. All remaining references must be carried over exactly.

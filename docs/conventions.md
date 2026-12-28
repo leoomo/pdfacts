@@ -3693,6 +3693,23 @@ named property list, second owner or additional reference for the slot.
 Verify the same bindings on reopen. The rules for logical content,
 detached text and figures, and the other flattening modes are unchanged.
 
+### Numbered artifacts at null parent positions
+
+On the post-1.0 branch (#535, approved 2026-12-28), static copies can
+also preserve an existing numbered page artifact with no owner. Require
+the same direct property dictionary and literal role mapping as above.
+The ID must occur once on that page, at an explicit null within the
+original page array. Reject shared parent index containers, unresolved
+references, other physical uses on that page and any logical claim.
+Another page may use the same number independently.
+
+Keep the drawing and null in place. Append any new widget marks after
+the full original array. Compare the page positions, parent keys and
+IDs again on reopen. Report the number of these marks in
+`StaticLoss.unowned_artifacts`, zero when absent. This preserves the
+original structure defect without creating a reading position. Unmarked
+nulls and artifacts with existing owners do not contribute to this count.
+
 ### Isolated text positions in static copies
 
 On the post-1.0 branch (#471, approved 2026-12-28), a page parent

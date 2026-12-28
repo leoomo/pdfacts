@@ -53,6 +53,7 @@ def marked():
         discarded_field_alternate_names=0,
         discarded_empty_extensions=0,
         isolated_text_slots=0,
+        unowned_artifacts=0,
         screen_only_widgets=[],
         normalized_markers=[widget(1, 6)],
         field_actions=[

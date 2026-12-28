@@ -680,6 +680,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_field_alternate_names": loss.discarded_field_alternate_names,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
+        "unowned_artifacts": loss.unowned_artifacts,
         "screen_only_widgets": [
             [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
             for ref in loss.screen_only_widgets

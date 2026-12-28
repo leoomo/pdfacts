@@ -2161,6 +2161,7 @@ class StaticLoss:
     discarded_field_declarations: int = 0
     discarded_field_alternate_names: int = 0
     discarded_widget_dates: int = 0
+    unowned_artifacts: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2192,6 +2193,8 @@ What a static snapshot removes and which navigation it preserves.
   omitted with the form, from 0 to 16. Their names are not reported.
 - `isolated_text_slots`: Preserved parent array positions for isolated
   text spans with no page mark. The copy leaves this structure defect in place.
+- `unowned_artifacts`: Numbered page decorations preserved at empty
+  parent positions. The copy leaves these marks outside the reading order.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
   layer, in page and annotation order. A reader that ignores the layer's
   print settings may print this artwork.

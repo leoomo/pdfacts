@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static copies preserve numbered page decorations at verified empty
+  positions in the structure index. `StaticLoss.unowned_artifacts`
+  reports how many such marks remain outside the reading order (#535).
+
 - Static flattening refusals distinguish pushbuttons, signature fields
   and unknown field types by position. Flag and overlap failures locate
   the affected annotations, including conflicts involving the clearance

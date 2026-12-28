@@ -440,7 +440,9 @@ parent and page references by position. Compare child counts and array
 shape separately from the planned widget replacements. Preserve every
 unused parent slot by page, key and index, including trailing gaps on
 pages without linked widgets. Count isolated empty text positions
-separately. The gate does not judge the meaning
+separately. For numbered artifacts at empty slots, independently match
+each direct page mark to its page, key and slot on both reads. Compare
+the exact set of positions and the reported count. The gate does not judge the meaning
 of tags or decide whether a saved appearance expresses the field value.
 
 For each static success, check the inert input before accepting a new

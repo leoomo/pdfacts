@@ -1342,6 +1342,7 @@ class QpdfDocument:
                 evidence = replace(
                     evidence,
                     isolated_text_slots=len(tags.isolated),
+                    unowned_artifacts=len(tags.unowned_artifacts),
                     discarded_field_declarations=len(unused),
                 )
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
@@ -3248,16 +3249,25 @@ class _FlatGraph(_FormResources):
 
         # Bind the actual gaps again on reopen. Object numbers may change,
         # but their page positions, parent keys and slots must not.
-        isolated = tags.isolated if tags is not None else set()
-        _static_check(
-            type(evidence.isolated_text_slots) is int
-            and evidence.isolated_text_slots == len(isolated),
-            "changed isolated text slot count",
-        )
-        for position in sorted(isolated):
-            self.digest.update(b"IsolatedText")
-            for number in position:
-                self.digest.update(number.to_bytes(4))
+        for label, count, positions, error in (
+            (
+                b"IsolatedText",
+                evidence.isolated_text_slots,
+                tags.isolated if tags else (),
+                "changed isolated text slot count",
+            ),
+            (
+                b"UnownedArtifact",
+                evidence.unowned_artifacts,
+                tags.unowned_artifacts if tags else (),
+                "changed unowned artifact count",
+            ),
+        ):
+            _static_check(type(count) is int and count == len(positions), error)
+            for position in sorted(positions):
+                self.digest.update(label)
+                for number in position:
+                    self.digest.update(number.to_bytes(4))
         count = evidence.discarded_empty_extensions
         _static_check(type(count) is int and 0 <= count <= MAX_EMPTY_EXTENSIONS)
         self.digest.update(b"EmptyExtensions" + bytes([count]))
@@ -4919,7 +4929,7 @@ class _StaticCopy:
     def _dictionary(self, written, obj):
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
-        if self.tags is not None and self.tags.artifacts:
+        if self.tags is not None:
             if ref in self.tags.artifacts:
                 _tag_check(
                     isinstance(written.get(b"/K"), _RawNumber)
@@ -4931,10 +4941,13 @@ class _StaticCopy:
                 ref == self.tags.tree.objgen and self.storage.roles is None
             ):
                 roles = written if ref == self.storage.roles else written.get(b"/RoleMap")
-                _tag_check(
+                self.tags.artifact_mapping = (
                     isinstance(roles, dict)
                     and roles.get(b"/Artifact") == b"/P"
-                    and not roles.keys() & {b"/P", b"/Span", b"/Sect"},
+                    and not roles.keys() & {b"/P", b"/Span", b"/Sect"}
+                )
+                _tag_check(
+                    not self.tags.artifacts or self.tags.artifact_mapping,
                     "invalid detached artifact mapping",
                 )
         if ref == self.storage.roles:
@@ -5793,6 +5806,10 @@ class _FlatTags:
         self.detached = {}
         self.detached_marks = {}
         self.artifacts = set()
+        self.artifact_mapping = False
+        self.unowned_artifacts = set()
+        self.parent_containers = set()
+        self.original_lengths = {}
         self.positions = pages
         self.single_spans = {}
         self.isolated = set()
@@ -5845,6 +5862,9 @@ class _FlatTags:
             claimed.add(key)
             self.page_keys[ref] = key
             self.marked[ref] = set()
+            self.original_lengths[ref] = len(row)
+            if row.is_indirect:
+                self.parent_containers.add(row.objgen)
             self._spend(len(row))
             for mcid, elem in enumerate(row):
                 if elem is not None:
@@ -6074,6 +6094,38 @@ class _FlatTags:
         ):
             self.single_spans.setdefault(obj.Pg.objgen, set()).add(obj.K)
 
+    def record_mark(self, page, tag, operand, props, marked, incoming):
+        """Match one physical ID to its page slot, including existing defects."""
+        mcid = _tag_key(props.MCID)
+        error = "unexpected or repeated marked content ID"
+        _tag_check(page is not None and mcid not in marked, error)
+        marked.add(mcid)
+        detached = self.detached_marks.get(page, ())
+        _tag_check(mcid not in detached or tag in detached[mcid], error)
+        if tag != pikepdf.Name.Artifact:
+            _tag_check(mcid in self.marked[page], error)
+            return
+        _tag_check(
+            isinstance(operand, pikepdf.Dictionary) and _static_keys(props) == {"/MCID"}, error
+        )
+        if mcid in self.marked[page]:
+            _tag_check(mcid in detached, error)
+            return
+
+        # The storage walk paired every row entry with its original token.
+        # An indirect reference resolving to None fails that walk. Inside
+        # the original length, only a literal null is absent from marked.
+        _tag_check(
+            self.static and self.artifact_mapping and mcid < self.original_lengths[page],
+            error,
+        )
+        if not self.unowned_artifacts:
+            _tag_check(
+                all(incoming[r] == 1 for r in self.parent_containers),
+                "shared artifact parent index",
+            )
+        self.unowned_artifacts.add((self.positions[page], self.page_keys[page], mcid))
+
     def verify_marks(self, page, marked):
         missing = self.marked[page] - marked
         _tag_check(
@@ -6101,6 +6153,9 @@ class _FlatTags:
         values = node.Nums if "/Nums" in node else node.Kids
         _tag_check(isinstance(values, pikepdf.Array) and len(values) > 0, "empty parent tree node")
         self._spend(len(values))
+        for container in (node, values):
+            if container.is_indirect:
+                self.parent_containers.add(container.objgen)
         first = None
         last = -1
         if "/Nums" in node:
@@ -7731,8 +7786,6 @@ class _FlatContent:
         paint=None,
         empty=False,
     ) -> int:
-        expected = self.tags.marked[page_ref] if self.tags and page_ref is not None else None
-        detached = self.tags.detached_marks.get(page_ref, ()) if self.tags else ()
         if resources is None:
             resources = pikepdf.Dictionary()
         if not isinstance(resources, pikepdf.Dictionary):
@@ -7807,21 +7860,9 @@ class _FlatContent:
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
                 if self.tags is not None and "/MCID" in props:
-                    mcid = _tag_key(props.MCID)
-                    _tag_check(
-                        expected is not None
-                        and mcid in expected
-                        and mcid not in marked
-                        and (mcid not in detached or values[0] in detached[mcid])
-                        and (
-                            values[0] != pikepdf.Name.Artifact
-                            or mcid in detached
-                            and isinstance(values[1], pikepdf.Dictionary)
-                            and _static_keys(props) == {"/MCID"}
-                        ),
-                        "unexpected or repeated marked content ID",
+                    self.tags.record_mark(
+                        page_ref, values[0], values[1], props, marked, self.incoming
                     )
-                    marked.add(mcid)
                 op = "BMC"
                 count = 1
             if op in ("q", "BT", "BMC"):
@@ -7953,7 +7994,7 @@ class _FlatContent:
             or any(long)
         ):
             raise EngineFailure(FailureKind.FORMAT, "cannot isolate existing graphics")
-        if expected is not None:
+        if self.tags is not None and page_ref is not None:
             self.tags.verify_marks(page_ref, marked)
         _group_check(
             not placements

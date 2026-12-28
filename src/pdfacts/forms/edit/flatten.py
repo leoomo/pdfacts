@@ -219,6 +219,8 @@ class StaticLoss:
       omitted with the form, from 0 to 16. Their names are not reported.
     - `isolated_text_slots`: Preserved parent array positions for isolated
       text spans with no page mark. The copy leaves this structure defect in place.
+    - `unowned_artifacts`: Numbered page decorations preserved at empty
+      parent positions. The copy leaves these marks outside the reading order.
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
       layer, in page and annotation order. A reader that ignores the layer's
       print settings may print this artwork.
@@ -241,6 +243,7 @@ class StaticLoss:
     discarded_field_declarations: int = 0
     discarded_field_alternate_names: int = 0
     discarded_widget_dates: int = 0
+    unowned_artifacts: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -255,6 +258,7 @@ class StaticLoss:
             self.discarded_widget_lists,
             self.discarded_empty_extensions,
             self.isolated_text_slots,
+            self.unowned_artifacts,
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
             self.discarded_widget_dates,
@@ -1030,6 +1034,9 @@ def flattened(
                 isolated = written.static.isolated_text_slots
                 if type(isolated) is not int or isolated < 0:
                     raise FlattenFailedError(detail="invalid isolated text slot count")
+                artifacts = written.static.unowned_artifacts
+                if type(artifacts) is not int or artifacts < 0:
+                    raise FlattenFailedError(detail="invalid unowned artifact count")
                 extensions = written.static.discarded_empty_extensions
                 if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
                     raise FlattenFailedError(detail="invalid static extension count")
@@ -1095,6 +1102,7 @@ def flattened(
                     discarded_widget_lists=written.static.discarded_widget_lists,
                     discarded_empty_extensions=extensions,
                     isolated_text_slots=isolated,
+                    unowned_artifacts=artifacts,
                     screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
                 )
         drawings = tuple(

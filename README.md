@@ -573,6 +573,7 @@ if loss.discarded_field_declarations:
     print("Unused field records removed", loss.discarded_field_declarations)
     print("Unused field labels lost", loss.discarded_field_alternate_names)
 for label, count in (
+    ("Decorations without a reading position", loss.unowned_artifacts),
     ("Empty text positions preserved", loss.isolated_text_slots),
     ("Empty form extensions removed", loss.discarded_empty_extensions),
     ("Unused widget lists removed", loss.discarded_widget_lists),
@@ -646,6 +647,9 @@ ignore layer print settings may print the artwork.
 `isolated_text_slots` counts existing empty positions in the structure
 index. They remain outside the reading order. The copy preserves this
 defect and supplies no missing text.
+`unowned_artifacts` counts numbered page decorations whose corresponding
+index positions are empty. The drawing stays visible and the index stays
+empty. This preserves a tagging defect without adding to the reading order.
 `discarded_empty_extensions` counts empty private dictionaries removed
 with the form. It defaults to zero. A private entry may have meaning to
 the application that created it, even when empty. The final two loops

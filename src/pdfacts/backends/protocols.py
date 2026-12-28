@@ -312,6 +312,7 @@ class StaticEvidence:
     discarded_widget_lists: int = 0
     discarded_empty_extensions: int = 0
     isolated_text_slots: int = 0
+    unowned_artifacts: int = 0
     discarded_field_declarations: int = 0
     discarded_widget_dates: int = 0
     visibility: tuple[WidgetVisibility, ...] = ()
