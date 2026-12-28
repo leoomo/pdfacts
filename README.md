@@ -484,6 +484,11 @@ Its presence alone does not establish that the document was signed.
 Page and annotation indices also start at zero. Annotation indices
 include links. An overlap message identifies both positions and says
 when the check included clearance for a generated outline.
+A navigation refusal can identify an embedded file or web capture
+index key. The key alone does not establish that an attachment exists
+or that its contents are valid. A rejected link address is identified
+by its page and annotation in the input or the reopened copy. Removing
+widgets can change the annotation index. The address stays private.
 Correct the source in its authoring application if possible. Keep the
 interactive version when users need its calculations or validation.
 

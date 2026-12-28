@@ -464,3 +464,40 @@ def test_retained_graph_uses_existing_depth_limit():
         p.FlattenForms(mode="compatible"),
     ):
         assert p.EditSession(data).add(operation).apply().static_loss is None
+
+
+@pytest.mark.parametrize("address", [b"private", b"file:///private", b"https://private-\xff"])
+def test_failed_address_policy_locates_link_without_disclosing_target(address):
+    with pytest.raises(p.FlattenFailedError) as caught:
+        snapshot(web_input(address))
+    assert (
+        caught.value.detail
+        == "unverified static navigation (link address at input page 0, annotation 1)"
+    )
+    assert "private" not in repr(caught.value).lower()
+
+
+def test_action_shape_failure_precedes_link_address_check():
+    with pytest.raises(p.FlattenFailedError) as caught:
+        snapshot(web_input(b"private", extra=b"/Next 10 0 R"))
+    assert caught.value.detail == "unverified static navigation"
+
+
+def test_changed_copy_address_reports_the_shifted_slot(monkeypatch):
+    write = QpdfDocument.write_flattened
+
+    def change(*args):
+        written = write(*args)
+        with q.open(io.BytesIO(written.data)) as doc:
+            doc.pages[0].obj.Annots[0].A.URI = q.String("private")
+            out = io.BytesIO()
+            doc.save(out, compress_streams=False)
+        return replace(written, data=out.getvalue())
+
+    monkeypatch.setattr(QpdfDocument, "write_flattened", change)
+    with pytest.raises(p.FlattenFailedError) as caught:
+        snapshot(build(navigation(), 1))
+    assert (
+        caught.value.detail
+        == "unverified static navigation (link address at copy page 0, annotation 0)"
+    )

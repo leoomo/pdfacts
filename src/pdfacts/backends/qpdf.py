@@ -3461,6 +3461,7 @@ class _StaticNavigation:
         self.pages = graph.positions
         root = pdf.Root
         self.catalog = root.objgen
+        self.saved = saved
         self.destinations = set()
         self.appearances = []
         self.leaves = {}
@@ -3482,7 +3483,7 @@ class _StaticNavigation:
         self.script = None
         self.script_index = None
         if "/Names" in root:
-            self._indexes(root.Names, saved)
+            self._indexes(root.Names)
             if self.script is not None:
                 graph.replacements[self.script_index] = ("/JavaScript", None)
         if "/Outlines" in root:
@@ -3580,14 +3581,22 @@ class _StaticNavigation:
             last = value
             yield value, pairs[i + 1]
 
-    def _indexes(self, tree, saved):
+    def _indexes(self, tree):
         self.expected[_nav_ref(tree)] = 1
         kinds = _static_keys(tree)
+        # Report only fixed categories. A declared key, even a null entry,
+        # does not establish a valid leaf or the presence of a payload.
+        _nav_check(kinds, "empty catalog name dictionary")
+        _nav_check("/EmbeddedFiles" not in kinds, "embedded file index key")
+        _nav_check(not kinds & {"/IDS", "/URLS"}, "web capture index key")
         if "/JavaScript" in kinds:
-            _nav_check(not saved and kinds == {"/AP", "/JavaScript"})
+            _nav_check(
+                not self.saved and kinds == {"/AP", "/JavaScript"},
+                "unsupported script index combination",
+            )
             self.script_index = tree.objgen
         else:
-            _nav_check(kinds and kinds <= {"/Dests", "/AP"})
+            _nav_check(kinds <= {"/Dests", "/AP"}, "unsupported catalog name collection")
         for kind in sorted(kinds):
             for key, target in self._pairs(tree.get(kind), kind):
                 if kind == "/Dests":
@@ -3772,7 +3781,11 @@ class _StaticNavigation:
                 and isinstance(action.get("/URI"), pikepdf.String)
                 and not action.URI.is_indirect
             )
-            _nav_check(_web_address(bytes(action.URI)))
+            location = "copy" if self.saved else "input"
+            _nav_check(
+                _web_address(bytes(action.URI)),
+                f"link address at {location} page {page}, annotation {slot}",
+            )
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind

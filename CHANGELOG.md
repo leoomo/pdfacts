@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static navigation refusals identify unsupported catalog name
+  collections and locate rejected link addresses without revealing
+  names or targets (#550). Conversion decisions are unchanged.
+
 - Static copies preserve intersecting nonpainting text markers and
   can add a missing Form subtype to a verified single-space drawing
   without changing its font or bytes (#537). `StaticLoss.overlapping_markers`

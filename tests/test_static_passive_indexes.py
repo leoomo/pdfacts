@@ -10,6 +10,7 @@ import pytest
 import pdfacts as p
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, build_with_object_stream, stream
+from test_flatten_static import form
 from test_flatten_static_blank import snapshot
 from test_static_navigation import navigation
 
@@ -302,3 +303,57 @@ def test_saved_catalog_must_match_the_actual_plan(monkeypatch, change):
     monkeypatch.setattr(QpdfDocument, "write_flattened", tamper)
     with pytest.raises(p.FlattenFailedError, match="differ from plan"):
         snapshot(build({**indexes(), 25: styled()[25]}, 1))
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize(
+    "entries,reason",
+    [
+        (b"/EmbeddedFiles 44 0 R", "embedded file index key"),
+        (b"/Embedded#46iles null /Dests 22 0 R", "embedded file index key"),
+        (b"/IDS 44 0 R", "web capture index key"),
+        (b"/URLS null", "web capture index key"),
+        (b"/URLS 44 0 R /IDS 44 0 R", "web capture index key"),
+        (b"/IDS 44 0 R /EmbeddedFiles null", "embedded file index key"),
+        (b"/JavaScript 44 0 R /Dests 22 0 R", "unsupported script index combination"),
+        (b"/PrivateSentinel 44 0 R", "unsupported catalog name collection"),
+        (b"/EmbeddedFilesSuffix null", "unsupported catalog name collection"),
+        (b"", "empty catalog name dictionary"),
+    ],
+)
+def test_name_index_refusal_reports_only_a_known_category(compressed, entries, reason):
+    o = indexes()
+    o[21] = b"<< " + entries + b" >>"
+    # An invalid leaf must not be interpreted to diagnose the catalog key.
+    o[44] = b"<< /Names [(private-key) (private-payload)] >>"
+    data = packed(o) if compressed else build(o, 1)
+    with pytest.raises(p.FlattenFailedError) as caught:
+        snapshot(data)
+    assert caught.value.detail == f"unverified static navigation ({reason})"
+    assert "private" not in repr(caught.value).lower()
+
+
+def test_catalog_key_diagnostic_never_overrides_an_earlier_failure():
+    o = indexes()
+    o[1] = o[1].replace(b"/Names", b"/Dests << >> /Names")
+    o[21] = b"<< /EmbeddedFiles null >>"
+    with pytest.raises(p.FlattenFailedError) as caught:
+        snapshot(build(o, 1))
+    assert caught.value.detail == "unverified static navigation"
+
+
+@pytest.mark.parametrize("mode", [None, "strict", "compatible"])
+def test_name_index_details_remain_static_only(mode):
+    o = form(False)
+    o[1] = o[1].replace(b"/Pages", b"/Names 21 0 R /Pages")
+    o[21] = b"<< /IDS 22 0 R >>"
+    o[22] = b"<< /Names [(private-key) 23 0 R] >>"
+    o[23] = b"<< >>"
+    data = build(o, 1)
+    op = p.FlattenForms() if mode is None else p.FlattenForms(mode=mode)
+    answer = p.EditSession(data).add(op).apply()
+    assert answer.static_loss is None
+    with q.open(io.BytesIO(answer.data)) as copy:
+        assert bytes(copy.Root.Names.IDS.Names[0]) == b"private-key"
+    with pytest.raises(p.FlattenFailedError, match="web capture index key"):
+        snapshot(data)
