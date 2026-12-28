@@ -408,7 +408,9 @@ screen placement. Compare the remaining bindings, transparency groups,
 original page streams in order and selected saved Forms in a single graph.
 This checks shared targets across pages even when object numbers change.
 The writer can copy the resource dictionaries it extends. Check normalized
-markers separately because their private copies acquire a Form subtype.
+markers in this same traversal. Only their verified source streams get
+the expected Form subtype for comparison. Shared font references must
+still agree across markers, saved drawings and original page resources.
 
 Read only the writer's unfiltered placement commands for geometry. Match
 the blank slots, normalized markers and generated drawings in annotation
@@ -426,7 +428,12 @@ the widget is blank. Static copies also retain existing logical marks in
 their original page and parent slots. For page marks outside the logical
 order, compare the owners in page and slot order as a single graph with
 the role and class maps. Check shared owners, ancestors, figure text and
-layout across renumbering. Continue to count isolated empty positions
+layout across renumbering. Include catalog language, marking information
+and the metadata of each logical element in this comparison. Match
+parent and page references by position. Compare child counts and array
+shape separately from the planned widget replacements. Preserve every
+unused parent slot by page, key and index, including trailing gaps on
+pages without linked widgets. Count isolated empty text positions
 separately. The gate does not judge the meaning
 of tags or decide whether a saved appearance expresses the field value.
 

@@ -383,7 +383,7 @@ def test_static_copy_example_with_hairline(capsys):
 
     names = continued(block_with(STATIC), build(missing(), 1))
     assert names["result"].generated_appearances == (REF,)
-    assert capsys.readouterr().out == "2 2 1 0 0\nNew checkbox outline 0 2\n"
+    assert capsys.readouterr().out == "2 2 1 0 0\nLinks retained 1\nNew checkbox outline 0 2\n"
     assert names["preview"].width == 280
 
 
@@ -469,3 +469,33 @@ def test_the_flattening_example(tagged, blank):
     preview = names["preview"]
     assert (preview.width, preview.height) == (400, 80)
     assert min(preview.data) < 100
+
+
+def test_static_example_reports_only_the_lost_date_count(capsys):
+    from test_static_blank_evidence import blanks
+
+    names = continued(block_with(STATIC), build(blanks(), 1))
+    assert capsys.readouterr().out == "1 2 1 0 0\nWidget modification dates lost 1\n"
+    assert names["result"].page_count == 2
+
+
+def test_static_example_distinguishes_unused_lists_from_widgets(capsys):
+    from test_flatten_static_blank import objects
+
+    o = objects()
+    o[14] = b"[5 0 R 6 0 R]"
+    continued(block_with(STATIC), build(o, 1))
+    assert capsys.readouterr().out == (
+        "2 2 1 1 0\nUnused widget lists removed 1\n"
+        "0 0 K JavaScript\n0 0 F JavaScript\n0 1 F JavaScript\n"
+    )
+
+
+def test_static_example_reports_navigation_without_targets(capsys):
+    from test_static_navigation import old_subtree
+
+    continued(block_with(STATIC), build(old_subtree(), 1))
+    assert capsys.readouterr().out == (
+        "2 2 0 0 0\nLinks retained 1\nBookmarks retained 3\nObsolete bookmarks removed 2\n"
+        "0 0 K JavaScript\n0 0 F JavaScript\n0 2 F JavaScript\n"
+    )

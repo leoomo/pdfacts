@@ -464,9 +464,23 @@ to see them.
 
 ### Flattening forms (development branch after 1.0)
 
-To keep an interactive original and give someone a copy that shows
-the form in an ordinary page viewer, save any fills first. In this
-example the form has a text field named `town`.
+Keep the original. Save any fills before flattening and write
+`result.data` to a separate file. Choose the mode for the copy you
+intend to share.
+
+| Mode | When to use it |
+| --- | --- |
+| Default or `strict` | Require saved artwork for every painted widget. Verified empty text fields can still be omitted. |
+| `compatible` | Allow a replacement frame for a supported unchecked box with missing artwork. Inspect each generated frame. |
+| `static` | Keep the opening appearance and accept the reported loss of form behaviour and metadata. Check the receipt, display and print preview. |
+
+These modes cover different inputs. Choose explicitly before retrying
+a refused form. A `FlattenFailedError` leaves you with the original
+and no partial copy. Its detail describes the first failed check.
+Correct the source in its authoring application if possible. Keep the
+interactive version when users need its calculations or validation.
+
+In this example the form has a text field named `town`.
 
 ```python
 with pdfacts.open(data) as document:
@@ -551,10 +565,17 @@ print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.
 if loss.discarded_field_declarations:
     print("Unused field records removed", loss.discarded_field_declarations)
     print("Unused field labels lost", loss.discarded_field_alternate_names)
-if loss.isolated_text_slots:
-    print("Empty text positions preserved", loss.isolated_text_slots)
-if loss.discarded_empty_extensions:
-    print("Empty form extensions removed", loss.discarded_empty_extensions)
+for label, count in (
+    ("Empty text positions preserved", loss.isolated_text_slots),
+    ("Empty form extensions removed", loss.discarded_empty_extensions),
+    ("Unused widget lists removed", loss.discarded_widget_lists),
+    ("Widget modification dates lost", loss.discarded_widget_dates),
+    ("Links retained", loss.retained_links),
+    ("Bookmarks retained", loss.retained_bookmarks),
+    ("Obsolete bookmarks removed", loss.discarded_bookmarks),
+):
+    if count:
+        print(label, count)
 for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
 for widget in loss.screen_only_widgets:
@@ -573,10 +594,18 @@ with pdfacts.open(result.data) as copy:
 ```
 
 The counts cover terminal fields, widgets, verified blanks, alternate
-names and widgets without logical links on tagged pages. The first loop
-identifies empty text markers that gained a Form subtype in the copy.
-They keep their placement, resources and stream bytes. The blank count
-includes only widgets omitted for lack of artwork.
+names and widgets without logical links on tagged pages. A
+`normalized_markers` entry identifies an empty text marker that gained
+a Form subtype. It keeps its placement, resources and stream bytes.
+The blank count includes only widgets omitted for lack of artwork.
+
+For example, one field can have two verified empty boxes on different
+pages. If one has an empty saved drawing, static mode can retain that
+drawing and omit the other box. The receipt counts one field, two
+widgets and one blank. A lost modification date on the saved box
+increments `discarded_widget_dates`. An unused copy of a page's widget
+list contributes to `discarded_widget_lists` without increasing the
+widget count.
 
 A file can also contain old field descriptions that point to live
 blank text boxes. Static mode can drop a description when nothing
@@ -601,10 +630,11 @@ flattening if every painted checkbox must have saved artwork.
 
 For a text widget with saved artwork and no annotation flags, static
 mode can keep the artwork visible on screen in a vector layer set to
-stay off in print. This requires PDF 1.5 or later, no existing layers
-and an ungrouped target page. Check `screen_only_widgets` and preview
-the print job. Readers that ignore layer print settings may print the
-artwork.
+stay off in print. This requires a supported PDF version from 1.5
+onward and no existing layers. On a supported transparency group page,
+only a verified empty text marker qualifies for this layer.
+Check `screen_only_widgets` and preview the print job. Readers that
+ignore layer print settings may print the artwork.
 
 `isolated_text_slots` counts existing empty positions in the structure
 index. They remain outside the reading order. The copy preserves this
@@ -657,6 +687,11 @@ number of live bookmarks. The counts do not disclose the targets.
 outline tree no longer reaches. On fully linked forms the artwork
 takes the widget's place in the reading order. An existing figure
 outside the reading order stays outside it.
+
+The preview above covers the first page. Before distributing a copy,
+compare the filled text, selections and checkbox states on every page
+with the saved original. If the drawing and stored value disagree,
+resolve the discrepancy in the source before sharing the copy.
 
 ## Two engines, one answer
 
