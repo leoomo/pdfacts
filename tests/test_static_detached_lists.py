@@ -193,3 +193,54 @@ def test_discarded_list_preserves_the_original_marker_identity_and_trigger_count
         assert normal.Subtype == q.Name.Form and normal.read_bytes() == MARK
     with pytest.raises(p.FlattenFailedError, match="ownership"):
         snapshot(source({**o, 15: b"[14 0 R]"}, storage))
+
+
+def ownership_fixture(*, reverse, extra=None):
+    """Three identical lists. Field and annotation order coincide by construction."""
+    from test_static_private_defaults import declarations
+
+    o = declarations()
+    o[1] = o[1].replace(b"[6 0 R 5 0 R]", b"21 0 R")
+    o[3] = o[3].replace(ORDER, b"22 0 R")
+    o[21] = o[22] = o[23] = ORDER
+    if extra is not None:
+        o[24] = extra
+    return dict(reversed(o.items())) if reverse else o
+
+
+@pytest.mark.parametrize("storage", ["plain", "packed", "reverse"])
+def test_only_the_unused_list_is_charged_whatever_the_object_order(storage):
+    from test_static_private_defaults import encode
+
+    o = ownership_fixture(reverse=storage == "reverse")
+    data = encode(o, storage != "plain")
+    result = snapshot(data)
+    assert (result.static_loss.fields, result.static_loss.widgets) == (2, 2)
+    assert result.static_loss.discarded_widget_lists == 1
+    assert b"sentinel" not in result.data and data == encode(o, storage != "plain")
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+        assert "/AcroForm" not in copy.Root and "/Annots" not in copy.pages[0].obj
+        assert copy.pages[0].Resources.XObject.PdfactsW0.read_bytes() == BLUE
+
+
+@pytest.mark.parametrize("storage", ["plain", "packed", "reverse"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b"[5 0 R]",  # partial page
+        b"[20 0 R]",  # private reset value
+        b"[21 0 R]",  # live field list
+        b"[22 0 R]",  # live annotation list
+        b"[23 0 R]",  # otherwise detached list
+        ORDER,  # second unused complete list
+    ],
+)
+def test_a_detached_list_cannot_explain_ownership_of_another_object(storage, extra):
+    from test_static_private_defaults import encode
+
+    o = ownership_fixture(reverse=storage == "reverse", extra=extra)
+    detail = (
+        "duplicate static widget list" if extra == ORDER else "unverified static field ownership"
+    )
+    with pytest.raises(p.FlattenFailedError, match=detail):
+        snapshot(encode(o, storage != "plain"))
