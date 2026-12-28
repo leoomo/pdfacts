@@ -27,6 +27,7 @@ from typing import NamedTuple, cast
 import pikepdf
 from pikepdf.settings import qpdf_limit_errors
 
+from pdfacts.backends import static_xref
 from pdfacts.backends.closing import Closable, close_each
 from pdfacts.backends.content_text import ALPHAS, TextMachine, TextUnread, TooMany
 from pdfacts.backends.fonts import (
@@ -4511,59 +4512,28 @@ class _StaticStorage:
         )
         size = _integer(self.pdf.trailer.get("/Size"))
         _static_check(size in range(1, 4097) and self.pdf.trailer.get("/Type") == pikepdf.Name.XRef)
-        active = {}
-        containers = {}
-        self.slots = {}
+        history = static_xref.History(size)
         self.split_streams = ()
-        previous = None
-        start = 0
         for index, (end, offset) in enumerate(revisions):
             limit, prev, rows = self._revision(
                 offsets, offset, end, initial=index == 0, latest=index + 1 == len(revisions)
             )
-            _static_check(len(active) <= limit <= size)
-            _static_check(prev == previous and offset < end)
-            prior_size = len(active)
-            for n, row in rows.items():
-                kind, value, slot = row
-                old = active.get(n)
-                if old is not None:
-                    # No reuse of a free number or resurrection of an older object.
-                    _static_check(kind == old[0])
-                    if kind and old == row:
-                        continue
-                    if kind == 1:
-                        obj, _ = _raw_object_after_header(
-                            self.raw.data, old[1], n, 0, role=self._old_role(n)
-                        )
-                        self._superseded(n, obj)
-                if kind == 1:
-                    _static_check(start <= value < end)
-                elif kind == 2:
-                    # A new claim on a slot in an old stream would make
-                    # unindexed bytes in the original revision live.
-                    _static_check(value >= prior_size and (value, slot) not in self.slots)
-                    # Only a new slot establishes ownership. An unchanged
-                    # row in a later save cannot move either endpoint.
-                    containers[value] = (start, end)
-                    self.slots[value, slot] = n
-                active[n] = row
-            _static_check(len(active) == limit)
-            for kind, value, _ in rows.values():
-                if kind == 2:
-                    _static_check(active.get(value, (None,))[0] == 1)
-                if kind == 0 and value:
-                    _static_check(active.get(value, (None,))[0] == 0)
-            start, previous = end, offset
-        _static_check(len(active) == size and all(0 < n < size for n, _ in table))
-        self._match_rows(table, active)
-        for n, (start, end) in containers.items():
+            history.add(limit, prev, rows, offset=offset, end=end, retire=self._retire)
+        _static_check(len(history.active) == size and all(0 < n < size for n, _ in table))
+        self._match_rows(table, history.active)
+        for n, (start, end) in history.containers.items():
             ref = (n, 0)
             _static_check(
                 ref in table and table[ref].type == 1 and start <= table[ref].offset < end
             )
-            yield from self._members(ref, table, containers)
-        _static_check(not self.slots and self.members == packed)
+            yield from self._members(ref, table, history)
+        _static_check(not history.slots and self.members == packed)
+
+    def _retire(self, number, offset):
+        obj, _ = _raw_object_after_header(
+            self.raw.data, offset, number, 0, role=self._old_role(number)
+        )
+        self._superseded(number, obj)
 
     def _revision(self, offsets, offset, end, *, initial, latest):
         """Only a forward link within the first save can supply missing rows."""
@@ -4724,15 +4694,7 @@ class _StaticStorage:
                 isinstance(index, list) and 2 <= len(index) <= 2 * limit and len(index) % 2 == 0
             )
             ranges = _static_numbers(xref, written, "/Index", len(index))
-        numbers = []
-        for start, count in zip(ranges[::2], ranges[1::2], strict=True):
-            _static_check(
-                start >= 0
-                and count > 0
-                and start + count <= limit
-                and (not numbers or start > numbers[-1])
-            )
-            numbers.extend(range(start, start + count))
+        numbers = static_xref.row_numbers(limit, ranges)
         count = len(numbers)
         self.charge(count)
         t, a, b = _static_numbers(xref, written, "/W", 3)
@@ -4746,17 +4708,8 @@ class _StaticStorage:
                 and params.keys() == {b"/Columns", b"/Predictor"}
                 and _static_integer(xref.DecodeParms, params, "/Predictor") == 12
                 and _static_integer(xref.DecodeParms, params, "/Columns") == width
-                and len(rows) == count * (width + 1)
             )
-            output = bytearray()
-            prior = bytes(width)
-            for i in range(0, len(rows), width + 1):
-                _static_check(rows[i] == 2)
-                prior = bytes(
-                    (v + w) % 256 for v, w in zip(prior, rows[i + 1 : i + 1 + width], strict=True)
-                )
-                output.extend(prior)
-            rows = bytes(output)
+            rows = static_xref.undo_up(rows, count, width)
         if latest:
             _static_check(
                 set(trailer.keys()) == set(xref.keys())
@@ -4765,20 +4718,7 @@ class _StaticStorage:
                 )
             )
         _static_check(len(rows) == count * width and rows == xref.read_bytes())
-        result = {}
-        for j, n in enumerate(numbers):
-            i = j * width
-            kind = rows[i]
-            value = int.from_bytes(rows[i + 1 : i + 1 + a])
-            gen = int.from_bytes(rows[i + 1 + a : i + width])
-            if kind == 0:
-                _static_check(value < limit and (n != 0 or gen in (0, 65535)))
-            elif kind == 1:
-                _static_check(n > 0 and gen == 0)
-            else:
-                _static_check(n > 0 and kind == 2 and 0 < value < limit)
-            result[n] = kind, value, gen
-        return limit, previous, result, identity
+        return limit, previous, static_xref.parse_rows(rows, numbers, limit, a, b), identity
 
     def _identity(self, xref, written, latest, supplemental):
         """A split revision has one identity. Later saves may update metadata
@@ -4841,7 +4781,8 @@ class _StaticStorage:
             identifier = tuple(bytes(v) for v in xref.ID)
         return root, info, identifier
 
-    def _members(self, ref, table, containers):
+    def _members(self, ref, table, history):
+        containers = history.containers
         written, stream, body = self._container(ref, b"/ObjStm", {b"/N", b"/First", b"/Extends"})
         if b"/Extends" in written:
             parent = _strict_ref_pair(written[b"/Extends"])
@@ -4877,7 +4818,7 @@ class _StaticStorage:
             n = int(number)
             entry = table.get((n, 0))
             _static_check(
-                self.slots.pop((ref[0], i), None) == n
+                history.slots.pop((ref[0], i), None) == n
                 and entry is not None
                 and entry.type == 2
                 and starts[i] < starts[i + 1] <= len(body),
