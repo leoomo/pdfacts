@@ -3119,6 +3119,7 @@ class _FlatGraph(_FormResources):
             raise EngineFailure(FailureKind.FORMAT, "repeated page object")
         self.nodes = 262144
         self.replacements = {}
+        self.deferred_outline = False
 
     def _entries(self, obj):
         # Substitute only the planned /K and /ParentTree in the input
@@ -3201,6 +3202,12 @@ class _FlatGraph(_FormResources):
             self.digest.update(b"Tagged")
             for key in ("/MarkInfo", "/Lang", "/StructTreeRoot"):
                 self.add(catalog.get(key))
+            if self.deferred_outline:
+                # The planned /K and parent-tree replacements now have
+                # stable graph identities. Each /SE must reach that same
+                # node on reopening, even among headings on one page.
+                self.digest.update(b"TaggedOutline")
+                self.add(catalog.Outlines)
         else:
             info = catalog.get("/MarkInfo")
             if isinstance(info, pikepdf.Dictionary) and info.get("/Marked") is True:
@@ -3308,6 +3315,8 @@ class _StaticNavigation:
         self.leaves = {}
         self.links = set()
         self.items = {}  # Outline item to depth, including closed children.
+        self.tags = tags
+        self.structured = False
         self.owners = set()
         self.actions = {}
         self.expected = Counter()
@@ -3333,7 +3342,12 @@ class _StaticNavigation:
                 self._obsolete(pdf, top)
         graph.digest.update(b"Navigation")
         for key in ("/Names", "/Outlines", "/PageMode", "/PageLayout", "/ViewerPreferences"):
-            graph.add(root.get(key))
+            if key == "/Outlines" and self.structured:
+                # Following the structure before planning would visit
+                # widget objects that will be replaced by marked content.
+                graph.deferred_outline = True
+            else:
+                graph.add(root.get(key))
         remaining = 131072
         for ref, index in self.pages.items():
             annots = pdf.get_object(ref).get("/Annots")
@@ -3519,8 +3533,22 @@ class _StaticNavigation:
                 "/Next",
                 "/C",
                 "/F",
+                "/SE",
             }
         )
+        if "/SE" in item:
+            element = _nav_ref(item.SE)
+            dest = item.get("/Dest")
+            _nav_check(
+                not detached
+                and self.tags is not None
+                and element in self.tags.elements
+                and element not in self.tags.detached
+                and isinstance(dest, pikepdf.Array)
+                and len(dest) >= 2
+                and _nav_ref(item.SE.get("/Pg")) == _nav_ref(dest[0])
+            )
+            self.structured = True
         self.items[ref] = depth
         self.expected.setdefault(ref, 0)
         self.expected[parent] += 1
@@ -3594,6 +3622,8 @@ class _StaticNavigation:
             else:
                 _nav_check(ref == self.catalog and self.leaves)
         if ref in self.items:
+            if b"/SE" in written:
+                _nav_check(_strict_ref_pair(written[b"/SE"]) == _nav_ref(obj.get("/SE")))
             if b"/F" in written:
                 _nav_check(_static_integer(obj, written, "/F") in range(4))
             if b"/C" in written:
