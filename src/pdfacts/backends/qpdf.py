@@ -6771,7 +6771,50 @@ class _FlatContent:
         self.check(art.data, form.Resources, form=form)
         return form
 
-    def blank_text(self, widget, owner, *, marker=False):
+    def _colorless(self, widget, written):
+        """Both explicit colors must be empty. Neither width nor style proves absence of ink."""
+        failure = "unverified colorless text decoration"
+
+        def private(key):
+            value = widget.get(key)
+            entry = written.get(key.encode())
+            # The complete static walk counted raw edges, even from unused
+            # objects, and matched every reference to its resolved target.
+            _static_check(
+                isinstance(value, pikepdf.Dictionary)
+                and (
+                    isinstance(entry, dict)
+                    and not value.is_indirect
+                    or isinstance(entry, tuple)
+                    and _strict_ref_pair(entry) == value.objgen
+                    and self.incoming[value.objgen] == 1
+                ),
+                failure,
+            )
+            entries = _unwrap_dict(entry, value, self.raw)
+            _static_check(
+                isinstance(entries, dict)
+                and entries.keys() == {_static_key(k) for k in value.keys()},
+                failure,
+            )
+            return entries
+
+        bs = private("/BS")
+        mk = private("/MK")
+        _static_check(
+            bs.keys() == {b"/S", b"/W"}
+            and bs[b"/S"] == b"/S"
+            and widget.BS.S == pikepdf.Name.S
+            and 1 <= _static_integer(widget.BS, bs, "/W") <= 4
+            and mk == {b"/BC": [], b"/BG": []}
+            and all(
+                isinstance(color, pikepdf.Array) and not color.is_indirect and not len(color)
+                for color in (widget.MK.BC, widget.MK.BG)
+            ),
+            failure,
+        )
+
+    def blank_text(self, widget, owner, *, marker=False, grouped_screen=False):
         """Check the original dictionaries, even values shadowed by a nearer field.
 
         _flat_tree already checked the complete, bounded, indirect parent
@@ -6818,8 +6861,13 @@ class _FlatContent:
                 keys = keys | {"/TU", "/AA", "/DA", "/F"}
                 if node is widget and self.tags is not None and widget.objgen in self.tags.mcids:
                     keys = keys | {"/StructParent"}
-            _blank_keys(node, written, keys)
-            if "/MK" in node and (
+            colorless = (
+                static and node is widget and (not marker or grouped_screen) and b"/BS" in written
+            )
+            _blank_keys(node, written, keys | {"/BS"} if colorless else keys)
+            if colorless:
+                self._colorless(node, written)
+            elif "/MK" in node and (
                 not isinstance(node.MK, pikepdf.Dictionary)
                 or len(node.MK)
                 or _unwrap_dict(written[b"/MK"], node.MK, self.raw) != {}
@@ -6911,12 +6959,12 @@ class _FlatContent:
         self.remaining -= len(data)
         return data
 
-    def form(self, stream, *, appearance=None, page_group=None) -> int:
+    def form(self, stream, *, appearance=None, page_group=None, screen_marker=False) -> int:
         if stream.objgen in self.active or len(self.active) >= 16:
             raise EngineFailure(FailureKind.FORMAT, "cyclic or excessive Form nesting")
         # A page may call a nonpainting group directly. Neither its
         # descendants nor an appearance can reuse that permission.
-        cache_key = (stream.objgen, appearance, page_group)
+        cache_key = (stream.objgen, appearance, page_group, screen_marker)
         if cache_key in self.heights:
             height = self.heights[cache_key]
             if len(self.active) + height > 16:
@@ -6969,6 +7017,8 @@ class _FlatContent:
             else:
                 paint = self._paint(resources, written, appearance)
             _group_keys(stream, written, allowed)
+            if screen_marker:
+                _group_check(0 < _static_integer(stream, written, "/Length") <= 4096)
             _group_check(
                 written.get(b"/Subtype") == b"/Form"
                 and written.get(b"/Type", b"/XObject") == b"/XObject"
@@ -6980,12 +7030,14 @@ class _FlatContent:
                         and all(isinstance(v, _RawNumber) and v.length <= 32 for v in written[key])
                     )
         self.active.add(stream.objgen)
-        data = self.read(stream)
+        data = self.read(stream, marker=screen_marker)
         if self.static and _text_marker(data):
             self.empty_streams.add(stream.objgen)
         if appearance == b"/DeviceRGB" and stream.objgen in self.empty_streams:
             marker = True
             paint = None
+        if screen_marker:
+            _group_check(marker, "unsupported screen-only group artwork")
         if marker:
             _group_check(stream.objgen in self.empty_streams)
             self.markers.add(stream.objgen)
@@ -7075,8 +7127,20 @@ class _FlatContent:
             self.blank_text(annot, placement.owner, marker=True)
             self.marker_stream(stream, saved=False)
             return stream, True
-        self.form(stream, appearance=profile)
-        if self.static and (
+        grouped_screen = placement.screen_only and profile is not None
+        self.form(stream, appearance=profile, screen_marker=grouped_screen)
+        if grouped_screen:
+            # Check this widget even if its Form also has a printable use.
+            ap = self.raw.dict_at(annot.objgen).get(b"/AP")
+            _static_check(
+                self.static
+                and isinstance(ap, dict)
+                and ap.keys() == {b"/N"}
+                and _strict_ref_pair(ap[b"/N"]) == stream.objgen,
+                "ambiguous grouped screen marker",
+            )
+            self.blank_text(annot, placement.owner, marker=True, grouped_screen=True)
+        elif self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
         ):
             _static_check(
@@ -7550,7 +7614,6 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         props = resources.get("/Properties", pikepdf.Dictionary())
         _static_check(
             syntax.layer is not None
-            and profile is None
             and isinstance(props, pikepdf.Dictionary)
             and "/PdfactsScreen" not in _static_keys(props)
             and ("/Properties" in resources or "/Properties" not in _static_keys(resources)),

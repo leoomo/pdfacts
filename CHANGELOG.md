@@ -123,6 +123,13 @@ may break callers.
   lists the affected input widgets. Readers that ignore layer print
   settings may print them.
 
+- Static snapshots can omit an empty text box with no appearance
+  when a simple solid border and two explicitly empty color arrays
+  prove it has no paint (#502). On supported transparency group pages,
+  a saved empty text marker can keep its screen-only placement. Check
+  `StaticLoss.blank_widgets` for omissions and
+  `StaticLoss.screen_only_widgets` for retained screen slots.
+
 - Static snapshots can draw a gray device hairline for a verified
   unchecked, undecorated checkbox missing its normal Off artwork
   (#482). Check `Edited.generated_appearances` for the input widgets,

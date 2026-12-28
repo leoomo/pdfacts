@@ -137,11 +137,16 @@ def test_receipt_must_match_the_actual_nonprinting_slot():
         replace(answer.static_loss, normalized_markers=(FIRST,))
 
 
-def _extended_screen(target, *, grouped=False):
+def _extended_screen(target, *, grouped=False, painted=False):
     from test_static_detached_marks import isolated, source
     from test_static_extension_order import container, index_members
 
     o = isolated()
+    if painted:
+        from synthetic.builder import stream
+        from test_flatten_page_group import ART, DRAW
+
+        o[40] = stream(DRAW, ART)
     # The screen-only widget is stored before the stream holding the
     # parent array and its isolated Span. References keep their own slots.
     member, flags = (11, b"/F 4") if grouped else (12, b"/F 68")
@@ -184,5 +189,23 @@ def test_forward_extension_does_not_override_page_or_cycle_checks():
 
     with pytest.raises(pdfacts.FlattenFailedError, match="object stream extension"):
         snapshot(_extended_screen(62))
-    with pytest.raises(pdfacts.FlattenFailedError, match="screen layer resources"):
-        snapshot(_extended_screen(7, grouped=True))
+    with pytest.raises(pdfacts.FlattenFailedError, match="screen-only group artwork"):
+        snapshot(_extended_screen(7, grouped=True, painted=True))
+
+
+def test_forward_extension_keeps_the_typed_grouped_screen_marker():
+    from test_flatten_static_blank import snapshot
+
+    data = _extended_screen(7, grouped=True)
+    answer = snapshot(data)
+    gate.verify_placements(data, answer)
+    assert answer.static_loss.isolated_text_slots == 1
+    assert answer.static_loss.blank_widgets == 0
+    (ref,) = answer.static_loss.screen_only_widgets
+    assert (ref.page_index, ref.annotation_index, ref.object_number) == (0, 1, 11)
+    with q.open(io.BytesIO(answer.data), attempt_recovery=False) as doc:
+        page = doc.pages[0].obj
+        assert page.Resources.XObject.PdfactsW1.read_bytes() == b"/Tx BMC\nEMC"
+        assert (
+            b"/Form << /MCID 7 >> BDC\n/OC /PdfactsScreen BDC\n" in page.Contents[-1].read_bytes()
+        )

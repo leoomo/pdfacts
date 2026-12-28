@@ -3202,6 +3202,45 @@ the untouched inert display overlay and a separate print control with
 Hidden added only to the independently verified screen-only slots.
 Retain all other overlays and check the control graph before rendering.
 
+### Explicitly colorless text and grouped screen markers
+
+On the post-1.0 branch (#502, approved 2026-12-28), only static
+copies have these two exceptions to [blank text](#blank-text-in-static-copies)
+and [screen-only text](#screen-only-text-in-static-copies).
+
+- A printable text widget with no `/AP` or `/AS` can carry two local
+  dictionaries that explicitly specify no color. Require exactly
+  `/BS << /S /S /W n >>` and `/MK << /BC [] /BG [] >>`, in either
+  key order. The supported widths are direct integers 1 through 4
+  with at most ten token bytes. Both arrays must be direct and empty.
+  Even `[0]` specifies paint. Missing colors, additional keys, a dash
+  pattern or a separate `/Border` cannot establish this exception.
+- Each dictionary can be direct or an indirect dictionary with
+  exactly one incoming reference, from this widget in this role.
+  Check the original keys, references, values and array contents
+  against the resolved objects, including packed definitions and
+  references from objects outside the field tree. Continue to require
+  absent or byte-empty text and defaults throughout the field ancestry.
+  Keep all other blank checks, including visibility, ownership,
+  interaction, overlap and tag checks. Omit the drawing and count
+  the widget once in `StaticLoss.blank_widgets`.
+- On an already supported RGB ICC or DeviceRGB transparency group
+  page, a screen-only text widget can keep a saved empty marker.
+  Require a direct `/AP` with just `/N` referencing the typed Form,
+  the existing grouped marker resource checks, and exactly
+  `/Tx BMC EMC` with allowed whitespace in at most 256 decoded
+  bytes. Bound the direct stored length to 4,096 bytes and require
+  complete decoding, even if a printable widget uses
+  the same stream. Check the empty text and decoration declarations
+  for this use. The colorless pair above is also allowed here.
+  No other screen artwork gains permission on a grouped page.
+- Preserve the original Form bytes, placement and any reading position.
+  Keep the View ON, Print OFF wrapper around this call only and list
+  the input widget in `StaticLoss.screen_only_widgets`. This typed
+  marker contributes neither a blank omission nor a normalized marker.
+  Verify the saved graph, including layer settings and actual calls,
+  on reopen. Default, strict and compatible behavior is unchanged.
+
 ### Terminal names in static copies
 
 The post-1.0 draft (#468) extends the printable-name requirement for
