@@ -234,6 +234,126 @@ def outline_entries(data: bytes) -> int:
     return count
 
 
+def outline_items(data: bytes) -> list[dict]:
+    """The bookmark entries of a file in tree order, each with its title, its
+    target page position, and its /SE identity: the structure element's /S,
+    the page its /Pg names, and the kind of its /K. The /K of a bookmark
+    over a widget is substituted by the writer, so the /K shape is recorded,
+    not compared."""
+    items = []
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        positions = {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
+        outlines = pdf.Root.get("/Outlines")
+        if outlines is None:
+            return items
+        pending = [outlines.get("/First")] if outlines.get("/First") is not None else []
+        while pending:
+            item = pending.pop()
+            if not isinstance(item, qpdf_engine.Dictionary):
+                raise VerificationError("the outline tree is not readable")
+            entry = {"title": bytes(item["/Title"]) if "/Title" in item else None}
+            for source, key in (("/Dest", "dest"), ("/A", "action")):
+                if source in item:
+                    target = item[source]
+                    if (
+                        isinstance(target, qpdf_engine.Array)
+                        and target
+                        and getattr(target[0], "is_indirect", False)
+                    ):
+                        entry[key] = positions.get(target[0].objgen, "unknown")
+                    else:
+                        entry[key] = "named"
+                else:
+                    entry[key] = None
+            if "/SE" in item:
+                element = item.SE
+                pg = element.get("/Pg")
+                # The /K of a bookmark over a widget is what the writer
+                # substitutes (annot references become marked content), so
+                # the identity carried is the element's /S, the page its /Pg
+                # names, and the presence of a /K; the substitution itself is
+                # verified by the rendering comparison.
+                entry["se"] = {
+                    "s": bytes(element["/S"]) if "/S" in element else None,
+                    "pg": positions.get(pg.objgen, "unknown")
+                    if pg is not None and getattr(pg, "is_indirect", False)
+                    else None,
+                    "k": "/K" in element,
+                }
+            else:
+                entry["se"] = None
+            items.append(entry)
+            if item.get("/Next") is not None:
+                pending.append(item.get("/Next"))
+            if item.get("/First") is not None:
+                pending.append(item.get("/First"))
+    return items
+
+
+def empty_extensions(data: bytes) -> int:
+    """The direct, empty private dictionaries the form carries beside the
+    known form keys, named /[A-Z]{4}_…: what the copy omits with it."""
+    import re
+
+    count = 0
+    with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
+        form = pdf.Root.get("/AcroForm")
+        if form is None:
+            return 0
+        known = {"/Fields", "/DR", "/DA", "/Q", "/SigFlags", "/NeedAppearances"}
+        for key in form.keys():
+            if str(key) in known:
+                continue
+            value = form[key]
+            if (
+                isinstance(value, qpdf_engine.Dictionary)
+                and not value.is_indirect
+                and not any(
+                    isinstance(v, qpdf_engine.Dictionary) and len(v) for v in value.values()
+                )
+                and re.fullmatch(r"/[A-Z]{4}_[a-zA-Z0-9]{1,32}", str(key))
+            ):
+                count += 1
+    return count
+
+
+def text_declarations(data: bytes) -> dict:
+    """The text-declaration payloads of the field tree by ownership: /V and
+    /DV as a direct string or as a stream, per field object."""
+    counts = {"v direct": 0, "v stream": 0, "dv direct": 0, "dv stream": 0}
+    with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
+        form = pdf.Root.get("/AcroForm")
+        if form is None:
+            return counts
+        seen: set = set()
+        pending = list(form.get("/Fields", []))
+        while pending:
+            field = pending.pop()
+            if not isinstance(field, qpdf_engine.Dictionary):
+                continue
+            key = field.objgen if getattr(field, "is_indirect", False) else None
+            if key is not None and key in seen:
+                continue
+            if key is not None:
+                seen.add(key)
+            for name, direct, stream in (
+                ("/V", "v direct", "v stream"),
+                ("/DV", "dv direct", "dv stream"),
+            ):
+                if name not in field:
+                    continue
+                value = field[name]
+                if isinstance(value, qpdf_engine.Stream):
+                    counts[stream] += 1
+                elif isinstance(value, qpdf_engine.String):
+                    counts[direct] += 1
+            if "/Kids" in field:
+                pending.extend(field.Kids)
+    return counts
+
+
 def link_count(data: bytes) -> int:
     """The link annotations of a file, over all pages."""
     count = 0
@@ -376,6 +496,21 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         record["navigation"] = navigation_digest(answer.data)
         if record["navigation"] != navigation_digest(data):
             raise VerificationError("the navigation of the copy differs from the input's")
+        # Bookmark identity through the widget-to-structure substitution: the
+        # outline trees walk in parallel, and each bookmark's title, its
+        # target page, and its /SE element — the /S, the page its /Pg names,
+        # and the presence of a /K — agree. The /K itself is what the writer
+        # substitutes (widget references become marked content), so its shape
+        # is recorded, not compared; the substitution is verified by the
+        # rendering comparison.
+        # Bookmark identity through the widget-to-structure substitution:
+        # the outline trees walk in parallel, and each bookmark's title,
+        # target page and /SE element — its /S, the page its /Pg names, and
+        # the kind of its /K, which the writer may substitute — agree.
+        before_items, after_items = outline_items(data), outline_items(answer.data)
+        if before_items != after_items:
+            raise VerificationError("a bookmark or its /SE identity changed")
+        record["bookmarks"] = len(after_items)
     after = action_inventory(answer.data)
     if after["unbound"]:
         raise VerificationError("the copy holds an action no trigger reaches")
@@ -417,7 +552,15 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             [ref.page_index, ref.annotation_index] for ref in loss.normalized_markers
         ],
         "discarded_widget_lists": loss.discarded_widget_lists,
+        "discarded_empty_extensions": loss.discarded_empty_extensions,
     }
+    # The discarded field triggers carry their payload ownership: every
+    # trigger's event is K, F or V, and the field's /V payload is either a
+    # direct string or a stream, recorded as the input owns it.
+    for action in loss.field_actions:
+        if action.event not in ("K", "F", "V"):
+            raise VerificationError("a field trigger of an unrecorded event")
+    record["declarations"] = text_declarations(data)
     inventory = widget_inventory(data)
     with pdfacts.open(data) as original:
         input_fields = pdfacts.fields(original)
@@ -434,6 +577,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
         "discarded_widget_lists": detached_widget_lists(data),
+        "discarded_empty_extensions": empty_extensions(data),
     }
     for key, count in expected.items():
         if record["loss"][key] != count:
@@ -828,20 +972,32 @@ def inert_control(data: bytes, record: dict) -> bytes:
             for position, annot in enumerate(page.obj.get("/Annots", [])):
                 if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/AA" in annot:
                     events = annot.AA
-                    if events.is_indirect or not set(events.keys()) <= {"/K", "/F"}:
+                    if events.is_indirect or not set(events.keys()) <= {"/K", "/F", "/V"}:
                         raise VerificationError("a trigger the receipt does not hold")
-                    for event in ("/K", "/F"):
+                    for event in ("/K", "/F", "/V"):
                         if event not in events:
                             continue
-                        if not isinstance(events[event].JS, qpdf_engine.String):
+                        # The payload may be a direct string or a stream; the
+                        # receipt holds the trigger without it, and the whole
+                        # /AA goes, so the control stays inert either way.
+                        if not isinstance(
+                            events[event].JS, (qpdf_engine.String, qpdf_engine.Stream)
+                        ):
                             raise VerificationError("a trigger the receipt does not hold")
                         removed.append(
                             (page_index, position, *annot.objgen, event[1], "JavaScript")
                         )
                     del annot["/AA"]
                 elif annot.get("/Subtype") == qpdf_engine.Name.Link and "/A" in annot:
-                    if annot.A.get("/S") != qpdf_engine.Name.URI:
-                        raise VerificationError("a link action that is not a web address")
+                    # A retained link's action is a web address or a local
+                    # destination the library verified; both are inert once
+                    # the whole action dictionary is gone.
+                    if annot.A.get("/S") not in (qpdf_engine.Name.URI, qpdf_engine.Name.GoTo):
+                        raise VerificationError("a link action that is not retained navigation")
+                    if annot.A.get("/S") == qpdf_engine.Name.GoTo and not isinstance(
+                        annot.A.get("/D"), (qpdf_engine.Array, qpdf_engine.Dictionary)
+                    ):
+                        raise VerificationError("a local link without a destination")
                     del annot["/A"]
         if [one[:2] + one[4:] for one in removed] != [one[:2] + one[4:] for one in expected]:
             raise VerificationError("the removed triggers are not the receipt's")
@@ -856,12 +1012,12 @@ def inert_control(data: bytes, record: dict) -> bytes:
             if obj.get("/Subtype") == qpdf_engine.Name.Widget or "/T" not in obj:
                 continue
             events = obj.AA
-            if events.is_indirect or not set(events.keys()) <= {"/K", "/F"}:
+            if events.is_indirect or not set(events.keys()) <= {"/K", "/F", "/V"}:
                 raise VerificationError("a field trigger the receipt does not hold")
-            for event in ("/K", "/F"):
+            for event in ("/K", "/F", "/V"):
                 if event not in events:
                     continue
-                if not isinstance(events[event].JS, qpdf_engine.String):
+                if not isinstance(events[event].JS, (qpdf_engine.String, qpdf_engine.Stream)):
                     raise VerificationError("a field trigger the receipt does not hold")
                 removed_fields.append((*obj.objgen, event[1], "JavaScript"))
             del obj["/AA"]
@@ -1037,6 +1193,20 @@ def as_matrix(matrix: dict) -> dict:
     }
 
 
+def proof_field_actions(loss: dict) -> list:
+    """The proof's field actions as [object, generation, event, kind] rows,
+    with the V event of the wider trigger alphabet included as written."""
+    return [
+        [
+            one["field"]["object_number"],
+            one["field"]["generation"],
+            one["event"],
+            one["kind"],
+        ]
+        for one in loss.get("field_actions", [])
+    ]
+
+
 def compare_losses(receipt: dict, losses: dict) -> list[str]:
     """That every static success holds exactly the proof's loss receipt and
     removed triggers, at the commit the proof ran."""
@@ -1073,6 +1243,52 @@ def compare_losses(receipt: dict, losses: dict) -> list[str]:
         ]
         if record["actions"] != expected:
             problems.append("the removed triggers differ from the proof's")
+        if record.get("field_actions", []) != proof_field_actions(proof["loss"]):
+            problems.append("the removed field triggers differ from the proof's")
+    return problems
+
+
+def compare_receipts(receipt: dict, receipts: dict) -> list[str]:
+    """That every success agrees with the proof's per-mode receipt: the
+    output hash, the page count, the loss receipt, the generated appearances
+    and the removed triggers, exactly."""
+    problems = []
+    for key, entry in receipt["inputs"].items():
+        for mode in MODES:
+            record = entry["modes"][mode]
+            proof = receipts.get(key, {}).get(mode)
+            if record["outcome"] != "success":
+                if proof is not None:
+                    problems.append(f"{mode}: a refused input holds a proof receipt")
+                continue
+            if proof is None:
+                problems.append(f"{mode}: a success has no proof receipt")
+                continue
+            if record["output"] != proof["output"]:
+                problems.append(f"{mode}: the output hash differs from the proof's")
+            if record.get("pages") != proof["pages"]:
+                problems.append(f"{mode}: the page count differs from the proof's")
+            mine_loss = record.get("loss")
+            proof_loss = proof["loss"]
+            if (mine_loss is None) != (proof_loss is None):
+                problems.append(f"{mode}: the loss receipt presence differs from the proof's")
+            elif mine_loss is not None:
+                theirs = dict(proof_loss)
+                theirs["normalized_markers"] = [
+                    [one["page_index"], one["annotation_index"]]
+                    for one in theirs["normalized_markers"]
+                ]
+                theirs["field_actions"] = len(theirs["field_actions"])
+                if mine_loss != theirs:
+                    differing = sorted(
+                        k for k in set(mine_loss) | set(theirs) if mine_loss.get(k) != theirs.get(k)
+                    )
+                    problems.append(f"{mode}: the loss receipt differs in " + ", ".join(differing))
+            mine_generated = record.get("generated", [])
+            if mine_generated != [
+                [one["page_index"], one["annotation_index"]] for one in proof["generated"]
+            ]:
+                problems.append(f"{mode}: the generated appearances differ from the proof's")
     return problems
 
 
@@ -1216,6 +1432,8 @@ def aggregate(receipt: dict) -> None:
         print("proof matrix:", json.dumps(receipt["matrix"]["transitions"], sort_keys=True))
     if "proof losses" in receipt:
         print("proof losses:", "agree" if not receipt["proof losses"] else "DIFFER")
+    if "proof receipts" in receipt:
+        print("proof receipts:", "agree" if not receipt["proof receipts"] else "DIFFER")
     for problem in receipt["problems"]:
         print(f"PROBLEM {problem}")
     for failure in receipt["failures"]:
@@ -1235,6 +1453,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--previous", type=Path, help="a previous receipt of this gate")
     parser.add_argument("--matrix", type=Path, help="a proof matrix keyed by input SHA-256")
     parser.add_argument("--losses", type=Path, help="a proof's static loss receipts")
+    parser.add_argument("--receipts", type=Path, help="a proof's per-mode output receipts")
     parser.add_argument("--scales", type=str, default=",".join(str(one) for one in SCALES))
     arguments = parser.parse_args(argv)
     if arguments.commit is None:
@@ -1488,6 +1707,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         losses = json.loads(arguments.losses.read_text(encoding="utf-8"))
         receipt["proof losses"] = compare_losses(receipt, losses)
         problems.extend(receipt["proof losses"])
+    if arguments.receipts is not None:
+        receipts = json.loads(arguments.receipts.read_text(encoding="utf-8"))
+        receipt["proof receipts"] = compare_receipts(receipt, receipts)
+        problems.extend(receipt["proof receipts"])
 
     receipt["problems"] = problems
     receipt["failures"] = failures

@@ -272,8 +272,11 @@ may break callers.
   in-memory controls, one built on each side and compared against the files
   they were built from before any rendering, with the public render
   verified separately; marked-content attributes are handled as inert
-  structure, distinctly from actions, and a saved-artwork rendering
-  difference beyond one channel level is reported as a finding for review. Receipts go to `proof/` in the git
+  structure, distinctly from actions; bookmark /SE identity through the
+  widget-to-structure substitution, V events and payload ownership, and
+  the empty private form extensions are verified; and a saved-artwork
+  rendering difference beyond one channel level is reported as a finding
+  for review. Receipts go to `proof/` in the git
   directory and hold no filename, value or document text. A pinned baseline
   is compared by input hash; a previous run is regression evidence, never a
   correctness oracle; gaps withhold a full acceptance. No public interface

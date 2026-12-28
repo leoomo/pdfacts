@@ -244,6 +244,7 @@ def test_navigation_is_counted_and_digested():
     loss = record["loss"]
     assert loss["retained_links"] == 1 and loss["retained_bookmarks"] == 3
     assert loss["discarded_bookmarks"] == 0 and loss["widgets"] == 2
+    assert loss["discarded_empty_extensions"] == gate.empty_extensions(data) == 0
     assert record["navigation"] == gate.navigation_digest(data)
     assert gate.outline_entries(data) == 3 and gate.link_count(data) == 1
     inventory = gate.action_inventory(data)
@@ -260,6 +261,110 @@ def test_navigation_is_counted_and_digested():
         ("annotation", "URI"): 1,
     }
     assert after["unbound"] == 0
+
+
+def test_a_bookmark_s_se_identity_survives_the_substitution():
+    """The outline trees walk in parallel and each bookmark's title, target
+    page and /SE element — /S, /Pg position, /K presence — agree; the /K
+    itself is what the writer substitutes."""
+    from test_static_structure_navigation import headings
+
+    data = build(headings(), 1)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    before, after = gate.outline_items(data), gate.outline_items(record["_data"])
+    assert len(before) == len(after) == 2
+    for one, two in zip(before, after, strict=True):
+        assert one["title"] == two["title"]
+        assert one["dest"] == two["dest"] == 0
+        assert one["se"] is not None and two["se"] is not None
+        assert one["se"]["s"] == two["se"]["s"]
+        assert one["se"]["pg"] == two["se"]["pg"] == 0
+        assert one["se"]["k"] == two["se"]["k"]
+    # The plain navigation digest still covers the rest of the tree.
+    assert record["navigation"] == gate.navigation_digest(data)
+
+
+def test_a_validation_trigger_is_recorded_with_its_payload_ownership():
+    """A /V JavaScript trigger on a merged field and widget is a removed
+    trigger of the validation event, beside the direct /V payload."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 50] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [5 0 R] >>",
+        5: b"<< /FT /Tx /T (one) /V () /Subtype /Widget /F 4 /Rect [10 10 30 30] >>",
+        9: b"<< /S /JavaScript /JS (sentinel) >>",
+    }
+    objects[5] = objects[5][:-2] + b" /AA << /V 9 0 R >> >>"
+    data = build(objects, 1)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    assert record["actions"] == [[0, 0, 5, 0, "V", "JavaScript"]]
+    assert record["field_actions"] == []
+    inventory = gate.action_inventory(data)
+    assert inventory["triggers"] == {("field", "JavaScript"): 1}
+    # The copy drops the trigger and the field's empty /V declaration.
+    assert record["loss"]["fields"] == 1
+    assert record["declarations"] == {
+        "v direct": 1,
+        "v stream": 0,
+        "dv direct": 0,
+        "dv stream": 0,
+    }
+
+
+def test_a_stream_payload_trigger_is_stripped_by_its_receipt():
+    """The JS payload of a widget trigger may be an indirect compressed
+    stream beside the action dictionary; the receipt holds the trigger
+    without its payload, and the whole /AA goes."""
+    import zlib
+
+    payload = zlib.compress(b"never runs at all")
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 50] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [6 0 R] >>",
+        6: b"<< /FT /Tx /T (two) /V () /Subtype /Widget /F 4 /Rect [50 10 70 30]"
+        b" /AP << /N 7 0 R >> /AA << /K 10 0 R /F 10 0 R /V 10 0 R >> >>",
+        7: b"<< /Length 3 /Subtype /Form /BBox [0 0 20 20] >>\nstream\nq Q\nendstream",
+        10: b"<< /S /JavaScript /JS 20 0 R >>",
+        20: b"<< /Length "
+        + str(len(payload)).encode()
+        + b" /Filter /FlateDecode >>\nstream\n"
+        + payload
+        + b"\nendstream",
+    }
+    data = build(objects, 1)
+    record = {
+        "actions": [
+            [0, 0, 6, 0, "K", "JavaScript"],
+            [0, 0, 6, 0, "F", "JavaScript"],
+            [0, 0, 6, 0, "V", "JavaScript"],
+        ],
+        "field_actions": [],
+    }
+    control = gate.inert_control(data, record)
+    gate.inert_walk(control)
+    gate.rendering_untouched(data, control)
+    with q.open(io.BytesIO(control), inherit_page_attributes=False, attempt_recovery=False) as pdf:
+        for obj in pdf.objects:
+            if isinstance(obj, q.Dictionary):
+                assert "/AA" not in obj
+
+
+def test_empty_private_extensions_are_counted():
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /ABCD_1 << >> /WXYZ_2 << >>"
+        b" /Fields [5 0 R] >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 50] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [5 0 R] >>",
+        5: b"<< /FT /Tx /T (one) /V () /Subtype /Widget /F 4 /Rect [10 10 30 30] >>",
+    }
+    data = build(objects, 1)
+    assert gate.empty_extensions(data) == 2
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    assert record["loss"]["discarded_empty_extensions"] == 2
 
 
 def test_the_masks_separate_blank_saved_and_drawn_regions():

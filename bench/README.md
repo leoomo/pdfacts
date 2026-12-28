@@ -377,23 +377,38 @@ surviving navigation digest with pages keyed by position, and — for a static
 copy — its `StaticLoss` against counts read independently of it: fields,
 widgets, blanks, tooltips, retained links, live and discarded bookmarks.
 
-A copy is compared with a rendering at 1, 1.5, 2 and 3 times scale between
-two independently verified inert in-memory controls, one built on each side:
-the original rendered with forms enabled against the copy, other annotations
-enabled on both sides. A control is the file with the receipt's verified
-widget triggers and its navigation actions removed in memory, proven to
-reopen as it was written, to keep everything a rendering sees, and to hold
-nothing an action or a script can hang on; marked-content attributes are
-inert structure and are verified as preserved, distinctly from actions. For
-a static copy, flattening the original-side control is proven to give the
-copy-side control's graph. The library's own render of the copy is verified
-separately against the same direct rendering. Changes outside widgets,
-inside blank rectangles, against the public render, or contradicting a blank
-rectangle, fail the run; changes where the compatible mode drew artwork or
-where saved artwork is painted are recorded and never silently passed, and
-so is every success whose controls cannot be verified. Nothing is executed:
-no script, no action, no link is followed. Originals, copies and renders
-live in memory only.
+Before any rendering or reuse of a computed visual, both controls are
+compared against the files they were built from: every page and annotation
+of each side is visited, and only the slots the inerting strips are lifted
+from the comparison — a link's /A and a widget's /AA at the annotation's own
+level, and the /P back-reference, read as the page it names; every other
+key, nested keys included, is compared as written. A control that fails this
+is a fault of the inerting and fails the run; a changed control is caught
+there, per kind. A copy is compared with a rendering at 1, 1.5, 2 and 3
+times scale between the two inert controls, the original rendered with forms
+enabled against the copy, other annotations enabled on both sides. A control
+is the file with the receipt's verified widget and field triggers and its
+navigation actions removed in memory, proven to reopen as it was written, to
+keep everything a rendering sees, and to hold nothing an action or a script
+can hang on; marked-content attributes are inert structure and are verified
+as preserved, distinctly from actions. The field triggers a static copy
+discards carry their events (keystroke, format, validation) and the /V and
+/DV payload ownership of the field tree is recorded; the empty private form
+extensions are counted independently. Bookmark identity through the
+widget-to-structure substitution is validated by walking the outline trees
+of the input and the copy in parallel: every bookmark's title, target page
+and /SE element — its /S, the page its /Pg names, and the presence of a /K —
+agree, and the substitution itself is verified by the rendering comparison.
+For a static copy, flattening the original-side control is proven to give
+the copy-side control's graph. The library's own render of the copy is
+verified separately against the same direct rendering. Changes outside
+widgets, inside blank rectangles, against the public render, or
+contradicting a blank rectangle, fail the run; changes where the compatible
+mode drew artwork or where saved artwork is painted are recorded and never
+silently passed — a saved-artwork difference beyond one channel level is
+printed as a finding for review — and so is every success whose controls
+cannot be verified. Nothing is executed: no script, no action, no link is
+followed. Originals, copies and renders live in memory only.
 
 The receipt goes to `proof/static-acceptance-<head>.json` in the
 repository's git directory, which version control ignores, and holds no
@@ -401,9 +416,10 @@ filename, manifest position, value or document text; what the gate prints is
 an aggregate. `--baseline` compares the run with the pinned matrix: on the
 pinned commit every recorded output hash has to reproduce, and on a later
 commit the transitions are reported — new static coverage is legitimate, a
-lost success or a changed output is a regression. `--matrix` and `--losses`
-compare against a proof's matrix and its static loss receipts, the latter
-exactly; a receipt that differs is a refusal. A previous run (`--previous`)
+lost success or a changed output is a regression. `--matrix`, `--losses` and
+`--receipts` compare against a proof's matrix, its static loss receipts and
+its per-mode output receipts, the latter two exactly; a receipt that differs
+is a refusal. A previous run (`--previous`)
 is regression evidence, never a correctness oracle, and a skipped visual is
 never counted as a pass. Exit status 2 means the run was refused; 1 means it
 is not a full acceptance — a failed check, a gap, or a reported regression;
