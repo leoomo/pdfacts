@@ -3326,6 +3326,7 @@ class _StaticNavigation:
         self.destinations = set()
         self.appearances = []
         self.leaves = {}
+        self.pairs_left = 4096
         self.links = set()
         self.items = {}  # Outline item to depth, including closed children.
         self.tags = tags
@@ -3405,6 +3406,8 @@ class _StaticNavigation:
                 # A Link without either entry remains an inert annotation.
                 if _static_keys(obj) & {"/A", "/Dest"}:
                     self._target(obj, ActionPlace.ANNOTATION, index, slot)
+        if tags is not None and "/IDTree" in tags.tree:
+            self._structure_ids(pdf)
         self.evidence = StaticNavigation(
             tuple(self.bindings),
             frozenset(self.detached),
@@ -3412,45 +3415,70 @@ class _StaticNavigation:
             len(self.items) - len(self.detached),
         )
 
+    def _pairs(self, leaf, kind):
+        """One private leaf per namespace. Charge every pair to the same budget."""
+        ref = _nav_ref(leaf)
+        _nav_check(ref not in self.expected and _static_keys(leaf) == {"/Names"})
+        self.expected[ref] = 1
+        self.leaves[ref] = kind
+        pairs = leaf.get("/Names")
+        _nav_check(
+            isinstance(pairs, pikepdf.Array)
+            and not pairs.is_indirect
+            and 0 < len(pairs) <= 2 * self.pairs_left
+            and len(pairs) % 2 == 0
+        )
+        self.pairs_left -= len(pairs) // 2
+        last = b""
+        for i in range(0, len(pairs), 2):
+            key = pairs[i]
+            _nav_check(isinstance(key, pikepdf.String) and not key.is_indirect)
+            value = bytes(key)
+            _nav_check(last < value and len(value) <= 4096)
+            last = value
+            yield value, pairs[i + 1]
+
     def _indexes(self, tree):
-        # A key may occur in both namespaces. Only a destination authorizes
-        # a named jump. Each leaf and each passive Form has just one owner.
         self.expected[_nav_ref(tree)] = 1
         kinds = _static_keys(tree)
         _nav_check(kinds and kinds <= {"/Dests", "/AP"})
-        remaining = 8192
         for kind in sorted(kinds):
-            leaf = tree.get(kind)
-            ref = _nav_ref(leaf)
-            _nav_check(ref not in self.expected and _static_keys(leaf) == {"/Names"})
-            self.expected[ref] = 1
-            self.leaves[ref] = kind
-            pairs = leaf.get("/Names")
-            _nav_check(
-                isinstance(pairs, pikepdf.Array)
-                and not pairs.is_indirect
-                and 0 < len(pairs) <= remaining
-                and len(pairs) % 2 == 0
-            )
-            remaining -= len(pairs)
-            last = b""
-            for i in range(0, len(pairs), 2):
-                key = pairs[i]
-                _nav_check(isinstance(key, pikepdf.String) and not key.is_indirect)
-                value = bytes(key)
-                _nav_check(last < value and len(value) <= 4096)
-                last = value
+            for key, target in self._pairs(tree.get(kind), kind):
                 if kind == "/Dests":
-                    self.destinations.add(value)
+                    self.destinations.add(key)
                 else:
-                    stream = pairs[i + 1]
                     _nav_check(
-                        isinstance(stream, pikepdf.Stream)
-                        and stream.is_indirect
-                        and stream.objgen not in self.expected
+                        isinstance(target, pikepdf.Stream)
+                        and target.is_indirect
+                        and target.objgen not in self.expected
                     )
-                    self.expected[stream.objgen] = 1
-                    self.appearances.append(stream.objgen)
+                    self.expected[target.objgen] = 1
+                    self.appearances.append(target.objgen)
+
+    def _structure_ids(self, pdf):
+        """Bind the leaf to precisely the identified elements in reading order."""
+        live = self.tags.elements - self.tags.detached.keys()
+        identified = {ref for ref in live if "/ID" in pdf.get_object(ref)}
+        bookmarks = Counter()
+        for ref in self.items:
+            element = pdf.get_object(ref).get("/SE")
+            if element is not None:
+                bookmarks[element.objgen] += 1
+        for key, element in self._pairs(self.tags.tree.IDTree, "/IDTree"):
+            ref = _nav_ref(element)
+            _nav_check(ref in identified and ref not in self.expected)
+            identified.remove(ref)
+            label = element.get("/ID")
+            _nav_check(
+                isinstance(label, pikepdf.String) and not label.is_indirect and bytes(label) == key
+            )
+            # One parent /K and one index slot. Each verified child adds
+            # either a /P backlink or a parent-tree slot. Substituting an
+            # MCR for an OBJR preserves that count.
+            kids = element.get("/K")
+            count = len(kids) if isinstance(kids, pikepdf.Array) else int(kids is not None)
+            self.expected[ref] = 2 + count + bookmarks[ref]
+        _nav_check(not identified)
 
     def _obsolete(self, pdf, top):
         # Find complete older lists at live parents before walking any of
@@ -3622,6 +3650,12 @@ class _StaticNavigation:
 
     def dictionary(self, written, obj):
         ref = obj.objgen
+        if b"/IDTree" in written:
+            _nav_check(
+                self.tags is not None
+                and ref == self.tags.tree.objgen
+                and self.leaves.get(_strict_ref_pair(written[b"/IDTree"])) == "/IDTree"
+            )
         if b"/Names" in written:
             if ref in self.leaves:
                 pairs = written[b"/Names"]

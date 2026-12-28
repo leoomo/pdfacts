@@ -202,6 +202,9 @@ may break callers.
   text or choice field with a direct current string and verified saved
   artwork. Both strings must be nonempty. The reset value never supplies
   a drawing (#447).
+- Static copies retain verified structure identifier indexes, including
+  identifiers on elements whose widget references become marked page
+  content. The index must match the live reading order exactly (#450).
 
 ## Unreleased
 

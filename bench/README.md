@@ -376,6 +376,10 @@ empty form and widget inventory, its retained non-widget annotations, the
 surviving navigation digest with pages keyed by position, and — for a static
 copy — its `StaticLoss` against counts read independently of it: fields,
 widgets, blanks, tooltips, retained links, live and discarded bookmarks.
+For an indexed static copy the gate maps each structure identifier to
+its path of child positions and its role in the reading order. Both
+must survive renumbering and widget replacement. The comparison stays
+in memory and stores no identifiers in the receipt.
 
 For each success the gate also compares the original page streams in order,
 then reads only the writer's unfiltered placement commands. It resolves

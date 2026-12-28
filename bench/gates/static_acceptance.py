@@ -226,12 +226,67 @@ def outline_entries(data: bytes) -> int:
     return count
 
 
+def structure_ids(data: bytes) -> dict:
+    """Map private ID bytes to logical child positions without retaining object numbers."""
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        tree = pdf.Root.get("/StructTreeRoot")
+        if tree is None or "/IDTree" not in tree:
+            return {}
+        leaf = tree.IDTree
+        if not isinstance(leaf, qpdf_engine.Dictionary) or not leaf.is_indirect:
+            raise VerificationError("invalid structure identifier leaf")
+        pairs = leaf.get("/Names")
+        if (
+            not isinstance(pairs, qpdf_engine.Array)
+            or pairs.is_indirect
+            or not 0 < len(pairs) <= 4096
+            or len(pairs) % 2
+        ):
+            raise VerificationError("invalid structure identifier pairs")
+        positions = {}
+        pending = [(tree, ())]
+        seen = set()
+        remaining = 131072
+        while pending:
+            elem, path = pending.pop()
+            if elem.objgen in seen or len(path) > 24:
+                raise VerificationError("ambiguous structure identifier path")
+            seen.add(elem.objgen)
+            if path and "/ID" in elem:
+                if not isinstance(elem.ID, qpdf_engine.String) or elem.ID.is_indirect:
+                    raise VerificationError("invalid structure identifier")
+                positions[elem.objgen] = (bytes(elem.ID), path, bytes(elem.S))
+            if "/K" not in elem:
+                continue
+            kids = elem.K if isinstance(elem.K, qpdf_engine.Array) else (elem.K,)
+            remaining -= len(kids)
+            if remaining < 0:
+                raise VerificationError("excessive structure identifier walk")
+            for slot, child in enumerate(kids):
+                if isinstance(child, qpdf_engine.Dictionary) and "/S" in child:
+                    pending.append((child, (*path, slot)))
+        result = {}
+        previous = b""
+        for i in range(0, len(pairs), 2):
+            if not isinstance(pairs[i], qpdf_engine.String) or pairs[i].is_indirect:
+                raise VerificationError("invalid structure identifier key")
+            key = bytes(pairs[i])
+            if key <= previous or len(key) > 4096:
+                raise VerificationError("invalid structure identifier sequence")
+            previous = key
+            target = positions.pop(getattr(pairs[i + 1], "objgen", None), None)
+            if target is None or key != target[0]:
+                raise VerificationError("a structure identifier has the wrong target")
+            result[key] = target[1:]
+        if positions:
+            raise VerificationError("a structure identifier is missing from the index")
+        return result
+
+
 def outline_items(data: bytes) -> list[dict]:
-    """The bookmark entries of a file in tree order, each with its title, its
-    target page position, and its /SE identity: the structure element's /S,
-    the page its /Pg names, and the kind of its /K. The /K of a bookmark
-    over a widget is substituted by the writer, so the /K shape is recorded,
-    not compared."""
+    """Record each title, destination page, structure role, page and /K presence."""
     items = []
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
@@ -262,11 +317,7 @@ def outline_items(data: bytes) -> list[dict]:
             if "/SE" in item:
                 element = item.SE
                 pg = element.get("/Pg")
-                # The /K of a bookmark over a widget is what the writer
-                # substitutes (annot references become marked content), so
-                # the identity carried is the element's /S, the page its /Pg
-                # names, and the presence of a /K; the substitution itself is
-                # verified by the rendering comparison.
+                # A widget reference may become marked content at the same slot.
                 entry["se"] = {
                     "s": bytes(element["/S"]) if "/S" in element else None,
                     "pg": positions.get(pg.objgen, "unknown")
@@ -494,17 +545,6 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         record["navigation"] = navigation_digest(answer.data)
         if record["navigation"] != navigation_digest(data):
             raise VerificationError("the navigation of the copy differs from the input's")
-        # Bookmark identity through the widget-to-structure substitution: the
-        # outline trees walk in parallel, and each bookmark's title, its
-        # target page, and its /SE element — the /S, the page its /Pg names,
-        # and the presence of a /K — agree. The /K itself is what the writer
-        # substitutes (widget references become marked content), so its shape
-        # is recorded, not compared; the substitution is verified by the
-        # rendering comparison.
-        # Bookmark identity through the widget-to-structure substitution:
-        # the outline trees walk in parallel, and each bookmark's title,
-        # target page and /SE element — its /S, the page its /Pg names, and
-        # the kind of its /K, which the writer may substitute — agree.
         before_items, after_items = outline_items(data), outline_items(answer.data)
         if before_items != after_items:
             raise VerificationError("a bookmark or its /SE identity changed")
@@ -528,6 +568,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
+    if structure_ids(data) != structure_ids(answer.data):
+        raise VerificationError("a structure identifier changed its logical position or role")
     loss = answer.static_loss
     if loss is None:
         raise VerificationError("a static copy without its loss receipt")

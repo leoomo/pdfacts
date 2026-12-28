@@ -882,3 +882,50 @@ def test_print_only_difference_outside_widgets_fails_even_when_display_matches()
     assert visual["scales"]["1.0"]["changed"] == 0
     assert visual["print scales"]["1.0"]["outside"] == 400
     assert any("print" in one and "outside" in one for one in visual["failures"])
+
+
+def test_structure_identifiers_keep_logical_positions_across_widget_replacement():
+    from test_static_structure_ids import encode, indexed
+
+    data = encode(indexed(), True)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success" and not record["verifications"]
+    expected = {
+        b"\x00\x80": ((0, 0), b"/Form"),
+        b"A": ((0, 1), b"/Form"),
+        b"heading": ((0,), b"/H1"),
+        b"\xff": ((1,), b"/H2"),
+    }
+    assert gate.structure_ids(data) == gate.structure_ids(record["_data"]) == expected
+    # Moving both the ID and the index slot keeps a valid bijection, but
+    # the two Forms occupy different positions in the reading order.
+    o = indexed()
+    o[21] = o[21].replace(b"<0080>", b"(A)")
+    o[25] = o[25].replace(b"(A)", b"<0080>")
+    with pytest.raises(gate.VerificationError, match="wrong target"):
+        gate.structure_ids(build(o, 1))
+    o[40] = o[40].replace(b"21 0 R <41> 25 0 R", b"25 0 R <41> 21 0 R")
+    moved = gate.structure_ids(build(o, 1))
+    assert moved[b"A"] == ((0, 0), b"/Form")
+    assert moved[b"\x00\x80"] == ((0, 1), b"/Form")
+    o[40] = o[40].replace(b"<41> 21 0 R", b"")
+    with pytest.raises(gate.VerificationError, match="missing"):
+        gate.structure_ids(build(o, 1))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"<0080> 21 0 R <41> 25 0 R", b"<41> 25 0 R <0080> 21 0 R"),
+        (b"<41>", b"100"),
+        (b"25 0 R", b"false"),
+        (b"/Names", b"/Kids"),
+    ],
+)
+def test_structure_inventory_rejects_malformed_indices(old, new):
+    from test_static_structure_ids import indexed
+
+    o = indexed()
+    o[40] = o[40].replace(old, new)
+    with pytest.raises(gate.VerificationError, match="structure identifier"):
+        gate.structure_ids(build(o, 1))

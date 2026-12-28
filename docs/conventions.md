@@ -3716,6 +3716,28 @@ form data along with the other editing declarations. The receipt
 contains neither string. Default, strict and compatible modes keep
 their existing rules.
 
+### Structure identifiers in static copies (#450)
+
+On the post-1.0 branch a static copy can retain an identifier index
+on the catalog's live structure root. Require a single exclusively
+owned indirect `/IDTree` leaf containing only a direct `/Names` array.
+Apply the [passive index](#passive-name-indexes-and-bookmark-presentation-in-static-copies)
+rules for nonempty sorted byte strings and share the 4,096-pair limit
+across the three collections. The syntax limit of 4,096 array entries
+per leaf still applies. An identifier cannot resolve a named jump.
+
+Every pair must identify a distinct indirect element in the reading
+order whose direct `/ID` string has exactly the key's bytes. Include
+every such identifier once. Count the parent slot, the index slot,
+each child backlink or parent-tree entry and every validated bookmark
+association. An extra alias, even outside the catalog, prevents a copy.
+A detached tree cannot supply the index or a target.
+
+Keep the index through widget replacement. On reopening, verify its
+ownership and targets against the planned structure after renumbering.
+No identifier bytes enter the receipt. The default, strict and compatible
+rules are unchanged.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
