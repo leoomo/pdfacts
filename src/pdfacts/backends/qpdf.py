@@ -3981,7 +3981,7 @@ class _StaticStorage:
             or pdf.trailer.get("/Type") == pikepdf.Name.XRef
         )
         self.infrastructure = set()
-        self.extensions = Counter()
+        self.extensions = {}
         _static_check(len(table) <= 4096, "more than 4096 xref entries in static copy")
 
     def charge(self, count=1, *, depth=0):
@@ -4000,13 +4000,27 @@ class _StaticStorage:
         if self.packed:
             # The active xref dictionary *is* the trailer. Its references
             # were counted in the indirect-object walk above.
-            _static_check(
-                all(incoming[r] == self.extensions[r] for r in self.infrastructure),
-                "shared static object or cross-reference stream",
-            )
+            self._check_extensions(incoming)
         else:
             _static_check(all(e.type in (0, 1) for e in table.values()))
             self._trailer(incoming)
+
+    def _check_extensions(self, incoming):
+        """Check all container edges, including components outside the catalog."""
+        counts = Counter(self.extensions.values())
+        _static_check(
+            all(incoming[r] == counts[r] for r in self.infrastructure),
+            "shared static object or cross-reference stream",
+        )
+        # Peel sources with no incoming edge. Each reference was charged by
+        # the active walk and can be removed once, even on converging paths.
+        ready = [ref for ref in self.extensions if not counts[ref]]
+        while ready:
+            parent = self.extensions.pop(ready.pop())
+            counts[parent] -= 1
+            if not counts[parent] and parent in self.extensions:
+                ready.append(parent)
+        _static_check(not self.extensions, "invalid static object stream extension")
 
     def _definitions(self, table):
         if self.packed:
@@ -4040,6 +4054,7 @@ class _StaticStorage:
         size = _integer(self.pdf.trailer.get("/Size"))
         _static_check(size in range(1, 4097) and self.pdf.trailer.get("/Type") == pikepdf.Name.XRef)
         active = {}
+        containers = {}
         self.slots = {}
         self.split_streams = ()
         previous = None
@@ -4070,6 +4085,9 @@ class _StaticStorage:
                     # A new claim on a slot in an old stream would make
                     # unindexed bytes in the original revision live.
                     _static_check(value >= prior_size and (value, slot) not in self.slots)
+                    # Only a new slot establishes ownership. An unchanged
+                    # row in a later save cannot move either endpoint.
+                    containers[value] = (start, end)
                     self.slots[value, slot] = n
                 active[n] = row
             _static_check(len(active) == limit)
@@ -4081,10 +4099,11 @@ class _StaticStorage:
             start, previous = end, offset
         _static_check(len(active) == size and all(0 < n < size for n, _ in table))
         self._match_rows(table, active)
-        containers = {number for number, _ in self.slots}
-        for n in containers:
+        for n, (start, end) in containers.items():
             ref = (n, 0)
-            _static_check(ref in table and table[ref].type == 1)
+            _static_check(
+                ref in table and table[ref].type == 1 and start <= table[ref].offset < end
+            )
             yield from self._members(ref, table, containers)
         _static_check(not self.slots and self.members == packed)
 
@@ -4373,13 +4392,16 @@ class _StaticStorage:
                 and parent[0] in containers
                 and parent in table
                 and table[parent].type == 1
-                and table[parent].offset < table[ref].offset
+                and (
+                    table[parent].offset < table[ref].offset
+                    or containers[parent[0]] == containers[ref[0]]
+                )
                 and isinstance(stream.get("/Extends"), pikepdf.Stream)
                 and stream.Extends.objgen == parent,
                 "invalid static object stream extension",
             )
             # Match these edges against the independent dictionary walk.
-            self.extensions[parent] += 1
+            self.extensions[ref] = parent
         count = _static_integer(stream, written, "/N")
         first = _static_integer(stream, written, "/First")
         _static_check(1 <= count <= 4096 and 0 < first < len(body) and body == stream.read_bytes())

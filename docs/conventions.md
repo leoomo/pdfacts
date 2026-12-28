@@ -3161,9 +3161,11 @@ A retained opening view has no removal entry.
   and makes no PDF/UA claim.
 - The packed proof of #388 also applies to fully painted forms. An
   object stream may extend another verified active object stream at
-  an earlier byte offset. Count exactly those references. Check every
-  slot independently, with the same single-revision, size, nesting,
-  work and decoding limits. Reject unproved histories or aliases.
+  an earlier byte offset, or a later one in the same save under the
+  [revision checks](#revisions-in-static-copies) below. Count exactly
+  those references. Check every slot independently, with the same
+  single-revision, size, nesting, work and decoding limits. Reject
+  unproved histories or aliases.
 - Reopen the conventional result. Reconstruct the surviving graph,
   compare structure, page geometry, commands, streams and resources,
   and repeat the action and form removal checks. Signature, encryption,
@@ -3207,12 +3209,19 @@ bounded sequence of saves. Only static copies use these rules.
   saves. Both parts of a split section must agree. A superseded
   document information reference must still identify ordinary metadata.
 - Every compressed slot must belong to a record from the revision
-  that introduced its container. An extension can refer only to a
-  verified earlier object stream. Match the final table to QPDF in
+  that introduced its container. Match the final table to QPDF in
   both directions, including each compressed object's slot. An older
   value needs a later replacement to cease owning its references.
   Check superseded values for protection markers. Never follow their
   old field or action references when planning the current copy.
+- In static copies only, an object stream can use `/Extends` to refer
+  to a verified active object stream in the same save in either byte
+  order (#470, approved 2026-12-28). A target in a different save must
+  still be earlier. Bind each stream to the save that first claims its
+  slots and verify its position within that save. Repeating a row in
+  a later section does not transfer ownership. Check every incoming
+  reference. Reject self references and cycles anywhere in the graph,
+  including disconnected components. An extension imports no slots.
 - Retain the 4,096-position bound. Charge decoded rows and superseded
   values to the existing work budget. Keep the existing stream,
   declaration, signature and deadline checks. The independent copy

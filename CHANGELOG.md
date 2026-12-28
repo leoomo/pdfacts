@@ -127,6 +127,11 @@ may break callers.
   current field appearances and action bindings (#392). Keep the
   original to retain its history.
 
+- Static copies accept an object stream that extends a later one
+  in the same save (#470). Both streams must have verified positions
+  and slot ownership. The entire extension graph must be acyclic.
+  References across saves must still point to an earlier stream.
+
 - Static snapshots can keep checked bookmarks, page links and linked
   widget positions in the reading order (#393). Web links remain
   clickable. `StaticLoss` counts retained links and bookmarks and

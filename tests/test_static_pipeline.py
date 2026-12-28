@@ -212,18 +212,18 @@ def test_reopen_checks_the_retained_plan(monkeypatch, old, new):
         static(nested())
 
 
-def extended(target=25, *, alias=False):
-    """Two active object streams, with the later one extending the first."""
+def extended(target=25, *, alias=False, forward=False):
+    """Two active object streams in one save, in either extension order."""
     import struct
 
     o = nested()
     if alias:
         o[1] = o[1].replace(b"/Pages", b"/Other 25 0 R /Pages")
-    o[25] = stream(b"10 0 " + o.pop(10), b"/Type /ObjStm /N 1 /First 5")
+    extends = b" /Extends 7 0 R" if forward else b""
+    o[25] = stream(b"10 0 " + o.pop(10), b"/Type /ObjStm /N 1 /First 5" + extends)
     data = build_with_object_stream(o, [(11, o.pop(11))], {11: 0}, 1)
-    # Construct the second stream's dictionary and update the two affected
-    # xref rows, the previously free slot and the xref stream's own offset.
-    entry = b"/Extends %d 0 R " % target
+    # Update the previously free slot and the xref stream's own offset.
+    entry = b"" if forward else b"/Extends %d 0 R " % target
     data = data.replace(b"7 0 obj\n<< /Type /ObjStm", b"7 0 obj\n<< " + entry + b"/Type /ObjStm")
     at = data.index(b"8 0 obj\n<< /Type /XRef")
     start = data.index(b"stream\n", at) + 7
@@ -233,12 +233,18 @@ def extended(target=25, *, alias=False):
     return bytes(rows) + b"startxref\n%d\n%%%%EOF\n" % at
 
 
-def test_packed_extension_must_reference_an_earlier_verified_container():
-    result = snapshot(extended())
+@pytest.mark.parametrize("forward", [False, True])
+def test_packed_extension_requires_exclusive_verified_target(forward):
+    result = snapshot(extended(forward=forward))
     assert len(result.static_loss.field_actions) == 2
-    for data in (extended(7), extended(17), extended(alias=True)):
-        with pytest.raises(p.FlattenFailedError):
-            snapshot(data)
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(extended(alias=True, forward=forward))
+
+
+@pytest.mark.parametrize("target", [7, 17])
+def test_packed_extension_refuses_self_and_other_objects(target):
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(extended(target))
 
 
 def test_same_unused_state_key_in_normal_and_down_never_selects_pressed_paint():
