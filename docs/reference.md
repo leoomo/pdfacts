@@ -2136,6 +2136,7 @@ class StaticLoss:
     screen_only_widgets: tuple[AnnotationRef, ...] = ()
     discarded_field_declarations: int = 0
     discarded_field_alternate_names: int = 0
+    discarded_widget_dates: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2143,6 +2144,7 @@ What a static snapshot removes and which navigation it preserves.
 - `fields`: Number of terminal fields, including their editable values.
 - `widgets`: Number of removed widgets.
 - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
+- `discarded_widget_dates`: Modification dates lost from saved empty siblings.
 - `alternate_names`: Lost /TU declarations in the live form, including
   tooltips and accessibility labels.
 - `discarded_field_declarations`: Unused text declarations outside the form
