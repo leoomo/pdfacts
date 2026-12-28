@@ -401,13 +401,15 @@ filename, manifest position, value or document text; what the gate prints is
 an aggregate. `--baseline` compares the run with the pinned matrix: on the
 pinned commit every recorded output hash has to reproduce, and on a later
 commit the transitions are reported — new static coverage is legitimate, a
-lost success or a changed output is a regression. A previous run
-(`--previous`) is regression evidence, never a correctness oracle, and a
-skipped visual is never counted as a pass. Exit status 2 means the run was
-refused; 1 means it is not a full acceptance — a failed check, a gap, or a
-reported regression; 0 is a full acceptance: every input read, every check
-held, every success verified, and the default and the explicit strict call
-alike on every input.
+lost success or a changed output is a regression. `--matrix` and `--losses`
+compare against a proof's matrix and its static loss receipts, the latter
+exactly; a receipt that differs is a refusal. A previous run (`--previous`)
+is regression evidence, never a correctness oracle, and a skipped visual is
+never counted as a pass. Exit status 2 means the run was refused; 1 means it
+is not a full acceptance — a failed check, a gap, or a reported regression;
+0 is a full acceptance: every input read, every check held, every success
+verified, and the default and the explicit strict call alike on every
+input.
 
 ### The general gate
 

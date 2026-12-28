@@ -365,6 +365,205 @@ def test_a_pinned_matrix_is_read_as_a_reference():
     assert reference["inputs"]["a"]["modes"]["strict"]["class"] == "refused here"
 
 
+def tamper(control: bytes, kind: str, pdf_pages: int) -> bytes:
+    """One kind of visible change to a built control, written anew."""
+    with q.open(io.BytesIO(control), inherit_page_attributes=False, attempt_recovery=False) as pdf:
+        page = pdf.pages[0].obj
+        annots = page.get("/Annots", [])
+        if kind == "a page dictionary":
+            page.Dur = 5
+        elif kind == "an adjacent page":
+            pdf.pages[1].obj.Rotate = 180
+        elif kind == "a widget appearance":
+            annots[0].AP.N.write(b"q Q")
+        elif kind == "a widget rectangle":
+            annots[0].Rect = q.Array([0, 0, 5, 5])
+        elif kind == "a nested appearance key":
+            annots[0].AP.N.Resources = q.Dictionary({"/X": 1})
+        elif kind == "a link rectangle":
+            annots[1].Rect = q.Array([0, 0, 4, 4])
+        elif kind == "a restored link action":
+            annots[1].A = q.Dictionary({"/S": q.Name.URI, "/URI": "https://x.invalid"})
+        elif kind == "a repointed back-reference":
+            annots[1].P = pdf.pages[1].obj
+        else:
+            raise AssertionError(kind)
+        out = io.BytesIO()
+        pdf.save(
+            out,
+            object_stream_mode=q.ObjectStreamMode.disable,
+            deterministic_id=True,
+            fix_metadata_version=False,
+            compress_streams=False,
+            stream_decode_level=q.StreamDecodeLevel.none,
+        )
+    return out.getvalue()
+
+
+TAMPER_MATCH = {
+    "a page dictionary": "changed the page",
+    "an adjacent page": "changed the page",
+    "a widget appearance": "changed an annotation",
+    "a widget rectangle": "changed an annotation",
+    "a nested appearance key": "changed an annotation",
+    "a link rectangle": "changed an annotation",
+    "a restored link action": "holds an action slot",
+    "a repointed back-reference": "repointed an annotation",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(TAMPER_MATCH), ids=lambda one: one)
+def test_a_batch_catches_a_changed_control(tmp_path, monkeypatch, kind):
+    """The batch compares both controls against the files they were built
+    from, before rendering: each kind of visible change is caught there."""
+    files = {"a": build(navigation(), 1), "b": cases.three_pages().data}
+    original = files["a"]
+    corpus = pinned(monkeypatch, tmp_path, files)
+    monkeypatch.setattr(gate, "git_state", lambda: ("a" * 40, False))
+    real = gate.inert_control
+
+    def wrapper(data, record):
+        control = real(data, record)
+        if data == original:
+            return tamper(control, kind, 2)
+        return control
+
+    monkeypatch.setattr(gate, "inert_control", wrapper)
+    out = tmp_path / "receipt.json"
+    given = [
+        "--commit",
+        "a" * 40,
+        "--corpus",
+        str(corpus),
+        "--out",
+        str(out),
+        "--scales",
+        "1",
+    ]
+    assert gate.main(given) == 1
+    receipt = json.loads(out.read_text())
+    assert any(TAMPER_MATCH[kind] in one for one in receipt["failures"]), receipt["failures"]
+    assert receipt["full acceptance"] is False
+
+
+def test_a_normalized_marker_keeps_its_bytes():
+    """The library's own marker fixture: the nonpainting text appearance
+    gains a Form subtype in the copy, and the stored bytes survive."""
+    from test_static_marker_integration import slots
+
+    data = build(slots(), 1)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    (marker,) = record["loss"]["normalized_markers"]
+    assert gate.marker_normalized(data, record["_data"], marker[0], marker[1]) is True
+    # The input's own stream, without the Form subtype, is not one yet.
+    assert gate.marker_normalized(data, data, marker[0], marker[1]) is False
+
+
+def test_a_detached_widget_list_is_counted():
+    objects = blank_form()
+    assert gate.detached_widget_lists(build(objects, 1)) == 0
+    # An unreferenced copy of the page's whole widget list is counted once.
+    objects[20] = b"[ 5 0 R 6 0 R ]"
+    assert gate.detached_widget_lists(build(objects, 1)) == 1
+    objects[21] = b"[ 5 0 R 6 0 R ]"
+    assert gate.detached_widget_lists(build(objects, 1)) == 2
+
+
+def test_a_saved_artwork_difference_beyond_one_channel_is_a_finding():
+    runtime.start()
+    data = build(blank_form(), 1)
+    record = gate.run_mode(data, "static")
+    original = gate.inert_control(data, record)
+    # A copy whose saved artwork paints in another colour than the
+    # original's does, at the same rectangle.
+    other = blank_form()
+    other[17] = other[17].replace(b"0 0 1 rg", b"1 0 0 rg")
+    changed = p.EditSession(build(other, 1)).add(p.FlattenForms(mode="static")).apply()
+    copy = gate.inert_control(changed.data, {"actions": []})
+    facts = gate.page_facts(original)
+    visual = gate.compare_visual(original, copy, changed.data, facts, [set() for _ in facts], [1.0])
+    counts = visual["scales"]["1.0"]
+    assert counts["saved"] > 0 and counts["max channel"] > 1
+    assert visual["failures"] == []
+    assert any("saved artwork" in one for one in visual["findings"])
+
+
+def test_the_proof_matrix_and_losses_are_compared(tmp_path, monkeypatch):
+    files = {"a": build(navigation(), 1), "b": cases.three_pages().data}
+    status, receipt = end_to_end(tmp_path, monkeypatch, files)
+    assert status == 0
+    matrix = {
+        key: {
+            mode: [
+                record.get("detail", "success"),
+                record.get("output"),
+            ]
+            for mode, record in entry["modes"].items()
+        }
+        for key, entry in receipt["inputs"].items()
+    }
+    (tmp_path / "matrix.json").write_text(json.dumps(matrix))
+    losses = {
+        key: {
+            "loss": {
+                **entry["modes"]["static"]["loss"],
+                "normalized_markers": [
+                    {"page_index": one[0], "annotation_index": one[1]}
+                    for one in entry["modes"]["static"]["loss"]["normalized_markers"]
+                ],
+                "field_actions": [],
+            },
+            "removed": [
+                {
+                    "widget": {
+                        "page_index": one[0],
+                        "annotation_index": one[1],
+                        "kind": "Widget",
+                        "object_number": one[2],
+                        "generation": one[3],
+                    },
+                    "event": one[4],
+                    "kind": one[5],
+                }
+                for one in entry["modes"]["static"]["actions"]
+            ],
+        }
+        for key, entry in receipt["inputs"].items()
+        if entry["modes"]["static"]["outcome"] == "success"
+    }
+    (tmp_path / "losses.json").write_text(json.dumps(losses))
+    status, again = end_to_end(
+        tmp_path,
+        monkeypatch,
+        files,
+        extra=[
+            "--matrix",
+            str(tmp_path / "matrix.json"),
+            "--losses",
+            str(tmp_path / "losses.json"),
+        ],
+    )
+    assert status == 0, again["failures"] + again["problems"]
+    assert again["matrix"]["transitions"] == {"same": 1, "same refusal": 7}
+    assert again["proof losses"] == []
+    # A differing loss receipt is refused as a problem.
+    losses[sha(files["a"])]["loss"]["widgets"] += 1
+    (tmp_path / "losses.json").write_text(json.dumps(losses))
+    status, third = end_to_end(
+        tmp_path,
+        monkeypatch,
+        files,
+        extra=[
+            "--matrix",
+            str(tmp_path / "matrix.json"),
+            "--losses",
+            str(tmp_path / "losses.json"),
+        ],
+    )
+    assert status == 2 and any("loss receipt differs" in one for one in third["problems"])
+
+
 def end_to_end(tmp_path, monkeypatch, files, **options):
     corpus = pinned(monkeypatch, tmp_path, files)
     monkeypatch.setattr(gate, "git_state", lambda: ("a" * 40, False))
@@ -400,6 +599,10 @@ def test_a_run_over_a_small_corpus(tmp_path, monkeypatch, capsys):
     static = receipt["inputs"][sha(files["a"])]["modes"]["static"]
     assert static["outcome"] == "success" and static["loss"]["alternate_names"] == 1
     assert static["control copy"] == "graph"
+    # Both sides were compared before rendering, and every page and
+    # annotation was visited: the input's two widgets, the copy's none.
+    assert static["integrity"]["original"] == {"pages": 1, "annots": 2}
+    assert static["integrity"]["copy"] == {"pages": 1, "annots": 0}
     visual = receipt["visuals"][static["visual"]]
     assert visual["control"] == "constructed"
     assert visual["control"] == "constructed" and visual["scales"]["1.0"]["changed"] == 0

@@ -413,6 +413,10 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "retained_links": loss.retained_links,
         "retained_bookmarks": loss.retained_bookmarks,
         "discarded_bookmarks": loss.discarded_bookmarks,
+        "normalized_markers": [
+            [ref.page_index, ref.annotation_index] for ref in loss.normalized_markers
+        ],
+        "discarded_widget_lists": loss.discarded_widget_lists,
     }
     inventory = widget_inventory(data)
     with pdfacts.open(data) as original:
@@ -429,10 +433,16 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # The omitted entries are the input's old ones: each carries a GoTo
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
+        "discarded_widget_lists": detached_widget_lists(data),
     }
     for key, count in expected.items():
         if record["loss"][key] != count:
             raise VerificationError(f"the loss receipt does not agree with the file on {key}")
+    # A normalized marker keeps its stored bytes: the input's appearance
+    # stream, without a Form subtype, survives as one with it in the copy.
+    for page_index, position in record["loss"]["normalized_markers"]:
+        if not marker_normalized(data, answer.data, page_index, position):
+            raise VerificationError("a normalized marker's bytes did not survive")
 
 
 def _kinds(found, index: int) -> list[str]:
@@ -465,18 +475,21 @@ def widget_inventory(data: bytes) -> dict:
         labelled: set = set()
 
         def visit(obj) -> None:
-            # A merged field and widget is one object, counted once.
+            # A merged field and widget is one object, counted once; the
+            # field tree's kids are indirect references and are resolved.
             key = obj.objgen if getattr(obj, "is_indirect", False) else id(obj)
             if key in labelled:
                 return
+            labelled.add(key)
             if "/TU" in obj:
-                labelled.add(key)
                 counts["tooltips"] += 1
             for child in obj.values():
-                if isinstance(child, qpdf_engine.Dictionary) and not getattr(
-                    child, "is_indirect", False
-                ):
+                if isinstance(child, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
                     visit(child)
+                elif isinstance(child, qpdf_engine.Array):
+                    for item in child:
+                        if isinstance(item, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+                            visit(item)
 
         form = pdf.Root.get("/AcroForm")
         if form is not None:
@@ -488,10 +501,97 @@ def widget_inventory(data: bytes) -> dict:
     return counts
 
 
-def fingerprint(obj, skip: frozenset[str] = frozenset()) -> tuple:
+def walk_references(pdf) -> set:
+    """The object numbers other objects point at, values only. The objects
+    `pdf.objects` yields are visited for their contents, never counted as
+    references themselves."""
+    referenced: set = set()
+    visited: set = set()
+
+    def visit(value) -> None:
+        if getattr(value, "is_indirect", False):
+            if value.objgen in visited:
+                return
+            visited.add(value.objgen)
+        if isinstance(value, qpdf_engine.Dictionary):
+            for child in value.values():
+                if getattr(child, "is_indirect", False):
+                    referenced.add(child.objgen)
+                visit(child)
+        elif isinstance(value, qpdf_engine.Array):
+            for child in value:
+                if getattr(child, "is_indirect", False):
+                    referenced.add(child.objgen)
+                visit(child)
+
+    for obj in pdf.objects:
+        visit(obj)
+    return referenced
+
+
+def detached_widget_lists(data: bytes) -> int:
+    """The unreferenced copies of complete page widget lists a file holds:
+    arrays no object points at, holding exactly the widgets of one page's
+    live list. A list an object still references, as /Fields does, is kept
+    and is not discarded."""
+    count = 0
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        wanted: set = set()
+        referenced: set = set()
+        referenced = walk_references(pdf)
+        for page in pdf.pages:
+            annots = page.obj.get("/Annots")
+            if annots is None or not annots:
+                continue
+            entries = (
+                pdf.get_object(annots.objgen) if getattr(annots, "is_indirect", False) else annots
+            )
+            if all(annot.get("/Subtype") == qpdf_engine.Name.Widget for annot in entries):
+                wanted.add(tuple(annot.objgen for annot in entries))
+        for obj in pdf.objects:
+            if isinstance(obj, qpdf_engine.Array) and getattr(obj, "is_indirect", False):
+                if obj.objgen in referenced:
+                    continue
+                try:
+                    members = tuple(child.objgen for child in obj)
+                except Exception:  # noqa: BLE001 - not a list of references
+                    continue
+                if members in wanted:
+                    count += 1
+    return count
+
+
+def marker_normalized(data: bytes, output: bytes, page_index: int, position: int) -> bool:
+    """That one widget's nonpainting text appearance survived into the copy
+    as a stream with the Form subtype added: the stored bytes match."""
+    with qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        annots = pdf.pages[page_index].obj.get("/Annots", [])
+        stream = annots[position].AP.N
+        raw = stream.read_raw_bytes()
+        if stream.get("/Subtype") == qpdf_engine.Name.Form:
+            return False
+    with qpdf_engine.open(
+        io.BytesIO(output), inherit_page_attributes=False, attempt_recovery=False
+    ) as pdf:
+        for obj in pdf.objects:
+            if (
+                isinstance(obj, qpdf_engine.Stream)
+                and obj.get("/Subtype") == qpdf_engine.Name.Form
+                and obj.read_raw_bytes() == raw
+            ):
+                return True
+    return False
+
+
+def fingerprint(obj, skip: frozenset[str] = frozenset(), decode: bool = False) -> tuple:
     """A fingerprint of an object graph: sharing by first visit, keys without
     /Length, stream bytes hashed, scalars as written. Keys in `skip` are left
-    out of every dictionary."""
+    out of every dictionary. Streams hash their decoded content where
+    `decode` holds, their stored bytes otherwise."""
     seen: dict = {}
 
     def entry(obj):
@@ -501,7 +601,12 @@ def fingerprint(obj, skip: frozenset[str] = frozenset()) -> tuple:
                 return ("ref", seen[obj.objgen])
             seen[obj.objgen] = prefix = len(seen)
         if isinstance(obj, (qpdf_engine.Stream, qpdf_engine.Dictionary)):
-            digest = sha(obj.read_raw_bytes()) if isinstance(obj, qpdf_engine.Stream) else None
+            digest = None
+            if isinstance(obj, qpdf_engine.Stream):
+                try:
+                    digest = sha(obj.read_bytes() if decode else obj.read_raw_bytes())
+                except Exception:  # noqa: BLE001 - an undecodable stream, on both sides alike
+                    digest = sha(obj.read_raw_bytes())
             return (
                 prefix,
                 "dict",
@@ -582,11 +687,73 @@ def inert_walk(data: bytes) -> None:
             check(obj)
 
 
-def rendering_untouched(original: bytes, control: bytes) -> None:
-    """That the inert control kept everything a rendering can see: every
-    page's own dictionary, and every annotation without its action keys,
-    reads as the input wrote it. Widget appearance, page content and
-    surviving resources are included."""
+def rendering_untouched(original: bytes, control: bytes) -> dict:
+    """That the inert control kept everything a rendering can see, compared
+    against the file it was built from: every page's own dictionary, and
+    every annotation, read as written. Only the slots the inerting strips
+    are lifted out of the comparison — a link's /A and a widget's /AA at the
+    annotation's own level, and the /P back-reference, read as the page's
+    position; every other key, nested keys included, is compared as
+    written. Returns what was compared, so nothing is skipped in silence."""
+    compared = {"pages": 0, "annots": 0}
+
+    def positions(pdf) -> dict:
+        return {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
+
+    def field_aware(obj, seen: dict) -> tuple:
+        """A fingerprint that leaves out the /AA of a field dictionary: the
+        inerting strips those, matched to the field receipts, and the
+        annotation's /Parent reaches them. Streams hash their decoded
+        content: the control save may write them uncompressed."""
+        prefix = None
+        if getattr(obj, "is_indirect", False):
+            if obj.objgen in seen:
+                return ("ref", seen[obj.objgen])
+            seen[obj.objgen] = prefix = len(seen)
+        if isinstance(obj, (qpdf_engine.Stream, qpdf_engine.Dictionary)):
+            digest = None
+            if isinstance(obj, qpdf_engine.Stream):
+                try:
+                    digest = sha(obj.read_bytes())
+                except Exception:  # noqa: BLE001 - an undecodable stream, on both sides alike
+                    digest = sha(obj.read_raw_bytes())
+            # The action slots the inerting strips are left out wherever the
+            # traversal reaches them: the /AA of a field or of a widget
+            # (receipt-matched, also over /Parent and /Kids), and the /A of a
+            # retained link. The /P back-reference is page identity, verified
+            # at the annotation level, and a page reached over it is compared
+            # at the page level.
+            skip = {"/Length"}
+            subtype = obj.get("/Subtype")
+            if "/FT" in obj or "/T" in obj or subtype == qpdf_engine.Name.Widget:
+                skip.add("/AA")
+            if subtype == qpdf_engine.Name.Link or subtype == qpdf_engine.Name.Widget:
+                skip.add("/P")
+            return (
+                prefix,
+                "dict",
+                digest,
+                tuple(
+                    (key, field_aware(obj[key], seen))
+                    for key in sorted(obj.keys())
+                    if key not in skip
+                ),
+            )
+        if isinstance(obj, qpdf_engine.Array):
+            return (prefix, "array", tuple(field_aware(child, seen) for child in obj))
+        if isinstance(obj, (qpdf_engine.Name, qpdf_engine.String)):
+            return (prefix, str(obj._type_code), bytes(obj))
+        return (prefix, str(obj))
+
+    def page_of(annot, pages):
+        """The position of the page an annotation's /P names."""
+        back = annot.get("/P")
+        if back is None:
+            return None
+        if getattr(back, "is_indirect", False) and back.objgen in pages:
+            return ("page", pages[back.objgen])
+        return ("inline", fingerprint(back))
+
     with (
         qpdf_engine.open(
             io.BytesIO(original), inherit_page_attributes=False, attempt_recovery=False
@@ -597,9 +764,21 @@ def rendering_untouched(original: bytes, control: bytes) -> None:
     ):
         if len(before.pages) != len(after.pages):
             raise VerificationError("the control has another page count")
+        pages_before, pages_after = positions(before), positions(after)
         for index, (one, two) in enumerate(zip(before.pages, after.pages, strict=True)):
-            if fingerprint(one.obj, skip=frozenset({"/Annots"})) != fingerprint(
-                two.obj, skip=frozenset({"/Annots"})
+            compared["pages"] += 1
+
+            def field_aware_page(obj, seen: dict) -> tuple:
+                if isinstance(obj, qpdf_engine.Dictionary) or isinstance(obj, qpdf_engine.Stream):
+                    return (
+                        field_aware(obj, seen)
+                        if not isinstance(obj, qpdf_engine.Stream)
+                        else field_aware(obj, seen)
+                    )
+                return field_aware(obj, seen)
+
+            if fingerprint(one.obj, skip=frozenset({"/Annots"}), decode=True) != fingerprint(
+                two.obj, skip=frozenset({"/Annots"}), decode=True
             ):
                 raise VerificationError(f"page {index}: the control changed the page")
             annots_one = one.obj.get("/Annots", [])
@@ -607,17 +786,32 @@ def rendering_untouched(original: bytes, control: bytes) -> None:
             if len(annots_one) != len(annots_two):
                 raise VerificationError(f"page {index}: the control changed the annotations")
             for annot_one, annot_two in zip(annots_one, annots_two, strict=True):
-                # /P names the page back and is verified at the page level;
-                # the action keys are what the inerting strips.
-                skip = {"/P"}
-                if annot_one.get("/Subtype") == qpdf_engine.Name.Link:
-                    skip |= {"/A"}
-                elif annot_one.get("/Subtype") == qpdf_engine.Name.Widget:
-                    skip |= {"/AA"}
-                if fingerprint(annot_one, skip=frozenset(skip)) != fingerprint(
-                    annot_two, skip=frozenset(skip)
+                compared["annots"] += 1
+                subtype = annot_one.get("/Subtype")
+                # The page back-reference names the same page on both sides.
+                if page_of(annot_one, pages_before) != page_of(annot_two, pages_after):
+                    raise VerificationError(f"page {index}: the control repointed an annotation")
+                # The action slot the inerting strips is gone from the
+                # control, and nothing was added where the input had none.
+                action = (
+                    "/A"
+                    if subtype == qpdf_engine.Name.Link
+                    else ("/AA" if subtype == qpdf_engine.Name.Widget else None)
+                )
+                if action is not None and action in annot_two:
+                    raise VerificationError(f"page {index}: the control holds an action slot")
+                # Every other key, nested keys included, reads as written;
+                # a field's /AA reached over /Parent is the inerting's own
+                # receipted strip and is left out on both sides.
+                lift = {"/P", action} - {None}
+                keys_one = set(annot_one.keys()) - lift
+                keys_two = set(annot_two.keys()) - lift
+                if keys_one != keys_two or any(
+                    field_aware(annot_one[key], {}) != field_aware(annot_two[key], {})
+                    for key in keys_one
                 ):
                     raise VerificationError(f"page {index}: the control changed an annotation")
+    return compared
 
 
 def inert_control(data: bytes, record: dict) -> bytes:
@@ -804,14 +998,82 @@ def compare_visual(
                 counts["saved"] += int((regions["paint"] & changed).sum())
                 counts["outside"] += int((regions["outside"] & changed).sum())
     failures = []
+    findings = []
     for scale, counts in totals.items():
         for key in ("outside", "blank", "public difference", "shared changed"):
             if counts[key]:
                 failures.append(f"scale {scale}: {key} on {counts[key]} pixels")
+        # Saved artwork may render a channel apart; anything over one level
+        # is a finding for review, never certified in silence.
+        if counts["saved"] and counts["max channel"] > 1:
+            findings.append(
+                f"scale {scale}: saved artwork differs on {counts['saved']} pixels,"
+                f" max channel {counts['max channel']}"
+            )
     return {
         "scales": {scale: dict(counts) for scale, counts in totals.items()},
         "failures": failures,
+        "findings": findings,
     }
+
+
+def as_matrix(matrix: dict) -> dict:
+    """A proof matrix, keyed by input hash with two-part mode entries, as a
+    receipt-shaped reference."""
+    return {
+        "inputs": {
+            key: {
+                "modes": {
+                    mode: (
+                        {"outcome": "success", "output": output}
+                        if output
+                        else {"outcome": "refused", "class": outcome_class(detail)}
+                    )
+                    for mode, (detail, output) in modes.items()
+                }
+            }
+            for key, modes in matrix.items()
+        }
+    }
+
+
+def compare_losses(receipt: dict, losses: dict) -> list[str]:
+    """That every static success holds exactly the proof's loss receipt and
+    removed triggers, at the commit the proof ran."""
+    problems = []
+    for key, entry in receipt["inputs"].items():
+        record = entry["modes"]["static"]
+        if record["outcome"] != "success":
+            if key in losses:
+                problems.append("a refused input holds a proof loss")
+            continue
+        if key not in losses:
+            problems.append("a static success has no proof loss")
+            continue
+        proof = losses[key]
+        mine = dict(record["loss"])
+        theirs = dict(proof["loss"])
+        theirs["normalized_markers"] = [
+            [one["page_index"], one["annotation_index"]] for one in theirs["normalized_markers"]
+        ]
+        theirs["field_actions"] = len(theirs["field_actions"])
+        if mine != theirs:
+            differing = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
+            problems.append("the loss receipt differs in " + ", ".join(differing))
+        expected = [
+            [
+                one["widget"]["page_index"],
+                one["widget"]["annotation_index"],
+                one["widget"]["object_number"],
+                one["widget"]["generation"],
+                one["event"],
+                one["kind"],
+            ]
+            for one in proof["removed"]
+        ]
+        if record["actions"] != expected:
+            problems.append("the removed triggers differ from the proof's")
+    return problems
 
 
 def as_reference(matrix: dict) -> dict:
@@ -944,10 +1206,16 @@ def aggregate(receipt: dict) -> None:
         )
     if receipt["gaps"]:
         print(f"gaps: {len(receipt['gaps'])} recorded in the receipt")
+    for finding in receipt.get("findings", []):
+        print(f"REVIEW {finding}")
     if "comparison" in receipt:
         print("baseline:", json.dumps(receipt["comparison"]["transitions"], sort_keys=True))
     if "regression" in receipt:
         print("previous run:", json.dumps(receipt["regression"]["transitions"], sort_keys=True))
+    if "matrix" in receipt:
+        print("proof matrix:", json.dumps(receipt["matrix"]["transitions"], sort_keys=True))
+    if "proof losses" in receipt:
+        print("proof losses:", "agree" if not receipt["proof losses"] else "DIFFER")
     for problem in receipt["problems"]:
         print(f"PROBLEM {problem}")
     for failure in receipt["failures"]:
@@ -965,6 +1233,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="the receipt to write")
     parser.add_argument("--baseline", type=Path, help="the pinned matrix, keyed by input SHA-256")
     parser.add_argument("--previous", type=Path, help="a previous receipt of this gate")
+    parser.add_argument("--matrix", type=Path, help="a proof matrix keyed by input SHA-256")
+    parser.add_argument("--losses", type=Path, help="a proof's static loss receipts")
     parser.add_argument("--scales", type=str, default=",".join(str(one) for one in SCALES))
     arguments = parser.parse_args(argv)
     if arguments.commit is None:
@@ -1012,6 +1282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "visuals": {},
         "gaps": [],
         "failures": [],
+        "findings": [],
         "problems": [],
         "complete": False,
     }
@@ -1102,20 +1373,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 original_control = inert_control(data, record)
                 copy_control = inert_control(record["_data"], {"actions": []})
-                if mode == "static":
-                    # The anchor: flattening the original-side control gives
-                    # the copy-side control's graph — both sides carry the
-                    # same inerting, so the navigation each retains is
-                    # stripped alike before the comparison.
-                    copied = (
-                        pdfacts.EditSession(original_control)
-                        .add(pdfacts.FlattenForms(mode="static"))
-                        .apply()
-                    )
-                    how = same_copy(copied.data, copy_control)
-                    if how is None:
-                        raise VerificationError("the control does not copy to the same bytes")
-                    record["control copy"] = how
             except VerificationError as error:
                 receipt["gaps"].append(f"{mode} {key}: no verified control: {error}")
                 continue
@@ -1129,6 +1386,52 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"{mode} {key}: no verified control: unexpected {type(error).__name__}"
                 )
                 continue
+            # Both sides are compared against the files they were built from,
+            # before any rendering or reuse of a computed visual: the
+            # inerting moved nothing a rendering can see, and every page and
+            # annotation was visited. A control that fails this is a fault
+            # of the inerting, not a gap.
+            try:
+                record["integrity"] = {
+                    "original": rendering_untouched(data, original_control),
+                    "copy": rendering_untouched(record["_data"], copy_control),
+                }
+            except VerificationError as error:
+                failures.append(f"{mode} {key}: the control was changed: {error}")
+                continue
+            except pdfacts.PdfactsError as error:
+                failures.append(
+                    f"{mode} {key}: the library raised {type(error).__name__}"
+                    " while checking the control"
+                )
+                continue
+            except Exception as error:  # noqa: BLE001 - recorded by type
+                failures.append(
+                    f"{mode} {key}: unexpected {type(error).__name__} while checking the control"
+                )
+                continue
+            if mode == "static":
+                # The anchor: flattening the original-side control gives the
+                # copy-side control's graph — both sides carry the same
+                # inerting, so the navigation each retains is stripped alike
+                # before the comparison.
+                try:
+                    copied = (
+                        pdfacts.EditSession(original_control)
+                        .add(pdfacts.FlattenForms(mode="static"))
+                        .apply()
+                    )
+                    how = same_copy(copied.data, copy_control)
+                except pdfacts.PdfactsError as error:
+                    failures.append(
+                        f"{mode} {key}: the library raised {type(error).__name__}"
+                        " while copying the control"
+                    )
+                    continue
+                if how is None:
+                    failures.append(f"{mode} {key}: the control does not copy to the same bytes")
+                    continue
+                record["control copy"] = how
             marker = f"{sha(original_control)}:{sha(copy_control)}"
             if marker in receipt["visuals"]:
                 record["visual"] = marker
@@ -1153,6 +1456,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failures.append(f"{mode} {key}: unexpected {type(error).__name__} while comparing")
                 continue
             failures.extend(f"{mode} {key}: {one}" for one in visual.pop("failures"))
+            for one in visual.pop("findings", []):
+                receipt.setdefault("findings", []).append(f"{mode} {key}: {one}")
             visual["control"] = "constructed" if mode == "static" else "input"
             receipt["visuals"][marker] = visual
             record["visual"] = marker
@@ -1173,6 +1478,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.previous is not None:
         previous = json.loads(arguments.previous.read_text(encoding="utf-8"))
         receipt["regression"] = compare_outcomes(receipt, previous)
+    if arguments.matrix is not None:
+        matrix = json.loads(arguments.matrix.read_text(encoding="utf-8"))
+        if set(matrix) != set(inputs):
+            problems.append("the proof matrix does not pin exactly these inputs")
+        else:
+            receipt["matrix"] = compare_outcomes(receipt, as_matrix(matrix))
+    if arguments.losses is not None:
+        losses = json.loads(arguments.losses.read_text(encoding="utf-8"))
+        receipt["proof losses"] = compare_losses(receipt, losses)
+        problems.extend(receipt["proof losses"])
 
     receipt["problems"] = problems
     receipt["failures"] = failures
