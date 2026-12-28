@@ -39,6 +39,7 @@ from pdfacts.backends.fonts import (
 from pdfacts.backends.protocols import (
     FONT_BYTES,
     MAX_EMPTY_EXTENSIONS,
+    MAX_VISIBILITY_STEPS,
     STATIC_FORM_EVENTS,
     Action,
     ActionPlace,
@@ -95,6 +96,7 @@ from pdfacts.backends.protocols import (
     TextStyle,
     WalkedPath,
     WidgetEntry,
+    WidgetVisibility,
     Written,
 )
 from pdfacts.backends.truetype import check_saved_program
@@ -1312,6 +1314,7 @@ class QpdfDocument:
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
                     discarded_widget_dates=snapshot.ownership.dates,
+                    visibility=tuple(interactions.visibility),
                     screen_only=screen,
                     discarded_empty_extensions=len(snapshot.form_keys - _FORM_KEYS),
                 )
@@ -3223,6 +3226,8 @@ class _FlatGraph(_FormResources):
         # The reader checks the actual navigation and actions separately.
         _static_check(type(evidence.unlinked) is bool)
         self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
+        for click in evidence.visibility:
+            self._bytes(b"Click", str(tuple(click)).encode("ascii"))
         if evidence.screen_only:
             self.digest.update(b"ScreenOnly")
             self.add(self.optional)
@@ -3773,7 +3778,9 @@ class _StaticNavigation:
                     and all(_unit_component(colour[i], obj.C[i]) for i in range(3))
                 )
         if b"/Next" in written:
-            _nav_check(ref in self.items)
+            # The interaction walk must account for every Hide definition,
+            # including any with no live predecessor.
+            _nav_check(ref in self.items or written.get(b"/S") == b"/Hide")
         if b"/Dest" in written:
             _nav_check(ref in self.items or ref in self.links)
             self._destination(obj.get("/Dest"), written[b"/Dest"])
@@ -3828,6 +3835,58 @@ class _StaticInteractions:
         self.bindings = []
         self.definitions = set()
         self.stream_actions = set()
+        self.clicks = {}
+        self.instructions = {}
+        self.visibility = []
+
+    def primary(self, widget, slot, written):
+        ref = _strict_ref_pair(written)
+        _static_check(ref == widget.A.objgen)
+        self.clicks[widget.objgen] = (*slot, ref)
+
+    def _instruction(self, walk, written, obj):
+        error = "unverified widget visibility instruction"
+        _static_check(
+            not walk.saved
+            and isinstance(obj, pikepdf.Dictionary)
+            and obj.is_indirect
+            and written.keys() <= {b"/Type", b"/S", b"/T", b"/H", b"/Next"}
+            and written.get(b"/Type", b"/Action") == b"/Action"
+            and written.get(b"/T") is _RAW_OTHER
+            and isinstance(obj.get("/T"), pikepdf.String)
+            and not obj.T.is_indirect,
+            error,
+        )
+        # The target is opaque. It contributes no field or widget edge.
+        size = len(bytes(obj.T))
+        _static_check(0 < size <= min(4096, walk.storage.remaining), error)
+        walk.storage.remaining -= size
+        hide = True
+        if b"/H" in written:
+            hide = obj.get("/H")
+            _static_check(written[b"/H"] is _RAW_OTHER and type(hide) is bool, error)
+        following = _strict_ref_pair(written[b"/Next"]) if b"/Next" in written else None
+        self.instructions[obj.objgen] = (hide, following)
+
+    def _visibility(self, incoming):
+        # Consume each definition exactly once, in trigger order rather
+        # than storage order. Even an unlisted referrer counts as sharing.
+        error = "unowned, shared or cyclic widget visibility instruction"
+        for owner, (page, index, ref) in self.clicks.items():
+            steps = []
+            while ref is not None:
+                _static_check(
+                    ref in self.instructions
+                    and incoming[ref] == 1
+                    and len(steps) < MAX_VISIBILITY_STEPS,
+                    error,
+                )
+                hide, following = self.instructions.pop(ref)
+                steps.append((ref, hide))
+                ref = following
+            self.visibility.append(WidgetVisibility(page, index, owner, tuple(steps)))
+        _static_check(not self.instructions, error)
+        self.visibility.sort()
 
     def events(self, obj, aa, page, index, *, separate_widget):
         # A separate widget may explicitly have no bindings while its
@@ -3848,6 +3907,9 @@ class _StaticInteractions:
             )
 
     def dictionary(self, walk, written, obj):
+        if written.get(b"/S") == b"/Hide":
+            self._instruction(walk, written, obj)
+            return
         if (
             b"/JS" in written
             or _subtype_is(obj.get("/Type"), b"Action")
@@ -3901,6 +3963,7 @@ class _StaticInteractions:
         walk.storage.remaining -= len(data)
 
     def verify(self, incoming):
+        self._visibility(incoming)
         uses = Counter(row.action for row in self.bindings)
         _static_check(
             uses.keys() <= self.definitions
@@ -4012,12 +4075,18 @@ class _StaticOwnership:
         if "/A" in node:
             if ref not in self.widgets:
                 raise EngineFailure(FailureKind.FORMAT, _FIELD_ACTION)
-            page, index, _ = self.widgets[ref]
-            raise EngineFailure(
-                FailureKind.FORMAT,
-                "unsupported static widget action "
-                f"(/A entry at input page {page}, annotation {index})",
-            )
+            action = node.A
+            if not (
+                isinstance(action, pikepdf.Dictionary)
+                and action.is_indirect
+                and action.get("/S") == pikepdf.Name.Hide
+            ):
+                page, index, _ = self.widgets[ref]
+                raise EngineFailure(
+                    FailureKind.FORMAT,
+                    "unsupported static widget action "
+                    f"(/A entry at input page {page}, annotation {index})",
+                )
         kids = node.get("/Kids")
         _static_check(kids is None or isinstance(kids, pikepdf.Array))
         if kids is not None:
@@ -4057,7 +4126,7 @@ class _StaticOwnership:
             and all(
                 isinstance(child, pikepdf.Dictionary)
                 and _integer(child.get("/F")) == 4
-                and not any(k in child for k in ("/BS", "/Border", "/Q", "/AA"))
+                and not any(k in child for k in ("/BS", "/Border", "/Q", "/A", "/AA"))
                 for child in owner.Kids
             )
             and all(item.generated is None and not item.screen_only for item in members.values()),
@@ -4895,7 +4964,7 @@ class _StaticCopy:
                 self._attributes(layout)
                 self.tags.check_single_span(written, obj, layout)
         navigation_action = self.nav.dictionary(written, obj)
-        if b"/A" in written and ref not in self.nav.owners:
+        if b"/A" in written and ref not in self.nav.owners and ref not in self.ownership.widgets:
             _static_check(
                 self.storage.role(ref) == "element", "unverified static structure attribute"
             )
@@ -5117,6 +5186,10 @@ class _StaticCopy:
         if widget:
             page, index, page_ref = members.widgets[ref]
             allowed |= _OFF_WIDGET | {b"/Border", b"/AA"}
+            if b"/A" in written:
+                _static_check("/A" in obj, "unverified primary widget action")
+                self.interactions.primary(obj, (page, index), written[b"/A"])
+                allowed.add(b"/A")
             if kind == b"Tx" and b"/DR" in written:
                 self._defaults(written[b"/DR"])
                 allowed.add(b"/DR")
@@ -6264,10 +6337,12 @@ def _off_check(ok, detail="unverified unchecked checkbox declarations"):
         raise EngineFailure(FailureKind.FORMAT, detail)
 
 
-def _off_keys(obj, written, allowed):
+def _off_keys(obj, written, allowed, *, clicks=()):
     _off_check(isinstance(written, dict))
+    if obj.objgen in clicks:
+        allowed = allowed | {b"/A"}
     for action in (b"/A", b"/AA"):
-        if action in written:
+        if action in written and not (action == b"/A" and obj.objgen in clicks):
             raise EngineFailure(FailureKind.FORMAT, f"unsupported action ({action.decode()} entry)")
     _off_check(written.keys() <= allowed)
     _off_check(written.keys() == {_pdf_name_key_bytes(k) for k in obj.keys()})
@@ -6581,6 +6656,7 @@ class _FlatContent:
         self.empty_siblings = snapshot.ownership.empty_siblings if snapshot else set()
         self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.ownership.off_paths if snapshot else {}
+        self.clicks = snapshot.interactions.clicks if snapshot else {}
         self.static = snapshot is not None
         self.layer = snapshot.layer if snapshot else None
         self.saved_screen = (
@@ -6953,7 +7029,7 @@ class _FlatContent:
             ):
                 raise EngineFailure(FailureKind.FORMAT, failure)
             for key in ("/A", "/AA"):
-                if key.encode() in written:
+                if key.encode() in written and not (key == "/A" and child.objgen in self.clicks):
                     raise EngineFailure(FailureKind.FORMAT, f"{failure} (widget {key} entry)")
             if not _repeated_button_entries(field, parent, child, written):
                 raise EngineFailure(FailureKind.FORMAT, failure)
@@ -6991,7 +7067,7 @@ class _FlatContent:
             on = members[field.objgen].checkbox_on
             path = self.static_off_paths.get(field.objgen, (b"/AP", b"/N", on))
             parent = self.raw.value_at(field.objgen, off_path=path)
-            _off_keys(field, parent, _OFF_FIELD | _OFF_WIDGET)
+            _off_keys(field, parent, _OFF_FIELD | _OFF_WIDGET, clicks=self.clicks)
             children = (field,)
         else:
             parent = self.raw.dict_at(field.objgen)
@@ -7020,7 +7096,12 @@ class _FlatContent:
             if not merged:
                 path = self.static_off_paths.get(child.objgen, (b"/AP", b"/N", member.checkbox_on))
                 written = self.raw.value_at(child.objgen, off_path=path)
-                _off_keys(child, written, _OFF_WIDGET | {b"/Parent", b"/FT", b"/Ff", b"/V"})
+                _off_keys(
+                    child,
+                    written,
+                    _OFF_WIDGET | {b"/Parent", b"/FT", b"/Ff", b"/V"},
+                    clicks=self.clicks,
+                )
                 _off_check(
                     _strict_ref_pair(written.get(b"/Parent")) == field.objgen
                     and _repeated_button_entries(field, parent, child, written)
@@ -7227,6 +7308,8 @@ class _FlatContent:
                     # The static field walk checked separate widgets against
                     # their owners. Still apply every blank restriction here.
                     keys = keys | {"/DR", "/FT", "/Ff", "/Q"}
+                    if widget.objgen in self.clicks:
+                        keys |= {"/A"}
                     if marker:
                         keys = keys | {"/AP"}
                     if widget.objgen in self.empty_siblings:
@@ -8061,7 +8144,7 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         ):
             raise EngineFailure(FailureKind.FORMAT, unsupported)
         for key in ("/A", "/AA"):
-            if key in annot and not (key == "/AA" and annot.objgen in bound):
+            if key in annot and annot.objgen not in (bound if key == "/AA" else syntax.clicks):
                 raise EngineFailure(
                     FailureKind.FORMAT,
                     f"{unsupported} ({key} entry at input page {page_index}, annotation {index})",
@@ -17685,6 +17768,7 @@ class _ActionWalk:
             self._kinds, self._written, self._next, self.dictionaries, strict=True
         ):
             on_fields = kind in (b"ResetForm", b"SubmitForm")
+            hide = action.get("/H", True) if kind == b"Hide" else None
             actions.append(
                 Action(
                     kind=kind,
@@ -17694,6 +17778,7 @@ class _ActionWalk:
                     if on_fields
                     else None,
                     flags=_action_flags(action.get("/Flags")) if on_fields else None,
+                    hide=hide if type(hide) is bool else None,
                 )
             )
         return tuple(actions), sequences, tuple(self._triggers)

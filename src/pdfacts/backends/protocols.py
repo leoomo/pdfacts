@@ -259,6 +259,16 @@ class FlatPage:
 
 # Written field events supported by static copies, in public receipt order.
 STATIC_FORM_EVENTS = (b"K", b"F", b"V")
+MAX_VISIBILITY_STEPS = 32
+
+
+class WidgetVisibility(NamedTuple):
+    """One primary widget trigger and its private chain in input order."""
+
+    page: int
+    annotation: int
+    owner: tuple[int, int]
+    steps: tuple[tuple[tuple[int, int], bool], ...]
 
 
 class RemovedTrigger(NamedTuple):
@@ -304,6 +314,7 @@ class StaticEvidence:
     isolated_text_slots: int = 0
     discarded_field_declarations: int = 0
     discarded_widget_dates: int = 0
+    visibility: tuple[WidgetVisibility, ...] = ()
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
 
 
@@ -1214,6 +1225,8 @@ class Action:
     # the bytes of each string and the object of each reference; an integer.
     fields: tuple[bytes | tuple[int, int], ...] | str | None = None
     flags: int | str | None = None
+    # Only for the independent check of a Hide instruction. Never read its target.
+    hide: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

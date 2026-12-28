@@ -537,7 +537,8 @@ in a page preview. Flattening does not sanitize a file.
 
 For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
 of a supported form, you can explicitly discard text-field
-keystroke, format and validation actions. Inspect the receipt and
+keystroke, format and validation actions and verified widget clicks
+that would hide or show content. Inspect the receipt and
 preview the copy before sharing it. Here `data` still holds the
 interactive original.
 
@@ -565,6 +566,8 @@ for binding in loss.field_actions:
 for action in result.removed_actions:
     ref = action.widget
     print(ref.page_index, ref.annotation_index, action.event, action.kind)
+    if action.event == "A":
+        print("Hide instructions", action.hide_count, "show instructions", action.show_count)
 with pdfacts.open(result.data) as copy:
     preview = copy.pages[0].render(scale=2)
 ```
@@ -611,6 +614,13 @@ with the form. It defaults to zero. A private entry may have meaning to
 the application that created it, even when empty. The final two loops
 report triggers on separate fields and on widgets. All references
 identify objects in the input.
+
+`A` identifies a removed primary click. The copy keeps the opening
+view. In `action.hide`, each `True` means hide and each `False` means
+show, in instruction order. The counts tell you how many instructions
+were lost. No target is looked up or reported. Check that the opening
+view alone contains everything you want to share.
+
 `K` means keystroke, `F` means format and `V` means validation.
 No script runs. A validation entry means the copy lost that check.
 It tells you nothing about whether the original value would pass.

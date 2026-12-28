@@ -2035,7 +2035,8 @@ Paint a supported AcroForm into a new PDF.
   `"compatible"` also permits drawing a missing normal Off state for
   a verified unchecked checkbox. The outline can differ from a viewer's.
   `"static"` uses saved artwork where present and removes
-  verified text-field actions without running them. A verified
+  verified text-field actions and primary widget visibility actions
+  without running them. A verified
   local opening view, bookmarks and links can remain in the copy.
   Web links are still clickable. No link is followed.
 
@@ -2048,7 +2049,9 @@ as a Form. A plain printable checkbox explicitly set to Off with
 a missing normal Off drawing can receive a gray vector hairline
 on its boundary. Print thickness depends on the device. Each such
 input widget appears in `Edited.generated_appearances`.
-`Edited.removed_actions` lists widget triggers.
+`Edited.removed_actions` lists widget triggers. A primary click can
+contain multiple hide or show instructions. The copy keeps the
+opening view without resolving their targets or applying any step.
 Saved artwork can disagree with the field value
 or with what a viewer would show after formatting. A verified blank
 text widget without artwork leaves the page beneath it visible, even
@@ -2091,13 +2094,34 @@ class RemovedAction:
     widget: AnnotationRef
     event: str
     kind: str
+    hide: tuple[bool, ...] = ()
 ```
 
 One trigger removed from a static copy. Contains no action payload.
 
 - `widget`: The indirect widget in the input, before flattening.
-- `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
-- `kind`: `"JavaScript"`, the only supported action kind.
+- `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
+  format or `"V"` for validation.
+- `kind`: `"Hide"` for a primary click or `"JavaScript"` for a field event.
+- `hide`: In instruction order, True for hide and False for show.
+  A click has 1 to 32 entries. Field events have none. These are
+  declarations only. No target is looked up or reported.
+
+#### RemovedAction.hide_count
+
+```python
+RemovedAction.hide_count -> int
+```
+
+Number of hide instructions discarded with this trigger.
+
+#### RemovedAction.show_count
+
+```python
+RemovedAction.show_count -> int
+```
+
+Number of show instructions discarded with this trigger.
 
 ### RemovedFieldAction
 
@@ -2196,7 +2220,8 @@ A file written by the edit session, checked against its operations.
   Empty by default. A static copy can also have removed actions.
   These references identify the original widgets, absent from the copy.
 - `removed_actions`: Triggers discarded by static flattening, in input
-  page and annotation order, then keystroke, format and validation.
+  page and annotation order, then primary click, keystroke, format
+  and validation. Each click reports the ordered hide/show instructions.
   Empty by default.
   Review these before sharing the copy. Their order is independent
   of generated artwork. They do not describe the effects of running code.

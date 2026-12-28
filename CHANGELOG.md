@@ -8,6 +8,12 @@ may break callers.
 
 ### Added
 
+- Static form copies keep the opening view when discarding a verified
+  primary widget click made up of Hide instructions (#520). Each
+  `RemovedAction` for such a click includes ordered booleans in `hide`
+  and the counts `hide_count` and `show_count`. No target is looked up
+  or reported. Text events keep an empty tuple.
+
 - Static copies accept a verified single centered blank text widget
   and a blank pair across pages with one saved zero-byte Form (#518).
   The saved placement stays. Only omitted widgets count as blanks.

@@ -11,6 +11,7 @@ from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
 from pdfacts.backends.protocols import (
     MAX_EMPTY_EXTENSIONS,
+    MAX_VISIBILITY_STEPS,
     STATIC_FORM_EVENTS,
     ActionPlace,
     ActiveContent,
@@ -21,6 +22,7 @@ from pdfacts.backends.protocols import (
     OffAppearance,
     RemovedTrigger,
     StaticNavigation,
+    WidgetVisibility,
 )
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequiredError
@@ -42,7 +44,8 @@ class FlattenForms:
       `"compatible"` also permits drawing a missing normal Off state for
       a verified unchecked checkbox. The outline can differ from a viewer's.
       `"static"` uses saved artwork where present and removes
-      verified text-field actions without running them. A verified
+      verified text-field actions and primary widget visibility actions
+      without running them. A verified
       local opening view, bookmarks and links can remain in the copy.
       Web links are still clickable. No link is followed.
 
@@ -55,7 +58,9 @@ class FlattenForms:
     a missing normal Off drawing can receive a gray vector hairline
     on its boundary. Print thickness depends on the device. Each such
     input widget appears in `Edited.generated_appearances`.
-    `Edited.removed_actions` lists widget triggers.
+    `Edited.removed_actions` lists widget triggers. A primary click can
+    contain multiple hide or show instructions. The copy keeps the
+    opening view without resolving their targets or applying any step.
     Saved artwork can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
@@ -108,13 +113,28 @@ class RemovedAction:
     """One trigger removed from a static copy. Contains no action payload.
 
     - `widget`: The indirect widget in the input, before flattening.
-    - `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
-    - `kind`: `"JavaScript"`, the only supported action kind.
+    - `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
+      format or `"V"` for validation.
+    - `kind`: `"Hide"` for a primary click or `"JavaScript"` for a field event.
+    - `hide`: In instruction order, True for hide and False for show.
+      A click has 1 to 32 entries. Field events have none. These are
+      declarations only. No target is looked up or reported.
     """
 
     widget: AnnotationRef
     event: str
     kind: str
+    hide: tuple[bool, ...] = ()
+
+    @property
+    def hide_count(self) -> int:
+        """Number of hide instructions discarded with this trigger."""
+        return self.hide.count(True)
+
+    @property
+    def show_count(self) -> int:
+        """Number of show instructions discarded with this trigger."""
+        return self.hide.count(False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.widget, AnnotationRef):
@@ -125,7 +145,19 @@ class RemovedAction:
             or type(self.widget.generation) is not int
         ):
             raise ValueError("expected an indirect input widget")
-        _event(self.event, self.kind)
+        if type(self.hide) is not tuple or any(type(flag) is not bool for flag in self.hide):
+            raise TypeError("hide must be a tuple of booleans")
+        if type(self.event) is str and self.event == "A":
+            if (
+                type(self.kind) is not str
+                or self.kind != "Hide"
+                or not 1 <= len(self.hide) <= MAX_VISIBILITY_STEPS
+            ):
+                raise ValueError("expected a bounded primary visibility action")
+        else:
+            _event(self.event, self.kind)
+            if self.hide:
+                raise ValueError("unexpected visibility instructions on a field event")
 
 
 def _event(event: str, kind: str) -> None:
@@ -810,6 +842,7 @@ def _receipt(
     removed: tuple[RemovedTrigger, ...],
     definitions: frozenset[tuple[int, int]],
     navigation: StaticNavigation,
+    visibility: tuple[WidgetVisibility, ...] = (),
 ) -> tuple[tuple[RemovedAction, ...], tuple[RemovedFieldAction, ...]]:
     """Match both ends of each binding. Navigation has no removal receipt."""
     failure = "unverified static copy actions"
@@ -817,29 +850,76 @@ def _receipt(
     actions = {(row.action, row.kind) for row in retained}
     actions.update((ref, b"GoTo") for ref in navigation.detached)
     actions.update((ref, b"JavaScript") for ref in definitions)
+    clicks = {(v.page, v.annotation, v.owner): v.steps for v in visibility}
+    instructions = {ref for v in visibility for ref, _ in v.steps}
+    actions.update((ref, b"Hide") for ref in instructions)
     if (
-        active.misread
+        len(clicks) != len(visibility)
+        or len(instructions) != sum(len(v.steps) for v in visibility)
+        or active.misread
         or active.warnings
         or active.actions is None
         or active.triggers is None
-        or active.sequences != ()
+        or active.sequences is None
         or active.xfa is not None
         or active.embedded_files != ()
         or active.embedded_streams != ()
         or len(active.actions) != len(actions)
         or {(a.written_in, a.kind) for a in active.actions} != actions
-        or any(a.next is not None for a in active.actions)
-        or len(active.triggers) != len(removed) + len(retained)
+        or any(a.next is not None for a in active.actions if a.kind != b"Hide")
+        or len(active.triggers) != len(removed) + len(retained) + len(clicks)
     ):
         raise FlattenFailedError(detail=failure)
     widgets = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
     parents = {w.owner for page in pages for w in page.widgets if w.owner != w.widget}
     expected = widgets | {(None, None, ref) for ref in parents}
     found = set()
+    sequences = set()
+    on_widgets = []
     for trigger in active.triggers:
         if not 0 <= trigger.action < len(active.actions):
             raise FlattenFailedError(detail=failure)
         action = active.actions[trigger.action]
+        if action.kind == b"Hide":
+            slot = (trigger.page, trigger.annotation, trigger.owner)
+            steps = clicks.pop(slot, None)
+            if (
+                trigger.place != ActionPlace.ANNOTATION
+                or trigger.event != b"A"
+                or slot not in widgets
+                or not steps
+                or len(steps) > MAX_VISIBILITY_STEPS
+            ):
+                raise FlattenFailedError(detail=failure)
+            for i, (ref, hide) in enumerate(steps):
+                if action.written_in != ref or action.kind != b"Hide" or action.hide is not hide:
+                    raise FlattenFailedError(detail=failure)
+                seq = action.next
+                if i + 1 == len(steps):
+                    if seq is not None:
+                        raise FlattenFailedError(detail=failure)
+                    break
+                if (
+                    type(seq) is not int
+                    or not 0 <= seq < len(active.sequences)
+                    or seq in sequences
+                    or len(active.sequences[seq]) != 1
+                ):
+                    raise FlattenFailedError(detail=failure)
+                sequences.add(seq)
+                child = active.sequences[seq][0]
+                if type(child) is not int or not 0 <= child < len(active.actions):
+                    raise FlattenFailedError(detail=failure)
+                action = active.actions[child]
+            on_widgets.append(
+                RemovedAction(
+                    widget=_widget_ref(*slot),
+                    event="A",
+                    kind="Hide",
+                    hide=tuple(flag for _, flag in steps),
+                )
+            )
+            continue
         if trigger.place != ActionPlace.FIELD:
             event = b"OpenAction" if trigger.place == ActionPlace.DOCUMENT else b"A"
             if trigger.event != event or not isinstance(action.kind, bytes):
@@ -868,9 +948,14 @@ def _receipt(
                 trigger.page, trigger.annotation, trigger.owner, trigger.event, action.written_in
             )
         )
-    if retained or len(found) != len(removed) or found != set(removed):
+    if (
+        clicks
+        or len(sequences) != len(active.sequences)
+        or retained
+        or len(found) != len(removed)
+        or found != set(removed)
+    ):
         raise FlattenFailedError(detail=failure)
-    on_widgets = []
     on_fields = []
     for i, index, ref, event, _ in sorted(
         removed,
@@ -889,6 +974,7 @@ def _receipt(
             on_widgets.append(
                 RemovedAction(widget=widget, event=event.decode("ascii"), kind="JavaScript")
             )
+    on_widgets.sort(key=lambda a: (a.widget.page_index, a.widget.annotation_index))
     return tuple(on_widgets), tuple(on_fields)
 
 
@@ -925,6 +1011,7 @@ def flattened(
                     written.removed,
                     written.action_objects,
                     written.static.navigation,
+                    written.static.visibility,
                 )
                 placements = [w for page in pages for w in page.widgets]
                 slots = {

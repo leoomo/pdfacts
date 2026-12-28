@@ -3747,6 +3747,42 @@ explicit static mode discards these events.
   Reject a saved copy with a remaining field trigger or script action.
   Ordinary, strict and compatible flattening keep their previous rules.
 
+### Primary widget visibility actions in static copies (#520)
+
+On the post-1.0 development branch, the maintainer approved one
+exception to the restrictions on primary widget actions and action
+chains. Only explicit static mode can discard the following click.
+Keep the opening view. Never run or simulate an instruction, match a
+target to a field or change which artwork is visible because of it.
+
+- Start at the literal `/A` of a verified input widget at its page and
+  annotation index. Require a current indirect reference to a dictionary
+  with `/S /Hide` and a direct string `/T`. Treat its 1 to 4,096 bytes
+  as opaque and charge them to the shared 32 MiB budget. The only other
+  entries allowed are `/Type /Action`, a direct boolean `/H` (default
+  true) and a single `/Next` reference to another such dictionary.
+- Require one to 32 instructions. Check the original declarations,
+  resolved objects and generations, including packed definitions.
+  Every instruction must have exactly one incoming edge across the
+  whole input, including dormant definitions. Account for all Hide
+  dictionaries once. Refuse detached instructions, direct or array
+  successors, extra keys, cycles, aliases and mixed sequences. Keep
+  the existing storage, depth and work limits.
+- Check every slot, action reference, successor and boolean against
+  the independent action inventory. Bind the input evidence to the
+  saved-copy check. No discarded binding or instruction may remain.
+  Keep verified navigation and the existing rules for field events,
+  permissions, flags, saved artwork, blank omissions and generated
+  outlines. A generated checkbox may have its own click. The mixed
+  blank pair of #518 still requires widgets without events.
+- Report one `RemovedAction` per click in `Edited.removed_actions`,
+  with the input `AnnotationRef`, event `A`, kind `Hide` and an ordered
+  tuple `hide` of booleans. True means hide and false means show.
+  `hide_count` and `show_count` count instructions. No target, field
+  name or payload appears in the receipt. Keep input page and annotation
+  order, then `A`, `K`, `F`, `V` at each widget. The tuple defaults to
+  empty for text events. Separate field receipts stay unchanged.
+
 ### Passive name indexes and bookmark presentation in static copies
 
 On the post-1.0 development branch (#409), the following rules extend

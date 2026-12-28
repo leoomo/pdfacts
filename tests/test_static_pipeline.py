@@ -355,6 +355,11 @@ def test_primary_form_action_is_not_a_structure_attribute(owner, target):
         o[31] = b"<< /S /Hide /T (private) /Next 32 0 R >>"
         o[32] = b"<< /S /Hide /T (other) >>"
     o[owner] = o[owner].replace(b"<<", b"<< /A " + target, 1)
+    if owner in (5, 15) and target == b"31 0 R":
+        ref = FIRST if owner == 5 else replace(FIRST, annotation_index=2, object_number=15)
+        clicks = [a for a in snapshot(build(o, 1)).removed_actions if a.event == "A"]
+        assert clicks == [p.RemovedAction(widget=ref, event="A", kind="Hide", hide=(True, True))]
+        o[31] = b"<< /S /ResetForm >>"
     with pytest.raises(p.FlattenFailedError) as err:
         snapshot(build(o, 1))
     if owner in (5, 15):

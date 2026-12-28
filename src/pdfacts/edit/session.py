@@ -53,7 +53,8 @@ class Edited:
       Empty by default. A static copy can also have removed actions.
       These references identify the original widgets, absent from the copy.
     - `removed_actions`: Triggers discarded by static flattening, in input
-      page and annotation order, then keystroke, format and validation.
+      page and annotation order, then primary click, keystroke, format
+      and validation. Each click reports the ordered hide/show instructions.
       Empty by default.
       Review these before sharing the copy. Their order is independent
       of generated artwork. They do not describe the effects of running code.
@@ -103,8 +104,10 @@ class Edited:
             raise TypeError("static_loss must be a StaticLoss or None")
         if drawn and self.static_loss is None and self.removed_actions:
             raise ValueError("widget triggers with drawings require a static loss receipt")
-        # Drawings and text triggers are independently ordered. A checkbox
-        # cannot also be a text marker, screen-only widget or trigger owner.
+        # A generated checkbox may have a click at the very same input
+        # slot. A text event cannot own that drawing.
+        generated = set(self.generated_appearances)
+        order = ("A", *_EVENT_ORDER)
         previous = (-1, -1)
         prior = None
         for action in self.removed_actions:
@@ -113,16 +116,22 @@ class Edited:
             ref = action.widget
             position = (ref.page_index, ref.annotation_index)
             obj = (ref.object_number, ref.generation)
+            if action.event == "A" and self.static_loss is None:
+                raise ValueError("a primary click requires a static loss receipt")
             if position == previous and prior is not None:
-                if ref != prior.widget or _EVENT_ORDER.index(prior.event) >= _EVENT_ORDER.index(
-                    action.event
+                if (
+                    ref != prior.widget
+                    or ref in generated
+                    or order.index(prior.event) >= order.index(action.event)
                 ):
                     raise ValueError("expected one widget and unique triggers in event order")
             elif (
                 ref.page_index >= self.page_count
                 or position <= previous
-                or position in drawn
-                or obj in seen
+                or (
+                    (position in drawn or obj in seen)
+                    and not (action.event == "A" and ref in generated)
+                )
             ):
                 raise ValueError("expected unique input widgets in page and annotation order")
             previous = position

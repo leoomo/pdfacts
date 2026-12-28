@@ -637,6 +637,7 @@ def test_the_proof_matrix_and_losses_are_compared(tmp_path, monkeypatch):
                     },
                     "event": one[4],
                     "kind": one[5],
+                    "hide": [],
                 }
                 for one in entry["modes"]["static"]["actions"]
             ],

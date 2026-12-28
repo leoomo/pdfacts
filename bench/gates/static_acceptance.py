@@ -188,6 +188,48 @@ def classify(data: bytes) -> str:
     return "eligible" if widgets else "unclassified"
 
 
+def _click_inventory(content):
+    """Match all and only linear primary Hide paths. Other graphs remain countable."""
+    taken = set()
+    sequences = set()
+    clicks = {}
+    for trigger in content.triggers:
+        index = trigger.action
+        if content.actions[index].kind != b"Hide":
+            continue
+        if trigger.place.value != "annotation" or trigger.event != b"A" or trigger.owner is None:
+            return None
+        slot = (trigger.page, trigger.annotation, *trigger.owner)
+        if slot in clicks:
+            return None
+        flags = []
+        while True:
+            action = content.actions[index]
+            if (
+                index in taken
+                or action.kind != b"Hide"
+                or type(action.hide) is not bool
+                or len(flags) >= 32
+            ):
+                return None
+            taken.add(index)
+            flags.append(action.hide)
+            if action.next is None:
+                break
+            sequence = content.sequences[action.next]
+            if len(sequence) != 1 or action.next in sequences:
+                return None
+            sequences.add(action.next)
+            index = sequence[0]
+        clicks[slot] = tuple(flags)
+    if len(sequences) != len(content.sequences) or any(
+        i not in taken and (a.kind == b"Hide" or a.next is not None)
+        for i, a in enumerate(content.actions)
+    ):
+        return None
+    return clicks
+
+
 def action_inventory(data: bytes) -> dict:
     """The triggers of a file, by where they hang and what kind they are, and
     the actions no trigger reaches. Nothing is executed."""
@@ -232,6 +274,7 @@ def action_inventory(data: bytes) -> dict:
         return {
             "triggers": triggers,
             "bindings": bindings,
+            "clicks": _click_inventory(content),
             "chained": bool(content.sequences),
             "actions": len(content.actions),
             "unbound": sum(unbound.values()),
@@ -499,6 +542,7 @@ def run_mode(data: bytes, mode: str) -> dict:
                 action.widget.generation,
                 action.event,
                 action.kind,
+                *([list(action.hide)] if action.hide else []),
             ]
             for action in answer.removed_actions
         ],
@@ -574,8 +618,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
-    if before["chained"]:
-        raise VerificationError("a static input has an action chain")
+    clicks = before["clicks"]
+    if clicks is None or before["chained"] != any(len(v) > 1 for v in clicks.values()):
+        raise VerificationError("a static input has an unverified action chain")
     navigation = {
         key: count for key, count in before["triggers"].items() if key[1] in ("GoTo", "URI")
     }
@@ -589,12 +634,28 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         raise VerificationError("a static copy without its loss receipt")
     # Match the inventory independently of the raw control walk. A field
     # without a page slot must be in the separate field receipt.
-    removed = Counter(tuple(row) for row in record["actions"])
+    expected_clicks = [(*slot, "A", "Hide", flags) for slot, flags in sorted(clicks.items())]
+    widget_rows = [_widget_trigger(row) for row in record["actions"]]
+    if [row for row in widget_rows if row[4] == "A"] != expected_clicks or [
+        (
+            v.widget.page_index,
+            v.widget.annotation_index,
+            v.widget.object_number,
+            v.widget.generation,
+            v.event,
+            v.kind,
+            v.hide,
+        )
+        for v in answer.removed_actions
+        if v.event == "A"
+    ] != expected_clicks:
+        raise VerificationError("a primary widget trigger does not match the inventory")
+    removed = Counter(row for row in widget_rows if row[4] != "A")
     removed.update((None, None, *row) for row in record["field_actions"])
     if (
         removed != before["bindings"]
-        or before["triggers"].total() != sum(navigation.values()) + removed.total()
-        or removed.total() != len(answer.removed_actions) + len(loss.field_actions)
+        or before["triggers"].total() != sum(navigation.values()) + removed.total() + len(clicks)
+        or removed.total() + len(clicks) != len(answer.removed_actions) + len(loss.field_actions)
     ):
         raise VerificationError("the loss receipt does not hold every removed trigger")
     record["loss"] = {
@@ -707,13 +768,13 @@ def widget_inventory(data: bytes) -> dict:
     return counts
 
 
-def walk_references(pdf) -> set:
+def walk_references(pdf) -> Counter:
     """Collect incoming object identities, including from unreachable definitions.
 
     Inspect each active object and the trailer as roots. Descend only into
     direct values. A stream contributes its dictionary, never its payload.
     """
-    referenced = set()
+    referenced = Counter()
     for root in chain((pdf.trailer,), pdf.objects):
         pending = [root]
         while pending:
@@ -726,7 +787,7 @@ def walk_references(pdf) -> set:
                 continue
             for child in items:
                 if getattr(child, "is_indirect", False):
-                    referenced.add(child.objgen)
+                    referenced[child.objgen] += 1
                 else:
                     pending.append(child)
     return referenced
@@ -900,15 +961,16 @@ def _link_slot(annot, pages):
     return "/Dest"
 
 
-def rendering_untouched(original: bytes, control: bytes) -> dict:
+def rendering_untouched(original: bytes, control: bytes, record=None) -> dict:
     """That the inert control kept everything a rendering can see, compared
     against the file it was built from: every page's own dictionary, and
     every annotation, read as written. Only the slots the inerting strips
-    are lifted out of the comparison — a link's /A or /Dest and a widget's /AA at the
+    are lifted out of the comparison — a link's /A or /Dest and a widget's verified /A or /AA at the
     annotation's own level, and the /P back-reference, read as the page's
     position; every other key, nested keys included, is compared as
     written. Returns what was compared, so nothing is skipped in silence."""
     compared = {"pages": 0, "annots": 0}
+    clicks = {(row[2], row[3]) for row in (record or {}).get("actions", []) if row[4] == "A"}
 
     def positions(pdf) -> dict:
         return {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
@@ -940,6 +1002,9 @@ def rendering_untouched(original: bytes, control: bytes) -> dict:
             subtype = obj.get("/Subtype")
             if "/FT" in obj or "/T" in obj or subtype == qpdf_engine.Name.Widget:
                 skip.add("/AA")
+            if subtype == qpdf_engine.Name.Widget and obj.objgen in clicks:
+                # A sibling reached over /Parent and /Kids may own a click.
+                skip.add("/A")
             if subtype == qpdf_engine.Name.Link or subtype == qpdf_engine.Name.Widget:
                 skip.add("/P")
             return (
@@ -1017,6 +1082,10 @@ def rendering_untouched(original: bytes, control: bytes) -> dict:
                 # a field's /AA reached over /Parent is the inerting's own
                 # receipted strip and is left out on both sides.
                 lift = {"/P", action} - {None}
+                if subtype == qpdf_engine.Name.Widget and annot_one.objgen in clicks:
+                    if "/A" not in annot_one or "/A" in annot_two:
+                        raise VerificationError("the primary trigger was not removed")
+                    lift.add("/A")
                 keys_one = set(annot_one.keys()) - lift
                 keys_two = set(annot_two.keys()) - lift
                 if keys_one != keys_two or any(
@@ -1027,19 +1096,70 @@ def rendering_untouched(original: bytes, control: bytes) -> dict:
     return compared
 
 
+def _widget_trigger(row):
+    if len(row) == 6 and row[4] != "A":
+        return tuple(row)
+    if (
+        len(row) == 7
+        and tuple(row[4:6]) == ("A", "Hide")
+        and type(row[6]) is list
+        and 1 <= len(row[6]) <= 32
+        and all(type(flag) is bool for flag in row[6])
+    ):
+        return (*row[:6], tuple(row[6]))
+    raise VerificationError("invalid widget trigger receipt")
+
+
+def _click_steps(action, incoming, seen):
+    """Check the input dictionaries independently before stripping the primary slot."""
+    flags = []
+    while True:
+        if not (
+            isinstance(action, qpdf_engine.Dictionary)
+            and action.is_indirect
+            and action.objgen not in seen
+            and incoming[action.objgen] == 1
+            and len(flags) < 32
+            and {k for k, _ in action.items()}
+            == set(action.keys())
+            <= {"/Type", "/S", "/T", "/H", "/Next"}
+            and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+            and action.get("/S") == qpdf_engine.Name.Hide
+            and isinstance(action.get("/T"), qpdf_engine.String)
+            and not action.T.is_indirect
+            and 1 <= len(bytes(action.T)) <= 4096
+            and type(action.get("/H", True)) is bool
+        ):
+            raise VerificationError("unverified widget click in the control")
+        seen.add(action.objgen)
+        flags.append(action.get("/H", True))
+        if "/Next" not in action:
+            return tuple(flags)
+        action = action.Next
+
+
 def inert_control(data: bytes, record: dict) -> bytes:
     """The inert control of one side: the file with the receipt's verified
     widget triggers and its navigation actions removed, written in memory,
     then proven to reopen as it was written, to keep everything a rendering
     sees, and to be inert. Only controls are rendered."""
-    expected = [tuple(entry) for entry in record["actions"]]
+    expected = [_widget_trigger(entry) for entry in record["actions"]]
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
     ) as pdf:
         pages = {page.obj.objgen for page in pdf.pages}
         removed: list[tuple] = []
+        incoming = walk_references(pdf) if any(row[4] == "A" for row in expected) else Counter()
+        seen = set()
         for page_index, page in enumerate(pdf.pages):
             for position, annot in enumerate(page.obj.get("/Annots", [])):
+                if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/A" in annot:
+                    flags = _click_steps(annot.A, incoming, seen)
+                    click = (page_index, position, *annot.objgen, "A", "Hide", flags)
+                    if len(removed) >= len(expected) or expected[len(removed)] != click:
+                        raise VerificationError("a primary trigger the receipt does not hold")
+                    removed.append(click)
+                    del annot["/A"]
                 if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/AA" in annot:
                     events = annot.AA
                     if events.is_indirect or not set(events.keys()) <= {"/K", "/F", "/V"}:
@@ -1641,8 +1761,13 @@ def _proof(record: dict, *, losses_only: bool) -> dict:
     result = dict(
         loss=loss,
         removed=[
-            dict(widget=_widget(*ref), event=event, kind=kind)
-            for *ref, event, kind in record["actions"]
+            dict(
+                widget=_widget(*row[:4]),
+                event=row[4],
+                kind=row[5],
+                hide=row[6] if len(row) == 7 else [],
+            )
+            for row in record["actions"]
         ],
     )
     if not losses_only:
@@ -2145,7 +2270,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             # of the inerting, not a gap.
             try:
                 record["integrity"] = {
-                    "original": rendering_untouched(data, original_control),
+                    "original": rendering_untouched(data, original_control, record),
                     "copy": rendering_untouched(record["_data"], copy_control),
                 }
                 screen = set()

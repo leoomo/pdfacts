@@ -7,7 +7,7 @@ import pytest
 
 import pdfacts as p
 from synthetic.builder import build, build_with_object_stream
-from test_flatten_static import BLUE, form
+from test_flatten_static import BLUE, FIRST, form
 from test_flatten_static_blank import snapshot
 from test_static_pipeline import nested, packed_form
 
@@ -152,6 +152,10 @@ def test_merged_widget_action_is_not_a_structure_attribute(packed, definition):
     assert definition not in o
     o[5] = o[5].replace(b"/Subtype", b"/A %d 0 R /Subtype" % definition)
     o[definition] = b"<< /S /Hide /T (private) >>"
+    assert snapshot(encode(o, packed)).removed_actions == (
+        p.RemovedAction(widget=FIRST, event="A", kind="Hide", hide=(True,)),
+    )
+    o[definition] = b"<< /S /ResetForm >>"
     with pytest.raises(p.FlattenFailedError) as err:
         snapshot(encode(o, packed))
     assert (

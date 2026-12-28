@@ -60,7 +60,7 @@ def marked():
             for e in ("K", "F")
         ],
     )
-    actions = [dict(widget=widget(0, 5), event="K", kind="JavaScript")]
+    actions = [dict(widget=widget(0, 5), event="K", kind="JavaScript", hide=[])]
     return key, batch, dict(output=output, pages=1, generated=[], loss=loss, removed=actions)
 
 
