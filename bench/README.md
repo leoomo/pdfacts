@@ -510,8 +510,17 @@ pinned commit every recorded output hash has to reproduce, and on a later
 commit the transitions are reported — new static coverage is legitimate, a
 lost success or a changed output is a regression. `--matrix`, `--losses` and
 `--receipts` compare against a proof's matrix, its static loss receipts and
-its per-mode output receipts. Each of the latter two proofs independently
-requires exactly the successes it covers, down to the ordered events and
+its per-mode output receipts. Supply `--matrix` for the current run.
+Each input must have exactly four mode entries. Each pair is either
+`["success", "<lowercase SHA-256>"]` or `["<full refusal detail>", null]`.
+A different hash or even a change of position within the same refusal
+class prevents acceptance. Historical comparisons use refusal classes
+and allow new successes. All three comparison files must cover the same
+inputs and modes. Historical files must also agree on input groups.
+Duplicate JSON keys or missing outcomes invalidate the evidence.
+
+Both `--losses` and `--receipts` independently require exactly the
+successes they cover, down to the ordered events and
 original object identities. Missing and extra entries, duplicate keys and
 changed value types fail the comparison. The gate stores normalized markers
 and generated appearances as page, annotation, object number and generation

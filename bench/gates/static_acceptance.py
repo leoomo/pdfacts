@@ -43,6 +43,7 @@ import io
 import json
 import math
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -339,7 +340,6 @@ def outline_items(data: bytes) -> list[dict]:
 def empty_extensions(data: bytes) -> int:
     """The direct, empty private dictionaries the form carries beside the
     known form keys, named /[A-Z]{4}_…: what the copy omits with it."""
-    import re
 
     count = 0
     with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
@@ -1615,8 +1615,8 @@ def compare_receipts(receipt: dict, receipts: dict) -> list[str]:
     return _compare_proof(receipt, receipts, losses_only=False)
 
 
-def check_proof(path: Path, receipt: dict, compare) -> list[str]:
-    """Refuse duplicate JSON keys before a decoder can silently replace a record."""
+def _read_evidence(path: Path) -> dict:
+    """Reject duplicate keys at every level before a decoder can replace a row."""
 
     def unique(pairs):
         obj = dict(pairs)
@@ -1624,27 +1624,66 @@ def check_proof(path: Path, receipt: dict, compare) -> list[str]:
             raise ValueError
         return obj
 
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError
+    return data
+
+
+def check_proof(path: Path, receipt: dict, compare) -> list[str]:
     try:
-        proof = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        proof = _read_evidence(path)
     except (OSError, ValueError, RecursionError):
         return ["unreadable or ambiguous proof"]
     return compare(receipt, proof)
 
 
 def as_reference(matrix: dict) -> dict:
-    """A pinned baseline as a receipt-shaped reference: outcome, class and
-    output hash per input and mode."""
-    inputs = {}
-    for key, entry in matrix["items"].items():
-        modes = {}
-        for mode, (detail, output) in entry["modes"].items():
-            modes[mode] = (
-                {"outcome": "success", "output": output}
-                if output
-                else {"outcome": "refused", "class": outcome_class(detail)}
-            )
-        inputs[key] = {"group": entry["group"], "modes": modes}
-    return {"inputs": inputs}
+    """Convert the pinned matrix without losing the classification of each input."""
+    result = as_matrix({key: entry["modes"] for key, entry in matrix["items"].items()})
+    for key, entry in result["inputs"].items():
+        entry["group"] = matrix["items"][key]["group"]
+    return result
+
+
+def _valid_outcome(row, previous: bool) -> bool:
+    if previous:
+        if not isinstance(row, dict):
+            return False
+        if row.get("outcome") == "refused":
+            return "output" not in row and isinstance(row.get("class"), str) and bool(row["class"])
+        if row.get("outcome") != "success":
+            return False
+        output = row.get("output")
+    else:
+        if not isinstance(row, list) or len(row) != 2:
+            return False
+        detail, output = row
+        if detail != "success":
+            return isinstance(detail, str) and bool(detail) and output is None
+    return isinstance(output, str) and re.fullmatch("[0-9a-f]{64}", output) is not None
+
+
+def _read_comparison(path: Path, channel: str, classified: dict) -> dict:
+    """Require the same population and four complete outcomes even for history."""
+    data = _read_evidence(path)
+    entries = (
+        data if channel == "matrix" else data.get("inputs" if channel == "previous" else "items")
+    )
+    if not isinstance(entries, dict) or entries.keys() != classified.keys():
+        raise ValueError
+    for key, entry in entries.items():
+        if channel == "matrix":
+            rows = entry
+        else:
+            if not isinstance(entry, dict) or entry.get("group") != classified[key]:
+                raise ValueError
+            rows = entry.get("modes")
+        if not isinstance(rows, dict) or rows.keys() != set(MODES):
+            raise ValueError
+        if not all(_valid_outcome(row, channel == "previous") for row in rows.values()):
+            raise ValueError
+    return data
 
 
 def compare_outcomes(current: dict, reference: dict) -> dict:
@@ -1871,13 +1910,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     groups = Counter(classified.values())
     if {group: groups.get(group, 0) for group in GROUPS} != PINNED:
         problems.append("the group sizes are not the pinned ones")
-    baseline = None
-    if arguments.baseline is not None:
-        baseline = json.loads(arguments.baseline.read_text(encoding="utf-8"))
-        if set(baseline["items"]) != set(inputs):
-            problems.append("the baseline does not pin exactly these inputs")
-        elif {key: baseline["items"][key]["group"] for key in inputs} != classified:
-            problems.append("an input is classified otherwise than the baseline pins it")
+    comparisons = {}
+    for channel in ("baseline", "previous", "matrix"):
+        path = getattr(arguments, channel)
+        if path is not None:
+            try:
+                comparisons[channel] = _read_comparison(path, channel, classified)
+            except (OSError, ValueError, RecursionError):
+                problems.append(f"invalid or incomplete {channel} evidence")
     if problems:
         receipt["problems"] = problems
         receipt["seconds"] = round(time.perf_counter() - started, 1)
@@ -2089,6 +2129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             receipt["visuals"][marker] = visual
             record["visual"] = marker
 
+    baseline = comparisons.get("baseline")
     if baseline is not None:
         receipt["comparison"] = compare_outcomes(receipt, as_reference(baseline))
         if baseline.get("head") == arguments.commit:
@@ -2102,15 +2143,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         failures.append(
                             f"{mode} {key}: the output differs from the pinned baseline"
                         )
-    if arguments.previous is not None:
-        previous = json.loads(arguments.previous.read_text(encoding="utf-8"))
-        receipt["regression"] = compare_outcomes(receipt, previous)
-    if arguments.matrix is not None:
-        matrix = json.loads(arguments.matrix.read_text(encoding="utf-8"))
-        if set(matrix) != set(inputs):
-            problems.append("the proof matrix does not pin exactly these inputs")
-        else:
-            receipt["matrix"] = compare_outcomes(receipt, as_matrix(matrix))
+    if "previous" in comparisons:
+        receipt["regression"] = compare_outcomes(receipt, comparisons["previous"])
+    if "matrix" in comparisons:
+        matrix = comparisons["matrix"]
+        receipt["matrix"] = compare_outcomes(receipt, as_matrix(matrix))
+        # Historical comparisons group refusals by class. A same-run proof
+        # must also agree on particulars such as page and annotation slot.
+        for key, entry in receipt["inputs"].items():
+            for mode, record in entry["modes"].items():
+                if matrix[key][mode] != [record.get("detail", "success"), record.get("output")]:
+                    problems.append(f"{mode} {key}: proof matrix differs")
     if arguments.losses is not None:
         receipt["proof losses"] = check_proof(arguments.losses, receipt, compare_losses)
         problems.extend(receipt["proof losses"])

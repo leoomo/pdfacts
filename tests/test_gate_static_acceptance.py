@@ -1196,3 +1196,117 @@ def test_latin_web_domain_is_checked_without_disclosing_the_target():
     record.pop("_data")
     receipt = json.dumps(record, ensure_ascii=False)
     assert "sentinel" not in receipt and "invalid" not in receipt
+
+
+def comparison_file(channel, key, modes):
+    if channel == "matrix":
+        return {key: modes}
+    entry = {"group": "no-fields", "modes": modes}
+    if channel == "baseline":
+        return {"head": "b" * 40, "items": {key: entry}}
+    entry["modes"] = {
+        mode: {"outcome": "refused", "class": detail} for mode, (detail, _) in modes.items()
+    }
+    return {"inputs": {key: entry}}
+
+
+@pytest.mark.parametrize("channel", ["matrix", "baseline", "previous"])
+@pytest.mark.parametrize("fault", ["duplicate", "absent", "extra", "mode", "shape", "digest"])
+def test_incomplete_comparison_is_refused(tmp_path, monkeypatch, channel, fault):
+    data = cases.three_pages().data
+    key = sha(data)
+    modes = {mode: ["no verifiable AcroForm fields", None] for mode in gate.MODES}
+    evidence = comparison_file(channel, key, modes)
+    entries = evidence if channel == "matrix" else evidence.get("items", evidence.get("inputs"))
+    rows = modes if channel == "matrix" else entries[key]["modes"]
+    if fault == "absent":
+        del entries[key]
+    elif fault == "extra":
+        entries["private-sentinel"] = entries[key]
+    elif fault == "mode":
+        del rows["default"]
+    elif fault == "shape":
+        rows["default"] = "private-sentinel"
+    elif fault == "digest":
+        rows["default"] = (
+            {"outcome": "success", "output": False} if channel == "previous" else ["success", False]
+        )
+    raw = json.dumps(evidence)
+    if fault == "duplicate":
+        raw = raw.replace('"default":', '"default": "private-sentinel", "default":')
+    path = tmp_path / "input.json"
+    path.write_text(raw)
+    status, result = end_to_end(
+        tmp_path, monkeypatch, {"a": data}, extra=["--" + channel, str(path)]
+    )
+    assert status == 2 and result["problems"] and not result["complete"]
+    assert "private-sentinel" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        ["no verifiable AcroForm fields (private-sentinel)", None],
+        ["private-sentinel", None],
+        ["success", "a" * 64],
+        ["no verifiable AcroForm fields", ""],
+        ["success", None],
+    ],
+)
+def test_current_matrix_requires_exact_agreement(tmp_path, monkeypatch, pair, capsys):
+    data = cases.three_pages().data
+    modes = {mode: ["no verifiable AcroForm fields", None] for mode in gate.MODES}
+    modes["compatible"] = pair
+    path = tmp_path / "matrix.json"
+    path.write_text(json.dumps({sha(data): modes}))
+    status, result = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--matrix", str(path)])
+    assert status == 2 and result["problems"] and not result["complete"]
+    assert "private-sentinel" not in json.dumps(result) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("channel", ["baseline", "previous"])
+def test_history_allows_different_refusal_classes(tmp_path, monkeypatch, channel):
+    data = cases.three_pages().data
+    modes = {mode: ["earlier refusal", None] for mode in gate.MODES}
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(comparison_file(channel, sha(data), modes)))
+    status, result = end_to_end(
+        tmp_path, monkeypatch, {"a": data}, extra=["--" + channel, str(path)]
+    )
+    assert status == 0 and result["full acceptance"]
+    report = result["comparison" if channel == "baseline" else "regression"]
+    assert report["transitions"] == {"changed refusal": 4}
+
+
+def test_changed_hash_blocks_the_matrix_even_with_the_same_successes(tmp_path, monkeypatch):
+    data = build(action_form(), 1)
+    status, original = end_to_end(tmp_path, monkeypatch, {"a": data})
+    assert status == 0
+    rows = original["inputs"][sha(data)]["modes"]
+    assert rows["static"]["outcome"] == "success"
+    matrix = {
+        mode: [record.get("detail", "success"), record.get("output")]
+        for mode, record in rows.items()
+    }
+    matrix["static"][1] = "0" * 64
+    path = tmp_path / "matrix.json"
+    path.write_text(json.dumps({sha(data): matrix}))
+    status, result = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--matrix", str(path)])
+    assert status == 2 and not result["full acceptance"]
+    assert result["matrix"]["by mode"]["static"] == {"changed output": 1}
+
+
+def test_new_static_success_is_allowed_against_previous_outcomes(tmp_path, monkeypatch):
+    data = build(action_form(), 1)
+    previous = {
+        "group": "eligible",
+        "modes": {mode: {"outcome": "refused", "class": "earlier refusal"} for mode in gate.MODES},
+    }
+    path = tmp_path / "previous.json"
+    path.write_text(json.dumps({"inputs": {sha(data): previous}}))
+    status, report = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--previous", str(path)])
+    assert status == 0 and report["regression"]["by mode"]["static"] == {"new success": 1}
+    previous["group"] = "no-fields"
+    path.write_text(json.dumps({"inputs": {sha(data): previous}}))
+    status, report = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--previous", str(path)])
+    assert status == 2 and report["problems"]
