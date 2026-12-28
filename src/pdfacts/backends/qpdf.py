@@ -4504,6 +4504,19 @@ class _StaticCopy:
         else:
             page = index = None
             allowed.add(b"/Kids")
+            if b"/F" in written:
+                # A field cannot supply annotation flags to a widget.
+                # Accept only redundant print declarations. Every child's
+                # literal /F is also checked in its own dictionary.
+                _static_check(
+                    _integer(obj.get("/F")) == 4
+                    and all(
+                        child.objgen in self.widgets and _integer(child.get("/F")) == 4
+                        for child in obj.Kids
+                    ),
+                    "unverified static parent print flag",
+                )
+                allowed.add(b"/F")
         if terminal or not widget:
             allowed |= _OFF_FIELD | {b"/Q", b"/MaxLen"}
             _static_check(isinstance(obj.get("/T"), pikepdf.String), "missing static field name")
@@ -4527,12 +4540,16 @@ class _StaticCopy:
         )
         if b"/TU" in written:
             _static_check(
-                (terminal or widget)
-                and isinstance(obj.TU, pikepdf.String)
-                and not obj.TU.is_indirect,
+                isinstance(obj.TU, pikepdf.String) and not obj.TU.is_indirect,
                 "invalid static alternate name",
             )
+            # Group labels count once, even with multiple descendants.
+            # Refuse before writing if the loss receipt cannot hold them.
             self.labels += 1
+            _static_check(
+                self.labels <= len(self.terminals) + len(self.widgets),
+                "too many static alternate names",
+            )
         flags = _integer(flags)
         mask = {
             None: 7,
@@ -6172,9 +6189,9 @@ class _FlatContent:
                     keys = keys | {"/DR"}
                     if marker:
                         keys = keys | {"/AP"}
-                # The field plan already checked event ownership, direct
-                # labels and effective comb length along this parent chain.
-                keys = keys | {"/TU", "/AA", "/DA"}
+                # The static plan already checked event ownership,
+                # redundant print flags, labels and effective comb length.
+                keys = keys | {"/TU", "/AA", "/DA", "/F"}
                 if node is widget and self.tags is not None and widget.objgen in self.tags.mcids:
                     keys = keys | {"/StructParent"}
             _blank_keys(node, written, keys)
