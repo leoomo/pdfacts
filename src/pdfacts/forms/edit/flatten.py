@@ -17,13 +17,12 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     FlatPage,
     FlatPlacement,
+    Flattened,
     FlatWidget,
     NavigationAction,
     OffAppearance,
     RemovedTrigger,
     StaticNavigation,
-    WidgetReset,
-    WidgetVisibility,
 )
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FlattenFailedError, InputError, PasswordRequiredError
@@ -929,18 +928,32 @@ def _widget_ref(page: int, index: int, ref: tuple[int, int]) -> AnnotationRef:
     )
 
 
-def _receipt(
+type _Slot = tuple[int, int, tuple[int, int]]
+
+
+def _action_receipts(
     active: ActiveContent,
-    pages: tuple[FlatPage, ...],
-    removed: tuple[RemovedTrigger, ...],
-    definitions: frozenset[tuple[int, int]],
-    navigation: StaticNavigation,
-    visibility: tuple[WidgetVisibility, ...] = (),
-    resets: tuple[WidgetReset, ...] = (),
-    document_script: tuple[tuple[int, int], tuple[int, int]] | None = None,
+    plan: Flattened | StaticNavigation,
+    widgets: dict[_Slot, FlatWidget],
+    parents: set[tuple[int, int]],
     terminals: tuple[Field, ...] = (),
 ) -> tuple[tuple[RemovedAction, ...], tuple[RemovedFieldAction, ...]]:
-    """Match both ends of each binding. Navigation has no removal receipt."""
+    """Match both ends of each binding. Only navigation may remain on reopen."""
+    if isinstance(plan, Flattened):
+        evidence = plan.static
+        removed = plan.removed
+        if evidence is None or removed is None:
+            raise FlattenFailedError(detail="missing static copy plan")
+        navigation = evidence.navigation
+        definitions = plan.action_objects
+    else:
+        navigation = plan
+        evidence = None
+        removed = ()
+        definitions = frozenset()
+    visibility = evidence.visibility if evidence else ()
+    resets = evidence.resets if evidence else ()
+    document_script = evidence.document_script if evidence else None
     failure = "unverified static copy actions"
     retained = set(navigation.bindings)
     actions = {(row.action, row.kind) for row in retained}
@@ -976,9 +989,6 @@ def _receipt(
         + int(document_script is not None)
     ):
         raise FlattenFailedError(detail=failure)
-    widgets = {(i, w.index, w.widget) for i, page in enumerate(pages) for w in page.widgets}
-    parents = {w.owner for page in pages for w in page.widgets if w.owner != w.widget}
-    expected = widgets | {(None, None, ref) for ref in parents}
     found = set()
     sequences = set()
     on_widgets = []
@@ -1087,11 +1097,13 @@ def _receipt(
                 raise FlattenFailedError(detail=failure)
             retained.remove(binding)
             continue
+        slot = (trigger.page, trigger.annotation, trigger.owner)
+        on_parent = trigger.page is None and trigger.annotation is None and trigger.owner in parents
         if (
             trigger.event is None
             or trigger.event not in STATIC_FORM_EVENTS
             or action.kind != b"JavaScript"
-            or (trigger.page, trigger.annotation, trigger.owner) not in expected
+            or (not on_parent and slot not in widgets)
         ):
             raise FlattenFailedError(detail=failure)
         found.add(
@@ -1131,6 +1143,96 @@ def _receipt(
     return tuple(on_widgets), tuple(on_fields)
 
 
+def _static_receipts(
+    active: ActiveContent,
+    pages: tuple[FlatPage, ...],
+    terminals: tuple[Field, ...],
+    written: Flattened,
+) -> tuple[tuple[RemovedAction, ...], StaticLoss]:
+    """Bind the writer's receipts to the same checked input placements."""
+    evidence = written.static
+    if evidence is None:
+        raise FlattenFailedError(detail="missing static copy plan")
+    isolated = evidence.isolated_text_slots
+    if type(isolated) is not int or isolated < 0:
+        raise FlattenFailedError(detail="invalid isolated text slot count")
+    artifacts = evidence.unowned_artifacts
+    if type(artifacts) is not int or artifacts < 0:
+        raise FlattenFailedError(detail="invalid unowned artifact count")
+    extensions = evidence.discarded_empty_extensions
+    if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
+        raise FlattenFailedError(detail="invalid static extension count")
+    widgets: dict[_Slot, FlatWidget] = {}
+    parents = set()
+    blanks = 0
+    screen = []
+    overlapping = []
+    for i, page in enumerate(pages):
+        for w in page.widgets:
+            slot = (i, w.index, w.widget)
+            widgets[slot] = w
+            if w.owner != w.widget:
+                parents.add(w.owner)
+            blanks += w.artwork is None
+            if w.screen_only:
+                screen.append(slot)
+            if w.overlapping:
+                overlapping.append(_widget_ref(*slot))
+    removed, field_actions = _action_receipts(active, written, widgets, parents, terminals)
+    if tuple(screen) != evidence.screen_only:
+        raise FlattenFailedError(detail="changed screen-only placements")
+    normalized = []
+    spaces = []
+    previous = (-1, -1)
+    for item in written.normalized:
+        position = (item.page, item.annotation)
+        widget = widgets.get((*position, item.widget))
+        if position <= previous or widget is None or widget.stream is None:
+            raise FlattenFailedError(detail="changed static marker owner")
+        previous = position
+        target = spaces if item.space else normalized
+        target.append(_widget_ref(item.page, item.annotation, item.widget))
+    unused = evidence.discarded_field_declarations
+    # _plan requires every terminal field to own at least one widget.
+    fields_count = len(terminals)
+    if (
+        type(unused) is not int
+        or not 0 <= unused <= min(blanks, fields_count)
+        or (unused and evidence.unlinked)
+    ):
+        raise FlattenFailedError(detail="invalid unused field count")
+    dates = evidence.discarded_widget_dates
+    if type(dates) is not int or not 0 <= dates <= min(blanks, fields_count, len(widgets) - blanks):
+        raise FlattenFailedError(detail="invalid widget date count")
+    try:
+        loss = StaticLoss(
+            discarded_field_declarations=unused,
+            discarded_widget_dates=dates,
+            discarded_field_alternate_names=unused,
+            normalized_markers=tuple(normalized),
+            normalized_spaces=tuple(spaces),
+            overlapping_markers=tuple(overlapping),
+            fields=fields_count,
+            widgets=len(widgets),
+            blank_widgets=blanks,
+            alternate_names=evidence.alternate_names,
+            unlinked_widgets=len(widgets) if evidence.unlinked else 0,
+            field_actions=field_actions,
+            retained_links=evidence.navigation.links,
+            retained_bookmarks=evidence.navigation.bookmarks,
+            discarded_bookmarks=len(evidence.navigation.detached),
+            discarded_widget_lists=evidence.discarded_widget_lists,
+            discarded_empty_extensions=extensions,
+            isolated_text_slots=isolated,
+            unowned_artifacts=artifacts,
+            discarded_document_scripts=int(evidence.document_script is not None),
+            screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
+        )
+    except (TypeError, ValueError) as exc:
+        raise FlattenFailedError(detail="invalid static loss evidence") from exc
+    return removed, loss
+
+
 def flattened(
     data: bytes,
     password: str | None,
@@ -1150,95 +1252,7 @@ def flattened(
         with source._access() as access:
             written = access.write_flattened(pages, mode)
             if mode == "static":
-                if written.removed is None or written.static is None:
-                    raise FlattenFailedError(detail="missing static copy plan")
-                isolated = written.static.isolated_text_slots
-                if type(isolated) is not int or isolated < 0:
-                    raise FlattenFailedError(detail="invalid isolated text slot count")
-                artifacts = written.static.unowned_artifacts
-                if type(artifacts) is not int or artifacts < 0:
-                    raise FlattenFailedError(detail="invalid unowned artifact count")
-                extensions = written.static.discarded_empty_extensions
-                if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
-                    raise FlattenFailedError(detail="invalid static extension count")
-                removed, field_actions = _receipt(
-                    access.active_content(),
-                    pages,
-                    written.removed,
-                    written.action_objects,
-                    written.static.navigation,
-                    written.static.visibility,
-                    written.static.resets,
-                    written.static.document_script,
-                    terminals,
-                )
-                placements = [w for page in pages for w in page.widgets]
-                slots = {
-                    (i, w.index, w.widget)
-                    for i, page in enumerate(pages)
-                    for w in page.widgets
-                    if w.stream is not None
-                }
-                screen = tuple(
-                    (i, w.index, w.widget)
-                    for i, page in enumerate(pages)
-                    for w in page.widgets
-                    if w.screen_only
-                )
-                if screen != written.static.screen_only:
-                    raise FlattenFailedError(detail="changed screen-only placements")
-                normalized = []
-                spaces = []
-                previous = (-1, -1)
-                for item in written.normalized:
-                    position = (item.page, item.annotation)
-                    if position <= previous or (*position, item.widget) not in slots:
-                        raise FlattenFailedError(detail="changed static marker owner")
-                    previous = position
-                    target = spaces if item.space else normalized
-                    target.append(_widget_ref(item.page, item.annotation, item.widget))
-                unused = written.static.discarded_field_declarations
-                blanks = sum(w.artwork is None for w in placements)
-                fields_count = len({w.owner for w in placements})
-                if (
-                    type(unused) is not int
-                    or not 0 <= unused <= min(blanks, fields_count)
-                    or (unused and written.static.unlinked)
-                ):
-                    raise FlattenFailedError(detail="invalid unused field count")
-                dates = written.static.discarded_widget_dates
-                if type(dates) is not int or not 0 <= dates <= min(
-                    blanks, fields_count, len(placements) - blanks
-                ):
-                    raise FlattenFailedError(detail="invalid widget date count")
-                loss = StaticLoss(
-                    discarded_field_declarations=unused,
-                    discarded_widget_dates=dates,
-                    discarded_field_alternate_names=unused,
-                    normalized_markers=tuple(normalized),
-                    normalized_spaces=tuple(spaces),
-                    overlapping_markers=tuple(
-                        _widget_ref(i, w.index, w.widget)
-                        for i, page in enumerate(pages)
-                        for w in page.widgets
-                        if w.overlapping
-                    ),
-                    fields=fields_count,
-                    widgets=len(placements),
-                    blank_widgets=blanks,
-                    alternate_names=written.static.alternate_names,
-                    unlinked_widgets=len(placements) if written.static.unlinked else 0,
-                    field_actions=field_actions,
-                    retained_links=written.static.navigation.links,
-                    retained_bookmarks=written.static.navigation.bookmarks,
-                    discarded_bookmarks=len(written.static.navigation.detached),
-                    discarded_widget_lists=written.static.discarded_widget_lists,
-                    discarded_empty_extensions=extensions,
-                    isolated_text_slots=isolated,
-                    unowned_artifacts=artifacts,
-                    discarded_document_scripts=int(written.static.document_script is not None),
-                    screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
-                )
+                removed, loss = _static_receipts(access.active_content(), pages, terminals, written)
         drawings = tuple(
             (i, w.index, w.widget, w.generated)
             for i, page in enumerate(pages)
@@ -1283,6 +1297,6 @@ def flattened(
                     or len(navigation.bindings) != len(before.bindings)
                 ):
                     raise FlattenFailedError(detail="changed static navigation")
-                _receipt(access.active_content(), (), (), frozenset(), navigation)
+                _action_receipts(access.active_content(), navigation, {}, set())
         _clean(result)
     return written.data, len(pages), generated, removed, loss

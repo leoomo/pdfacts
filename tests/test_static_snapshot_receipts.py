@@ -72,3 +72,19 @@ def check_changed_evidence(monkeypatch, data, change):
     with pytest.raises(p.FlattenFailedError):
         snapshot(data)
     assert changed
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"alternate_names": False},
+        {"alternate_names": -1},
+        {"alternate_names": 6},
+        {"discarded_widget_lists": 1.5},
+        {"discarded_widget_lists": -1},
+        {"discarded_widget_lists": 4},
+    ],
+)
+def test_invalid_writer_counts_fail_as_flattening_errors(monkeypatch, packed, change):
+    check_changed_evidence(monkeypatch, tagged(packed), change)
