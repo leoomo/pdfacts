@@ -39,8 +39,9 @@ class Capability(StrEnum):
     - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
       supported AcroForm. Strict mode uses saved printable artwork.
       Compatible mode can draw a missing unchecked checkbox appearance.
-      Static mode paints saved artwork and reports removed keystroke
-      and format actions on supported text widgets. Proven blank text
+      Static mode paints saved artwork and reports removed keystroke,
+      format and validation actions on supported text fields and
+      widgets. Proven blank text
       widgets without artwork add no drawing, including on supported
       packed forms. Static copies lose tooltips and field labels.
     """

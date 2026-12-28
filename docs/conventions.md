@@ -3435,6 +3435,61 @@ Neither condition permits a missing normal Off stream, down or rollover
 artwork in its place, or a generated outline. Default, strict and
 compatible copies keep their previous rules.
 
+### Detached text in static copies
+
+On the post-1.0 branch (#411), a page parent array can point to
+a separate text subtree outside the logical reading order. Preserve
+each slot, its page, the stored child order and the absence of a link
+to the document's reading order. Do not attach, move or create text.
+
+Follow the parent references to a separate root, then check every
+child and backlink. Require indirect elements on a single page,
+a depth of at most 24 edges and the existing structure work budget.
+Sections and paragraphs can group other elements. A leaf must be a
+paragraph or span with one or more marked content IDs. A paragraph
+requires a physical paragraph mark. A span accepts a span or paragraph
+mark. Each ID must occur exactly once in the page content and point
+back to that leaf through the same page array. An element can use a
+single role mapping or a named layout class. Preserve both bindings.
+
+Reject repeated elements, extra incoming references, missing physical
+marks and branches containing annotation or widget references. Verify
+the structure again after reopening and compare it with the original
+plan. The detached figure check and the rules for default, strict
+and compatible copies remain unchanged.
+
+### Text editing events in static copies
+
+On the post-1.0 development branch, #413 extends the event and storage
+rules of [static form copies](#static-form-copies) and
+[static field and page plans](#static-field-and-page-plans). Only
+explicit static mode discards these events.
+
+- A verified text widget or separate terminal text field can carry
+  validation (`/AA` entry `/V`) as well as keystroke and format actions.
+  The event key is distinct from the field's stored value `/V`.
+  Never run the action, infer its result or draw a replacement value.
+  Keep all the checks on saved artwork and proven blanks.
+- Within each owner, report each discarded binding once, in the order
+  `K` (keystroke), `F` (format), `V` (validation). Omit absent events.
+  Keep the widget and field lists separate. Neither one reports the
+  script, the text or a validation result. The action kind remains
+  `JavaScript`.
+- In addition to a direct string, the action's `/JS` may reference
+  a private, nonempty stream. Verify the written reference, object
+  number and generation. Require a single binding to the action and
+  a single incoming reference to its stream across the entire input.
+  Require a direct length and allow only an optional single
+  `/FlateDecode`, by name or in a one-element array. Reject parameters,
+  incomplete data and bytes following the compressed member. Bound
+  both the stored and decoded sizes by 8 MiB and the remaining budget.
+  Charge the decoded bytes to the shared 32 MiB budget.
+- Check the bindings against the independent action inventory. Reject
+  calculation, action chains, aliases across event kinds, detached
+  script streams claimed by another object and unverified owners.
+  Reject a saved copy with a remaining field trigger or script action.
+  Ordinary, strict and compatible flattening keep their previous rules.
+
 ### Passive name indexes and bookmark presentation in static copies
 
 On the post-1.0 development branch (#409), the following rules extend

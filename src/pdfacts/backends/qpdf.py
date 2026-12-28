@@ -3600,6 +3600,7 @@ class _StaticCopy:
         self.bound = set()
         self.labels = 0
         self.definitions = set()
+        self.stream_actions = set()
         self.bindings = []
         self.incoming = Counter()
         self.containers = set()
@@ -3686,11 +3687,13 @@ class _StaticCopy:
         _nav_check(all(self.incoming[r] == count for r, count in self.nav.expected.items()))
         if tags is not None:
             _tag_check(
-                all(self.incoming[r] == 1 for r in tags.detached), "shared detached page mark"
+                all(self.incoming[r] == n for r, n in tags.detached.items()),
+                "shared detached page mark",
             )
         uses = Counter(row.action for row in self.bindings)
         _static_check(
             uses.keys() <= self.definitions
+            and all(uses[r] == 1 for r in self.stream_actions)
             and all(self.incoming[r] == uses[r] for r in self.definitions)
             and len({(row.action, row.event) for row in self.bindings}) == len(uses),
             "shared or unverified static action",
@@ -4222,6 +4225,9 @@ class _StaticCopy:
                 ),
                 "unverified static structure role",
             )
+            if ref in self.tags.detached and b"/C" in written:
+                # The tree walk proved this class resolves to a Layout dictionary.
+                self._attributes(self.tags.tree.ClassMap[str(obj.C)])
         navigation_action = self.nav.dictionary(written, obj)
         if b"/A" in written and ref not in self.nav.owners:
             _static_check(self._role(ref) == "element", "unverified static structure attribute")
@@ -4291,12 +4297,43 @@ class _StaticCopy:
                 and written.keys() <= {b"/S", b"/JS", b"/Type"}
                 and written.get(b"/Type", b"/Action") == b"/Action"
                 and written.get(b"/S") == b"/JavaScript"
-                and written.get(b"/JS") is _RAW_OTHER
-                and isinstance(obj.get("/JS"), pikepdf.String)
-                and not obj.JS.is_indirect,
+                and b"/JS" in written,
                 "unsupported static action definition",
             )
+            self._payload(ref, written[b"/JS"], obj.get("/JS"))
             self.definitions.add(ref)
+
+    def _payload(self, ref, token, value):
+        """Check storage only. Never interpret, execute or return the script."""
+        error = "unsupported static action definition"
+        if isinstance(value, pikepdf.String):
+            _static_check(token is _RAW_OTHER and not value.is_indirect, error)
+            return
+        _static_check(
+            isinstance(value, pikepdf.Stream)
+            and value.is_indirect
+            and _strict_ref_pair(token) == value.objgen,
+            error,
+        )
+        # The complete graph walk must find exactly one reference to
+        # this stream. The definition must in turn have one live trigger.
+        self._exclusive(value)
+        self.stream_actions.add(ref)
+        written = self.raw.dict_at(value.objgen)
+        _static_check(
+            written.keys() <= {b"/Length", b"/Filter"}
+            and (
+                b"/Filter" not in written
+                or written[b"/Filter"] in (b"/FlateDecode", [b"/FlateDecode"])
+            ),
+            error,
+        )
+        limit = min(8 * 1024 * 1024, self.remaining)
+        _static_check(0 < _static_integer(value, written, "/Length") <= limit, error)
+        _check_decode_refs(value, self.raw)
+        data, _, _ = _stream_under_bound(value, limit, _Filters(), complete=True)
+        _static_check(data, error)
+        self.remaining -= len(data)
 
     @staticmethod
     def _layout(attr, keys):
@@ -4535,7 +4572,7 @@ class _StaticCopy:
         ref = obj.objgen
         _static_check(
             isinstance(aa, dict)
-            and aa.keys() <= {b"/K", b"/F"}
+            and aa.keys() <= {b"/K", b"/F", b"/V"}
             and isinstance(obj.AA, pikepdf.Dictionary)
             and not obj.AA.is_indirect
             and (aa or ref in self.widgets and ref not in self.terminals and "/AA" in obj.Parent),
@@ -4957,8 +4994,9 @@ class _StructureStrike:
 class _FlatTags:
     """Bind the two directions of each structural link before assigning any IDs.
 
-    Every page array slot used in the number tree must have one logical
-    child in /K and one physical mark in that page's content. Annotation
+    Each used page slot needs one child in /K and one physical mark.
+    A static copy can preserve a detached owner outside the reading
+    order after checking its entire subtree separately. Annotation
     keys bind exactly one /OBJR to a page annotation or the separately
     proven structure-only pair in compatible mode.
     """
@@ -4966,7 +5004,7 @@ class _FlatTags:
     def __init__(self, pdf, pages, compatible, *, static=False):
         self.pdf = pdf
         self.static = static
-        self.detached = set()
+        self.detached = {}
         self.detached_marks = {}
         self.tree = tree = pdf.Root.StructTreeRoot
         info = pdf.Root.get("/MarkInfo")
@@ -5076,7 +5114,7 @@ class _FlatTags:
         self._walk(tree, 0)
         self.unlinked = static and not self.widgets
         if static and self.owners and "/Figure" not in roles:
-            self._figures()
+            self._detached_marks(roles)
         # Leftovers retain page and slot order even when /K visits them
         # out of order. Report a physical slot, never a presumed owner.
         missing = "missing structure child or object reference"
@@ -5095,28 +5133,119 @@ class _FlatTags:
                 f"annotation {index}, parent key {key})",
             )
 
-    def _figures(self):
-        # A page may mark a figure without giving it a place in the
-        # logical order. Keep the existing slot and never attach it.
-        for (page, mcid), ref in self.owners.items():
+    def _detached_marks(self, roles):
+        # The parent array can point into a separate tree. Start at its
+        # root and account for every child without adding a logical slot.
+        error = "unverified detached page mark"
+        for page, mcid in list(self.owners):
+            ref = self.owners.get((page, mcid))
+            if ref is None:
+                continue  # Another slot in an already checked subtree.
             obj = self.pdf.get_object(ref)
+            if obj.get("/S") != pikepdf.Name.Figure:
+                depth = 0
+                while "/P" in obj:
+                    self._spend(1)
+                    obj = obj.P
+                    depth += 1
+                    _tag_check(
+                        depth <= 24
+                        and isinstance(obj, pikepdf.Dictionary)
+                        and obj.is_indirect
+                        and obj.objgen not in self.seen,
+                        error,
+                    )
+                self._text_branch(obj, roles, page, None, 0)
+                _tag_check((page, mcid) not in self.owners, error)
+                continue
             _tag_check(
                 ref not in self.seen
                 and _static_keys(obj) == {"/S", "/Pg", "/K", "/Alt", "/ActualText", "/A"}
-                and obj.get("/S") == pikepdf.Name.Figure
                 and _integer(obj.get("/K")) == mcid
                 and isinstance(obj.get("/Pg"), pikepdf.Dictionary)
                 and obj.Pg.objgen == page
                 and all(isinstance(obj.get(k), pikepdf.String) for k in ("/Alt", "/ActualText"))
                 and isinstance(obj.get("/A"), pikepdf.Dictionary)
                 and obj.A.get("/O") == pikepdf.Name.Layout,
-                "unverified detached page mark",
+                error,
             )
             self.seen.add(ref)
             self.elements.add(ref)
-            self.detached.add(ref)
-            self.detached_marks.setdefault(page, set()).add(mcid)
-        self.owners.clear()
+            self.detached[ref] = 1
+            self.detached_marks.setdefault(page, {})[mcid] = (pikepdf.Name.Figure,)
+            del self.owners[page, mcid]
+
+    def _text_branch(self, obj, roles, page, parent, depth):
+        error = "unverified detached page mark"
+        ref = obj.objgen
+        _tag_check(depth <= 24 and obj.is_indirect and ref not in self.seen, error)
+        self.seen.add(ref)
+        self.elements.add(ref)
+        keys = _static_keys(obj)
+        _tag_check(
+            keys <= {"/S", "/K", "/P", "/Pg", "/C", "/Type"}
+            and isinstance(obj.get("/S"), pikepdf.Name)
+            and obj.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem
+            and (
+                ("/P" not in keys)
+                if parent is None
+                else (isinstance(obj.get("/P"), pikepdf.Dictionary) and obj.P.objgen == parent)
+            ),
+            error,
+        )
+        role = roles.get(str(obj.S), obj.S)
+        _tag_check(
+            isinstance(role, pikepdf.Name)
+            and obj.S
+            not in (
+                pikepdf.Name.Link,
+                pikepdf.Name.Form,
+                pikepdf.Name.Figure,
+                pikepdf.Name.Artifact,
+                pikepdf.Name.Annot,
+            )
+            and role in (pikepdf.Name.Sect, pikepdf.Name.P, pikepdf.Name.Span)
+            and not any(k in roles for k in ("/P", "/Span", "/Sect")),
+            error,
+        )
+        if "/C" in keys:
+            classes = self.tree.get("/ClassMap")
+            _tag_check(
+                isinstance(obj.get("/C"), pikepdf.Name)
+                and isinstance(classes, pikepdf.Dictionary)
+                and isinstance(classes.get(str(obj.C)), pikepdf.Dictionary)
+                and len(classes[str(obj.C)]) <= 16
+                and classes[str(obj.C)].get("/O") == pikepdf.Name.Layout,
+                error,
+            )
+        child = obj.get("/K")
+        kids = child if isinstance(child, pikepdf.Array) else (child,)
+        self._spend(1 + len(kids))
+        _tag_check(
+            len(kids) and not (isinstance(child, pikepdf.Array) and child.is_indirect), error
+        )
+        # One incoming /K from the parent, if present. Each child
+        # contributes one backlink or one independent page-array slot.
+        self.detached[ref] = int(parent is not None) + len(kids)
+        if "/Pg" not in keys:
+            _tag_check(role != pikepdf.Name.Span, error)
+            for kid in kids:
+                _tag_check(isinstance(kid, pikepdf.Dictionary), error)
+                self._text_branch(kid, roles, page, ref, depth + 1)
+            return
+        _tag_check(
+            role != pikepdf.Name.Sect
+            and isinstance(obj.get("/Pg"), pikepdf.Dictionary)
+            and obj.Pg.objgen == page,
+            error,
+        )
+        tags = (
+            (pikepdf.Name.P, pikepdf.Name.Span) if role == pikepdf.Name.Span else (pikepdf.Name.P,)
+        )
+        for kid in kids:
+            mcid = _tag_key(kid)
+            _tag_check(self.owners.pop((page, mcid), None) == ref, error)
+            self.detached_marks.setdefault(page, {})[mcid] = tags
 
     def _spend(self, count):
         self.remaining -= count
@@ -6423,7 +6552,7 @@ class _FlatContent:
                         expected is not None
                         and mcid in expected
                         and mcid not in marked
-                        and (mcid not in detached or values[0] == pikepdf.Name.Figure)
+                        and (mcid not in detached or values[0] in detached[mcid])
                         and values[0] != pikepdf.Name.Artifact,
                         "unexpected or repeated marked content ID",
                     )

@@ -20,6 +20,7 @@ from pdfacts.core.refs import AnnotationRef
 from pdfacts.core.values import _check_str_tuple
 from pdfacts.forms.edit import Fill, filled
 from pdfacts.forms.edit.flatten import (
+    _EVENT_ORDER,
     FlattenForms,
     RemovedAction,
     RemovedFieldAction,
@@ -50,7 +51,8 @@ class Edited:
       drew new artwork, in page and annotation order. Empty by default.
       These references identify the original widgets, absent from the copy.
     - `removed_actions`: Triggers discarded by static flattening, in input
-      page and annotation order, keystroke before format. Empty by default.
+      page and annotation order, then keystroke, format and validation.
+      Empty by default.
       Review these before sharing the copy. They are separate from warnings
       and generated artwork and do not describe the effects of running code.
     - `static_loss`: Counts of discarded form features, triggers owned by
@@ -105,8 +107,10 @@ class Edited:
             position = (ref.page_index, ref.annotation_index)
             obj = (ref.object_number, ref.generation)
             if position == previous and prior is not None:
-                if ref != prior.widget or prior.event != "K" or action.event != "F":
-                    raise ValueError("expected one widget and keystroke before format")
+                if ref != prior.widget or _EVENT_ORDER.index(prior.event) >= _EVENT_ORDER.index(
+                    action.event
+                ):
+                    raise ValueError("expected one widget and unique triggers in event order")
             elif ref.page_index >= self.page_count or position <= previous or obj in seen:
                 raise ValueError("expected unique input widgets in page and annotation order")
             previous = position

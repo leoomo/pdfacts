@@ -2090,7 +2090,7 @@ class RemovedAction:
 One trigger removed from a static copy. Contains no action payload.
 
 - `widget`: The indirect widget in the input, before flattening.
-- `event`: `"K"` for keystroke or `"F"` for format.
+- `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
 - `kind`: `"JavaScript"`, the only supported action kind.
 
 ### RemovedFieldAction
@@ -2106,7 +2106,7 @@ class RemovedFieldAction:
 A trigger on a separate input field that a static copy discards.
 
 - `field`: Its indirect field owner in the original file.
-- `event`: `"K"` for keystroke or `"F"` for format.
+- `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
 - `kind`: `"JavaScript"`. No payload or field text is included.
 
 ### StaticLoss
@@ -2136,7 +2136,7 @@ What a static snapshot removes and which navigation it preserves.
 - `unlinked_widgets`: Widgets on tagged pages without a logical association.
   The copy introduces no reading position for them.
 - `field_actions`: Triggers on separate fields in input object order,
-  keystroke before format. See also `Edited.removed_actions` for widgets.
+  then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
@@ -2169,7 +2169,8 @@ A file written by the edit session, checked against its operations.
   drew new artwork, in page and annotation order. Empty by default.
   These references identify the original widgets, absent from the copy.
 - `removed_actions`: Triggers discarded by static flattening, in input
-  page and annotation order, keystroke before format. Empty by default.
+  page and annotation order, then keystroke, format and validation.
+  Empty by default.
   Review these before sharing the copy. They are separate from warnings
   and generated artwork and do not describe the effects of running code.
 - `static_loss`: Counts of discarded form features, triggers owned by
@@ -2676,8 +2677,9 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
   supported AcroForm. Strict mode uses saved printable artwork.
   Compatible mode can draw a missing unchecked checkbox appearance.
-  Static mode paints saved artwork and reports removed keystroke
-  and format actions on supported text widgets. Proven blank text
+  Static mode paints saved artwork and reports removed keystroke,
+  format and validation actions on supported text fields and
+  widgets. Proven blank text
   widgets without artwork add no drawing, including on supported
   packed forms. Static copies lose tooltips and field labels.
 

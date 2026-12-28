@@ -1188,6 +1188,61 @@ Separately, four constructed checkbox and radio examples matched
 pixel for pixel at every scale. The down appearance in each case
 used different artwork from the selected normal appearance.
 
+### Detached marked text in static copies (#411)
+
+Two of 104 original files reached a later check on navigation.
+Both still failed. One page had five physical paragraph marks in
+three separate trees outside the reading order. Another had two
+parent slots with no corresponding page marks. Neither file
+contributed a successful copy. Of the 62 unencrypted originals
+with widgets, default and strict each converted 20, compatible
+converted 21 and static converted 26. The combined count remained
+34. All prior copies and loss reports matched.
+
+Separately, constructed two-page inputs with ordinary and packed
+objects preserved four text slots, their child order, a detached
+figure and both logical widget positions. Action-free controls
+matched at every pixel inside and outside the widgets at scales
+1, 1.5, 2 and 3. A missing physical mark stopped the copy.
+
+### Validation and streamed text events (#413)
+
+All 104 original hashes matched. The 62 unencrypted originals with
+widgets yielded 20 default, 20 strict, 21 compatible and 27 static
+copies. The union rose from 34 at #412 to 35. The other modes kept
+their exact results against both #389 and #412, including refusals.
+All 26 earlier static copies kept their bytes and loss receipts.
+The other 77 static refusals stayed identical to #412. All successes
+reopened with matching page geometry and no form fields or widgets.
+Repeated static operations gave the same bytes and receipts.
+
+The additional two-page original had 79 fields, 79 alternate names and
+90 widgets without logical links. The copy kept its local opening view,
+structure and nine page streams. It reused 38 selected drawings and
+one empty marker and left 51 blanks unpainted. It lost 52 widget
+bindings (26 keystroke, 25 format, one validation) and six bindings
+on separate fields (three keystroke and three format). The validation
+action had its own compressed script stream. Neither the action nor
+that payload survived. No script ran.
+
+Only verified action-free controls reached form rendering. Flattening
+the input control gave the same catalog graph as removing navigation
+from the copy. Public RGB rendering matched ordinary PDFium rendering.
+Each changed pixel was inside saved artwork. No blank or empty marker
+differed from the page underneath.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,003,664 | 12 | 0 | 1 |
+| 1.5 | 2,255,718 | 15 | 0 | 1 |
+| 2 | 4,011,288 | 63 | 0 | 1 |
+| 3 | 9,022,872 | 30 | 0 | 1 |
+
+Separate byte-built tests cover receipt order, validation without a
+formatter, ownership, decoding limits, revisions and changed copies.
+Plain and packed synthetic controls matched exactly inside and outside
+the widget rectangles at all four scales.
+
 ## Passive indexes and bookmarks in static copies
 
 The synthetic byte-built cases in `tests/test_static_passive_indexes.py`

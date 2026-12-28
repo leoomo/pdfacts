@@ -91,12 +91,17 @@ class FlattenForms:
             raise ValueError("mode must be 'strict', 'compatible' or 'static'")
 
 
+# Receipt order, independent of dictionary and object traversal order.
+_EVENT_ORDER = ("K", "F", "V")
+_EVENT_BYTES = tuple(event.encode("ascii") for event in _EVENT_ORDER)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RemovedAction:
     """One trigger removed from a static copy. Contains no action payload.
 
     - `widget`: The indirect widget in the input, before flattening.
-    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
     - `kind`: `"JavaScript"`, the only supported action kind.
     """
 
@@ -119,8 +124,8 @@ class RemovedAction:
 def _event(event: str, kind: str) -> None:
     if type(event) is not str or type(kind) is not str:
         raise TypeError("event and kind must be strings")
-    if event not in ("K", "F") or kind != "JavaScript":
-        raise ValueError("expected a JavaScript keystroke or format action")
+    if event not in _EVENT_ORDER or kind != "JavaScript":
+        raise ValueError("expected a JavaScript keystroke, format or validation action")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,7 +133,7 @@ class RemovedFieldAction:
     """A trigger on a separate input field that a static copy discards.
 
     - `field`: Its indirect field owner in the original file.
-    - `event`: `"K"` for keystroke or `"F"` for format.
+    - `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
     - `kind`: `"JavaScript"`. No payload or field text is included.
     """
 
@@ -155,7 +160,7 @@ class StaticLoss:
     - `unlinked_widgets`: Widgets on tagged pages without a logical association.
       The copy introduces no reading position for them.
     - `field_actions`: Triggers on separate fields in input object order,
-      keystroke before format. See also `Edited.removed_actions` for widgets.
+      then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
@@ -223,14 +228,14 @@ class StaticLoss:
                 raise ValueError("expected unique indirect widgets in page and annotation order")
             position = slot
             marked.add(obj)
-        previous = (0, 0, False)
+        previous = (0, 0, -1)
         owners = set()
         for item in self.field_actions:
             if not isinstance(item, RemovedFieldAction):
                 raise TypeError("field_actions holds RemovedFieldAction values")
             owner = _ref(item.field)
             owners.add(owner)
-            order = (*owner, item.event == "F")
+            order = (*owner, _EVENT_ORDER.index(item.event))
             if order <= previous or len(owners) > self.fields or owner in marked:
                 raise ValueError("expected unique field triggers in input object and event order")
             previous = order
@@ -666,7 +671,7 @@ def _receipt(
             retained.remove(binding)
             continue
         if (
-            trigger.event not in (b"K", b"F")
+            trigger.event not in _EVENT_BYTES
             or action.kind != b"JavaScript"
             or (trigger.page, trigger.annotation, trigger.owner) not in expected
         ):
@@ -679,7 +684,8 @@ def _receipt(
     on_widgets = []
     on_fields = []
     for i, index, ref, event, _ in sorted(
-        removed, key=lambda r: (r.page or 0, r.annotation or 0, r.owner, r.event == b"F")
+        removed,
+        key=lambda r: (r.page or 0, r.annotation or 0, r.owner, _EVENT_BYTES.index(r.event)),
     ):
         if i is None or index is None:
             on_fields.append(

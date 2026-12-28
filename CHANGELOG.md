@@ -157,6 +157,13 @@ may break callers.
   the unused state names contain high bytes or when siblings have
   distinct On names and the field has no value or default (#408).
 
+- Static copies can preserve verified paragraph and span subtrees
+  outside the logical reading order without reattaching them (#411).
+
+- Static copies can discard verified text validation triggers and
+  privately owned script streams (#413). Widget and field receipts
+  now accept `V` after `K` and `F`. No value is validated or changed.
+
 - Static copies preserve checked named appearances separately from
   named destinations and keep bookmark colours and style flags (#409).
   Verified obsolete sibling lists are omitted and counted in
