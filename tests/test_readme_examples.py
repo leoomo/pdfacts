@@ -499,3 +499,75 @@ def test_static_example_reports_navigation_without_targets(capsys):
         "2 2 0 0 0\nLinks retained 1\nBookmarks retained 3\nObsolete bookmarks removed 2\n"
         "0 0 K JavaScript\n0 0 F JavaScript\n0 2 F JavaScript\n"
     )
+
+
+def test_static_example_reports_reset_without_names_or_script_text(capsys):
+    from test_static_reset_interactions import controls
+
+    continued(block_with(STATIC), build(controls(), 1))
+    assert capsys.readouterr().out == (
+        "2 2 0 0 0\nDocument scripts removed 1\nLinks retained 1\nBookmarks retained 3\n"
+        "Check the saved view against the intended result. Scripts did not run.\n"
+        "0 0 A ResetForm\nFields excluded from reset 2\n0 2 F JavaScript\n"
+    )
+
+
+def test_static_example_counts_visibility_changes_without_targets(capsys):
+    from test_flatten_static import form
+    from test_static_visibility import click
+
+    continued(block_with(STATIC), build(click(form(False)), 1))
+    assert (
+        capsys.readouterr().out
+        == "2 2 0 0 0\n0 0 A Hide\nHide instructions 2 show instructions 1\n"
+    )
+
+
+def test_static_example_identifies_only_the_screen_use_of_shared_art(capsys):
+    from test_static_screen import screen
+
+    continued(block_with(STATIC), build(screen(), 1))
+    assert capsys.readouterr().out == (
+        "2 2 0 0 0\nScreen only 0 0\nCheck that the printer respects layer settings.\n"
+    )
+
+
+def test_static_example_keeps_overlapping_drawings_separate(capsys):
+    from test_static_marker_overlap import intersecting
+
+    continued(block_with(STATIC), build(intersecting(), 1))
+    assert capsys.readouterr().out == (
+        "2 2 0 0 0\nOverlapping marker kept 0 0\nOverlapping marker kept 0 1\n"
+    )
+
+
+def test_static_example_does_not_count_a_saved_space_as_blank(capsys):
+    from test_static_saved_space import two_pages
+
+    continued(block_with(STATIC), build(two_pages(), 1))
+    assert capsys.readouterr().out == (
+        "1 2 0 0 0\nSingle-space drawing kept, editing defaults lost 1 0\n"
+    )
+
+
+def test_static_example_separates_unused_and_live_labels(capsys):
+    from test_static_unused_fields import declarations
+
+    continued(block_with(STATIC), build(declarations(), 1))
+    assert capsys.readouterr().out == (
+        "3 3 2 2 0\nUnused field records removed 1\nUnused field labels lost 1\n"
+        "12 0 K JavaScript\n12 0 F JavaScript\n"
+    )
+
+
+@pytest.mark.parametrize("decoration", [False, True])
+def test_static_example_distinguishes_a_missing_mark_from_an_unowned_one(capsys, decoration):
+    from test_static_artifact_positions import holes
+    from test_static_detached_marks import isolated
+
+    if decoration:
+        objects, label = holes(), "Decorations without a reading position"
+    else:
+        objects, label = isolated(), "Empty text positions preserved"
+    continued(block_with(STATIC), build(objects, 1))
+    assert capsys.readouterr().out == f"1 2 0 0 0\n{label} 1\nLinks retained 2\n"

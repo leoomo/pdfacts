@@ -474,9 +474,12 @@ intend to share.
 | `compatible` | Allow a replacement frame for a supported unchecked box with missing artwork. Inspect each generated frame. |
 | `static` | Keep the opening appearance and accept the reported loss of form behaviour and metadata. Check the receipt, display and print preview. |
 
-These modes cover different inputs. Choose explicitly before retrying
-a refused form. A `FlattenFailedError` leaves you with the original
-and no partial copy. Its detail describes the first failed check.
+The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/6fb59bf6cb0c1cdf401d874035015a8f9d8ef9b1/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
+shows which modes succeeded and how the copies compared on screen and
+in print. One form passed only in compatible mode. Choose explicitly
+before retrying a refused form. A `FlattenFailedError` leaves you with
+the original and no partial copy. Its detail describes the first failed
+check.
 
 In a static refusal, an input field index starts at zero in
 `pdfacts.fields(document)` order. A signature field can be empty.
@@ -590,6 +593,8 @@ for label, count in (
 ):
     if count:
         print(label, count)
+if loss.discarded_document_scripts:
+    print("Check the saved view against the intended result. Scripts did not run.")
 for widget in loss.overlapping_markers:
     print("Overlapping marker kept", widget.page_index, widget.annotation_index)
 for widget in loss.normalized_spaces:
@@ -602,6 +607,8 @@ for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
 for widget in loss.screen_only_widgets:
     print("Screen only", widget.page_index, widget.annotation_index)
+if loss.screen_only_widgets:
+    print("Check that the printer respects layer settings.")
 for widget in result.generated_appearances:
     print("New checkbox outline", widget.page_index, widget.annotation_index)
 for binding in loss.field_actions:
@@ -729,10 +736,13 @@ outline tree no longer reaches. On fully linked forms the artwork
 takes the widget's place in the reading order. An existing figure
 outside the reading order stays outside it.
 
-The preview above covers the first page. Before distributing a copy,
-compare the filled text, selections and checkbox states on every page
-with the saved original. If the drawing and stored value disagree,
-resolve the discrepancy in the source before sharing the copy.
+The preview above covers the first page. Compare the filled text,
+selections and checkbox states on every page with the saved original
+in a viewer that shows form widgets with actions disabled.
+`Page.render()` alone omits the original widgets. If the drawing and
+stored value disagree, resolve the discrepancy in the source before
+sharing the copy. To save the copy without overwriting an existing
+file, use Python's `open(path, "xb")` and write `result.data`.
 
 ## Two engines, one answer
 
