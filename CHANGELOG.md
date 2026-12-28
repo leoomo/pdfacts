@@ -169,6 +169,13 @@ may break callers.
   Verified obsolete sibling lists are omitted and counted in
   `StaticLoss.discarded_bookmarks`.
 
+- Static copies keep escaped spaces in verified custom text roles
+  without changing the role names or their mappings (#417).
+
+- Static copies count alternate names on intermediate field groups
+  and accept redundant print flags verified on every child widget
+  (#418).
+
 - Static copies can verify a split initial cross-reference table when
   only the primary stream supplies the catalog and document information
   references (#416). Both streams must identify the same save and

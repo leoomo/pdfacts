@@ -3572,6 +3572,9 @@ class _StaticNavigation:
         return True
 
 
+_STATIC_TEXT_ROLES = tuple(b"/P /Span /Sect /H /H1 /H2 /H3 /H4 /H5 /H6".split())
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -4250,13 +4253,22 @@ class _StaticCopy:
     def _dictionary(self, written, obj):
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
+        if ref == self.roles:
+            # The raw table includes unused keys and distinguishes an
+            # indirect target from a literal name. Keep the mapping one hop.
+            for key, target in written.items():
+                if b" " in key:
+                    _static_check(
+                        target in _STATIC_TEXT_ROLES and target not in written,
+                        "unverified static text role mapping",
+                    )
         if self._role(ref) == "element":
             name = written.get(b"/S")
             _static_check(
                 isinstance(name, bytes)
                 and (name != b"/Form" or self.saved or ref in self.form_elements)
                 and (
-                    name.isascii()
+                    (name.isascii() and b" " not in name)
                     or self.roles is not None
                     and name.decode("utf-8") in self.tags.tree.RoleMap
                 ),
@@ -4529,6 +4541,19 @@ class _StaticCopy:
         else:
             page = index = None
             allowed.add(b"/Kids")
+            if b"/F" in written:
+                # A field cannot supply annotation flags to a widget.
+                # Accept only redundant print declarations. Every child's
+                # literal /F is also checked in its own dictionary.
+                _static_check(
+                    _integer(obj.get("/F")) == 4
+                    and all(
+                        child.objgen in self.widgets and _integer(child.get("/F")) == 4
+                        for child in obj.Kids
+                    ),
+                    "unverified static parent print flag",
+                )
+                allowed.add(b"/F")
         if terminal or not widget:
             allowed |= _OFF_FIELD | {b"/Q", b"/MaxLen"}
             _static_check(isinstance(obj.get("/T"), pikepdf.String), "missing static field name")
@@ -4552,12 +4577,16 @@ class _StaticCopy:
         )
         if b"/TU" in written:
             _static_check(
-                (terminal or widget)
-                and isinstance(obj.TU, pikepdf.String)
-                and not obj.TU.is_indirect,
+                isinstance(obj.TU, pikepdf.String) and not obj.TU.is_indirect,
                 "invalid static alternate name",
             )
+            # Group labels count once, even with multiple descendants.
+            # Refuse before writing if the loss receipt cannot hold them.
             self.labels += 1
+            _static_check(
+                self.labels <= len(self.terminals) + len(self.widgets),
+                "too many static alternate names",
+            )
         flags = _integer(flags)
         mask = {
             None: 7,
@@ -6197,9 +6226,9 @@ class _FlatContent:
                     keys = keys | {"/DR"}
                     if marker:
                         keys = keys | {"/AP"}
-                # The field plan already checked event ownership, direct
-                # labels and effective comb length along this parent chain.
-                keys = keys | {"/TU", "/AA", "/DA"}
+                # The static plan already checked event ownership,
+                # redundant print flags, labels and effective comb length.
+                keys = keys | {"/TU", "/AA", "/DA", "/F"}
                 if node is widget and self.tags is not None and widget.objgen in self.tags.mcids:
                     keys = keys | {"/StructParent"}
             _blank_keys(node, written, keys)
@@ -13386,13 +13415,22 @@ def _rawname(
             last = hm.end()
         out += body[last:]
         body = bytes(out)
-    if role and not body.isascii() and len(body) <= 127:
+    if role and (not body.isascii() or b" " in body) and len(body) <= 127:
         try:
             label = body.decode("utf-8")
         except UnicodeDecodeError:
             pass
         else:
-            if label.isprintable() and " " not in label:
+            # Preserve significant spaces, including consecutive ones.
+            # Only a role map key or an element's /S gets this context.
+            if b" " in body and (
+                end - pos - 1 > 254
+                or not label.strip(" ")
+                or "\ufffd" in label
+                or re.search(rb"#(?![0-9A-Fa-f]{2})", buf[pos + 1 : end])
+            ):
+                raise _CannotCount("unverified escaped text role")
+            if label.isprintable():
                 return b"/" + body, end
     if (
         isinstance(off_key, _StaticStateKey)

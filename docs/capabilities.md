@@ -1295,6 +1295,52 @@ copies had no blank or empty-marker rectangles to measure.
 | 2 | 10,028,220 | 1 | 0 | 1 |
 | 3 | 22,557,180 | 0 | 0 | 0 |
 
+### Custom text roles with spaces (#417)
+
+Six of the 62 eligible originals had spaces in custom role names.
+Two reached the name check. One still failed on field declarations.
+The other already worked in the ordinary modes. Static coverage rose
+from 29 to 30. The union stayed at 35. Across all 104 original hashes,
+default and strict each kept 20 successes and compatible kept 21.
+Every earlier success retained its bytes and receipt.
+
+The additional three-page copy kept four such definitions with
+22 uses, ten page streams, five local bookmarks and all 40 widget
+drawings in their logical positions. It removed 27 editable fields,
+40 widgets and 27 alternate names. There were no field or widget
+events, blank rectangles or empty markers. On verified inert controls
+the public RGB output matched ordinary PDFium rendering. All pixel
+differences occurred inside drawings.
+
+| Scale | RGB pixels | Changes inside drawings | Outside widgets | Largest channel change |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,505,496 | 0 | 0 | 0 |
+| 1.5 | 3,383,577 | 366 | 0 | 1 |
+| 2 | 6,016,932 | 15 | 0 | 1 |
+| 3 | 13,534,308 | 767 | 0 | 1 |
+
+Separately, plain and packed constructed forms matched exactly at
+all four scales.
+
+### Parent declarations in static copies (#418)
+
+Across the 62 eligible originals, four documents had 11 non-widget
+parents repeating the print flag of 39 immediate widget children.
+One input reached the grouped artwork overprint check and still
+failed there. The other three stopped at earlier checks.
+
+The four calls on each of 104 original hashes yielded the same 91
+successful copies as #417 across 313 page instances. The bytes and
+receipts were identical. Default and strict each covered 20 originals,
+compatible 21 and static 30. The union stayed at 35 of 62. The only
+change was the one later refusal. No new real copy required rendering.
+
+Separately, three constructed controls covered a group of merged
+fields in plain and compressed objects and a nested form with blank
+text widgets. After removing actions from the controls, all three
+matched their static copies inside and outside the widgets at 1, 1.5,
+2 and 3 times scale.
+
 ### Split initial cross-reference streams in static copies
 
 The byte-built inputs in `tests/test_static_split_identity.py` (#416)
@@ -1313,9 +1359,10 @@ output, including both widget rectangles and the surrounding page.
 Public rendering matched ordinary PDFium output. The red drawing stayed
 in the index and never appeared on the page.
 
-On the 104 original hashes, the default, strict and compatible calls
-kept 20, 20 and 21 successes and every refusal detail against both
-baselines. All earlier successes kept their bytes and existing receipts.
+Before integration with #419 and #420, the 104 original hashes
+yielded 20 default, 20 strict and 21 compatible successes. All three
+modes kept every refusal detail against both baselines.
+All earlier successes kept their bytes and existing receipts.
 All 29 static results repeated exactly. Reopening checked page geometry
 and removal of the interactive form for all 90 successful calls.
 

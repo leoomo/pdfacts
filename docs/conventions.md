@@ -3536,6 +3536,38 @@ Other name collections, embedded files, script indexes, remote jumps,
 action chains and ambiguous ownership still prevent a static copy.
 Retained web links can still be clicked. No action runs during copying.
 
+### Exact custom text roles in static copies (#417)
+
+A static copy can keep escaped spaces in the keys of a verified
+indirect structure role map and in a structure element's matching
+`/S` name. Compare decoded name bytes exactly, including leading,
+trailing and repeated spaces. Do not trim or normalize the label.
+Require printable UTF-8 with a non-space character, no replacement
+character and valid hex escapes. The name after the slash may use
+at most 254 written bytes and 127 decoded bytes.
+
+Each such key, even if unused, must map directly to `/P`, `/Span`,
+`/Sect`, `/H` or `/H1` through `/H6`. The target cannot itself be
+remapped. Check the associations and reading order again after saving.
+This allowance does not extend to other names or change how form
+elements are identified.
+
+### Parent declarations in static copies (#418)
+
+Count each direct alternate name (`/TU`) on a grouping field once in
+`StaticLoss.alternate_names`, just as for terminal fields and widgets.
+Do not pass a label down to each descendant. If the total exceeds the
+sum of terminal fields and widgets, the loss receipt cannot represent
+it. Refuse the copy before writing.
+
+A field without a page widget of its own may repeat the annotation
+print flag `/F 4` only when every immediate child is a verified page
+widget and has its own explicit `/F 4`. Require direct integers on both
+levels. This includes separate widgets of a terminal field and merged
+field widgets under a group. Never inherit an annotation flag. The
+checks for field flags (`/Ff`), empty values and visible artwork still
+apply independently.
+
 ### One identity for a split initial table
 
 On the post-1.0 development branch, #416 extends
