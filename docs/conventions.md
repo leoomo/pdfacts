@@ -3952,6 +3952,31 @@ left alignment when the field, its ancestors and the form all omit
 saved artwork. A separate widget cannot provide a text value. Default,
 strict and compatible copies keep their existing rules.
 
+### Separate blank text widgets in static copies (#518)
+
+A single separate widget may specify a direct integer `/Q 1` under the
+same alignment and type checks as `/Q 0` above. Require one child,
+no `/AP`, no border style and the full blank proof. No text is laid
+out. Count the omission in `StaticLoss.blank_widgets`.
+
+An immediate top-level `/Tx` field may also have exactly two printable
+widgets on different pages, one without an appearance and the other
+with a private normal Form of length zero. Require both to pass the
+blank text and decoration checks, without local alignment, inherited
+alignment, borders or widget events. Only the saved child may repeat
+an empty string value. Its default appearance and alternate label, if
+present, must match the parent. Keep the saved call, its position and
+its direct resources, either empty or matching its verified editing
+resource map. Require an unfiltered Form with no other views or states.
+Even whitespace in the stream falls outside this exception.
+
+Only the omitted sibling contributes to the blank count. An optional
+direct modification date on the saved child (`D:` followed by fourteen
+digits) disappears with the widget. Report its removal in
+`StaticLoss.discarded_widget_dates` without disclosing the timestamp.
+Do not infer a date or a value for the other widget. Default, strict
+and compatible copies keep their previous checks.
+
 ### Private reset defaults in static copies (#447)
 
 On the post-1.0 branch a terminal text or choice field can own a

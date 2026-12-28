@@ -163,6 +163,7 @@ class StaticLoss:
     - `fields`: Number of terminal fields, including their editable values.
     - `widgets`: Number of removed widgets.
     - `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
+    - `discarded_widget_dates`: Modification dates lost from saved empty siblings.
     - `alternate_names`: Lost /TU declarations in the live form, including
       tooltips and accessibility labels.
     - `discarded_field_declarations`: Unused text declarations outside the form
@@ -207,6 +208,7 @@ class StaticLoss:
     screen_only_widgets: tuple[AnnotationRef, ...] = ()
     discarded_field_declarations: int = 0
     discarded_field_alternate_names: int = 0
+    discarded_widget_dates: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -223,6 +225,7 @@ class StaticLoss:
             self.isolated_text_slots,
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
+            self.discarded_widget_dates,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -230,6 +233,8 @@ class StaticLoss:
             min(counts) < 0
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
+            or self.discarded_widget_dates
+            > min(self.fields, self.blank_widgets, self.widgets - self.blank_widgets)
             or self.discarded_field_declarations != self.discarded_field_alternate_names
             or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
             or (self.discarded_field_declarations and self.unlinked_widgets)
@@ -391,9 +396,10 @@ class _FieldPlan:
     on_names: set[Name] = field(default_factory=set)
     blank: bool = False
     saved: bool = False
+    nonempty: bool = False
     generated: bool = False
 
-    def record(self, widget: FlatWidget, on: Name | None) -> None:
+    def record(self, widget: FlatWidget, on: Name | None, rows: list[AppearanceStream]) -> None:
         if on is not None:
             self.on_names.add(on)
         if widget.artwork is None:
@@ -402,6 +408,7 @@ class _FieldPlan:
             self.generated = True
         else:
             self.saved = True
+            self.nonempty |= len(rows) != 1 or rows[0].data != b""
 
     def check(self, static: bool) -> None:
         if not (self.blank or self.saved or self.generated):
@@ -671,7 +678,7 @@ def _page(
             _ref(on_stream) if on_stream is not None else None,
             screen_only,
         )
-        plan.record(item, on)
+        plan.record(item, on, sources.normal[widget.ref])
         result.append(item)
     sources.check_budget(result)
     return FlatPage(_ref(page.ref), count, tuple(result))
@@ -767,7 +774,12 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     )
     # Finish page checks first, then resolve constraints across siblings.
     plans = owners.values()
-    if any(plan.blank and (plan.saved or plan.generated) for plan in plans):
+    # Only a byte-empty normal can be considered alongside a missing one.
+    # The writer checks both original dictionaries and the complete pair.
+    if any(
+        plan.blank and (plan.generated or plan.saved and (not static or plan.nonempty))
+        for plan in plans
+    ):
         raise FlattenFailedError(detail="mixed present and absent text appearances")
     blank = any(plan.blank for plan in plans)
     if (static or blank or any(plan.generated for plan in plans)) and not _distinct_names(
@@ -946,8 +958,14 @@ def flattened(
                     or (unused and written.static.unlinked)
                 ):
                     raise FlattenFailedError(detail="invalid unused field count")
+                dates = written.static.discarded_widget_dates
+                if type(dates) is not int or not 0 <= dates <= min(
+                    blanks, fields_count, len(placements) - blanks
+                ):
+                    raise FlattenFailedError(detail="invalid widget date count")
                 loss = StaticLoss(
                     discarded_field_declarations=unused,
+                    discarded_widget_dates=dates,
                     discarded_field_alternate_names=unused,
                     normalized_markers=tuple(normalized),
                     fields=fields_count,

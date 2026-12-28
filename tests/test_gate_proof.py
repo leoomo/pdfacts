@@ -49,6 +49,7 @@ def marked():
         discarded_bookmarks=0,
         discarded_widget_lists=0,
         discarded_field_declarations=0,
+        discarded_widget_dates=0,
         discarded_field_alternate_names=0,
         discarded_empty_extensions=0,
         isolated_text_slots=0,

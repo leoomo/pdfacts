@@ -613,6 +613,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         ],
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_field_declarations": loss.discarded_field_declarations,
+        "discarded_widget_dates": loss.discarded_widget_dates,
         "discarded_field_alternate_names": loss.discarded_field_alternate_names,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
@@ -750,11 +751,12 @@ def annotation_losses(data: bytes) -> dict[str, int]:
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
     ) as pdf:
         tagged = "/StructTreeRoot" in pdf.Root
-        unlinked = 0
+        unlinked = dates = 0
         wanted = set()
         for page in pdf.pages:
             entries = page.obj.get("/Annots", [])
             widgets = [a for a in entries if a.get("/Subtype") == qpdf_engine.Name.Widget]
+            dates += sum("/M" in w for w in widgets)
             if tagged:
                 unlinked += sum("/StructParent" not in w for w in widgets)
             if widgets and len(widgets) == len(entries):
@@ -801,6 +803,7 @@ def annotation_losses(data: bytes) -> dict[str, int]:
         "unlinked_widgets": unlinked,
         "discarded_widget_lists": detached,
         "discarded_field_declarations": len(targets),
+        "discarded_widget_dates": dates,
         "discarded_field_alternate_names": labels,
     }
 

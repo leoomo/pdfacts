@@ -1311,6 +1311,7 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
+                    discarded_widget_dates=snapshot.ownership.dates,
                     screen_only=screen,
                     discarded_empty_extensions=len(snapshot.form_keys - _FORM_KEYS),
                 )
@@ -3231,6 +3232,7 @@ class _FlatGraph(_FormResources):
             evidence.alternate_names,
             evidence.discarded_widget_lists,
             evidence.discarded_field_declarations,
+            evidence.discarded_widget_dates,
         ):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
@@ -3929,6 +3931,8 @@ class _StaticOwnership:
         self.widgets = {}
         self.terminals = set()
         self.blanks = set()
+        self.empty_siblings = set()
+        self.dates = 0
         self.off_paths = {}
         self.fields = {}
         self.labels = 0
@@ -4038,6 +4042,28 @@ class _StaticOwnership:
             # A widget's local alignment cannot establish its own default.
             aligned or (ref not in self.widgets and "/Q" in node),
         )
+
+    def text_pair(self, owner, members):
+        """Recognize a candidate only from the actual placements, before the raw walk."""
+        absent = members.keys() & self.blanks
+        if not absent or len(absent) == len(members):
+            return
+        _static_check(
+            len(members) == len(owner.Kids) == 2
+            and owner.get("/FT") == pikepdf.Name.Tx
+            and "/Parent" not in owner
+            and not self.fields[owner.objgen][3]
+            and len({self.widgets[ref][0] for ref in members}) == 2
+            and all(
+                isinstance(child, pikepdf.Dictionary)
+                and _integer(child.get("/F")) == 4
+                and not any(k in child for k in ("/BS", "/Border", "/Q", "/AA"))
+                for child in owner.Kids
+            )
+            and all(item.generated is None and not item.screen_only for item in members.values()),
+            "mixed present and absent text appearances",
+        )
+        self.empty_siblings.update(members.keys() - absent)
 
     def exclusive(self, obj):
         if obj.is_indirect:
@@ -5096,6 +5122,26 @@ class _StaticCopy:
                 allowed.add(b"/DR")
             if ref in members.linked:
                 allowed.add(b"/StructParent")
+            if ref in members.empty_siblings:
+                _static_check(kind == b"Tx" and not terminal)
+                for key in ("/DA", "/TU"):
+                    if key in obj:
+                        _static_check(
+                            isinstance(obj[key], pikepdf.String)
+                            and isinstance(obj.Parent.get(key), pikepdf.String)
+                            and bytes(obj[key]) == bytes(obj.Parent[key])
+                        )
+                if b"/M" in written:
+                    stamp = obj.get("/M")
+                    _static_check(
+                        written[b"/M"] is _RAW_OTHER
+                        and isinstance(stamp, pikepdf.String)
+                        and not stamp.is_indirect
+                        and re.fullmatch(rb"D:[0-9]{14}", bytes(stamp)),
+                        "invalid empty widget modification date",
+                    )
+                    allowed.add(b"/M")
+                    members.dates += 1
             if kind == b"Btn" and written.get(b"/H") in (b"/N", b"/I", b"/O", b"/P", b"/T"):
                 allowed.add(b"/H")
             _static_check(
@@ -5135,8 +5181,14 @@ class _StaticCopy:
                     b"/Q" not in written
                     or isinstance(written[b"/Q"], _RawNumber)
                     and written[b"/Q"].length <= 10
-                    and _integer(obj.get("/Q")) == 0
                     and not aligned
+                    and (
+                        _integer(obj.get("/Q")) == 0
+                        or _integer(obj.get("/Q")) == 1
+                        and ref in members.blanks
+                        and len(parent.Kids) == 1
+                        and b"/BS" not in written
+                    )
                 ),
                 "inconsistent text widget declarations",
             )
@@ -5290,6 +5342,8 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
             return
         if not isinstance(kids, pikepdf.Array) or not len(kids) or "/Subtype" in node:
             raise EngineFailure(FailureKind.FORMAT, "unsupported field children")
+        if static is not None and members:
+            static.text_pair(node, members)
         repeated = False
         for child in kids:
             if wanted is None:
@@ -5308,7 +5362,11 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
                     kind = _name_or_none(node.get("/FT"))
                     if kind == b"Btn":
                         repeated = True
-                    elif static is None or kind != b"Tx" or "/V" in child:
+                    elif (
+                        static is None
+                        or kind != b"Tx"
+                        or ("/V" in child and child.objgen not in static.empty_siblings)
+                    ):
                         raise EngineFailure(
                             FailureKind.FORMAT, "inconsistent field widget ownership"
                         )
@@ -6520,6 +6578,7 @@ class _FlatContent:
         self.raw = snapshot.storage.raw if snapshot else _RawObjects(pdf, data, compressed)
         self.remaining = snapshot.storage.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.ownership.blanks if snapshot else set()
+        self.empty_siblings = snapshot.ownership.empty_siblings if snapshot else set()
         self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.ownership.off_paths if snapshot else {}
         self.static = snapshot is not None
@@ -7170,6 +7229,8 @@ class _FlatContent:
                     keys = keys | {"/DR", "/FT", "/Ff", "/Q"}
                     if marker:
                         keys = keys | {"/AP"}
+                    if widget.objgen in self.empty_siblings:
+                        keys |= {"/V", "/M"}
                 # The static plan already checked event ownership,
                 # redundant print flags, labels and effective comb length.
                 keys = keys | {"/TU", "/AA", "/DA", "/F"}
@@ -7445,13 +7506,34 @@ class _FlatContent:
             # A marker is still a placement. Never omit its logical position
             # or reinterpret arbitrary untyped content as a drawing.
             _static_check(
-                profile is None and self._single_normal(annot, stream),
+                annot.objgen not in self.empty_siblings
+                and profile is None
+                and self._single_normal(annot, stream),
                 "ambiguous static marker binding",
             )
             self.empty_marker(annot)
             self.blank_text(annot, placement.owner, marker=True)
             self.marker_stream(stream, saved=False)
             return stream, True
+        if annot.objgen in self.empty_siblings:
+            # A zero-byte Form keeps its original call. A whitespace program,
+            # alternate view or shared stream is not evidence of this case.
+            written = self.raw.dict_at(stream.objgen)
+            _static_check(
+                profile is None
+                and self._single_normal(annot, stream)
+                and self.incoming[stream.objgen] == 1
+                and written.keys() <= {b"/Type", b"/Subtype", b"/BBox", b"/Resources", b"/Length"}
+                and written.get(b"/Subtype") == b"/Form"
+                and isinstance(resources := written.get(b"/Resources"), dict)
+                and (not resources or resources == self.raw.dict_at(annot.objgen).get(b"/DR"))
+                and _static_integer(stream, written, "/Length") == 0
+                and stream.read_raw_bytes() == b"",
+                "unverified empty sibling appearance",
+            )
+            self.form(stream)
+            self.blank_text(annot, placement.owner, marker=True)
+            return stream, False
         grouped_screen = placement.screen_only and profile is not None
         self.form(stream, appearance=profile, screen_marker=grouped_screen)
         if stream.objgen in self.rgb_text:

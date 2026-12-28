@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static copies accept a verified single centered blank text widget
+  and a blank pair across pages with one saved zero-byte Form (#518).
+  The saved placement stays. Only omitted widgets count as blanks.
+  `StaticLoss.discarded_widget_dates` counts lost modification dates.
+
 - Static copies can preserve an indexed page artifact that has one
   matching physical mark and an exclusive owner outside the reading
   order (#510). The original role mapping and tagging inconsistency
