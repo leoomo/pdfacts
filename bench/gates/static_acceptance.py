@@ -1780,7 +1780,6 @@ def compare_visual(
     scales: Sequence[float],
     *,
     print_control=None,
-    hairlines=False,
 ) -> dict:
     """Keep the original display overlay, with a separate verified print scene when needed."""
     results = {}
@@ -1802,10 +1801,6 @@ def compare_visual(
             for region in ("outside", "blank", "public difference", "shared changed"):
                 if counts[region]:
                     failures.append(f"{label}: {region} on {counts[region]} pixels")
-            if hairlines and counts["drawn max channel"] > 1:
-                failures.append(
-                    f"{label}: generated outline differs by more than one channel level"
-                )
             if counts["saved max channel"] > 1:
                 findings.append(
                     f"{label}: saved artwork differs on {counts['saved']} pixels,"
@@ -2196,6 +2191,20 @@ def _missing_views(
             if not _complete_regions(counts, len(sizes), pixels):
                 missing.append(f"{view} {scale}")
     return missing
+
+
+def _static_artwork_failures(visual: dict, scales: Sequence[float]) -> list[str]:
+    """Apply the static budget to a complete pair, whoever rendered it first."""
+    failures = []
+    for view, label in (("scales", "display"), ("print scales", "print")):
+        for scale in scales:
+            row = visual[view][str(scale)]
+            for region, name in (("saved", "saved artwork"), ("drawn", "generated outline")):
+                if row[f"{region} max channel"] > 1:
+                    failures.append(
+                        f"{label} scale {scale}: {name} differs by more than one channel level"
+                    )
+    return failures
 
 
 def _static_totals(records: list[dict]) -> None:
@@ -2620,7 +2629,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     generated,
                     scales,
                     print_control=print_control,
-                    hairlines=mode == "static",
                 )
             except VerificationError as error:
                 if cached is not None:
@@ -2651,6 +2659,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             visual["control"] = "constructed" if mode == "static" else "input"
             receipt["visuals"][marker] = visual
             record["visual"] = marker
+
+        # The same control pair may have been measured for an ordinary
+        # call. Findings belong to the pair, acceptance to each static copy.
+        if (marker := entry["modes"]["static"].get("visual")) is not None:
+            visual = receipt["visuals"][marker]
+            failures.extend(
+                f"static {key}: {one}" for one in _static_artwork_failures(visual, scales)
+            )
 
     baseline = comparisons.get("baseline")
     if baseline is not None:

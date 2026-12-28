@@ -37,7 +37,7 @@ def test_generated_is_neither_a_blank_nor_a_saved_form(tmp_path, monkeypatch, o)
             assert row["drawn"] == 0 or row["max channel"] <= 1
 
 
-@pytest.mark.parametrize("fault", ["missing", "shift", "width"])
+@pytest.mark.parametrize("fault", ["missing", "shift", "width", "wide"])
 def test_mutations_fail_structure_and_both_rendered_views(fault):
     o = missing()
     o[3] = o[3].replace(b"140 60", b"139.25 59.25")
@@ -49,9 +49,10 @@ def test_mutations_fail_structure_and_both_rendered_views(fault):
     gate.verify_placements(data, result)
     gate.inert_walk(result.data)
     good = gate.compare_visual(
-        data, result.data, result.data, gate.page_facts(data), [{2}], gate.SCALES, hairlines=True
+        data, result.data, result.data, gate.page_facts(data), [{2}], gate.SCALES
     )
     assert not good["failures"]
+    assert not gate._static_artwork_failures(good, gate.SCALES)
     with q.open(io.BytesIO(result.data)) as pdf:
         suffix = pdf.pages[0].Contents[-1]
         assert suffix.read_bytes() == b"\nn Q\n" + edge
@@ -59,21 +60,28 @@ def test_mutations_fail_structure_and_both_rendered_views(fault):
             "missing": b"",
             "shift": edge.replace(b"80", b"81"),
             "width": edge.replace(b"0 w", b"1 w"),
+            "wide": edge.replace(b"0 w", b"2 w"),
         }[fault]
         suffix.write(b"\nn Q\n" + changed)
         bad = gate._save_control(pdf)
     with pytest.raises(gate.VerificationError, match="placement"):
         gate.verify_placements(data, replace(result, data=bad))
     gate.inert_walk(bad)
-    v = gate.compare_visual(
-        data, bad, bad, gate.page_facts(data), [{2}], gate.SCALES, hairlines=True
-    )
+    v = gate.compare_visual(data, bad, bad, gate.page_facts(data), [{2}], gate.SCALES)
     for view in ("scales", "print scales"):
         for scale in gate.SCALES:
             assert good[view][str(scale)]["changed"] == 0
             counts = v[view][str(scale)]
             assert counts["drawn"] and counts["outside"]
     assert v["failures"]
+    assert sum("outside" in message for message in v["failures"]) == 2 * len(gate.SCALES)
+    failures = gate._static_artwork_failures(v, gate.SCALES)
+    # A one-unit stroke can be as thin as a device hairline at 1x.
+    # A two-unit stroke must exceed that thickness at every scale.
+    for scale in gate.SCALES:
+        if fault != "width" or scale > 1:
+            for label in ("display", "print"):
+                assert any(f"{label} scale {scale}: generated outline" in msg for msg in failures)
 
 
 def test_gate_rejects_receipt_at_another_input_slot():

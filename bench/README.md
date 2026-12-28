@@ -510,13 +510,17 @@ public display API at every requested scale. Each pair's `public outputs`
 maps output hashes to page, pixel and difference counts. A missing scale,
 mismatched shape or changed pixel prevents acceptance. Identical output
 bytes with the same control pair share the public check. Changes outside
-widgets, inside blank rectangles, against the public render, or
-contradicting a blank rectangle, fail the run; changes where the compatible
-mode drew artwork or where saved artwork is painted are recorded and never
-silently passed — a saved-artwork difference beyond one channel level is
-printed as a finding for review — and so is every success whose controls
-cannot be verified. Nothing is executed: no script, no action, no link is
-followed. Originals, copies and renders live in memory only.
+widgets, in blank or shared regions, or against the public render fail
+the run. The gate records differences inside saved artwork and generated
+outlines separately. It prints a review finding for each saved-artwork
+peak above one RGB channel level per scale and view of a control pair.
+
+For each static copy, a peak above one channel level in either artwork
+region fails acceptance. This check also applies when an ordinary call
+measured the pair first. Ordinary calls keep their existing review
+policy. Unverified controls prevent full acceptance. The gate never
+runs a script, executes an action or follows a link. Originals, copies
+and renders live in memory only.
 
 The gate runs the same comparison twice. The receipt records the display
 results under `scales` and PDFium's print rendering under `print scales`.

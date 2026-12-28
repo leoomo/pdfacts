@@ -73,7 +73,7 @@ def test_saved_finding_uses_only_the_saved_peak(blue, peak):
     gate.inert_walk(original)
     gate.inert_walk(altered)
     visual = gate.compare_visual(
-        original, altered, altered, gate.page_facts(original), [{1}], [1.0], hairlines=True
+        original, altered, altered, gate.page_facts(original), [{1}], [1.0]
     )
     for view in ("scales", "print scales"):
         row = visual[view]["1.0"]
@@ -81,7 +81,11 @@ def test_saved_finding_uses_only_the_saved_peak(blue, peak):
         assert row["outside"] == 0
         assert row["saved max channel"] == peak
         assert row["max channel"] == row["drawn max channel"] == 255
-    assert len(visual["failures"]) == 2
+    assert not visual["failures"]
+    failures = gate._static_artwork_failures(visual, [1.0])
+    assert sum("generated outline" in message for message in failures) == 2
+    assert sum("saved artwork" in message for message in failures) == (2 if peak > 1 else 0)
+    assert len(failures) == (4 if peak > 1 else 2)
     assert len(visual["findings"]) == (2 if peak > 1 else 0)
     assert all(f"max channel {peak}" in message for message in visual["findings"])
 
@@ -105,3 +109,64 @@ def test_region_peaks_are_required_for_acceptance(tmp_path, monkeypatch, view, r
     status, receipt = end_to_end(tmp_path, monkeypatch, {"form": build(form(), 1)})
     assert status == 1 and not receipt["full acceptance"]
     assert not receipt["visuals"] and receipt["gaps"]
+
+
+def _change_input_pixel(monkeypatch, x, target, delta):
+    render = gate.render
+
+    def change(data, index, forms, scale, *, printing):
+        pixels = render(data, index, forms, scale, printing=printing)
+        if forms and printing == target and scale == 1.5:
+            # One pixel at PDF y=20 on a 50-unit page. Both the saved
+            # blue square and the cyan checkbox background have B=255.
+            assert pixels[45, int(x * scale), 2] == 255
+            pixels[45, int(x * scale), 2] = 255 - delta
+        return pixels
+
+    monkeypatch.setattr(gate, "render", change)
+
+
+@pytest.mark.parametrize("printing", [False, True])
+@pytest.mark.parametrize("delta", [1, 2])
+@pytest.mark.parametrize("case", ["first", "reused", "generated"])
+def test_static_artwork_limit_for_each_call(tmp_path, monkeypatch, capsys, case, delta, printing):
+    generated = case == "generated"
+    objects = mixed() if generated else form(actions=case == "first")
+    if generated:
+        objects[1] = objects[1].replace(b"/Fields", b"/TEST_Empty << >> /Fields")
+    _change_input_pixel(monkeypatch, 60 if generated else 20, printing, delta)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"form": build(objects, 1)})
+    [entry] = receipt["inputs"].values()
+    modes = entry["modes"]
+    marker = modes["static"]["visual"]
+    assert (marker == modes["default"].get("visual")) == (case == "reused")
+    [visual] = receipt["visuals"].values()
+    region = "drawn" if generated else "saved"
+    row = visual["print scales" if printing else "scales"]["1.5"]
+    assert row[region] == 1 and row[region + " max channel"] == delta
+    assert row["outside"] == 0
+    assert len(receipt["findings"]) == int(not generated and delta > 1)
+    assert status == int(delta > 1)
+    assert receipt["full acceptance"] == (delta == 1)
+    output = capsys.readouterr().out
+    assert ("Accepted coverage" in output) == ("Static receipts" in output) == (delta == 1)
+    if delta > 1:
+        [failure] = receipt["failures"]
+        assert failure.startswith("static ")
+        assert ("print scale 1.5" if printing else "display scale 1.5") in failure
+        assert ("generated outline" if generated else "saved artwork") in failure
+
+
+def test_ordinary_saved_difference_still_reports_a_finding(tmp_path, monkeypatch):
+    objects = form(False)
+    objects[1] = objects[1].replace(b"/Pages", b"/Names 21 0 R /Pages")
+    objects[21] = b"<< /IDS 22 0 R >>"
+    objects[22] = b"<< /Names [(key) 23 0 R] >>"
+    objects[23] = b"<< >>"
+    _change_input_pixel(monkeypatch, 20, False, 2)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"form": build(objects, 1)})
+    [entry] = receipt["inputs"].values()
+    assert entry["modes"]["static"]["outcome"] == "refused"
+    assert status == 0 and receipt["full acceptance"]
+    [finding] = receipt["findings"]
+    assert finding.startswith("default ") and "saved artwork" in finding
