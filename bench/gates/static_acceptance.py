@@ -49,6 +49,7 @@ import time
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -610,7 +611,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # The omitted entries are the input's old ones: each carries a GoTo
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
-        "discarded_widget_lists": detached_widget_lists(data),
+        **annotation_losses(data),
         "discarded_empty_extensions": empty_extensions(data),
     }
     for key, count in expected.items():
@@ -645,95 +646,86 @@ def widget_inventory(data: bytes) -> dict:
                 else:
                     counts["saved"] += 1
     with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
-        labelled: set = set()
-
-        def visit(obj) -> None:
-            # A merged field and widget is one object, counted once; the
-            # field tree's kids are indirect references and are resolved.
-            key = obj.objgen if getattr(obj, "is_indirect", False) else id(obj)
-            if key in labelled:
-                return
-            labelled.add(key)
-            if "/TU" in obj:
-                counts["tooltips"] += 1
-            for child in obj.values():
-                if isinstance(child, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
-                    visit(child)
-                elif isinstance(child, qpdf_engine.Array):
-                    for item in child:
-                        if isinstance(item, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
-                            visit(item)
-
+        # Follow only field membership. An annotation's /P can lead to
+        # arbitrary page resources. A /TU there is not a form label.
         form = pdf.Root.get("/AcroForm")
-        if form is not None:
-            for field in form.get("/Fields", []):
-                visit(field)
-        for page in pdf.pages:
-            for annot in page.get("/Annots", []):
-                visit(annot)
+        pending = list(form.get("/Fields", [])) if form is not None else []
+        pending.extend(
+            annot
+            for page in pdf.pages
+            for annot in page.obj.get("/Annots", [])
+            if isinstance(annot, qpdf_engine.Dictionary)
+            and annot.get("/Subtype") == qpdf_engine.Name.Widget
+        )
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, qpdf_engine.Dictionary):
+                continue
+            if node.is_indirect:
+                if node.objgen in seen:
+                    continue
+                seen.add(node.objgen)
+            counts["tooltips"] += int("/TU" in node)
+            kids = node.get("/Kids")
+            if isinstance(kids, qpdf_engine.Array):
+                pending.extend(kids)
     return counts
 
 
 def walk_references(pdf) -> set:
-    """The object numbers other objects point at, values only. The objects
-    `pdf.objects` yields are visited for their contents, never counted as
-    references themselves."""
-    referenced: set = set()
-    visited: set = set()
+    """Collect incoming object identities, including from unreachable definitions.
 
-    def visit(value) -> None:
-        if getattr(value, "is_indirect", False):
-            if value.objgen in visited:
-                return
-            visited.add(value.objgen)
-        if isinstance(value, qpdf_engine.Dictionary):
-            for child in value.values():
+    Inspect each active object and the trailer as roots. Descend only into
+    direct values. A stream contributes its dictionary, never its payload.
+    """
+    referenced = set()
+    for root in chain((pdf.trailer,), pdf.objects):
+        pending = [root]
+        while pending:
+            obj = pending.pop()
+            if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+                items = obj.values()
+            elif isinstance(obj, qpdf_engine.Array):
+                items = obj
+            else:
+                continue
+            for child in items:
                 if getattr(child, "is_indirect", False):
                     referenced.add(child.objgen)
-                visit(child)
-        elif isinstance(value, qpdf_engine.Array):
-            for child in value:
-                if getattr(child, "is_indirect", False):
-                    referenced.add(child.objgen)
-                visit(child)
-
-    for obj in pdf.objects:
-        visit(obj)
+                else:
+                    pending.append(child)
     return referenced
 
 
-def detached_widget_lists(data: bytes) -> int:
-    """The unreferenced copies of complete page widget lists a file holds:
-    arrays no object points at, holding exactly the widgets of one page's
-    live list. A list an object still references, as /Fields does, is kept
-    and is not discarded."""
-    count = 0
+def annotation_losses(data: bytes) -> dict[str, int]:
+    """Count unlinked widget slots in tagged inputs and unused copies of
+    complete widget lists. A referenced array can never be a detached copy.
+    """
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
     ) as pdf:
-        wanted: set = set()
-        referenced: set = set()
-        referenced = walk_references(pdf)
+        tagged = "/StructTreeRoot" in pdf.Root
+        unlinked = 0
+        wanted = set()
         for page in pdf.pages:
-            annots = page.obj.get("/Annots")
-            if annots is None or not annots:
-                continue
-            entries = (
-                pdf.get_object(annots.objgen) if getattr(annots, "is_indirect", False) else annots
-            )
-            if all(annot.get("/Subtype") == qpdf_engine.Name.Widget for annot in entries):
-                wanted.add(tuple(annot.objgen for annot in entries))
-        for obj in pdf.objects:
-            if isinstance(obj, qpdf_engine.Array) and getattr(obj, "is_indirect", False):
-                if obj.objgen in referenced:
-                    continue
-                try:
-                    members = tuple(child.objgen for child in obj)
-                except Exception:  # noqa: BLE001 - not a list of references
-                    continue
-                if members in wanted:
-                    count += 1
-    return count
+            entries = page.obj.get("/Annots", [])
+            widgets = [a for a in entries if a.get("/Subtype") == qpdf_engine.Name.Widget]
+            if tagged:
+                unlinked += sum("/StructParent" not in w for w in widgets)
+            if widgets and len(widgets) == len(entries):
+                wanted.add(tuple(w.objgen for w in widgets))
+        referenced = walk_references(pdf)
+        detached = sum(
+            1
+            for obj in pdf.objects
+            if isinstance(obj, qpdf_engine.Array)
+            and obj.is_indirect
+            and obj.objgen not in referenced
+            and all(getattr(child, "is_indirect", False) for child in obj)
+            and tuple(child.objgen for child in obj) in wanted
+        )
+    return {"unlinked_widgets": unlinked, "discarded_widget_lists": detached}
 
 
 def same_copy(first: bytes, second: bytes) -> str | None:

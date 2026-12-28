@@ -375,7 +375,13 @@ compared for determinism, reopened, and checked for page count, geometry, an
 empty form and widget inventory, its retained non-widget annotations, the
 surviving navigation digest with pages keyed by position, and — for a static
 copy — its `StaticLoss` against counts read independently of it: fields,
-widgets, blanks, tooltips, retained links, live and discarded bookmarks.
+widgets, blanks, tooltips, unlinked widgets, discarded widget lists,
+retained links, live and discarded bookmarks. Count labels only on
+members of the field tree and page widgets, once per declaration.
+In tagged originals count widget slots without a structure key.
+A duplicate of a whole page's widget list counts as detached only
+when no active object or trailer refers to it. Inspect stream
+dictionaries without interpreting stream bytes as references.
 For an indexed static copy the gate maps each structure identifier to
 its path of child positions and its role in the reading order. Both
 must survive renumbering and widget replacement. The comparison stays

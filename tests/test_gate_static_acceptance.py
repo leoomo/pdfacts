@@ -572,12 +572,12 @@ def test_a_normalized_marker_keeps_its_bytes():
 
 def test_a_detached_widget_list_is_counted():
     objects = blank_form()
-    assert gate.detached_widget_lists(build(objects, 1)) == 0
+    assert gate.annotation_losses(build(objects, 1))["discarded_widget_lists"] == 0
     # An unreferenced copy of the page's whole widget list is counted once.
     objects[20] = b"[ 5 0 R 6 0 R ]"
-    assert gate.detached_widget_lists(build(objects, 1)) == 1
+    assert gate.annotation_losses(build(objects, 1))["discarded_widget_lists"] == 1
     objects[21] = b"[ 5 0 R 6 0 R ]"
-    assert gate.detached_widget_lists(build(objects, 1)) == 2
+    assert gate.annotation_losses(build(objects, 1))["discarded_widget_lists"] == 2
 
 
 def test_a_saved_artwork_difference_beyond_one_channel_is_a_finding():
@@ -965,3 +965,78 @@ def test_a_structure_index_cannot_hide_actions_or_leave_a_name_tree(change):
         o[1] = o[1].replace(b"/Pages", b"/Alias 40 0 R /Pages")
     with pytest.raises(gate.VerificationError, match="not inert|structure identifier"):
         gate.inert_control(encode(o, False), record)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("structure", ["none", "linked", "unlinked"])
+def test_a_repeated_but_wrong_unlinked_count_fails(monkeypatch, packed, structure):
+    from dataclasses import replace
+
+    from test_flatten_static_blank import packed as pack_blank
+    from test_static_pipeline import nested, packed_form
+    from test_static_structure_ids import encode, indexed
+
+    if structure == "none":
+        data = pack_blank(blank_form()) if packed else build(blank_form(), 1)
+    elif structure == "linked":
+        data = encode(indexed(), packed)
+    else:
+        data = packed_form(nested()) if packed else build(nested(), 1)
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success" and not record["verifications"]
+    assert record["loss"]["unlinked_widgets"] == (3 if structure == "unlinked" else 0)
+    apply = p.EditSession.apply
+
+    def miscount(session):
+        result = apply(session)
+        loss = result.static_loss
+        wrong = replace(loss, unlinked_widgets=loss.widgets - loss.unlinked_widgets)
+        return replace(result, static_loss=wrong)
+
+    monkeypatch.setattr(p.EditSession, "apply", miscount)
+    assert gate.run_mode(data, "static")["verifications"] == [
+        "the loss receipt does not agree with the file on unlinked_widgets"
+    ]
+
+
+def test_only_field_and_widget_labels_belong_to_the_form():
+    from test_static_pipeline import nested, packed_form
+
+    o = nested()
+    o[13] = o[13].replace(b"/FT", b"/TU (ancestor) /FT")
+    o[5] = o[5].replace(b"/Subtype", b"/TU (widget) /P 3 0 R /Subtype")
+    o[3] = o[3].replace(b"/Resources << >>", b"/Resources << /Other 45 0 R >>")
+    o[45] = b"<< /TU (resource) >>"
+    o[46] = b"<< /TU (unused) >>"
+    # Ancestor, shared terminal and separate widget, even with a page backlink.
+    for data in (build(o, 1), packed_form(o)):
+        assert gate.widget_inventory(data)["tooltips"] == 3
+
+
+@pytest.mark.parametrize("source", ["stream", "trailer", "unused", "live"])
+def test_referenced_widget_arrays_are_never_detached(source):
+    objects = blank_form()
+    objects[20] = b"[5 0 R 6 0 R]"
+    if source == "stream":
+        objects[21] = stream(b"", b"/Binding [<< /A 20 0 R >>]")
+    elif source == "unused":
+        objects[21] = b"<< /Other 22 0 R >>"
+        objects[22] = b"[21 0 R [20 0 R]]"
+    elif source == "live":
+        objects[3] = objects[3].replace(objects[20], b"20 0 R")
+    data = build(objects, 1)
+    if source == "trailer":
+        data = data.replace(b"/Root 1 0 R", b"/Root 1 0 R /Extra << /Names [20 0 R] >>")
+    assert gate.annotation_losses(data)["discarded_widget_lists"] == 0
+
+
+def test_a_stream_payload_is_not_an_incoming_reference():
+    objects = blank_form()
+    objects[20] = b"[5 0 R 6 0 R]"
+    objects[21] = stream(b"20 0 R")
+    objects[22] = b"[5 0 R 6 0 R 1]"
+    objects[23] = b"[6 0 R 5 0 R]"
+    assert gate.annotation_losses(build(objects, 1)) == {
+        "discarded_widget_lists": 1,
+        "unlinked_widgets": 0,
+    }
