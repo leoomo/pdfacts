@@ -216,6 +216,23 @@ def _logical_marks(elements, anchors, rows):
     return marks
 
 
+def _artifact_mark(tree, page, owner, tag, props, mcid):
+    """Check the physical mark independently of the retained graph digest."""
+    _require(
+        tag == qpdf_engine.Name.Artifact
+        and isinstance(props, qpdf_engine.Dictionary)
+        and set(props.keys()) == {"/MCID"}
+        and owner is not None
+        and set(owner.keys()) == {"/S", "/Pg", "/K"}
+        and owner.S == tag
+        and type(owner.K) is int
+        and owner.K == mcid
+        and owner.Pg.objgen == page.obj.objgen
+        and tree.get("/RoleMap", {}).get("/Artifact") == qpdf_engine.Name.P,
+        "unverified detached artifact",
+    )
+
+
 def _page_marks(pdf):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
@@ -253,7 +270,7 @@ def _page_marks(pdf):
         for item in qpdf_engine.parse_content_stream(page):
             if str(item.operator) != "BDC":
                 continue
-            _, properties = item.operands
+            tag, properties = item.operands
             if isinstance(properties, qpdf_engine.Name):
                 node = page.obj
                 seen = set()
@@ -265,6 +282,11 @@ def _page_marks(pdf):
             if "/MCID" in properties:
                 mcid = properties.MCID
                 _require(type(mcid) is int and mcid in missing, "unexpected physical mark")
+                owner = detached.get((index, key, mcid))
+                if tag == qpdf_engine.Name.Artifact or (
+                    owner is not None and owner.get("/S") == qpdf_engine.Name.Artifact
+                ):
+                    _artifact_mark(tree, page, owner, tag, item.operands[1], mcid)
                 missing.remove(mcid)
         for mcid in missing:
             elem = row[mcid]

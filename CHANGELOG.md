@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static copies can preserve an indexed page artifact that has one
+  matching physical mark and an exclusive owner outside the reading
+  order (#510). The original role mapping and tagging inconsistency
+  remain. No logical paragraph is created.
+
 - Static copies can discard an unused text declaration pointing to a
   verified blank widget with the same style (#504). The new zero-default
   counts `StaticLoss.discarded_field_declarations` and

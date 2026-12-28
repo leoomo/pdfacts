@@ -4824,6 +4824,24 @@ class _StaticCopy:
     def _dictionary(self, written, obj):
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
+        if self.tags is not None and self.tags.artifacts:
+            if ref in self.tags.artifacts:
+                _tag_check(
+                    isinstance(written.get(b"/K"), _RawNumber)
+                    and written.get(b"/S") == b"/Artifact"
+                    and _strict_ref_pair(written.get(b"/Pg")) == obj.Pg.objgen,
+                    "invalid detached artifact owner",
+                )
+            if ref == self.storage.roles or (
+                ref == self.tags.tree.objgen and self.storage.roles is None
+            ):
+                roles = written if ref == self.storage.roles else written.get(b"/RoleMap")
+                _tag_check(
+                    isinstance(roles, dict)
+                    and roles.get(b"/Artifact") == b"/P"
+                    and not roles.keys() & {b"/P", b"/Span", b"/Sect"},
+                    "invalid detached artifact mapping",
+                )
         if ref == self.storage.roles:
             # The raw table includes unused keys and distinguishes an
             # indirect target from a literal name. Keep the mapping one hop.
@@ -5643,6 +5661,7 @@ class _FlatTags:
         self.static = static
         self.detached = {}
         self.detached_marks = {}
+        self.artifacts = set()
         self.positions = pages
         self.single_spans = {}
         self.isolated = set()
@@ -5782,7 +5801,8 @@ class _FlatTags:
             if ref is None:
                 continue  # Another slot in an already checked subtree.
             obj = self.pdf.get_object(ref)
-            if obj.get("/S") != pikepdf.Name.Figure:
+            tag = obj.get("/S")
+            if tag not in (pikepdf.Name.Figure, pikepdf.Name.Artifact):
                 depth = 0
                 while "/P" in obj:
                     self._spend(1)
@@ -5800,19 +5820,33 @@ class _FlatTags:
                 continue
             _tag_check(
                 ref not in self.seen
-                and _static_keys(obj) == {"/S", "/Pg", "/K", "/Alt", "/ActualText", "/A"}
                 and _integer(obj.get("/K")) == mcid
                 and isinstance(obj.get("/Pg"), pikepdf.Dictionary)
-                and obj.Pg.objgen == page
-                and all(isinstance(obj.get(k), pikepdf.String) for k in ("/Alt", "/ActualText"))
-                and isinstance(obj.get("/A"), pikepdf.Dictionary)
-                and obj.A.get("/O") == pikepdf.Name.Layout,
+                and obj.Pg.objgen == page,
                 error,
             )
+            if tag == pikepdf.Name.Artifact:
+                # The producer's role mapping stays in the file. It cannot
+                # turn an artifact into a logical paragraph or a text mark.
+                _tag_check(
+                    _static_keys(obj) == {"/S", "/Pg", "/K"}
+                    and roles.get("/Artifact") == pikepdf.Name.P
+                    and not any(k in roles for k in ("/P", "/Span", "/Sect")),
+                    error,
+                )
+                self.artifacts.add(ref)
+            else:
+                _tag_check(
+                    _static_keys(obj) == {"/S", "/Pg", "/K", "/Alt", "/ActualText", "/A"}
+                    and all(isinstance(obj.get(k), pikepdf.String) for k in ("/Alt", "/ActualText"))
+                    and isinstance(obj.get("/A"), pikepdf.Dictionary)
+                    and obj.A.get("/O") == pikepdf.Name.Layout,
+                    error,
+                )
             self.seen.add(ref)
             self.elements.add(ref)
             self.detached[ref] = 1
-            self.detached_marks.setdefault(page, {})[mcid] = (pikepdf.Name.Figure,)
+            self.detached_marks.setdefault(page, {})[mcid] = (tag,)
             del self.owners[page, mcid]
 
     def _text_branch(self, obj, roles, page, parent, depth):
@@ -7601,7 +7635,12 @@ class _FlatContent:
                         and mcid in expected
                         and mcid not in marked
                         and (mcid not in detached or values[0] in detached[mcid])
-                        and values[0] != pikepdf.Name.Artifact,
+                        and (
+                            values[0] != pikepdf.Name.Artifact
+                            or mcid in detached
+                            and isinstance(values[1], pikepdf.Dictionary)
+                            and _static_keys(props) == {"/MCID"}
+                        ),
                         "unexpected or repeated marked content ID",
                     )
                     marked.add(mcid)

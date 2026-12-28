@@ -3674,6 +3674,25 @@ the isolated positions described below. Verify the structure again
 after reopening and compare it with the original plan. The detached figure check and the rules for default, strict
 and compatible copies remain unchanged.
 
+### Detached page artifacts in static copies
+
+A page can mark painted content as an artifact while its parent array
+identifies an element outside the reading order (#510, post-1.0).
+Preserve the painted content, index and existing role map together.
+This leaves the original tagging inconsistency in the copy. Never add
+the artifact to the reading order or treat it as an empty text slot.
+
+Require one indirect owner referenced only by its page slot. Its only
+entries must be `/S /Artifact`, the matching page reference and the
+literal integer child index. Require a one-step mapping from `/Artifact`
+to `/P` without remapping paragraph, span or section roles. The page
+must contain exactly one matching `/Artifact` sequence with a direct
+property dictionary containing only that marked content ID. A physical
+paragraph cannot substitute for the artifact. Reject any logical owner,
+named property list, second owner or additional reference for the slot.
+Verify the same bindings on reopen. The rules for logical content,
+detached text and figures, and the other flattening modes are unchanged.
+
 ### Isolated text positions in static copies
 
 On the post-1.0 branch (#471, approved 2026-12-28), a page parent
