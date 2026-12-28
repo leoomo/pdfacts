@@ -443,8 +443,13 @@ pinned commit every recorded output hash has to reproduce, and on a later
 commit the transitions are reported — new static coverage is legitimate, a
 lost success or a changed output is a regression. `--matrix`, `--losses` and
 `--receipts` compare against a proof's matrix, its static loss receipts and
-its per-mode output receipts, the latter two exactly; a receipt that differs
-is a refusal. A previous run (`--previous`)
+its per-mode output receipts. Each of the latter two proofs independently
+requires exactly the successes it covers, down to the ordered events and
+original object identities. Missing and extra entries, duplicate keys and
+changed value types fail the comparison. The gate stores normalized markers
+and generated appearances as page, annotation, object number and generation
+in that order. Earlier receipts with only the first two numbers still work
+as outcome history. A previous run (`--previous`)
 is regression evidence, never a correctness oracle, and a skipped visual is
 never counted as a pass. Exit status 2 means the run was refused; 1 means it
 is not a full acceptance — a failed check, a gap, or a reported regression;
