@@ -255,19 +255,55 @@ def test_reopen_checks_pair_art_and_original_structure(old, new, monkeypatch):
         flatten(build(strikeout(), 1))
 
 
-def packed(*, duplicate=False):
+def _pack(o, ids):
     from synthetic.builder import build_with_object_stream
 
-    o = strikeout(compressed=True)
     o[40], o[41] = o.pop(7), o.pop(8)
     o[3] = o[3].replace(b"7 0 R", b"40 0 R")
     o[5] = o[5].replace(b"8 0 R", b"41 0 R")
-    if duplicate:
-        o[36] = o[36].replace(b"/F 4", b"/F 4 /AA null")
-    ids = [35, 36, 37, 34, 31, 21]
     return build_with_object_stream(
         o, [(n, o.pop(n)) for n in ids], {n: i for i, n in enumerate(ids)}, 1, deflate=True
     )
+
+
+def packed(*, duplicate=False):
+    o = strikeout(compressed=True)
+    if duplicate:
+        o[36] = o[36].replace(b"/F 4", b"/F 4 /AA null")
+    return _pack(o, [35, 36, 37, 34, 31, 21])
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("mode", ["compatible", "static"])
+@pytest.mark.parametrize(
+    "token,refused",
+    [
+        (b"/Name true false (t) 0.125 null", ()),
+        (b"0" * 31 + b"1", ()),
+        (b"0" * 32 + b"1", ("static", "compatible")),
+        (b"53 0 R", ("compatible",)),
+    ],
+)
+def test_direct_value_and_reference_rules(mode, compressed, token, refused):
+    # Both walks reach this nested value outside the catalog. Only static
+    # verifies an indirect number against its defining slot.
+    objects = strikeout() if mode == "compatible" else tagged(branching=True)
+    objects[52] = b"<< /Extra [<< /Key [" + token + b"] >>] >>"
+    objects[53] = b"23"
+    data = _pack(objects, [52, 53]) if compressed else build(objects, 1)
+    if mode in refused:
+        detail = (
+            "unverified structure-only strikeout"
+            if mode == "compatible"
+            else "unverified static copy declarations"
+        )
+        with pytest.raises(p.FlattenFailedError) as err:
+            flatten(data, mode)
+        assert err.value.detail == detail
+    else:
+        with q.open(io.BytesIO(flatten(data, mode).data)) as doc:
+            assert len(doc.pages) == 2 and "/AcroForm" not in doc.Root
+            assert not doc.get_warnings()
 
 
 def test_packed_annotations_and_number_tree_keep_their_bindings():

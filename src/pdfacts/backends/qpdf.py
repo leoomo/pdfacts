@@ -5107,6 +5107,33 @@ class _StaticEncodings:
                 self._font(ref)
 
 
+def _check_direct_value(original, obj, depth, check, key_bytes):
+    """Match one non-reference token and return dictionary entries by written key.
+
+    Callers charge each visit and handle references before this check. They
+    visit children in written order. Only the static walk restores non-UTF-8
+    keys for comparison with slot-specific raw spellings.
+    """
+    if depth and isinstance(obj, pikepdf.Object):
+        check(not obj.is_indirect)
+    if isinstance(original, list):
+        check(isinstance(obj, pikepdf.Array) and len(original) == len(obj))
+    elif isinstance(original, dict):
+        check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
+        entries = {key_bytes(k): v for k, v in obj.items()}
+        check(entries.keys() == original.keys())
+        return entries
+    elif isinstance(original, bytes):
+        check(isinstance(obj, pikepdf.Name) and bytes(obj) == original)
+    elif isinstance(original, _RawNumber):
+        check(original.length <= 32 and _number(obj) is not None)
+    elif original is None:
+        check(obj is None)
+    else:
+        check(isinstance(obj, (bool, pikepdf.String)))
+    return None
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -5238,31 +5265,16 @@ class _StaticCopy:
                     and obj == self.pdf.get_object(ref)
                 )
             return
-        if depth and isinstance(obj, pikepdf.Object):
-            _static_check(not obj.is_indirect)
+        entries = _check_direct_value(original, obj, depth, _static_check, _static_key)
         if isinstance(original, list):
-            _static_check(isinstance(obj, pikepdf.Array) and len(original) == len(obj))
             for part, value in zip(original, obj, strict=True):
                 self._visit(part, value, depth + 1)
             if depth == 0:
                 self.ownership.array(original, obj)
-        elif isinstance(original, dict):
-            _static_check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
-            # Restore even non-UTF-8 dictionary keys before comparing them
-            # with their independently parsed, slot-specific spellings.
-            entries = {_static_key(k): v for k, v in obj.items()}
-            _static_check(entries.keys() == original.keys())
+        elif entries is not None:
             self._dictionary(original, obj)
             for key, part in original.items():
                 self._visit(part, entries[key], depth + 1)
-        elif isinstance(original, bytes):
-            _static_check(isinstance(obj, pikepdf.Name) and bytes(obj) == original)
-        elif isinstance(original, _RawNumber):
-            _static_check(original.length <= 32 and _number(obj) is not None)
-        elif original is None:
-            _static_check(obj is None)
-        else:
-            _static_check(isinstance(obj, (bool, pikepdf.String)))
 
     def _dictionary(self, written, obj):
         ref = obj.objgen
@@ -5895,16 +5907,11 @@ class _StructureStrike:
             if ref in self.incoming:
                 self.incoming[ref] -= 1
             return
-        if depth and isinstance(obj, pikepdf.Object):
-            _strike_check(not obj.is_indirect)
+        entries = _check_direct_value(original, obj, depth, _strike_check, _pdf_name_key_bytes)
         if isinstance(original, list):
-            _strike_check(isinstance(obj, pikepdf.Array) and len(original) == len(obj))
             for part, value in zip(original, obj, strict=True):
                 self._visit(tags, part, value, depth + 1)
-        elif isinstance(original, dict):
-            _strike_check(isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)))
-            entries = {_pdf_name_key_bytes(k): v for k, v in obj.items()}
-            _strike_check(entries.keys() == original.keys())
+        elif entries is not None:
             if obj.objgen in tags.page_keys and b"/Annots" in original:
                 # Check every page, including pages without widgets. Even a
                 # closed popup cannot be retained as a page annotation here.
@@ -5944,14 +5951,6 @@ class _StructureStrike:
                     owners = self.annotation_keys if key == b"/StructParent" else tags.page_keys
                     _strike_check(_tag_key(value) == owners.get(obj.objgen))
                 self._visit(tags, part, value, depth + 1)
-        elif isinstance(original, bytes):
-            _strike_check(isinstance(obj, pikepdf.Name) and bytes(obj) == original)
-        elif isinstance(original, _RawNumber):
-            _strike_check(original.length <= 32 and _number(obj) is not None)
-        elif original is None:
-            _strike_check(obj is None)
-        else:
-            _strike_check(isinstance(obj, (bool, pikepdf.String)))
 
     def _trailer(self, tags, obj, depth=0):
         tags._spend(1)
