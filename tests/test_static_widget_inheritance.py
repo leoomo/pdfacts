@@ -163,3 +163,33 @@ def test_both_siblings_can_repeat_independent_subsets(packed):
     o[6] = o[6].replace(b"/F 4", b"/FT /Tx /Q 0 /F 4")
     result = snapshot(encode(o, packed))
     assert result.static_loss.fields == 1 and result.static_loss.widgets == 2
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("key", [b"/V", b"/DV"])
+@pytest.mark.parametrize("where", ["merged", "terminal", "shadowed"])
+def test_untyped_appearance_conflict_names_only_the_input_slot(packed, key, where):
+    if where == "merged":
+        objects = siblings("marker")
+        # Give the second, merged widget the untyped stream instead.
+        objects[1] = objects[1].replace(b"[13 0 R]", b"[13 0 R 6 0 R]")
+        objects[12] = objects[12].replace(b"6 0 R 5 0 R", b"5 0 R")
+        objects[6] = objects[6].replace(b"/Parent 12 0 R", b"/FT /Tx /T (private-name)")
+        objects[15], objects[16] = objects[16], objects[15]
+        owner = 6
+        slot = 1
+    else:
+        objects = siblings("marker")
+        owner = 12 if where == "terminal" else 13
+        if where == "shadowed":
+            objects[13] = objects[13].replace(b"/T (group)", b"/FT /Tx /T (group)")
+            objects[12] = objects[12][:-2] + key + b" () >>"
+        slot = 0
+    objects[owner] = objects[owner][:-2] + key + b" (private-value) >>"
+    data = encode(objects, packed)
+    with pytest.raises(p.FlattenFailedError) as error:
+        snapshot(data)
+    assert error.value.detail == (
+        f"unverified empty text or default for marker at input page 0, annotation {slot}"
+    )
+    assert "private" not in repr(error.value)

@@ -6282,6 +6282,13 @@ def _blank_keys(node, written, allowed):
     _blank_defaults(node, keys)
 
 
+def _empty_text_values(node):
+    return all(
+        key not in node or isinstance(node[key], pikepdf.String) and not bytes(node[key])
+        for key in ("/V", "/DV")
+    )
+
+
 def _blank_defaults(node, keys):
     if "/DA" in keys:
         _text_declaration(node.DA)
@@ -7268,12 +7275,20 @@ class _FlatContent:
             failure,
         )
 
-    def blank_text(self, widget, owner, *, marker=False, grouped_screen=False):
+    def blank_text(self, widget, owner, *, marker_slot=None, grouped_screen=False):
         """Check the original dictionaries, even values shadowed by a nearer field.
 
         _flat_tree already checked the complete, bounded, indirect parent
         chain. Shared ancestors need checking only once.
         """
+        marker = marker_slot is not None
+        if marker:
+            # The field walk resolved the type before planning any artwork.
+            # Check shadowed values below, once per original declaration.
+            _static_check(
+                self.fields[widget.objgen][0] == pikepdf.Name.Tx,
+                "expected a text field for a static marker",
+            )
         if not self.blank_nodes:
             root = self.pdf.Root
             form = root.AcroForm
@@ -7338,12 +7353,13 @@ class _FlatContent:
                 or flags & ~(_BLANK_FLAGS | (1 << 24 if static else 0))
                 or (_integer(node.get("/MaxLen", 1)) or 0) <= 0
                 or ("/T" in node and not isinstance(node.T, pikepdf.String))
-                or any(
-                    key in node and (not isinstance(node[key], pikepdf.String) or bytes(node[key]))
-                    for key in ("/V", "/DV")
-                )
+                or not _empty_text_values(node)
             ):
-                raise EngineFailure(FailureKind.FORMAT, "unverified empty text or default")
+                detail = "unverified empty text or default"
+                if marker_slot is not None:
+                    page, index = marker_slot
+                    detail += f" for marker at input page {page}, annotation {index}"
+                raise EngineFailure(FailureKind.FORMAT, detail)
             self.blank_nodes.add(node.objgen)
             if "/Parent" not in node:
                 break
@@ -7585,6 +7601,7 @@ class _FlatContent:
                 f"unverified selected normal stream at input page {page_index}, "
                 f"annotation {placement.index}",
             )
+        slot = page_index, placement.index
         if self.static and b"/Subtype" not in self.raw.dict_at(stream.objgen):
             # A marker is still a placement. Never omit its logical position
             # or reinterpret arbitrary untyped content as a drawing.
@@ -7594,8 +7611,7 @@ class _FlatContent:
                 and self._single_normal(annot, stream),
                 "ambiguous static marker binding",
             )
-            self.empty_marker(annot)
-            self.blank_text(annot, placement.owner, marker=True)
+            self.blank_text(annot, placement.owner, marker_slot=slot)
             self.marker_stream(stream, saved=False)
             return stream, True
         if annot.objgen in self.empty_siblings:
@@ -7615,7 +7631,7 @@ class _FlatContent:
                 "unverified empty sibling appearance",
             )
             self.form(stream)
-            self.blank_text(annot, placement.owner, marker=True)
+            self.blank_text(annot, placement.owner, marker_slot=slot)
             return stream, False
         grouped_screen = placement.screen_only and profile is not None
         self.form(stream, appearance=profile, screen_marker=grouped_screen)
@@ -7631,7 +7647,7 @@ class _FlatContent:
                 self.static and self._single_normal(annot, stream),
                 "ambiguous grouped screen marker",
             )
-            self.blank_text(annot, placement.owner, marker=True, grouped_screen=True)
+            self.blank_text(annot, placement.owner, marker_slot=slot, grouped_screen=True)
         elif self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
         ):
@@ -7641,9 +7657,9 @@ class _FlatContent:
                 and _static_keys(annot.AP) == {"/N"},
                 "editing resources on an unverified appearance",
             )
-            self.blank_text(annot, placement.owner, marker=True)
+            self.blank_text(annot, placement.owner, marker_slot=slot)
         elif stream.objgen in self.markers:
-            self.empty_marker(annot)
+            self.group_marker_owner(annot)
         return stream, False
 
     def placement(self, annot, widget, profile, page_index):
@@ -7675,17 +7691,14 @@ class _FlatContent:
         copy.Subtype = pikepdf.Name.Form
         return copy, True
 
-    def empty_marker(self, annot):
+    def group_marker_owner(self, annot):
         # Validate each use even when a shared stream was already parsed.
         text = False
         for _ in range(33):
             if "/FT" in annot:
                 _group_check(annot.FT == pikepdf.Name.Tx)
                 text = True
-            for key in ("/V", "/DV"):
-                if key in annot:
-                    value = annot[key]
-                    _group_check(isinstance(value, pikepdf.String) and not bytes(value))
+            _group_check(_empty_text_values(annot))
             if "/Parent" not in annot:
                 _group_check(text)
                 return
