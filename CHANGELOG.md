@@ -198,6 +198,10 @@ may break callers.
 - Static copies accept redundant text type and flag declarations on
   separate widgets. A local left alignment is accepted only when no
   field or form alignment is present (#432).
+- Static snapshots can discard a private indirect reset string on a
+  text or choice field with a direct current string and verified saved
+  artwork. Both strings must be nonempty. The reset value never supplies
+  a drawing (#447).
 
 ## Unreleased
 

@@ -3695,6 +3695,27 @@ left alignment when the field, its ancestors and the form all omit
 saved artwork. A separate widget cannot provide a text value. Default,
 strict and compatible copies keep their existing rules.
 
+### Private reset defaults in static copies (#447)
+
+On the post-1.0 branch a terminal text or choice field can own a
+nonempty indirect string as its reset default (`/DV`). The terminal
+must also declare a nonempty direct string as its current value
+(`/V`). Nonempty here means at least one byte. Check the original
+reference and generation against the resolved object. Require exactly
+one incoming reference across the active objects and trailer, even
+for a packed string. A second reference from an unused dictionary
+also prevents the copy.
+
+Apply this check once per terminal, including one with separate
+widgets or an inherited field type. Every widget still needs verified
+saved normal artwork. An indirect default cannot establish a blank
+field or qualify a marker without a Form subtype. It cannot supply
+a missing drawing. The current and default strings may differ. Neither
+is painted in place of saved artwork. The reset value disappears as
+form data along with the other editing declarations. The receipt
+contains neither string. Default, strict and compatible modes keep
+their existing rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

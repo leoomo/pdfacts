@@ -404,8 +404,9 @@ keep everything a rendering sees, and to hold nothing an action or a script
 can hang on; marked-content attributes are inert structure and are verified
 as preserved, distinctly from actions. The field triggers a static copy
 discards carry their events (keystroke, format, validation) and the /V and
-/DV payload ownership of the field tree is recorded; the empty private form
-extensions are counted independently. Bookmark identity through the
+/DV storage of the field tree is counted per owner. Separate counts
+for indirect strings appear only when present. No text is recorded.
+The empty private form extensions are counted independently. Bookmark identity through the
 widget-to-structure substitution is validated by walking the outline trees
 of the input and the copy in parallel: every bookmark's title, target page
 and /SE element — its /S, the page its /Pg names, and the presence of a /K —

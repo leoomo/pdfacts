@@ -4824,12 +4824,28 @@ class _StaticCopy:
             if key not in obj:
                 continue
             value = obj[key]
+            if kind in (b"Tx", b"Ch") and isinstance(value, pikepdf.String):
+                if value.is_indirect:
+                    # A private reset default belongs only to its terminal.
+                    # Its own current value rules out omission and blank markers.
+                    # The normal drawing is still checked for every sibling.
+                    current = obj.get("/V")
+                    _static_check(
+                        key == "/DV"
+                        and terminal
+                        and _strict_ref_pair(written[b"/DV"]) == value.objgen
+                        and written.get(b"/V") is _RAW_OTHER
+                        and isinstance(current, pikepdf.String)
+                        and not current.is_indirect
+                        and bytes(current)
+                        and bytes(value),
+                        "invalid static field value",
+                    )
+                    self._exclusive(value)
+                continue
             _static_check(
                 kind == b"Btn"
                 and isinstance(value, pikepdf.Name)
-                or kind in (b"Tx", b"Ch")
-                and isinstance(value, pikepdf.String)
-                and not value.is_indirect
                 or kind == b"Ch"
                 and isinstance(value, pikepdf.Array)
                 and not value.is_indirect

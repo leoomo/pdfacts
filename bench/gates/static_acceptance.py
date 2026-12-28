@@ -312,8 +312,7 @@ def empty_extensions(data: bytes) -> int:
 
 
 def text_declarations(data: bytes) -> dict:
-    """The text-declaration payloads of the field tree by ownership: /V and
-    /DV as a direct string or as a stream, per field object."""
+    """Count current and default storage per owner, without reading the text."""
     counts = {"v direct": 0, "v stream": 0, "dv direct": 0, "dv stream": 0}
     with qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as pdf:
         form = pdf.Root.get("/AcroForm")
@@ -340,7 +339,12 @@ def text_declarations(data: bytes) -> dict:
                 if isinstance(value, qpdf_engine.Stream):
                     counts[stream] += 1
                 elif isinstance(value, qpdf_engine.String):
-                    counts[direct] += 1
+                    if value.is_indirect:
+                        # Keep older records unchanged when no indirect string occurs.
+                        storage = name[1:].lower() + " indirect"
+                        counts[storage] = counts.get(storage, 0) + 1
+                    else:
+                        counts[direct] += 1
             if "/Kids" in field:
                 pending.extend(field.Kids)
     return counts
@@ -549,9 +553,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
     }
-    # The discarded field triggers carry their payload ownership: every
-    # trigger's event is K, F or V, and the field's /V payload is either a
-    # direct string or a stream, recorded as the input owns it.
+    # An event named /V is distinct from the current value. Record
+    # the storage of the field declarations separately from the triggers.
     for action in loss.field_actions:
         if action.event not in ("K", "F", "V"):
             raise VerificationError("a field trigger of an unrecorded event")
