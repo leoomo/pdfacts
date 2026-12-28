@@ -761,47 +761,47 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-28 the post-1.0 development branch at `0ed9e035` (#543)
+On 2026-12-28 the post-1.0 development branch at `c88967a8` (#577)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
 widgets. The other 42 comprise 14 encrypted files and 28 without
 fields. Constructed tests and modified inputs contribute no successes.
 
-| Call | At #389 | At #543 | Share of 62 at #543 |
+| Call | At #389 | At #577 | Share of 62 at #577 |
 | --- | ---: | ---: | ---: |
 | Default | 20 | 20 | 32.3% |
 | Explicit strict | 20 | 20 | 32.3% |
 | Compatible | 21 | 21 | 33.9% |
-| Static | 4 | 45 | 72.6% |
-| At least one call | 24 | 48 | 77.4% |
+| Static | 4 | 47 | 75.8% |
+| At least one call | 24 | 49 | 79.0% |
 
 Default, strict and compatible kept every output hash and refusal
 detail from #389. Static kept all four earlier output hashes.
-Of the 48 distinct successes, 18 worked in every mode, 27 only in
-static, two in all modes except static and one only in compatible.
+Of the 49 distinct successes, 18 worked in every mode, 28 only in
+static, two in all modes except static and one in compatible and static.
 Each mode makes a different commitment about artwork and interaction.
 A caller must choose which losses it accepts.
 
 ### Display and print
 
-All 106 successful calls repeated deterministically and reopened with
+All 108 successful calls repeated deterministically and reopened with
 the original page geometry and no remaining form or widgets. The gate
-compared 48 pairs of inert controls and checked the public RGB renderer
-on 65 distinct outputs. The ordinary modes retain one known discrepancy
+compared 49 pairs of inert controls and checked the public RGB renderer
+on 67 distinct outputs. The ordinary modes retain one known discrepancy
 in saved artwork. Its eight observations cover four scales and two views
 of one input, with a peak channel change of 84.
 
-The 45 static copies contain 182 pages. Display and PDFium print
+The 47 static copies contain 190 pages. Display and PDFium print
 comparisons gave the same totals below, counted once per view.
 The largest static change was one RGB channel level out of 255.
 
 | Scale | Pixels per view | Changed in saved artwork | Changed in generated outlines | Changed in blank or shared regions | Changed outside widgets |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 91,341,768 | 60 | 0 | 0 | 0 |
-| 1.5 | 205,300,536 | 800 | 0 | 0 | 0 |
-| 2 | 365,052,307 | 1,261 | 24 | 0 | 0 |
-| 3 | 821,141,734 | 2,667 | 289 | 0 | 0 |
+| 1 | 95,356,424 | 61 | 0 | 0 | 0 |
+| 1.5 | 214,323,408 | 1,453 | 0 | 0 | 0 |
+| 2 | 381,097,459 | 1,752 | 24 | 0 | 0 |
+| 3 | 857,233,222 | 3,783 | 289 | 0 | 0 |
 
 Hiding the 715 verified omissions in 19 separate input controls changed
 no pixels in either view. Four screen-only placements use a layer that
@@ -810,8 +810,8 @@ renderer. Check the intended print path before distribution.
 
 ### What the static receipts recorded
 
-The copies removed 3,764 terminal fields and 4,201 widgets. They
-retained 50 links and 276 bookmarks. A total of 837 widgets had no
+The copies removed 3,888 terminal fields and 4,356 widgets. They
+retained 54 links and 288 bookmarks. A total of 837 widgets had no
 logical position on tagged pages. The copies preserve that limitation.
 
 - The writer generated 163 checkbox outlines and added a Form subtype
@@ -819,7 +819,7 @@ logical position on tagged pages. The copies preserve that limitation.
   Four overlapping markers retained separate drawing calls. A saved
   appearance can differ from a stored value. The gate checks the saved
   drawing.
-- The copies lost 3,268 live alternate names, 38 separate field
+- The copies lost 3,393 live alternate names, 38 separate field
   triggers and 419 widget script triggers. Eleven click bindings lost
   34 hide or show instructions. Twelve reset clicks with a total of 512
   field exclusions and one document script were removed. The saved
@@ -829,29 +829,103 @@ logical position on tagged pages. The copies preserve that limitation.
   one empty form extension removed. Two widget modification dates were
   discarded. The copies preserve two isolated text positions and 26
   numbered decorations without a place in the reading order.
+- One copy kept a structure-only strikeout and its closed popup. A
+  different copy retained 12 checkbox outlines with verified overprint
+  settings, ten on a grouped page and two on an ungrouped page.
+  Four radio buttons in that copy retained the same stroke settings.
+  The overprint list covers checkboxes only.
 
 ### Limits on this corpus
 
-All four calls refused 14 eligible originals. Nine distinct inputs
+Static mode refused 15 eligible originals. The first reason reported
+for each falls into one of these groups.
+
+| First static refusal | Originals |
+| --- | ---: |
+| Embedded file index | 2 |
+| Web capture index | 1 |
+| Pushbutton | 2 |
+| Signature field | 2 |
+| Ambiguous stacking of overlapping annotations | 2 |
+| Unverified field tree or value | 2 |
+| No matching normal checkbox appearance | 1 |
+| Hidden widget | 1 |
+| Locked widget | 1 |
+| Unclaimed structure parent entry | 1 |
+
+All four calls refused 13 eligible originals. Nine distinct inputs
 meet independent exclusion conditions under the current rules. Three
 have usage rights signatures, two have empty signature fields, two
 exceed object or cross-reference limits, one has locked widgets and
 one has hidden populated widgets. These counts come from a separate
-read-only inventory. The first refusal can occur earlier in planning.
+read-only inventory. The three usage rights declarations contain
+signature dictionaries with contents and byte ranges. This inventory
+does not validate the signatures. Two of those forms also contain XFA.
+The first refusal can occur earlier in planning.
 
-Even if all five other inputs passed, the ceiling under those exclusions
+Even if all four other inputs passed, the ceiling under those exclusions
 would be 53/62 (85.5%). Reaching 90% would require at least 56. This
-bound applies to this corpus and these protections. Two further originals
-have buttons visible only on screen. The other three involve overprint,
-unclaimed structure entries with ambiguous links, or an embedded file
-index alongside unsupported drawing conditions. These five cases are
-unresolved. The actual success rate may stay below this upper bound.
+bound applies to this corpus and these protections.
 
-Keep the original if interaction, digital signatures or the original
-reading structure matter. For an unsupported form, ask its author for
-a print-ready export or a corrected source with saved appearances.
-Check a new source separately from the fixed cohort. If exact colour
-separations matter, proof the output on the intended print path.
+Two of the four have screen-only buttons.
+One has ambiguous links and unclaimed structure entries. The fourth
+combines an embedded file index with unsupported drawing conditions.
+Each still needs a verified solution. The actual success rate may
+stay below this upper bound.
+
+Two other originals passed the three ordinary calls but static mode
+refused them. One has web capture indexes and field export names.
+The other has an embedded file index. Supporting them in static mode
+alone would leave the union unchanged.
+
+### What to check before distribution
+
+Keep the original and save the copy separately. The
+[flattening example](../README.md#flattening-forms-development-branch-after-10)
+shows how to read the result. Positions in the receipt refer to the
+original file.
+
+- **Saved values.** Check the displayed text and selected buttons
+  against the intended result. Review `removed_actions`, `field_actions`
+  and `discarded_document_scripts` for lost behaviour. The copy shows
+  saved artwork, which can differ from a value formatted by a script.
+- **Privacy.** A nonzero `retained_strikeouts` count means the file
+  still carries review information, potentially including text and
+  author details invisible in a preview. Links and bookmarks can
+  remain active. Flattening provides no redaction.
+- **Reading order.** Review `unlinked_widgets` and `unowned_artifacts`.
+  Keeping the page appearance cannot supply missing reading positions
+  or restore the field labels counted by `alternate_names`.
+- **Print.** Check generated outlines and verify that the printer
+  respects the layer used by `screen_only_widgets`. Proof colour
+  separations for each entry in `overprint_widgets`. An incorrect
+  setting can look identical in a preview. An empty list does not
+  rule out overprint in other artwork.
+
+For an unsupported form, ask its author for a print-ready export or
+a corrected source with saved appearances. Check any replacement
+separately from the fixed cohort. Keep signed originals for signature
+verification.
+
+### Separate diagnostic controls
+
+Five saved screen-only button drawings were each placed on a synthetic
+blank page at the original page dimensions and widget position. The
+controls carried no original page contents or actions. At all four
+scales the screen layer kept the button off paper, and nothing changed
+outside its rectangle. With the lettering present, every display
+comparison exceeded the one-level threshold. The largest RGB channel
+changes ranged from 63 to 74. Removing text on both sides for diagnosis
+left at most one level of difference. Omitting that text from a copy
+would lose visible information.
+
+A separate two-page synthetic form combined a hidden note and saved
+checkbox outlines. All four combinations of page grouping and overprint
+matched exactly at the four display and print scales. Making the note
+visible or widening the stroke changed pixels at every scale. Disabling
+overprint alone changed no preview pixels. The verifier also checks
+the actual graphics states, the profile and their shared references.
+Neither experiment contributes to the corpus totals.
 
 ## Static form copy checks
 
