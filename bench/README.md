@@ -559,6 +559,32 @@ and allow new successes. All three comparison files must cover the same
 inputs and modes. Historical files must also agree on input groups.
 Duplicate JSON keys or missing outcomes invalidate the evidence.
 
+For a separate first pass over the same originals, run the following
+from the repository root in a clean checkout. Use a fresh directory
+for each capture. Keep the three files together in the local git
+directory. They contain input hashes and refusal locations.
+
+```bash
+head=$(git rev-parse HEAD)
+proof="$(git rev-parse --git-dir)/proof/capture-$head"
+corpus=/path/to/bench/corpus/files
+uv run --locked python bench/gates/static_capture.py \
+    --commit "$head" --corpus "$corpus" --out "$proof" &&
+uv run --locked python bench/gates/static_acceptance.py \
+    --commit "$head" --corpus "$corpus" --baseline /path/to/baseline.json \
+    --previous /path/to/previous.json --matrix "$proof/matrix.json" \
+    --losses "$proof/losses.json" --receipts "$proof/receipts.json"
+```
+
+The capture reads the public results directly. It verifies the manifest
+and group counts, repeats the static writes, reopens each copy, checks
+page geometry and inventories, and keeps only evidence on disk.
+The capture does no rendering and gives no acceptance verdict. The
+second command repeats the calls, reconstructs the evidence independently
+and performs the full structural, visual and regression checks.
+Only use a capture that exited successfully. An interrupted write can
+leave an incomplete directory. The capture refuses an existing directory.
+
 Both `--losses` and `--receipts` independently require exactly the
 successes they cover, down to the ordered events and
 original object identities. Missing and extra entries, duplicate keys and
