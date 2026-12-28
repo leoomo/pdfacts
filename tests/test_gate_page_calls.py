@@ -323,3 +323,76 @@ def test_detached_page_content_retains_its_own_graph(packed, change):
         doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
     with pytest.raises(gate.VerificationError, match="detached page marks"):
         gate.verify_placements(data, replace(result, data=out.getvalue()))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "renumber",
+        "alt",
+        "actual",
+        "marked",
+        "language",
+        "mapping",
+        "next",
+        "ancestor",
+        "parent",
+        "page",
+        "array",
+        "layout",
+        "split",
+        "merge",
+    ],
+)
+def test_reading_metadata_stays_at_its_original_position(change):
+    import io
+
+    import pikepdf as q
+
+    from test_flatten_static_blank import snapshot
+    from test_flatten_tagged import tagged
+
+    o = tagged(branching=True)
+    o[40] = o[41] = b"<< /O /Layout /LineHeight 12 >>"
+    for number, ref in [(22, 40), (23, 40), (21, 41)]:
+        o[number] = o[number].replace(b"/S ", b"/A %d 0 R /S " % ref)
+    data = build(o, 1)
+    result = snapshot(data)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        tree = doc.Root.StructTreeRoot
+        first, form, second, _, other = tree.K.K
+        assert first.A.objgen == second.A.objgen != tree.K.A.objgen
+        if change == "alt":
+            form.Alt, other.Alt = other.Alt, form.Alt
+        elif change == "actual":
+            del second.ActualText
+        elif change == "marked":
+            doc.Root.MarkInfo.Marked = False
+        elif change == "language":
+            doc.Root.Lang = q.String("fr")
+        elif change == "mapping":
+            tree.RoleMap.Intro = q.Name.H
+        elif change == "next":
+            tree.ParentTreeNextKey = 99
+        elif change == "ancestor":
+            tree.K.S = q.Name.Div
+        elif change == "parent":
+            form.P = first
+        elif change == "page":
+            other.Pg = doc.pages[1].obj
+        elif change == "array":
+            form.K = form.K[0]
+        elif change == "layout":
+            first.A.LineHeight = 17
+        elif change == "split":
+            first.A = doc.make_indirect(q.Dictionary(first.A))
+        elif change == "merge":
+            tree.K.A = first.A
+        out = io.BytesIO()
+        doc.save(out, compress_streams=False, stream_decode_level=q.StreamDecodeLevel.none)
+    changed = replace(result, data=out.getvalue())
+    if change == "renumber":
+        gate.verify_placements(data, changed)
+    else:
+        with pytest.raises(gate.VerificationError, match="reading metadata"):
+            gate.verify_placements(data, changed)

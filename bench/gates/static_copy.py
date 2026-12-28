@@ -311,13 +311,33 @@ def _page_marks(pdf):
                 "unverified isolated span layout",
             )
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
-    # Several positions can name a single detached owner. Compare its
-    # whole branch once, including back-references and the mappings that
-    # interpret its role and class. Page references stop at page positions.
-    if not detached:
-        return slots, marks, ()
-    roots = (tree.get("/RoleMap"), tree.get("/ClassMap"), *detached.values())
-    return slots, marks, (tuple(detached), fingerprint(roots, anchors=anchors))
+    return slots, marks, _reading_metadata(pdf, tree, elements, detached, anchors)
+
+
+def _reading_metadata(pdf, tree, elements, detached, anchors):
+    """Compare every logical position, including ancestors with no page marks."""
+    # Parent links, page targets and identifier mappings must still point to
+    # the same positions. Never descend from them into rewritten children.
+    nodes = {(): tree, **elements}
+    for path, node in nodes.items():
+        _require(node.is_indirect and node.objgen not in anchors, "ambiguous reading metadata")
+        anchors[node.objgen] = ("structure", path)
+
+    roots = [pdf.Root.get("/Lang"), pdf.Root.get("/MarkInfo")]
+    positions = []
+    for path, node in nodes.items():
+        # The parent tree can be rebuilt and widget OBJRs become MCRs.
+        # The existing slot checks cover those changes. Preserve the child
+        # count and the distinction between an array and a single child.
+        keys = sorted(set(node.keys()) - ({"/K"} if path else {"/K", "/ParentTree"}))
+        positions.append(
+            (path, isinstance(node.get("/K"), qpdf_engine.Array), len(_kids(node)), keys)
+        )
+        roots.extend(node[key] for key in keys)
+    # Share one traversal with detached owners and the role and class maps.
+    # A separate digest per position would lose shared attribute identities.
+    roots.extend(detached.values())
+    return positions, tuple(detached), fingerprint(tuple(roots), anchors=anchors)
 
 
 def _placement_marks(src, dst):
@@ -624,10 +644,10 @@ def verify_placements(data, answer):
         marks = _placement_marks(src, dst)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         if answer.static_loss is not None:
-            slots, original, detached = _page_marks(src)
-            saved_slots, saved, saved_detached = _page_marks(dst)
+            slots, original, metadata = _page_marks(src)
+            saved_slots, saved, saved_metadata = _page_marks(dst)
             _require(slots == saved_slots, "changed isolated text slots")
-            _require(detached == saved_detached, "changed detached page marks")
+            _require(metadata == saved_metadata, "changed detached page marks or reading metadata")
             # _placement_marks checked each added MCID at its actual logical
             # position. All remaining references must be carried over exactly.
             _require(
