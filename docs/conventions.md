@@ -3665,6 +3665,21 @@ empty text markers.
 
 Default, strict and compatible copies keep their existing rules.
 
+### Bookmarks associated with logical elements (#426)
+
+In a static copy a live outline item may have a direct reference
+`/SE` to an indirect element already verified in the logical tree.
+Require an explicit `/Pg` on that element. The item must have a direct
+local `/Dest` array naming the same page. Apply the existing destination
+rules. An action, a name or an entry outside the reading order cannot
+supply this association. An obsolete bookmark cannot use it either.
+
+When such a reference exists, compare the outline after the planned
+structure, including the widget substitutions. On reopening, resolve
+the links to the actual elements in the saved structure. Comparing
+the page alone would miss a move to a different heading on that page.
+Keep the same graph budgets, counts and removal checks.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

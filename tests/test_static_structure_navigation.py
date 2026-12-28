@@ -143,3 +143,18 @@ def test_saved_heading_identity_is_checked_even_on_the_same_page(monkeypatch, ch
     monkeypatch.setattr(QpdfDocument, "write_flattened", changed)
     with pytest.raises(p.FlattenFailedError, match="differ from plan"):
         snapshot(build(headings(), 1))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_parent_tree_membership_does_not_make_an_outline_target_logical(packed):
+    from test_static_detached_marks import detached, source
+
+    o = detached()
+    o[1] = o[1].replace(b"/Pages", b"/Outlines 62 0 R /Pages")
+    o[62] = b"<< /Type /Outlines /First 63 0 R /Last 63 0 R /Count 1 >>"
+    o[63] = b"<< /Parent 62 0 R /Title (A) /Dest [3 0 R /Fit] /SE 22 0 R >>"
+    assert snapshot(source(o, packed)).static_loss.retained_bookmarks == 1
+    for target in [51, 54, 58]:
+        changed = {**o, 63: o[63].replace(b"/SE 22", b"/SE %d" % target)}
+        with pytest.raises(p.FlattenFailedError, match="unverified static navigation"):
+            snapshot(source(changed, packed))

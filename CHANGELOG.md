@@ -192,6 +192,10 @@ may break callers.
   from the form (#421). `StaticLoss.discarded_empty_extensions` reports
   their count, defaulting to zero. No private names are reported.
 
+- Static copies preserve a live bookmark's link to a verified logical
+  element on its explicit destination page, including when that
+  element contains widgets converted to marked content (#426).
+
 ## Unreleased
 
 ### Added

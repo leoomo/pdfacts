@@ -1462,6 +1462,37 @@ rendering matched ordinary PDFium output throughout.
 | 2 | 4,011,288 | 0 | 0 | 0 |
 | 3 | 9,022,872 | 0 | 0 | 0 |
 
+### Bookmarks associated with logical elements (#426)
+
+Two originals already convertible in other modes now also produce
+static copies. Their 22 bookmarks retain their titles, destinations
+and logical positions across renumbering. The two copies retain four
+links, 26 original page streams and 215 saved drawings in 12 pages.
+The 215 widget references became marked content in the same reading
+positions. The links remain clickable. No action ran during the test.
+
+The four-scale comparison used separate controls with navigation and
+actions removed, verified before rendering. All differences were inside
+the drawings and at most one channel level. The public renderer agreed
+with the direct rendering of each static control.
+
+| Scale | Pixels | Changed inside | Changed outside |
+| --- | ---: | ---: | ---: |
+| 1 | 6,021,984 | 1 | 0 |
+| 1.5 | 13,534,308 | 2 | 0 |
+| 2 | 24,067,728 | 2 | 0 |
+| 3 | 54,137,232 | 38 | 0 |
+
+Across 104 original hashes the default, strict, compatible and static
+calls succeeded on 20, 20, 21 and 33 originals respectively. The union
+stayed at 36 of the 62 eligible files. All 92 earlier copies retained
+their bytes and receipts against #428. No other outcome changed.
+
+Separately, four constructed forms with ordinary and packed objects
+matched across 325,000 pixels at the same four scales. A control that
+redirects a saved bookmark to another heading on the same page fails
+the graph comparison.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
