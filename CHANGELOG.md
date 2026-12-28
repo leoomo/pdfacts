@@ -181,6 +181,10 @@ may break callers.
   references (#416). Both streams must identify the same save and
   account for all rows. Later revisions keep their existing checks.
 
+- Static copies can discard up to 16 verified empty private dictionaries
+  from the form (#421). `StaticLoss.discarded_empty_extensions` reports
+  their count, defaulting to zero. No private names are reported.
+
 ## Unreleased
 
 ### Added

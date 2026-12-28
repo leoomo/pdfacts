@@ -2125,6 +2125,7 @@ class StaticLoss:
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
     discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2146,6 +2147,8 @@ What a static snapshot removes and which navigation it preserves.
   omitted blank drawings and generated checkbox artwork.
 - `discarded_widget_lists`: Unreferenced copies of complete page widget
   lists omitted on save. The widgets themselves count only once.
+- `discarded_empty_extensions`: Number of direct, empty private dictionaries
+  omitted with the form, from 0 to 16. Their names are not reported.
 
 ### Edited
 

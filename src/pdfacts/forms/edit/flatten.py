@@ -10,6 +10,7 @@ from pdfacts.annotation.appearances import AppearanceKind, AppearanceStream, app
 from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.annotation.reader import annotations
 from pdfacts.backends.protocols import (
+    MAX_EMPTY_EXTENSIONS,
     ActionPlace,
     ActiveContent,
     FlatPage,
@@ -170,6 +171,8 @@ class StaticLoss:
       omitted blank drawings and generated checkbox artwork.
     - `discarded_widget_lists`: Unreferenced copies of complete page widget
       lists omitted on save. The widgets themselves count only once.
+    - `discarded_empty_extensions`: Number of direct, empty private dictionaries
+      omitted with the form, from 0 to 16. Their names are not reported.
     """
 
     fields: int
@@ -183,6 +186,7 @@ class StaticLoss:
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
     discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -195,6 +199,7 @@ class StaticLoss:
             self.retained_bookmarks,
             self.discarded_bookmarks,
             self.discarded_widget_lists,
+            self.discarded_empty_extensions,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -203,6 +208,7 @@ class StaticLoss:
             or not 1 <= self.fields <= self.widgets
             or self.blank_widgets > self.widgets
             or self.discarded_widget_lists > self.widgets
+            or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
         ):
@@ -731,6 +737,9 @@ def flattened(
             if mode == "static":
                 if written.removed is None or written.static is None:
                     raise FlattenFailedError(detail="missing static copy plan")
+                extensions = written.static.discarded_empty_extensions
+                if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
+                    raise FlattenFailedError(detail="invalid static extension count")
                 removed, field_actions = _receipt(
                     access.active_content(),
                     pages,
@@ -773,6 +782,7 @@ def flattened(
                     retained_bookmarks=written.static.navigation.bookmarks,
                     discarded_bookmarks=len(written.static.navigation.detached),
                     discarded_widget_lists=written.static.discarded_widget_lists,
+                    discarded_empty_extensions=extensions,
                 )
         if tuple(
             (i, w.generated)

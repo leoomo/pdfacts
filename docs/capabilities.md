@@ -1378,6 +1378,54 @@ forward to a stream stored later in the file. The other input with this
 split still fails the widget visibility check. Both remain refused.
 There was no new real output for a rendering comparison.
 
+### Empty private form declarations in static copies (#421)
+
+`tests/test_static_form_declarations.py` builds direct and indirect
+forms in conventional, packed and incremental files. It checks the
+active declaration count, including replacements, as well as blanks,
+markers and painted widgets. It exercises ambiguous owners, malformed
+names, duplicate or hidden entries, unsupported actions, protection
+indicators, the count bound and changed receipts or saved objects.
+Two separate action-free synthetic controls paired a blue drawing
+with a blank or a marker on cyan paper. At four scales all 162,500
+pixels matched the constructed colours and the interactive views.
+
+The comparison covered all 104 original hashes, including 14 encrypted
+files and 28 without fields. Default, strict and compatible calls kept
+20, 20 and 21 successes with identical bytes and refusal details against
+both baselines. All earlier successes retained their existing receipt
+fields. The new count was zero on all previous static successes.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details |
+| --- | ---: | ---: | ---: | ---: |
+| #389 | 4 | 27 | 63 | 10 |
+| #422 | 30 | 1 | 73 | 0 |
+
+Static copies increased from 30 to 31 of 62 eligible files. The union
+rose from 35 to 36. All 31 static outputs repeated exactly. Reopening
+checked all 92 successful calls across 315 pages.
+
+The new two-page copy discarded one empty private dictionary, 15
+editable fields, 16 widgets and 14 alternate names. No field or widget
+action was removed. It retained nine page streams, 14 typed nonpainting
+text markers and two saved button drawings. No widget lacked artwork.
+The widgets had no reading positions. Independent checks found the
+original structure, all four parent tree entries, both link bindings
+and their destinations intact. The web link remains clickable.
+
+Only verified inert controls were rendered. Removing the two link
+actions in memory on both sides preserved the artwork. Copying the
+input control independently reproduced the output control's graph.
+The text marker rectangles matched the underlying page. Public RGB
+rendering matched ordinary PDFium output throughout.
+
+| Scale | Pixels compared | Changes inside buttons | Inside markers | Outside widgets |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,003,664 | 0 | 0 | 0 |
+| 1.5 | 2,255,718 | 0 | 0 | 0 |
+| 2 | 4,011,288 | 0 | 0 | 0 |
+| 3 | 9,022,872 | 0 | 0 | 0 |
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed

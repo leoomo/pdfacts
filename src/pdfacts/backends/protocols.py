@@ -262,12 +262,16 @@ class StaticNavigation(NamedTuple):
     bookmarks: int
 
 
+MAX_EMPTY_EXTENSIONS = 16
+
+
 @dataclass(frozen=True, slots=True)
 class StaticEvidence:
     alternate_names: int
     unlinked: bool
     navigation: StaticNavigation
     discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
 
 
 class NormalizedMarker(NamedTuple):

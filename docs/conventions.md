@@ -3594,6 +3594,39 @@ The usual checks on stream contents, object slots, the effective table,
 permissions, signatures, warnings and limits still apply. The opening
 rules and default, strict and compatible copies are unchanged.
 
+### Empty private form declarations in static copies (#421)
+
+On the post-1.0 development branch, static mode can discard up to 16
+empty private dictionaries from the active `/AcroForm`. This extends
+only the form-level declarations allowed in a static copy. The same
+verified inventory applies to saved artwork, blank text widgets and
+empty text markers.
+
+- A private key consists of four uppercase ASCII letters, an underscore
+  and 1 to 32 ASCII letters or digits. Compare PDF name bytes after
+  decoding escapes. Duplicate spellings of the same key fail. The name
+  conveys no authority to interpret the dictionary or infer a value.
+- The catalog must identify exactly one form. Require the complete
+  written and resolved key sets to agree, including for a direct form
+  or a form in an object stream. Each private value must be a **direct**
+  dictionary with zero entries in both views. Reject even an indirect
+  empty dictionary, a null, an unresolved reference or a dictionary
+  with a hidden null entry.
+- The ordinary declarations remain `/Fields`, `/DR`, `/DA`, `/Q`,
+  `/SigFlags` and `/NeedAppearances`. Their existing checks still apply,
+  including the checks on default appearance, alignment and resources
+  for empty text. The exception permits no new field or widget keys,
+  actions, calculation order, XFA, signatures or ambiguous bindings.
+- `StaticLoss.discarded_empty_extensions` counts each omitted dictionary
+  once per form. The count defaults to zero and never contains a name
+  or value. Empty entries can still carry application-specific meaning.
+  When the count is positive, bind it to the saved-copy check and compare
+  the remaining catalog, document information and page entries as well
+  as the planned page contents, resources, links and structure. Retain
+  the existing graph and byte limits.
+
+Default, strict and compatible copies keep their existing rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

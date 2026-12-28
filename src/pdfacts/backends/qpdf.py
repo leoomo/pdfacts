@@ -37,6 +37,7 @@ from pdfacts.backends.fonts import (
 )
 from pdfacts.backends.protocols import (
     FONT_BYTES,
+    MAX_EMPTY_EXTENSIONS,
     Action,
     ActionPlace,
     ActionScript,
@@ -1297,6 +1298,7 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.detached_lists),
+                    discarded_empty_extensions=len(snapshot.form_keys - _FORM_KEYS),
                 )
             syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
             if any(w.generated is not None for page in pages for w in page.widgets):
@@ -1313,6 +1315,8 @@ class QpdfDocument:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
             graph.normalized(syntax.normalized)
+            if evidence is not None:
+                graph.extension_removal(pdf, evidence.discarded_empty_extensions)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1402,6 +1406,8 @@ class QpdfDocument:
                 _saved_off(_resources_of(page)[0], key, art)
             graph.structure(pdf.Root)
             graph.normalized(written.normalized)
+            if written.static is not None:
+                graph.extension_removal(pdf, written.static.discarded_empty_extensions)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3168,6 +3174,28 @@ class _FlatGraph(_FormResources):
             for value in (entry.page, entry.annotation, *entry.widget, entry.key):
                 self._bytes(b"M", str(value).encode("ascii"))
 
+    def extension_removal(self, pdf, count):
+        """Bind the loss count and check for extra data outside the page plan."""
+        if not count:
+            return
+        _static_check(type(count) is int and 1 <= count <= MAX_EMPTY_EXTENSIONS)
+        self.digest.update(b"EmptyExtensions" + bytes([count]))
+        self.add(pdf.trailer.get("/Info"))
+        # A page reference in the graph stands for its index. Check its
+        # other entries separately, under the same byte and work limits.
+        self._remaining_entries(pdf.Root, {"/AcroForm"})
+        for ref in self.positions:
+            self._remaining_entries(pdf.get_object(ref), {"/Annots", "/Contents", "/Resources"})
+
+    def _remaining_entries(self, obj, excluded):
+        _static_check(len(obj) <= self.nodes)
+        self.digest.update(b"D")
+        for key, value in sorted(obj.items()):
+            if key not in excluded:
+                self._bytes(b"K", _static_key(key))
+                self.add(value)
+        self.digest.update(b"E")
+
     def structure(self, catalog):
         if "/StructTreeRoot" in catalog:
             self.digest.update(b"Tagged")
@@ -3573,6 +3601,31 @@ class _StaticNavigation:
 
 
 _STATIC_TEXT_ROLES = tuple(b"/P /Span /Sect /H /H1 /H2 /H3 /H4 /H5 /H6".split())
+_FORM_KEYS = frozenset({"/Fields", "/DR", "/DA", "/Q", "/SigFlags", "/NeedAppearances"})
+
+
+def _static_form_keys(form, written):
+    """The object walk has already matched items(), including hidden nulls.
+
+    Check the visible keys too. Neither a missing object nor a null may
+    turn an unknown declaration into an empty dictionary.
+    """
+    error = "unsupported static form declarations"
+    keys = frozenset(form.keys())
+    _static_check(written.keys() == {_static_key(k) for k in keys}, error)
+    private = keys - _FORM_KEYS
+    _static_check(len(private) <= MAX_EMPTY_EXTENSIONS, error)
+    for key in private:
+        value = form[key]
+        _static_check(
+            re.fullmatch(r"/[A-Z]{4}_[a-zA-Z0-9]{1,32}", key)
+            and written[key.encode("ascii")] == {}
+            and isinstance(value, pikepdf.Dictionary)
+            and not value.is_indirect
+            and not _static_keys(value),
+            error,
+        )
+    return keys
 
 
 class _StaticCopy:
@@ -3618,7 +3671,8 @@ class _StaticCopy:
         self.tags = tags
         self.off_paths = {}
         self.roles = None
-        self.form_count = self.fields_count = 0
+        self.form_count = 0
+        self.form_keys = None
         self.page_refs = graph.positions
         self.edit_encodings = set()
         self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
@@ -3637,8 +3691,7 @@ class _StaticCopy:
         if not self.saved:
             form = pdf.Root.AcroForm
             _static_check(
-                {k for k, _ in form.items()}
-                <= {"/DA", "/DR", "/Q", "/Fields", "/SigFlags", "/NeedAppearances"}
+                len(form) <= len(_FORM_KEYS) + MAX_EMPTY_EXTENSIONS
                 and isinstance(form.get("/Fields"), pikepdf.Array),
                 "unsupported static form declarations",
             )
@@ -3679,7 +3732,8 @@ class _StaticCopy:
         detached = {w for members in self.detached_lists for w in members}
         _static_check(
             all(not self.incoming[r] for r in self.detached_lists.values())
-            and self.form_count == self.fields_count == int(not self.saved)
+            and self.form_count == int(not self.saved)
+            and (self.form_keys is None) == self.saved
             and self.visited == self.expected.keys()
             and all(
                 self.incoming[r] == count + int(r in detached) for r, count in self.expected.items()
@@ -4317,7 +4371,14 @@ class _StaticCopy:
         if _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
             _static_check(ref in self.infrastructure, "unverified static container")
         self.form_count += int(b"/AcroForm" in written)
-        self.fields_count += int(b"/Fields" in written)
+        if b"/Fields" in written:
+            # The catalog has one form with one field array. Inspect its
+            # original slot here, including when either object is packed.
+            _static_check(
+                not self.saved and self.form_keys is None and ref == self.pdf.Root.AcroForm.objgen,
+                "unverified static field ownership",
+            )
+            self.form_keys = _static_form_keys(obj, written)
         if b"/Annots" in written:
             _static_check(
                 ref in self.page_refs and isinstance(obj.get("/Annots"), pikepdf.Array),
@@ -5486,7 +5547,6 @@ class _FlatTags:
         )
 
 
-_BLANK_FORM = {"/Fields", "/DR", "/DA", "/Q", "/SigFlags", "/NeedAppearances"}
 _BLANK_FIELD = {"/FT", "/T", "/Ff", "/V", "/DV", "/DA", "/Q", "/MaxLen", "/Parent"}
 _BLANK_WIDGET = {"/Type", "/Subtype", "/F", "/Rect", "/P", "/MK", "/Parent"}
 # Common flags, Multiline, DoNotSpellCheck and DoNotScroll.
@@ -5504,7 +5564,11 @@ def _blank_keys(node, written, allowed):
         or written.keys() != {key.encode("ascii") for key in keys}
     ):
         raise EngineFailure(FailureKind.FORMAT, "unverified blank text declarations")
-    if "/DA" in node:
+    _blank_defaults(node, keys)
+
+
+def _blank_defaults(node, keys):
+    if "/DA" in keys:
         _text_declaration(node.DA)
     if _integer(node.get("/Q", 0)) not in (0, 1, 2):
         raise EngineFailure(FailureKind.FORMAT, "invalid blank text alignment")
@@ -5782,6 +5846,7 @@ class _FlatContent:
         self.raw = snapshot.raw if snapshot else _RawObjects(pdf, data, compressed)
         self.remaining = snapshot.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.blanks if snapshot else set()
+        self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.off_paths if snapshot else {}
         self.static = snapshot is not None
         self.markers = set()
@@ -6037,7 +6102,7 @@ class _FlatContent:
         form = root.AcroForm
         catalog = self.raw.dict_at(root.objgen)
         written = _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw)
-        _off_keys(form, written, {k.encode() for k in _BLANK_FORM})
+        _off_keys(form, written, {k.encode() for k in _FORM_KEYS})
         roots = _off_array(self.raw, written.get(b"/Fields"), form.Fields)
         _off_check([_strict_ref_pair(r) for r in roots] == [f.objgen for f in form.Fields])
         owners = {w.owner for p in pages for w in p.widgets if w.generated is not None}
@@ -6199,8 +6264,12 @@ class _FlatContent:
         if not self.blank_nodes:
             root = self.pdf.Root
             form = root.AcroForm
-            catalog = self.raw.dict_at(root.objgen)
-            _blank_keys(form, _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw), _BLANK_FORM)
+            if self.form_keys is None:
+                catalog = self.raw.dict_at(root.objgen)
+                written = _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw)
+                _blank_keys(form, written, _FORM_KEYS)
+            else:
+                _blank_defaults(form, self.form_keys)
             if "/DR" in form and not isinstance(form.DR, pikepdf.Dictionary):
                 raise EngineFailure(FailureKind.FORMAT, "invalid default resources")
         node = widget
