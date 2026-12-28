@@ -8,7 +8,9 @@ that survives, and rendering in display and print mode at four scales.
 Both controls are independently verified and inert. Only the original
 control has forms enabled. Both sides include other annotations.
 The public display render of the copy is checked against the direct
-display render. Each input is keyed by its SHA-256. No filename, manifest
+display render. Every scale must cover the original page dimensions,
+including reused comparisons and the affected subset for blank omissions.
+Each input is keyed by its SHA-256. No filename, manifest
 position, value or document text is recorded.
 
 The corpus is supplied from outside the checkout and verified against the
@@ -676,9 +678,12 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if not isinstance(fields, tuple) or fields:
             raise VerificationError("the copy still has a form")
         retained = []
+        sizes = []
         for index in range(copy.page_count):
-            if original.pages[index].geometry != copy.pages[index].geometry:
+            geometry = original.pages[index].geometry
+            if geometry != copy.pages[index].geometry:
                 raise VerificationError("the geometry of a page changed")
+            sizes.append((geometry.width, geometry.height))
             widgets = pdfacts.widgets(copy, index)
             if not isinstance(widgets, tuple) or widgets:
                 raise VerificationError("the copy still has a widget")
@@ -688,6 +693,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             if kept != _kinds(pdfacts.annotations(copy, index), index):
                 raise VerificationError("a retained annotation was lost or reordered")
             retained.append(kept)
+        # Keep dimensions only until the visual comparisons finish.
+        record["_sizes"] = sizes
         record["pages"] = copy.page_count
         record["retained"] = retained
         scripts = (
@@ -1733,15 +1740,31 @@ def compare_omissions(
     return results
 
 
-def _check_omissions(report: dict, slots: set[tuple[int, int]], scales: Sequence[float]) -> None:
-    pages = len({page for page, _ in slots})
-    if report["widgets"] != len(slots) or report["pages"] != pages:
-        raise VerificationError("incomplete omission inventory")
+def _area(sizes: Sequence[tuple[float, float]], scale: float) -> int:
+    """Each displayed page rounds both dimensions up before adding its pixels."""
+    return sum(math.ceil(w * scale) * math.ceil(h * scale) for w, h in sizes)
+
+
+def _check_omissions(
+    report: dict,
+    slots: set[tuple[int, int]],
+    scales: Sequence[float],
+    sizes: Sequence[tuple[float, float]],
+) -> None:
+    affected = [sizes[i] for i in {page for page, _ in slots}]
+    for key, expected in (("widgets", len(slots)), ("pages", len(affected))):
+        if type(report.get(key)) is not int or report[key] != expected:
+            raise VerificationError("incomplete omission inventory")
+    metrics = ("pages", "pixels", "blank region", "inside", "outside")
     for view in ("scales", "print scales"):
         for scale in scales:
             row = report.get(view, {}).get(str(scale), {})
-            area = row.get("blank region", 0)
-            if row.get("pages") != pages or not 0 < area <= row.get("pixels", 0):
+            if (
+                any(type(row.get(key)) is not int for key in metrics)
+                or row["pages"] != len(affected)
+                or row["pixels"] != _area(affected, scale)
+                or not 0 < row["blank region"] <= row["pixels"]
+            ):
                 raise VerificationError(f"incomplete omission comparison in {view} at {scale}")
             if row["inside"] or row["outside"]:
                 raise VerificationError(f"omission changed pixels in {view} at {scale}")
@@ -2130,7 +2153,7 @@ def git_dir() -> Path:
     return Path(found.stdout.strip())
 
 
-def _complete_regions(counts: dict, pages: int) -> bool:
+def _complete_regions(counts: dict, pages: int, pixels: int) -> bool:
     """A missing measurement must not turn into zero in the coverage totals."""
     regions = ("saved", "drawn", "blank", "outside")
     metrics = (*regions, "pages", "pixels", "changed", "shared changed", "max channel")
@@ -2150,7 +2173,7 @@ def _complete_regions(counts: dict, pages: int) -> bool:
         return False
     return (
         counts["pages"] == pages
-        and counts["pixels"] > 0
+        and counts["pixels"] == pixels > 0
         and counts["changed"] <= counts["pixels"]
         and counts["max channel"] <= 255
         and bool(counts["max channel"]) == bool(counts["changed"])
@@ -2159,6 +2182,19 @@ def _complete_regions(counts: dict, pages: int) -> bool:
         and counts["shared changed"] == 0
         and sum(counts[k] for k in regions) == counts["changed"]
     )
+
+
+def _missing_views(
+    visual: dict, sizes: Sequence[tuple[float, float]], scales: Sequence[float]
+) -> list[str]:
+    missing = []
+    for scale in scales:
+        pixels = _area(sizes, scale)
+        for view in ("scales", "print scales"):
+            counts = visual.get(view, {}).get(str(scale), {})
+            if not _complete_regions(counts, len(sizes), pixels):
+                missing.append(f"{view} {scale}")
+    return missing
 
 
 def _coverage(receipt: dict) -> None:
@@ -2438,6 +2474,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             record = entry["modes"][mode]
             if record["outcome"] != "success":
                 continue
+            sizes = record.get("_sizes", ())
+            if not sizes or len(sizes) != record.get("pages"):
+                failures.append(f"{mode} {key}: incomplete page geometry")
+                continue
             try:
                 original_control = inert_control(data, record)
                 copy_control = inert_control(record["_data"], {"actions": []})
@@ -2484,7 +2524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             generated=drawn,
                         )
                         receipt["omissions"][key] = report
-                        _check_omissions(report, blanks, scales)
+                        _check_omissions(report, blanks, scales, sizes)
             except VerificationError as error:
                 failures.append(f"{mode} {key}: control verification failed: {error}")
                 continue
@@ -2530,6 +2570,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             cached = receipt["visuals"].get(marker)
             try:
                 if cached is not None:
+                    if missing := _missing_views(cached, sizes, scales):
+                        receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing)}")
+                        continue
                     if record["output"] not in cached["public outputs"]:
                         measurements = _public_view(record["_data"], copy_control, scales)
                         _record_public(cached, record["output"], measurements, scales)
@@ -2566,12 +2609,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures.extend(f"{mode} {key}: {one}" for one in visual.pop("failures"))
             for one in visual.pop("findings", []):
                 receipt.setdefault("findings", []).append(f"{mode} {key}: {one}")
-            missing_results = []
-            for view in ("scales", "print scales"):
-                for scale in scales:
-                    counts = visual.get(view, {}).get(str(scale), {})
-                    if not _complete_regions(counts, len(facts)):
-                        missing_results.append(f"{view} {scale}")
+            missing_results = _missing_views(visual, sizes, scales)
             if missing_results:
                 receipt["gaps"].append(f"{mode} {key}: incomplete {', '.join(missing_results)}")
                 continue
@@ -2630,6 +2668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for entry in receipt["inputs"].values():
         for record in entry["modes"].values():
             record.pop("_data", None)
+            record.pop("_sizes", None)
 
     out = arguments.out or git_dir() / "proof" / f"static-acceptance-{head[:8]}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
