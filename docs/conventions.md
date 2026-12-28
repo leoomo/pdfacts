@@ -3680,6 +3680,21 @@ the links to the actual elements in the saved structure. Comparing
 the page alone would miss a move to a different heading on that page.
 Keep the same graph budgets, counts and removal checks.
 
+### Repeated text declarations on separate widgets (#432)
+
+For a static copy, a separate widget may repeat its immediate terminal
+field's literal `/FT /Tx`, its literal integer `/Ff` or both. The field
+must itself declare `/FT /Tx`. The two flag values must agree if the
+widget repeats the flags. Neither an ancestor nor the default zero can
+supply a missing declaration. Check each sibling independently, whatever
+the order of the field and page arrays.
+
+On such a terminal field's widgets a direct `/Q 0` may state the usual
+left alignment when the field, its ancestors and the form all omit
+`/Q`. Keep the checks on values, blank text, markers, ownership and
+saved artwork. A separate widget cannot provide a text value. Default,
+strict and compatible copies keep their existing rules.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

@@ -3972,13 +3972,19 @@ class _StaticCopy:
             + int(ref in self.widgets)
             + int(ref in self.linked)
         )
-        ft, flags, length = self.fields[parent] if parent is not None else (None, 0, None)
+        ft, flags, length, aligned = (
+            self.fields[parent]
+            if parent is not None
+            else (None, 0, None, "/Q" in self.pdf.Root.AcroForm)
+        )
         if ft is not None and "/FT" in node:
             _static_check(node.FT == ft, "conflicting static field types")
         self.fields[ref] = (
             node.get("/FT", ft),
             node.get("/Ff", flags),
             node.get("/MaxLen", length),
+            # A widget's local alignment cannot establish its own default.
+            aligned or (ref not in self.widgets and "/Q" in node),
         )
 
     def _packed(self, table):
@@ -4698,7 +4704,7 @@ class _StaticCopy:
         self.visited.add(ref)
         widget = ref in self.widgets
         terminal = ref in self.terminals
-        ft, flags, length = self.fields[ref]
+        ft, flags, length, aligned = self.fields[ref]
         kind = _name_or_none(ft)
         allowed = {b"/Parent", b"/Ff", b"/FT", b"/V"}
         if widget:
@@ -4735,6 +4741,25 @@ class _StaticCopy:
         if terminal or not widget:
             allowed |= _OFF_FIELD | {b"/Q", b"/MaxLen"}
             _static_check(isinstance(obj.get("/T"), pikepdf.String), "missing static field name")
+        elif kind == b"Tx" and written.keys() & {b"/FT", b"/Ff", b"/Q"}:
+            # Only a separate text widget. Both dictionaries go through the
+            # literal type and flag checks below, in either discovery order.
+            parent = obj.Parent
+            _static_check(
+                _name_or_none(parent.get("/FT")) == b"Tx"
+                and (
+                    b"/Ff" not in written or _integer(obj.get("/Ff")) == _integer(parent.get("/Ff"))
+                )
+                and (
+                    b"/Q" not in written
+                    or isinstance(written[b"/Q"], _RawNumber)
+                    and written[b"/Q"].length <= 10
+                    and _integer(obj.get("/Q")) == 0
+                    and not aligned
+                ),
+                "inconsistent text widget declarations",
+            )
+            allowed.add(b"/Q")
         if terminal:
             allowed.add(b"/AA")
         if kind in (b"Btn", b"Ch") and terminal:
@@ -4884,9 +4909,15 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
             ):
                 raise EngineFailure(FailureKind.FORMAT, "inconsistent field widget ownership")
             else:
-                repeated |= any(k in child for k in ("/FT", "/Ff", "/V"))
-                if repeated and _name_or_none(node.get("/FT")) != b"Btn":
-                    raise EngineFailure(FailureKind.FORMAT, "inconsistent field widget ownership")
+                if any(k in child for k in ("/FT", "/Ff", "/V")):
+                    kind = _name_or_none(node.get("/FT"))
+                    if kind == b"Btn":
+                        repeated = True
+                    elif static is None or kind != b"Tx" or "/V" in child:
+                        raise EngineFailure(
+                            FailureKind.FORMAT, "inconsistent field widget ownership"
+                        )
+                    # Static text declarations are matched in the raw field walk.
                 if static is not None:
                     static.register(child, node.objgen)
                 wanted.remove(child.objgen)
@@ -6393,7 +6424,9 @@ class _FlatContent:
             static = marker or widget.objgen in self.static_blanks
             if static:
                 if node is widget:
-                    keys = keys | {"/DR"}
+                    # The static field walk checked separate widgets against
+                    # their owners. Still apply every blank restriction here.
+                    keys = keys | {"/DR", "/FT", "/Ff", "/Q"}
                     if marker:
                         keys = keys | {"/AP"}
                 # The static plan already checked event ownership,

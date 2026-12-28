@@ -195,6 +195,9 @@ may break callers.
 - Static copies preserve a live bookmark's link to a verified logical
   element on its explicit destination page, including when that
   element contains widgets converted to marked content (#426).
+- Static copies accept redundant text type and flag declarations on
+  separate widgets. A local left alignment is accepted only when no
+  field or form alignment is present (#432).
 
 ## Unreleased
 

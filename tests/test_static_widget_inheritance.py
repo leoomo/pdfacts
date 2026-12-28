@@ -144,3 +144,22 @@ def test_repetition_does_not_hide_an_ancestor_value(kind):
 def test_other_modes_still_reject_repeated_text_declarations(operation):
     with pytest.raises(p.FlattenFailedError, match="inconsistent field widget ownership"):
         p.EditSession(build(siblings(), 1)).add(operation).apply()
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("extra", [b"/Q 0", b"/FT /Tx /Ff 0", b"/Ff 0"])
+def test_absent_flags_cannot_supply_zero_and_a_choice_is_not_text(packed, extra):
+    o = siblings(extra=extra)
+    o[12] = o[12].replace(b"/Ff 2", b"")
+    if extra == b"/Q 0":
+        o[12] = o[12].replace(b"/FT /Tx", b"/FT /Ch /Opt [(Green)]")
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(encode(o, packed))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_both_siblings_can_repeat_independent_subsets(packed):
+    o = siblings(extra=b"/Ff 2")
+    o[6] = o[6].replace(b"/F 4", b"/FT /Tx /Q 0 /F 4")
+    result = snapshot(encode(o, packed))
+    assert result.static_loss.fields == 1 and result.static_loss.widgets == 2
