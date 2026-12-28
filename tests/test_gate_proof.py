@@ -129,3 +129,14 @@ def test_generated_appearance_and_exact_mode_set():
     assert gate.compare_receipts(batch, proof)
     del record["generated"]
     assert gate.compare_receipts(batch, proof)
+
+
+@pytest.mark.parametrize(
+    "text", ['{"private": 0, "private": 0}', '{"slot": {"key": 1, "key": 1}}', "not JSON"]
+)
+def test_invalid_proof_is_a_problem_without_echoing_it(tmp_path, text):
+    path = tmp_path / "input.json"
+    path.write_text(text)
+    assert gate.check_proof(path, {"inputs": {}}, gate.compare_receipts) == [
+        "unreadable or ambiguous proof"
+    ]
