@@ -181,6 +181,9 @@ may break callers.
   references (#416). Both streams must identify the same save and
   account for all rows. Later revisions keep their existing checks.
 
+- Static copies can account for unreachable bookmark runs between
+  consecutive live siblings without changing the live outline (#423).
+
 ## Unreleased
 
 ### Added

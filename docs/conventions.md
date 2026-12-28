@@ -3594,6 +3594,26 @@ The usual checks on stream contents, object slots, the effective table,
 permissions, signatures, warnings and limits still apply. The opening
 rules and default, strict and compatible copies are unchanged.
 
+### Obsolete bookmarks between live siblings (#423)
+
+A static copy may omit an unreachable run whose first and last
+entries still point to live neighbours. First verify the complete
+live outline and its reciprocal links. If every obsolete sibling at
+a live parent has a previous sibling, start each run at the entry
+whose previous sibling is live. Require the same parent throughout,
+reciprocal links within the run and a final link to the current
+successor of that live sibling. The two live neighbours must still
+link directly to each other.
+
+Several separate runs may refer to the same pair of neighbours.
+Never use a discarded item as a live endpoint or infer a historical
+order between runs. Check all descendants, local actions, incoming
+references and counts under the same budgets as the live outline.
+Require complete coverage and no incoming edge from outside a run
+and its descendants. Count each omitted entry once in
+`StaticLoss.discarded_bookmarks`. Verify the surviving outline on
+reopen without reconnecting any old item.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.
