@@ -1335,7 +1335,7 @@ class QpdfDocument:
             written = io.BytesIO()
             # Keep the saved-copy proof conventional even for a packed input.
             options = {}
-            if snapshot is not None and snapshot.packed:
+            if snapshot is not None and snapshot.storage.packed:
                 options["object_stream_mode"] = pikepdf.ObjectStreamMode.disable
             pdf._save(
                 written,
@@ -3794,7 +3794,7 @@ class _StaticInteractions:
         # this stream. The definition must in turn have one live trigger.
         walk.ownership.exclusive(value)
         self.stream_actions.add(ref)
-        written = walk.raw.dict_at(value.objgen)
+        written = walk.storage.raw.dict_at(value.objgen)
         _static_check(
             written.keys() <= {b"/Length", b"/Filter"}
             and (
@@ -3803,12 +3803,12 @@ class _StaticInteractions:
             ),
             error,
         )
-        limit = min(8 * 1024 * 1024, walk.remaining)
+        limit = min(8 * 1024 * 1024, walk.storage.remaining)
         _static_check(0 < _static_integer(value, written, "/Length") <= limit, error)
-        _check_decode_refs(value, walk.raw)
+        _check_decode_refs(value, walk.storage.raw)
         data, _, _ = _stream_under_bound(value, limit, _Filters(), complete=True)
         _static_check(data, error)
-        walk.remaining -= len(data)
+        walk.storage.remaining -= len(data)
 
     def verify(self, incoming):
         uses = Counter(row.action for row in self.bindings)
@@ -3959,34 +3959,21 @@ class _StaticOwnership:
         )
 
 
-class _StaticCopy:
-    """Prove field ownership, discarded bindings and retained navigation together.
+class _StaticStorage:
+    """Reconstruct revisions and present only current definitions to the form walk.
 
-    The page plan supplies input positions. The common field traversal
-    supplies actual owners, inherited declarations and expected edge counts.
-    Check them against the active xref, including unlisted objects.
-
-    Visit direct values once per object. Count every incoming reference, even
-    outside the field tree and page resources. An action left over from an older
-    edit may have zero incoming references. It must still be a plain definition,
-    and even these definitions must be gone on the second read.
+    Historical values, active values and xref rows consume the same work
+    budget. Containers, action payloads and page artwork share a byte limit.
     """
 
-    def __init__(self, pdf, data, compressed, pages, tags, graph):
+    def __init__(self, pdf, data, compressed, tags, page_refs, table):
         self.pdf = pdf
-        self.saved = pages is None
         self.raw = _RawObjects(pdf, data, compressed)
-        self.work = 131072
-        self.ownership = _StaticOwnership(pdf, tags)
-        self.interactions = _StaticInteractions()
-        self.incoming = Counter()
         self.tags = tags
         self.roles = None
-        self.form_count = 0
-        self.form_keys = None
-        self.page_refs = graph.positions
-        self.edit_encodings = set()
-        table = pdf.get_xref_table()
+        self.page_refs = page_refs
+        self.work = 131072
+        self.members = set()
         self.remaining = 32 * 1024 * 1024
         self.packed = (
             bool(compressed)
@@ -3996,78 +3983,39 @@ class _StaticCopy:
         self.infrastructure = set()
         self.extensions = Counter()
         _static_check(len(table) <= 4096, "more than 4096 xref entries in static copy")
-        self._retained(graph)
-        self.members = set()
-        if not self.saved:
-            form = pdf.Root.AcroForm
-            _static_check(
-                len(form) <= len(_FORM_KEYS) + MAX_EMPTY_EXTENSIONS
-                and isinstance(form.get("/Fields"), pikepdf.Array),
-                "unsupported static form declarations",
-            )
-            self.ownership.exclusive(form)
-            self.ownership.exclusive(form.Fields)
-            for i, page in enumerate(pages):
-                annots = pdf.get_object(page.page).get("/Annots")
-                if annots is not None:
-                    self.ownership.exclusive(annots)
-                self.ownership.page(i, page)
-            self.buttons = _flat_tree(
-                pdf, pages, local_view=self.nav.opening_ref is not None, static=self.ownership
-            )
-        if self.packed:
-            self._packed(table)
-        for ref, entry in table.items():
-            if entry.type == 1:
-                self._visit(
-                    self.raw.value_at(
-                        ref, role=self._role(ref), off_path=self.ownership.off_paths.get(ref, ())
-                    ),
-                    pdf.get_object(ref),
-                )
+
+    def charge(self, count=1, *, depth=0):
+        self.work -= count
+        _static_check(self.work >= 0 and depth <= 32, "excessive static object graph")
+
+    def walk(self, table, off_paths, visit, incoming):
+        for ref, slot in self._definitions(table):
+            role = self.role(ref)
+            path = off_paths.get(ref, ())
+            if slot is None:
+                value = self.raw.value_at(ref, role=role, off_path=path)
+            else:
+                value = self.raw.packed_member(ref, slot, role=role, off_path=path)
+            visit(value, self.pdf.get_object(ref))
         if self.packed:
             # The active xref dictionary *is* the trailer. Its references
             # were counted in the indirect-object walk above.
             _static_check(
-                all(self.incoming[r] == self.extensions[r] for r in self.infrastructure),
+                all(incoming[r] == self.extensions[r] for r in self.infrastructure),
                 "shared static object or cross-reference stream",
             )
         else:
             _static_check(all(e.type in (0, 1) for e in table.values()))
-            self._trailer()
-        # Only now are all incoming edges known, including references from
-        # objects outside the catalog. Keep the live ownership counts intact.
-        _static_check(
-            self.form_count == int(not self.saved) and (self.form_keys is None) == self.saved,
-            "unverified static field ownership",
-        )
-        self.ownership.verify(self.incoming)
-        _nav_check(all(self.incoming[r] == count for r, count in self.nav.expected.items()))
-        if tags is not None:
-            _tag_check(
-                all(self.incoming[r] == n for r, n in tags.detached.items()),
-                "shared detached page mark",
-            )
-        self.interactions.verify(self.incoming)
+            self._trailer(incoming)
 
-    def _retained(self, graph):
-        self.nav = _StaticNavigation(self.pdf, graph, self.saved, self.tags)
-        if self.tags is not None:
-            roles = self.tags.tree.get("/RoleMap")
-            if roles is not None:
-                _static_check(
-                    len(roles) <= 4096
-                    and all(
-                        isinstance(v, pikepdf.Name) and v != pikepdf.Name.Form
-                        for v in roles.values()
-                    ),
-                    "ambiguous static structure roles",
-                )
-                if roles.is_indirect:
-                    self.roles = roles.objgen
-                    self.ownership.exclusive(roles)
+    def _definitions(self, table):
+        if self.packed:
+            yield from self._packed(table)
+        for ref, entry in table.items():
+            if entry.type == 1:
+                yield ref, None
 
-    def _role(self, ref):
+    def role(self, ref):
         if ref == self.roles:
             return "map"
         if self.tags is not None and ref in self.tags.elements:
@@ -4137,7 +4085,7 @@ class _StaticCopy:
         for n in containers:
             ref = (n, 0)
             _static_check(ref in table and table[ref].type == 1)
-            self._members(ref, table, containers)
+            yield from self._members(ref, table, containers)
         _static_check(not self.slots and self.members == packed)
 
     def _revision(self, offsets, offset, end, *, initial, latest):
@@ -4193,7 +4141,7 @@ class _StaticCopy:
 
     def _old_role(self, number):
         # No old role map or action can grant a name exception.
-        return "old-element" if self._role((number, 0)) == "element" else None
+        return "old-element" if self.role((number, 0)) == "element" else None
 
     def _superseded(self, number, obj):
         """Old values have no live edges. Never ignore protection markers."""
@@ -4223,8 +4171,7 @@ class _StaticCopy:
         pending = [obj]
         while pending:
             value = pending.pop()
-            self.work -= 1
-            _static_check(self.work >= 0, "excessive static object graph")
+            self.charge()
             if isinstance(value, dict):
                 _static_check(
                     not value.keys() & {b"/ByteRange", b"/Perms", b"/Encrypt", b"/SigFlags"}
@@ -4310,8 +4257,7 @@ class _StaticCopy:
             )
             numbers.extend(range(start, start + count))
         count = len(numbers)
-        self.work -= count
-        _static_check(self.work >= 0, "excessive static object graph")
+        self.charge(count)
         t, a, b = _static_numbers(xref, written, "/W", 3)
         _static_check(t == 1 and 1 <= a <= 4 and 0 <= b <= 2)
         width = t + a + b
@@ -4469,15 +4415,9 @@ class _StaticCopy:
                 continue
             _static_check(n not in self.members)
             self.members.add(n)
-            value = self.raw.packed_member(
-                (n, 0),
-                slot,
-                role=self._role((n, 0)),
-                off_path=self.ownership.off_paths.get((n, 0), ()),
-            )
-            self._visit(value, self.pdf.get_object((n, 0)))
+            yield (n, 0), slot
 
-    def _trailer(self):
+    def _trailer(self, incoming):
         # A conventional trailer isn't an indirect object. Limit its slots
         # and count any extra paths to a field, container or action.
         trailer = self.pdf.trailer
@@ -4494,13 +4434,90 @@ class _StaticCopy:
                 )
             elif key in ("/Root", "/Info"):
                 _static_check(isinstance(value, pikepdf.Dictionary) and value.is_indirect)
-                self.incoming[value.objgen] += 1
+                incoming[value.objgen] += 1
             else:
                 _static_check(_integer(value) is not None)
 
+
+class _StaticCopy:
+    """Prove field ownership, discarded bindings and retained navigation together.
+
+    The page plan supplies input positions. The common field traversal
+    supplies actual owners, inherited declarations and expected edge counts.
+    Check them against the active xref, including unlisted objects.
+
+    Visit direct values once per object. Count every incoming reference, even
+    outside the field tree and page resources. An action left over from an older
+    edit may have zero incoming references. It must still be a plain definition,
+    and even these definitions must be gone on the second read.
+    """
+
+    def __init__(self, pdf, data, compressed, pages, tags, graph):
+        self.pdf = pdf
+        self.saved = pages is None
+        self.ownership = _StaticOwnership(pdf, tags)
+        self.interactions = _StaticInteractions()
+        self.incoming = Counter()
+        self.tags = tags
+        self.form_count = 0
+        self.form_keys = None
+        self.page_refs = graph.positions
+        self.edit_encodings = set()
+        table = pdf.get_xref_table()
+        self.storage = _StaticStorage(pdf, data, compressed, tags, self.page_refs, table)
+        self._retained(graph)
+        if not self.saved:
+            form = pdf.Root.AcroForm
+            _static_check(
+                len(form) <= len(_FORM_KEYS) + MAX_EMPTY_EXTENSIONS
+                and isinstance(form.get("/Fields"), pikepdf.Array),
+                "unsupported static form declarations",
+            )
+            self.ownership.exclusive(form)
+            self.ownership.exclusive(form.Fields)
+            for i, page in enumerate(pages):
+                annots = pdf.get_object(page.page).get("/Annots")
+                if annots is not None:
+                    self.ownership.exclusive(annots)
+                self.ownership.page(i, page)
+            self.buttons = _flat_tree(
+                pdf, pages, local_view=self.nav.opening_ref is not None, static=self.ownership
+            )
+        self.storage.walk(table, self.ownership.off_paths, self._visit, self.incoming)
+        # Only now are all incoming edges known, including references from
+        # objects outside the catalog. Keep the live ownership counts intact.
+        _static_check(
+            self.form_count == int(not self.saved) and (self.form_keys is None) == self.saved,
+            "unverified static field ownership",
+        )
+        self.ownership.verify(self.incoming)
+        _nav_check(all(self.incoming[r] == count for r, count in self.nav.expected.items()))
+        if tags is not None:
+            _tag_check(
+                all(self.incoming[r] == n for r, n in tags.detached.items()),
+                "shared detached page mark",
+            )
+        self.interactions.verify(self.incoming)
+
+    def _retained(self, graph):
+        self.nav = _StaticNavigation(self.pdf, graph, self.saved, self.tags)
+        if self.tags is not None:
+            roles = self.tags.tree.get("/RoleMap")
+            if roles is not None:
+                _static_check(
+                    len(roles) <= 4096
+                    and all(
+                        isinstance(v, pikepdf.Name) and v != pikepdf.Name.Form
+                        for v in roles.values()
+                    ),
+                    "ambiguous static structure roles",
+                )
+                if roles.is_indirect:
+                    self.storage.roles = roles.objgen
+                    self.ownership.exclusive(roles)
+
     def _visit(self, original, obj, depth=0):
-        self.work -= 1
-        _static_check(self.work >= 0 and depth <= 32, "excessive static object graph")
+        self.storage.charge(depth=depth)
         if isinstance(original, tuple):
             ref = _strict_ref_pair(original)
             self.incoming[ref] += 1
@@ -4514,8 +4531,8 @@ class _StaticCopy:
                     _number(obj) is not None
                     and (
                         ref[1] == 0
-                        if ref[0] in self.raw.compressed
-                        else isinstance(self.raw.value_at(ref), _RawNumber)
+                        if ref[0] in self.storage.raw.compressed
+                        else isinstance(self.storage.raw.value_at(ref), _RawNumber)
                     )
                     and obj == self.pdf.get_object(ref)
                 )
@@ -4549,7 +4566,7 @@ class _StaticCopy:
     def _dictionary(self, written, obj):
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
-        if ref == self.roles:
+        if ref == self.storage.roles:
             # The raw table includes unused keys and distinguishes an
             # indirect target from a literal name. Keep the mapping one hop.
             for key, target in written.items():
@@ -4558,14 +4575,14 @@ class _StaticCopy:
                         target in _STATIC_TEXT_ROLES and target not in written,
                         "unverified static text role mapping",
                     )
-        if self._role(ref) == "element":
+        if self.storage.role(ref) == "element":
             name = written.get(b"/S")
             _static_check(
                 isinstance(name, bytes)
                 and (name != b"/Form" or self.saved or ref in self.ownership.form_elements)
                 and (
                     (name.isascii() and b" " not in name)
-                    or self.roles is not None
+                    or self.storage.roles is not None
                     and name.decode("utf-8") in self.tags.tree.RoleMap
                 ),
                 "unverified static structure role",
@@ -4575,7 +4592,9 @@ class _StaticCopy:
                 self._attributes(self.tags.tree.ClassMap[str(obj.C)])
         navigation_action = self.nav.dictionary(written, obj)
         if b"/A" in written and ref not in self.nav.owners:
-            _static_check(self._role(ref) == "element", "unverified static structure attribute")
+            _static_check(
+                self.storage.role(ref) == "element", "unverified static structure attribute"
+            )
             self._attributes(obj.get("/A"))
         _static_check(
             not written.keys()
@@ -4611,7 +4630,7 @@ class _StaticCopy:
             "unsupported interaction or structure in static copy",
         )
         if _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
-            _static_check(ref in self.infrastructure, "unverified static container")
+            _static_check(ref in self.storage.infrastructure, "unverified static container")
         self.form_count += int(b"/AcroForm" in written)
         if b"/Fields" in written:
             # The catalog has one form with one field array. Inspect its
@@ -6061,8 +6080,8 @@ class _FlatContent:
     def __init__(self, pdf, data, compressed, tags, snapshot=None):
         self.pdf = pdf
         self.tags = tags
-        self.raw = snapshot.raw if snapshot else _RawObjects(pdf, data, compressed)
-        self.remaining = snapshot.remaining if snapshot else 32 * 1024 * 1024
+        self.raw = snapshot.storage.raw if snapshot else _RawObjects(pdf, data, compressed)
+        self.remaining = snapshot.storage.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.ownership.blanks if snapshot else set()
         self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.ownership.off_paths if snapshot else {}
@@ -6081,7 +6100,7 @@ class _FlatContent:
         self.profiles = set()
         if tags is not None and tags.strike is not None:
             tags.strike.verify(self)
-        elif snapshot is None or not snapshot.packed:
+        elif snapshot is None or not snapshot.storage.packed:
             self.raw.precheck_objstm_containers()
         if snapshot is not None:
             for ref in snapshot.nav.appearances:
