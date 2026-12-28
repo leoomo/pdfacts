@@ -761,86 +761,97 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-28 the post-1.0 development branch at `2b65cde1` (#525)
+On 2026-12-28 the post-1.0 development branch at `0ed9e035` (#543)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
 widgets. The other 42 comprise 14 encrypted files and 28 without
 fields. Constructed tests and modified inputs contribute no successes.
 
-| Call | At #389 | At #525 | Share of 62 at #525 |
+| Call | At #389 | At #543 | Share of 62 at #543 |
 | --- | ---: | ---: | ---: |
 | Default | 20 | 20 | 32.3% |
 | Explicit strict | 20 | 20 | 32.3% |
 | Compatible | 21 | 21 | 33.9% |
-| Static | 4 | 43 | 69.4% |
-| At least one call | 24 | 46 | 74.2% |
+| Static | 4 | 45 | 72.6% |
+| At least one call | 24 | 48 | 77.4% |
 
 Default, strict and compatible kept every output hash and refusal
 detail from #389. Static kept all four earlier output hashes.
-Of the 46 distinct successes, 18 worked in every mode, 25 only in
+Of the 48 distinct successes, 18 worked in every mode, 27 only in
 static, two in all modes except static and one only in compatible.
 Each mode makes a different commitment about artwork and interaction.
 A caller must choose which losses it accepts.
 
 ### Display and print
 
-All 104 successful calls repeated deterministically and reopened with
+All 106 successful calls repeated deterministically and reopened with
 the original page geometry and no remaining form or widgets. The gate
-compared 46 pairs of inert controls and checked the public RGB renderer
-on 63 distinct outputs. The ordinary modes retain one known discrepancy
+compared 48 pairs of inert controls and checked the public RGB renderer
+on 65 distinct outputs. The ordinary modes retain one known discrepancy
 in saved artwork. Its eight observations cover four scales and two views
 of one input, with a peak channel change of 84.
 
-The 43 static copies contain 170 pages. Display and PDFium print
+The 45 static copies contain 182 pages. Display and PDFium print
 comparisons gave the same totals below, counted once per view.
 The largest static change was one RGB channel level out of 255.
 
 | Scale | Pixels per view | Changed in saved artwork | Changed in generated outlines | Changed in blank or shared regions | Changed outside widgets |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 85,314,420 | 60 | 0 | 0 | 0 |
-| 1.5 | 191,746,815 | 790 | 0 | 0 | 0 |
-| 2 | 340,973,860 | 1,261 | 24 | 0 | 0 |
-| 3 | 766,965,685 | 2,648 | 213 | 0 | 0 |
+| 1 | 91,341,768 | 60 | 0 | 0 | 0 |
+| 1.5 | 205,300,536 | 800 | 0 | 0 | 0 |
+| 2 | 365,052,307 | 1,261 | 24 | 0 | 0 |
+| 3 | 821,141,734 | 2,667 | 289 | 0 | 0 |
 
-Hiding the 689 verified omissions in 17 separate input controls changed
+Hiding the 715 verified omissions in 19 separate input controls changed
 no pixels in either view. Four screen-only placements use a layer that
 a printer or viewer may ignore. These measurements cover the pinned
 renderer. Check the intended print path before distribution.
 
 ### What the static receipts recorded
 
-The copies removed 3,591 terminal fields and 4,010 widgets. They
-retained 50 links and 265 bookmarks. A total of 693 widgets had no
+The copies removed 3,764 terminal fields and 4,201 widgets. They
+retained 50 links and 276 bookmarks. A total of 837 widgets had no
 logical position on tagged pages. The copies preserve that limitation.
 
-- The writer generated 127 checkbox outlines and added a Form subtype
-  to three nonpainting markers. A saved appearance can differ from a
-  stored value. The gate checks the saved drawing.
-- The copies lost 3,124 live alternate names, 38 separate field
-  triggers and 411 widget script triggers. Eleven click bindings lost
-  34 hide or show instructions. No script or action was run.
+- The writer generated 163 checkbox outlines and added a Form subtype
+  to eight nonpainting markers and one drawing of a single space.
+  Four overlapping markers retained separate drawing calls. A saved
+  appearance can differ from a stored value. The gate checks the saved
+  drawing.
+- The copies lost 3,268 live alternate names, 38 separate field
+  triggers and 419 widget script triggers. Eleven click bindings lost
+  34 hide or show instructions. Twelve reset clicks with a total of 512
+  field exclusions and one document script were removed. The saved
+  view can differ from a view after scripts run. No action was run.
 - Other receipts account for 14 obsolete bookmarks, three unused
   field descriptions with three labels, two unused widget lists and
-  one empty form extension removed. Two isolated text positions were
-  preserved. No modification date was discarded in this cohort.
+  one empty form extension removed. Two widget modification dates were
+  discarded. The copies preserve two isolated text positions and 26
+  numbered decorations without a place in the reading order.
 
 ### Limits on this corpus
 
-All four calls refused 16 eligible originals. Nine distinct inputs
+All four calls refused 14 eligible originals. Nine distinct inputs
 meet independent exclusion conditions under the current rules. Three
 have usage rights signatures, two have empty signature fields, two
 exceed object or cross-reference limits, one has locked widgets and
 one has hidden populated widgets. These counts come from a separate
 read-only inventory. The first refusal can occur earlier in planning.
 
-Even if all seven other inputs passed, the ceiling under those exclusions
+Even if all five other inputs passed, the ceiling under those exclusions
 would be 53/62 (85.5%). Reaching 90% would require at least 56. This
-bound applies to this corpus and these protections. Remaining obstacles
-include screen-only pushbuttons, overprint, ambiguous structures and
-resource bindings, overlap and unsupported navigation. Keep the original
-when a copy would lose needed information. If the author can supply
-a corrected source, evaluate that file separately from this cohort.
+bound applies to this corpus and these protections. Two further originals
+have buttons visible only on screen. The other three involve overprint,
+unclaimed structure entries with ambiguous links, or an embedded file
+index alongside unsupported drawing conditions. These five cases are
+unresolved. The actual success rate may stay below this upper bound.
+
+Keep the original if interaction, digital signatures or the original
+reading structure matter. For an unsupported form, ask its author for
+a print-ready export or a corrected source with saved appearances.
+Check a new source separately from the fixed cohort. If exact colour
+separations matter, proof the output on the intended print path.
 
 ## Static form copy checks
 
