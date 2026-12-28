@@ -41,18 +41,22 @@ class FlattenForms:
     - `mode`: `"strict"` (the default) uses only existing normal appearances.
       `"compatible"` also permits drawing a missing normal Off state for
       a verified unchecked checkbox. The outline can differ from a viewer's.
-      `"static"` snapshots saved artwork on supported forms and removes
+      `"static"` uses saved artwork where present and removes
       verified text-field actions without running them. A verified
       local opening view, bookmarks and links can remain in the copy.
       Web links are still clickable. No link is followed.
 
-    Inspect `Edited.static_loss` and `Edited.removed_actions` before
-    sharing a static copy. The former counts lost form features and
+    Before sharing a static copy, inspect `Edited.static_loss`,
+    `Edited.generated_appearances` and `Edited.removed_actions`.
+    `Edited.static_loss` counts lost form features and
     lists field triggers, normalized markers and screen-only widgets. A verified
     empty text marker without a subtype keeps its bytes and placement
-    as a Form. Static mode never draws a missing checkbox Off state.
-    `Edited.removed_actions` lists widget triggers. Only
-    the saved appearance is painted. It can disagree with the field value
+    as a Form. A plain printable checkbox explicitly set to Off with
+    a missing normal Off drawing can receive a gray vector hairline
+    on its boundary. Print thickness depends on the device. Each such
+    input widget appears in `Edited.generated_appearances`.
+    `Edited.removed_actions` lists widget triggers.
+    Saved artwork can disagree with the field value
     or with what a viewer would show after formatting. A verified blank
     text widget without artwork leaves the page beneath it visible, even
     on supported packed inputs. Static copies lose interactive tooltips
@@ -357,6 +361,16 @@ def _unchecked(widget: Widget, rect: Rect) -> OffAppearance:
     )
 
 
+def _hairline(widget: Widget, rect: Rect) -> OffAppearance:
+    """PDFium's plain unchecked outline, in page coordinates after the graphics reset."""
+    box = (rect.x0, rect.y0, rect.x1, rect.y1)
+    if min(rect.width, rect.height) <= 2 or any(round(v, 6) != v for v in box):
+        raise _artwork_error(widget, "unusable unchecked checkbox rectangle")
+    size = (round(rect.width, 6), round(rect.height, 6))
+    data = b"q 0 w 0.666667 G " + _numbers(rect.x0 or 0, rect.y0 or 0, *size) + b" re S Q\n"
+    return OffAppearance(box, size, None, None, None, data)
+
+
 @dataclass(slots=True)
 class _FieldPlan:
     """Evidence from this terminal field's widgets, across all pages."""
@@ -406,6 +420,7 @@ def _selected(
     *,
     pressed_off: bool,
     compatible: bool,
+    static: bool,
     rect: Rect,
 ) -> tuple[AnnotationAppearance | OffAppearance | None, Name | None]:
     """Select the drawing and its button's On name without changing the field."""
@@ -438,8 +453,18 @@ def _selected(
         ):
             if compatible and len(widget.states) == 1 and not 1 <= len(widget.states[0].raw) <= 85:
                 raise _artwork_error(widget, "unsupported checkbox on name")
+            plain = (
+                static
+                and owner.field_flags == 0
+                and widget.annotation_flags == 4
+                and widget.border is None
+                and widget.border_colour is None
+                and widget.background_colour is None
+                and len(widget.states) == 1
+                and 1 <= len(widget.states[0].raw) <= 85
+            )
             if (
-                compatible
+                (compatible or plain)
                 and len(widget.states) == len(normal) == 1
                 and normal[0].state == widget.states[0]
                 and isinstance(normal[0].data, bytes)
@@ -452,7 +477,8 @@ def _selected(
                 # The sole On state must be a usable Form, never the source of ink.
                 row = normal[0]
                 _place(rect, AnnotationAppearance(ref=row.ref, bbox=row.bbox, matrix=row.matrix))
-                return _unchecked(widget, rect), widget.states[0]
+                drawing = _hairline(widget, rect) if static else _unchecked(widget, rect)
+                return drawing, widget.states[0]
             suffix = " (checkbox /AS /Off has no matching normal state)"
             if pressed_off:
                 suffix += " (the readable pressed Off stream cannot replace normal artwork)"
@@ -557,21 +583,38 @@ def _page(
             plan,
             pressed_off=widget.ref in pressed_off,
             compatible=compatible,
+            static=static,
             rect=rect,
         )
         # A pair may proceed only if both still require the writer's
         # blank-text proof. Keep every box for later painted neighbours.
         blank = art is None
+        # A device hairline straddles the boundary. Reserve a full user
+        # unit on every side, including on both sides of a neighbouring pair.
+        area = rect
+        if static and isinstance(art, OffAppearance):
+            area = Rect(rect.x0 - 1, rect.y0 - 1, rect.x1 + 1, rect.y1 + 1)
+            geometry = page.geometry
+            visible = geometry.visible_box
+            if (
+                geometry.rotation
+                or geometry.user_unit != 1
+                or area.x0 < visible.x0
+                or area.y0 < visible.y0
+                or area.x1 > visible.x1
+                or area.y1 > visible.y1
+            ):
+                raise _artwork_error(widget, "unsupported page or clearance for checkbox outline")
         if any(
             not (blank and earlier_blank)
-            and rect.x0 < b.x1
-            and b.x0 < rect.x1
-            and rect.y0 < b.y1
-            and b.y0 < rect.y1
+            and area.x0 < b.x1
+            and b.x0 < area.x1
+            and area.y0 < b.y1
+            and b.y0 < area.y1
             for b, earlier_blank in boxes
         ):
             raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
-        boxes.append((rect, blank))
+        boxes.append((area, blank))
         # A non-uniform checkbox group also needs evidence for the
         # unselected state. Reuse this page's bounded appearance read.
         checkbox = on if plan.owner.type is FieldType.CHECKBOX else None

@@ -505,7 +505,7 @@ and default are empty and all its widgets lack artwork and decoration,
 the same example can leave the underlying page visible there. See
 [Flattening blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-blank/docs/conventions.md#flattening-blank-text-fields)
 for the exact checks. A damaged appearance or a checkbox missing its
-`Off` stream still blocks flattening. Even an unchecked box can show
+`Off` stream blocks strict flattening. Even an unchecked box can show
 an outline.
 
 If you accept a newly drawn outline for a missing normal `Off` state,
@@ -555,6 +555,8 @@ for marker in loss.normalized_markers:
     print("marker", marker.page_index, marker.annotation_index)
 for widget in loss.screen_only_widgets:
     print("Screen only", widget.page_index, widget.annotation_index)
+for widget in result.generated_appearances:
+    print("New checkbox outline", widget.page_index, widget.annotation_index)
 for binding in loss.field_actions:
     print(binding.field.object_number, binding.field.generation, binding.event, binding.kind)
 for action in result.removed_actions:
@@ -569,6 +571,13 @@ names and widgets without logical links on tagged pages. The first loop
 identifies empty text markers that gained a Form subtype in the copy.
 They keep their placement, resources and stream bytes. The blank count
 includes only widgets omitted for lack of artwork.
+
+Static mode can draw a gray hairline along the boundary of a plain,
+printable checkbox explicitly set to `Off` when its normal Off artwork
+is missing. Check every position in `generated_appearances` even when
+the copy also reports removed actions. The interior stays transparent.
+The line thickness depends on the display or printer. Use strict
+flattening if every painted checkbox must have saved artwork.
 
 For a text widget with saved artwork and no annotation flags, static
 mode can keep the artwork visible on screen in a vector layer set to
@@ -594,8 +603,8 @@ after a viewer runs a formatter.
 The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-static-blank/docs/conventions.md#blank-text-in-static-copies)
 on supported packed forms. If a plain text widget has no artwork,
 no decoration and no text or default to paint, the page beneath stays
-visible. Its removed actions still appear in the receipt. A missing
-checkbox drawing or an unverified text field stops the entire operation.
+visible. Its removed actions still appear in the receipt. An ambiguous
+checkbox state or an unverified text field stops the entire operation.
 
 **Static copies lose tooltips and field accessibility labels.** Alternate
 names (`/TU`) contribute only a count. Keep the interactive original

@@ -606,7 +606,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     expected = {
         "fields": len(input_fields),
         "widgets": inventory["widgets"],
-        "blank_widgets": inventory["blanks"],
+        # verify_placements has independently matched every generated
+        # identity to a missing normal Off and the exact printed stroke.
+        "blank_widgets": inventory["blanks"] - len(answer.generated_appearances),
         "alternate_names": inventory["tooltips"],
         "retained_links": link_count(answer.data),
         "retained_bookmarks": len(after_items),
@@ -1100,9 +1102,10 @@ def _overlay_slots(data: bytes, pages: list[dict[int, str]]) -> None:
                 page.close()
 
 
-def verify_overlay(data: bytes) -> set[tuple[int, int]]:
-    """Check full names in memory and return slots without saved appearances."""
+def verify_overlay(data: bytes, generated=frozenset()) -> set[tuple[int, int]]:
+    """Resolve the generated slots again after inerting. Only omitted text is blank."""
     blanks = set()
+    pending = set(generated)
     with pdfacts.open(data) as doc:
         fields = pdfacts.fields(doc)
         if not isinstance(fields, tuple) or not fields:
@@ -1139,13 +1142,27 @@ def verify_overlay(data: bytes) -> set[tuple[int, int]]:
                     or slot in slots
                 ):
                     raise VerificationError("inconsistent overlay field identity")
-                if widget.appearance is None:
+                if (index, slot) in pending:
+                    if (
+                        field.type is not pdfacts.FieldType.CHECKBOX
+                        or widget.appearance is not None
+                        or not isinstance(widget.state, pdfacts.Name)
+                        or widget.state.raw != b"Off"
+                        or widget.annotation_flags != 4
+                    ):
+                        raise VerificationError("inconsistent generated checkbox")
+                    pending.remove((index, slot))
+                elif widget.appearance is None:
+                    if field.type is not pdfacts.FieldType.TEXT:
+                        raise VerificationError("missing generated checkbox receipt")
                     blanks.add((index, slot))
                 claimed.add(field.ref)
                 slots[slot] = field.name
             pages.append(slots)
         if claimed != owners.keys():
             raise VerificationError("unclaimed overlay field identity")
+        if pending:
+            raise VerificationError("unknown generated checkbox")
     _overlay_slots(data, pages)
     return blanks
 
@@ -1248,7 +1265,7 @@ def _hidden_blanks(data: bytes, slots: set[tuple[int, int]]) -> bytes:
         return _save_control(pdf)
 
 
-def _print_control(data, screen, blanks):
+def _print_control(data, screen, blanks, generated=frozenset()):
     """Hide only the approved screen slots. Keep the rest of the overlay active."""
     inert_walk(data)
     page_facts(data, screen)
@@ -1277,7 +1294,7 @@ def _print_control(data, screen, blanks):
         if not found or found != screen:
             raise VerificationError("inconsistent print control slots")
         control = _save_control(pdf)
-    if verify_overlay(control) != blanks:
+    if verify_overlay(control, generated) != blanks:
         raise VerificationError("print control changed widget slots")
     return control
 
@@ -1289,17 +1306,18 @@ def compare_omissions(
     *,
     screen=frozenset(),
     print_control=None,
+    generated=frozenset(),
 ) -> dict:
     """Measure the joint visible contribution of omitted widgets in each scene."""
     inert_walk(data)
     facts = page_facts(data, screen)
     hidden = _hidden_blanks(data, slots)
-    if verify_overlay(hidden) != slots:
+    if verify_overlay(hidden, generated) != slots:
         raise VerificationError("omission control changed widget slots")
     print_hidden = hidden
     if print_control is not None:
         print_hidden = _hidden_blanks(print_control, slots)
-        if verify_overlay(print_hidden) != slots:
+        if verify_overlay(print_hidden, generated) != slots:
             raise VerificationError("print omission control changed widget slots")
     affected = sorted({i for i, _ in slots})
     results = {"widgets": len(slots), "pages": len(affected)}
@@ -1323,7 +1341,8 @@ def compare_omissions(
                         raise VerificationError("omission control render shape mismatch")
                     height, width = before.shape[:2]
                     geometry = original.pages[index].geometry
-                    blank = masks(facts[index], set(), width, height, geometry)["blank"]
+                    drawn = {pos for page, pos in generated if page == index}
+                    blank = masks(facts[index], drawn, width, height, geometry)["blank"]
                     changed = (before != after).any(axis=2)
                     counts["pages"] += 1
                     counts["pixels"] += int(changed.size)
@@ -1358,6 +1377,7 @@ def compare_visual(
     scales: Sequence[float],
     *,
     print_control=None,
+    hairlines=False,
 ) -> dict:
     """Keep the original display overlay, with a separate verified print scene when needed."""
     results = {}
@@ -1379,6 +1399,10 @@ def compare_visual(
             for region in ("outside", "blank", "public difference", "shared changed"):
                 if counts[region]:
                     failures.append(f"{label}: {region} on {counts[region]} pixels")
+            if hairlines and counts.get("drawn max channel", 0) > 1:
+                failures.append(
+                    f"{label}: generated outline differs by more than one channel level"
+                )
             if counts["saved"] and counts["max channel"] > 1:
                 findings.append(
                     f"{label}: saved artwork differs on {counts['saved']} pixels,"
@@ -1474,12 +1498,24 @@ def _measure_view(
                     counts["public difference"] += _public_difference(
                         copy.pages[index], after, scale
                     )
-                shared = regions["blank"] & regions["paint"]
+                shared = (regions["blank"] & regions["paint"]) | (
+                    regions["drawn"] & (regions["blank"] | regions["paint"])
+                )
                 counts["shared mask"] += int(shared.sum())
                 counts["shared changed"] += int((shared & changed).sum())
                 counts["blank region"] += int(regions["blank"].sum())
                 counts["blank"] += int((regions["blank"] & changed).sum())
                 counts["drawn"] += int((regions["drawn"] & changed).sum())
+                if generated[index]:
+                    mask = regions["drawn"]
+                    counts["drawn max channel"] = max(
+                        counts["drawn max channel"],
+                        int(
+                            np.abs(
+                                before[mask].astype(np.int16) - after[mask].astype(np.int16)
+                            ).max(initial=0)
+                        ),
+                    )
                 counts["saved"] += int((regions["paint"] & changed).sum())
                 counts["outside"] += int((regions["outside"] & changed).sum())
     return totals
@@ -1936,10 +1972,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 screen = set()
                 print_control = None
                 if mode == "static":
-                    blanks = verify_overlay(original_control)
+                    drawn = {(i, j) for i, j, _, _ in record["generated"]}
+                    blanks = verify_overlay(original_control, drawn)
                     screen = {(i, j) for i, j, _, _ in record["loss"]["screen_only_widgets"]}
                     if screen:
-                        print_control = _print_control(original_control, screen, blanks)
+                        print_control = _print_control(original_control, screen, blanks, drawn)
                     if len(blanks) != record.get("loss", {}).get("blank_widgets"):
                         raise VerificationError("inconsistent omission count")
                     if blanks:
@@ -1949,6 +1986,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             scales,
                             screen=screen,
                             print_control=print_control,
+                            generated=drawn,
                         )
                         receipt["omissions"][key] = report
                         _check_omissions(report, blanks, scales)
@@ -2014,6 +2052,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     generated,
                     scales,
                     print_control=print_control,
+                    hairlines=mode == "static",
                 )
             except VerificationError as error:
                 if cached is not None:

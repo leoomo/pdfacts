@@ -72,6 +72,7 @@ from pdfacts.backends.protocols import (
     FlatPage,
     Flattened,
     FlatWidget,
+    HairlineBinding,
     KidEntry,
     Kids,
     NavigationAction,
@@ -1422,9 +1423,12 @@ class QpdfDocument:
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
-            for item, art in written.generated:
-                page = pdf.get_object(pages[item.page])
-                _saved_off(_resources_of(page)[0], item.key, art)
+            if written.static is not None:
+                _saved_hairlines(pdf, pages, written.generated)
+            else:
+                for item, art in written.generated:
+                    page = pdf.get_object(pages[item.page])
+                    _saved_off(_resources_of(page)[0], item.key, art)
             graph.structure(pdf.Root)
             graph.receipts(pdf, written.static, written.normalized, written.generated, tags)
             for item in written.normalized:
@@ -3191,9 +3195,13 @@ class _FlatGraph(_FormResources):
     def receipts(self, pdf, evidence: StaticEvidence | None, markers, generated, tags):
         """Freeze evidence the output alone cannot reconstruct after widget removal."""
         # The feature plan checks each input slot and drawing in page order.
-        # Bind the fresh resource names in that order too, even for equal ink.
-        # Their bytes are already charged in the page resource dictionary.
+        # Bind each direct stroke's input slot and byte interval or each
+        # compatible Form's resource name, even for identical drawings.
         for item, _ in generated:
+            if evidence is not None:
+                _static_check(isinstance(item, HairlineBinding))
+                self._bytes(b"Hairline", str(tuple(item)).encode("ascii"))
+                continue
             name = item.key.encode("ascii")
             self.digest.update(b"GeneratedOff" + len(name).to_bytes(4) + name)
         if evidence is None:
@@ -3926,6 +3934,13 @@ class _StaticOwnership:
             self.widget_lists.add(tuple(members))
 
     def _unused_state(self, widget):
+        if widget.generated is not None:
+            # Only the single unused On key. The button walk must match
+            # every written and resolved map, including the other views.
+            on = widget.checkbox_on
+            _static_check(on and 1 <= len(on) <= 85)
+            self.off_paths[widget.widget] = (b"/AP", _STATIC_STATES, _StaticStateKey(on))
+            return
         # The placement reader has already selected /Off and required two
         # named normal states. Only the unused key may have escaped spaces
         # or opaque bytes. Never use a display string to match those bytes.
@@ -6116,6 +6131,39 @@ def _off_decoration(child, written, raw, art):
         _off_check(art.border is None)
 
 
+def _saved_hairlines(pdf, pages, generated):
+    """Read each already bounded placement suffix once, at the planned intervals."""
+    failure = "generated checkbox outline differs from plan"
+    previous = -1
+    for item, art in generated:
+        _off_check(
+            isinstance(item, HairlineBinding)
+            and 0 <= item.page < len(pages)
+            and previous <= item.page
+            and type(item.start) is int
+            and type(item.end) is int,
+            failure,
+        )
+        if item.page != previous:
+            previous = item.page
+            contents = pdf.get_object(pages[item.page]).get("/Contents")
+            _off_check(isinstance(contents, pikepdf.Array) and len(contents) >= 2, failure)
+            suffix = contents[-1]
+            _off_check(isinstance(suffix, pikepdf.Stream) and "/Filter" not in suffix, failure)
+            length = _integer(suffix.get("/Length"))
+            _off_check(length is not None and 0 < length <= 8 * 1024 * 1024, failure)
+            data = suffix.read_raw_bytes()
+            _off_check(len(data) == length and data.startswith(b"\nn Q\n"), failure)
+            end = len(b"\nn Q\n")
+        _off_check(
+            end <= item.start < item.end <= len(data)
+            and item.end - item.start == len(art.data)
+            and data[item.start : item.end] == art.data,
+            failure,
+        )
+        end = item.end
+
+
 def _saved_off(resources, key, art):
     """Check the actual saved binding against the independent feature plan."""
     objects = resources.get("/XObject")
@@ -6533,7 +6581,7 @@ class _FlatContent:
         form = root.AcroForm
         catalog = self.raw.dict_at(root.objgen)
         written = _unwrap_dict(catalog.get(b"/AcroForm"), form, self.raw)
-        _off_keys(form, written, {k.encode() for k in _FORM_KEYS})
+        _off_keys(form, written, {k.encode() for k in self.form_keys or _FORM_KEYS})
         roots = _off_array(self.raw, written.get(b"/Fields"), form.Fields)
         _off_check([_strict_ref_pair(r) for r in roots] == [f.objgen for f in form.Fields])
         owners = {w.owner for p in pages for w in p.widgets if w.generated is not None}
@@ -6556,7 +6604,8 @@ class _FlatContent:
         merged = field.objgen in members
         if merged:
             on = members[field.objgen].checkbox_on
-            parent = self.raw.value_at(field.objgen, off_path=(b"/AP", b"/N", on))
+            path = self.static_off_paths.get(field.objgen, (b"/AP", b"/N", on))
+            parent = self.raw.value_at(field.objgen, off_path=path)
             _off_keys(field, parent, _OFF_FIELD | _OFF_WIDGET)
             children = (field,)
         else:
@@ -6584,7 +6633,7 @@ class _FlatContent:
             member = members[child.objgen]
             written = parent
             if not merged:
-                path = (b"/AP", b"/N", member.checkbox_on)
+                path = self.static_off_paths.get(child.objgen, (b"/AP", b"/N", member.checkbox_on))
                 written = self.raw.value_at(child.objgen, off_path=path)
                 _off_keys(child, written, _OFF_WIDGET | {b"/Parent", b"/FT", b"/Ff", b"/V"})
                 _off_check(
@@ -6601,9 +6650,20 @@ class _FlatContent:
                 _off_check(_strict_ref_pair(written[b"/P"]) == child.P.objgen)
             if member.generated is not None:
                 _off_decoration(child, written, self.raw, member.generated)
+                if self.static:
+                    # The float view alone can hide a finer decimal in the input.
+                    _off_check(
+                        b"/BS" not in written
+                        and _integer(child.F) == 4
+                        and _integer(field.get("/Ff", 0)) == 0
+                        and tuple(child.Rect)
+                        == tuple(Decimal(str(v)) for v in member.generated.rect)
+                        and isinstance(written.get(b"/AP"), dict)
+                        and isinstance(written[b"/AP"].get(b"/N"), dict)
+                    )
             self._off(child, written, member)
 
-    def _other_bindings(self, ap, raw_ap):
+    def _other_bindings(self, ap, raw_ap, on):
         _off_keys(ap, raw_ap, {b"/N", b"/D", b"/R"})
         # A hidden null or dangling reference is damage. Check only
         # bindings here. No alternate drawing supplies the normal state.
@@ -6611,6 +6671,15 @@ class _FlatContent:
             if key not in ap:
                 continue
             entry, obj = raw_ap[key.encode()], ap[key]
+            if self.static:
+                _off_check(
+                    isinstance(entry, dict)
+                    and 1 <= len(entry) <= 2
+                    and entry.keys() <= {b"/Off", b"/" + on}
+                    and isinstance(obj, pikepdf.Dictionary)
+                    and len({v.objgen for _, v in obj.items() if isinstance(v, pikepdf.Stream)})
+                    == len(entry)
+                )
             if isinstance(obj, pikepdf.Stream):
                 _off_check(_strict_ref_pair(entry) == obj.objgen)
                 continue
@@ -6620,9 +6689,10 @@ class _FlatContent:
             self.work -= len(entries)
             _off_check(self.work >= 0)
             for name, stream in obj.items():
+                raw_key = _static_key(name) if self.static else _pdf_name_key_bytes(name)
                 _off_check(
                     isinstance(stream, pikepdf.Stream)
-                    and _strict_ref_pair(entries.get(_pdf_name_key_bytes(name))) == stream.objgen
+                    and _strict_ref_pair(entries.get(raw_key)) == stream.objgen
                 )
 
     def _off(self, child, written, member):
@@ -6640,7 +6710,7 @@ class _FlatContent:
         if member.generated is None:
             expected[b"/Off"] = member.stream
         else:
-            self._other_bindings(ap, raw_ap)
+            self._other_bindings(ap, raw_ap, member.checkbox_on)
         if (
             written.get(b"/AS") != b"/Off"
             or _name_or_none(child.get("/AS")) != b"Off"
@@ -6678,6 +6748,9 @@ class _FlatContent:
     def draw_off(self, art):
         self.remaining -= len(art.data)
         _off_check(self.remaining >= 0, "excessive generated checkbox content")
+        if self.static:
+            self.check(art.data, None)
+            return None
         form = self.pdf.make_stream(art.data)
         form.Type = pikepdf.Name.XObject
         form.Subtype = pikepdf.Name.Form
@@ -6758,7 +6831,7 @@ class _FlatContent:
                 break
             node = node.Parent
 
-    def page(self, page, resources, *, placing=False, saved=None):
+    def page(self, page, resources, *, placing=False, saved=None, hairlines=False):
         # A null nearer the page stops PDFium's lookup. QPDF skips
         # it, so copying the latter's inherited dictionary could reveal
         # a drawing the original page never made.
@@ -6768,6 +6841,15 @@ class _FlatContent:
             profile = self._group(page, written)
         _check_written_contents(written, page, self.raw)
         raw_res = _raw_top(page, resources, self.raw, reject_null=True).raw_res
+        if hairlines and b"/ColorSpace" in raw_res:
+            spaces = resources.get("/ColorSpace")
+            _off_check(isinstance(spaces, pikepdf.Dictionary))
+            entries = _unwrap_dict(raw_res[b"/ColorSpace"], spaces, self.raw)
+            _off_check(
+                isinstance(entries, dict)
+                and not entries.keys() & {b"/DefaultGray", b"/DefaultRGB", b"/DefaultCMYK"},
+                "unsupported colour space defaults",
+            )
         group, xobjects = _raw_group(raw_res, resources, self.raw)
         if group is not None:
             if not isinstance(group, dict) or not isinstance(xobjects, pikepdf.Dictionary):
@@ -6952,7 +7034,7 @@ class _FlatContent:
         self.check(data, stream.Resources, form=stream)
 
     def appearance(self, annot, placement, profile, page_index):
-        """Resolve the plan to a drawable stream, or a verified omission."""
+        """Resolve a saved Form, compatible frame, direct stroke or verified omission."""
         if placement.generated is not None:
             _off_check(profile is None, "generated checkbox on a transparency group page")
             return self.draw_off(placement.generated), False
@@ -7000,7 +7082,7 @@ class _FlatContent:
         """Check the selected object before copying it or freezing the page graph."""
         stream, normalize = self.appearance(annot, widget, profile, page_index)
         failure = "resolved artwork differs from the widget plan"
-        if widget.artwork is None:
+        if widget.artwork is None or (self.static and widget.generated is not None):
             _static_check(stream is None and not normalize, failure)
             return None, False
         _static_check(isinstance(stream, pikepdf.Stream), failure)
@@ -7441,7 +7523,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         or (syntax.tags is None and "/StructParents" in page)
     ):
         raise EngineFailure(FailureKind.FORMAT, "unverifiable page resources or layering")
-    streams, profile = syntax.page(page, resources, placing=True)
+    hairlines = syntax.static and any(w.generated is not None for w in plan.widgets)
+    streams, profile = syntax.page(page, resources, placing=True, hairlines=hairlines)
     placed = []
     xobjects = resources.get("/XObject", pikepdf.Dictionary())
     if not isinstance(xobjects, pikepdf.Dictionary):
@@ -7514,8 +7597,15 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             commands.extend(b"/OC /PdfactsScreen BDC\n")
         operands = _placement_operands(annot, stream, placement)
         if stream is None:
+            if placement.generated is not None:
+                drawing = placement.generated
+                _off_check(syntax.static and placement.placement.target == drawing.rect)
+                start = len(commands)
+                commands.extend(drawing.data)
+                binding = HairlineBinding(page_index, index, placement.widget, start, len(commands))
+                syntax.generated.append((binding, drawing))
             if marked:
-                # The verified empty widget keeps its place but paints nothing.
+                # Both direct strokes and verified blanks keep the logical slot.
                 commands.extend(b"EMC\n")
             continue
         while (key := f"/PdfactsW{number}") in added:

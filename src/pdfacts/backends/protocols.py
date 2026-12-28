@@ -314,13 +314,23 @@ class AppearanceBinding(NamedTuple):
     key: str
 
 
+class HairlineBinding(NamedTuple):
+    """An input widget and its exact byte interval in the page suffix."""
+
+    page: int
+    annotation: int
+    widget: tuple[int, int]
+    start: int
+    end: int
+
+
 @dataclass(frozen=True, slots=True)
 class Flattened:
     data: bytes = field(repr=False)
     expected: bytes
     # Page index and placement names, independent of save-time object numbers.
     grouped: tuple[tuple[int, tuple[str, ...]], ...]
-    generated: tuple[tuple[AppearanceBinding, OffAppearance], ...] = ()
+    generated: tuple[tuple[AppearanceBinding | HairlineBinding, OffAppearance], ...] = ()
     # Structure-only annotation key, page index and original marked-content ID.
     retained: tuple[int, int, int] | None = None
     # None outside static mode. An empty static plan still requires verification.

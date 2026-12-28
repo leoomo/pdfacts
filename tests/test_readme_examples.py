@@ -378,6 +378,15 @@ def test_static_copy_example(capsys, blank):
     assert names["preview"].width == 200
 
 
+def test_static_copy_example_with_hairline(capsys):
+    from test_flatten_compatible import REF, missing
+
+    names = continued(block_with(STATIC), build(missing(), 1))
+    assert names["result"].generated_appearances == (REF,)
+    assert capsys.readouterr().out == "2 2 1 0 0\nNew checkbox outline 0 2\n"
+    assert names["preview"].width == 280
+
+
 def test_static_copy_example_with_empty_extension(capsys):
     from test_flatten_static import form
 

@@ -123,6 +123,12 @@ may break callers.
   lists the affected input widgets. Readers that ignore layer print
   settings may print them.
 
+- Static snapshots can draw a gray device hairline for a verified
+  unchecked, undecorated checkbox missing its normal Off artwork
+  (#482). Check `Edited.generated_appearances` for the input widgets,
+  even on a copy reporting removed actions. Printed thickness depends
+  on the device. Strict and compatible modes keep their previous behavior.
+
 - Static snapshots can retain HTTP and HTTPS page links with verified
   UTF-8 Latin domains (#473). The links remain clickable and their
   original bytes survive. The writer never follows them.
