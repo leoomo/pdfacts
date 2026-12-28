@@ -153,31 +153,60 @@ def logical_elements(tree):
 
 
 def _parents(tree):
-    """Read both branched source number trees and flat saved ones."""
-    entries = {}
-    pending = [(tree.ParentTree, 0)]
+    """Validate the written order and subtree endpoints before indexing the pairs."""
+    if tree is None:
+        return {}
+    pairs = []
     remaining = 131072
-    while pending:
-        node, depth = pending.pop()
+    seen = set()
+
+    def increasing(key):
         _require(
-            isinstance(node, qpdf_engine.Dictionary)
-            and depth <= 16
-            and ("/Nums" in node) != ("/Kids" in node),
+            type(key) is int and 0 <= key < 2**31 and (not pairs or key > pairs[-1][0]),
+            "invalid parent key order",
+        )
+
+    def visit(node, depth):
+        nonlocal remaining
+        _require(
+            depth <= 16
+            and isinstance(node, qpdf_engine.Dictionary)
+            and (not depth or node.is_indirect)
+            and node.objgen not in seen
+            and len(node) <= 2
+            and ("/Nums" in node) != ("/Kids" in node)
+            and set(node.keys()) <= {"/Nums", "/Kids", "/Limits"},
             "ambiguous parent tree",
         )
+        seen.add(node.objgen)
         values = node.Nums if "/Nums" in node else node.Kids
         _require(isinstance(values, qpdf_engine.Array) and len(values), "invalid parent entries")
         remaining -= 1 + len(values)
         _require(remaining >= 0, "excessive parent tree")
-        if "/Kids" in node:
-            pending.extend((child, depth + 1) for child in values)
-            continue
-        _require(len(values) % 2 == 0, "odd parent tree entries")
-        for i in range(0, len(values), 2):
-            key = values[i]
-            _require(type(key) is int and key not in entries, "ambiguous parent key")
-            entries[key] = values[i + 1]
-    return entries
+        start = len(pairs)
+        if "/Nums" in node:
+            _require(len(values) % 2 == 0, "odd parent tree entries")
+            for i in range(0, len(values), 2):
+                key = values[i]
+                increasing(key)
+                pairs.append((key, values[i + 1]))
+        else:
+            for child in values:
+                visit(child, depth + 1)
+        if depth or "/Limits" in node:
+            bounds = node.get("/Limits")
+            _require(
+                isinstance(bounds, qpdf_engine.Array)
+                and len(bounds) == 2
+                and all(type(n) is int for n in bounds)
+                and tuple(bounds) == (pairs[start][0], pairs[-1][0]),
+                "inconsistent parent limits",
+            )
+
+    visit(tree.get("/ParentTree"), 0)
+    if "/ParentTreeNextKey" in tree:
+        increasing(tree.ParentTreeNextKey)
+    return dict(pairs)
 
 
 def _logical_marks(elements, anchors, rows):
@@ -232,12 +261,11 @@ def _artifact_mark(tree, page, owner, tag, props, mcid):
     )
 
 
-def _page_marks(pdf):
+def _page_marks(pdf, rows):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
         return {}, {}, {}, (), set()
-    rows = _parents(tree)
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
     anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
@@ -414,7 +442,7 @@ def _reading_metadata(pdf, tree, elements, detached, anchors, links):
     return positions, tuple(detached), tuple(links), fingerprint(tuple(roots), anchors=anchors)
 
 
-def _placement_marks(src, dst):
+def _placement_marks(src, dst, before, after):
     """Join original widget references to saved marks by logical slot, never by paint order."""
     pages = []
     for index, page in enumerate(src.pages):
@@ -427,9 +455,9 @@ def _placement_marks(src, dst):
             pages.append((index, tagged))
     if not pages:
         return {}
+    _require(before and after, "missing widget parent tree")
     original = src.Root.StructTreeRoot
     saved = dst.Root.StructTreeRoot
-    before, after = _parents(original), _parents(saved)
     retained = dict(logical_elements(saved))
     slots = {}
     for path, owner, position, item in _object_references(logical_elements(original)):
@@ -790,10 +818,15 @@ def verify_placements(data, answer):
         ) as dst,
     ):
         _require(len(src.pages) == len(dst.pages), "page count changed")
-        marks = _placement_marks(src, dst)
+        source_rows = _parents(src.Root.get("/StructTreeRoot"))
+        saved_rows = _parents(dst.Root.get("/StructTreeRoot"))
+        _require(len(saved_rows) <= 2048, "excessive saved parent tree")
+        marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
-        holes, slots, original, metadata, artifacts = _page_marks(src)
-        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts = _page_marks(dst)
+        holes, slots, original, metadata, artifacts = _page_marks(src, source_rows)
+        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts = _page_marks(
+            dst, saved_rows
+        )
         _require(holes == saved_holes, "changed unused parent slots")
         _require(slots == saved_slots, "changed isolated text slots")
         _require(artifacts == saved_artifacts, "changed unowned artifact positions")
