@@ -3170,6 +3170,25 @@ A retained opening view has no removal entry.
   visibility, overlap, warning, budget and deadline rules still apply.
   Any disagreement discards the whole result.
 
+### Terminal names in static copies
+
+The post-1.0 draft (#468) extends the printable-name requirement for
+static copies only, including forms with verified blank widgets. A
+decoded terminal component may contain one control from U+0001 through
+U+0017, after at least one character. Ancestors must be printable.
+Keep rejecting NUL, U+FFFD, unknown names and duplicate full names.
+
+When any name needs this extension, require every component to contain
+a non-whitespace character. Check the original qualified name and the
+spellings obtained by dropping the control, replacing it with a space,
+or truncating at the control. Also check the trimmed spaced and truncated
+names, including outer spaces on printable names. A truncated full name
+must still contain a non-whitespace character. A spelling can repeat
+within one terminal, never across terminals. Shared widgets still refer
+to a single field. This check neither renames a field nor places its name
+in a receipt. Forms with printable names throughout keep the existing
+comparison. The default, strict and compatible calls are unchanged.
+
 ### Revisions in static copies
 
 The post-1.0 development branch (#392) extends the packed input rules

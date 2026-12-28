@@ -118,6 +118,11 @@ may break callers.
   field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
   triggers still use `Edited.removed_actions`. Other modes are unchanged.
 
+- Static snapshots can accept one verified control character in a
+  terminal field name (#468). If dropping it, replacing it with a space
+  or truncating the name could alias another field, the copy is refused.
+  The original names and all three ordinary modes are unchanged.
+
 - Static copies verify supported incremental saves and use only the
   current field appearances and action bindings (#392). Keep the
   original to retain its history.

@@ -583,6 +583,62 @@ def _page(
     return FlatPage(_ref(page.ref), count, tuple(result))
 
 
+def _name_spellings(owner: Field) -> set[str]:
+    """Identity checks only. Never change what the reader or writer sees."""
+    name = owner.name
+    parts = owner.partial_names
+    if not isinstance(name, str) or not isinstance(parts, tuple) or not parts:
+        return set()
+    if (
+        any(not part.strip() for part in parts)
+        or any(not part.isprintable() for part in parts[:-1])
+        or name != ".".join(parts)
+    ):
+        return set()
+    if name.isprintable():
+        return {name, name.strip()}
+    # A nonempty ancestor must not mask a missing terminal after truncation.
+    leaf = parts[-1]
+    index = next(i for i, c in enumerate(leaf) if not c.isprintable())
+    before, control, after = leaf[:index], leaf[index], leaf[index + 1 :]
+    prefix = name[: -len(leaf)] + before
+    if (
+        not before
+        or not prefix.strip()
+        or not "\x01" <= control <= "\x17"
+        or not after.isprintable()
+    ):
+        return set()
+    spaced = prefix + " " + after
+    return {name, prefix, prefix.strip(), prefix + after, spaced, spaced.strip()}
+
+
+def _distinct_names(found: tuple[Field, ...], *, static: bool) -> bool:
+    # PDFium can source a value from another field with the same name.
+    # It also drops invalid UTF-8 bytes that the reader reports as U+FFFD.
+    distinct = set()
+    controls = False
+    for owner in found:
+        name = owner.name
+        if not isinstance(name, str) or not name or "\ufffd" in name or name in distinct:
+            return False
+        distinct.add(name)
+        if not name.isprintable():
+            if not static:
+                return False
+            controls = True
+    if controls:
+        # Only the extension requires the stronger cross-spelling check.
+        # A terminal can alias itself, but never a different terminal.
+        distinct.clear()
+        for owner in found:
+            spellings = _name_spellings(owner)
+            if not spellings or not distinct.isdisjoint(spellings):
+                return False
+            distinct.update(spellings)
+    return True
+
+
 def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     _ready(doc)
     static = mode == "static"
@@ -619,24 +675,13 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     if any(plan.blank and (plan.saved or plan.generated) for plan in plans):
         raise FlattenFailedError(detail="mixed present and absent text appearances")
     blank = any(plan.blank for plan in plans)
-    if static or blank or any(plan.generated for plan in plans):
-        # PDFium can source a value from another field with the same name.
-        # In particular it drops invalid UTF-8 bytes that we report as U+FFFD.
-        distinct = set()
-        for field in found:
-            name = field.name
-            if (
-                not isinstance(name, str)
-                or not name
-                or not name.isprintable()
-                or "\ufffd" in name
-                or name in distinct
-            ):
-                if static:
-                    raise FlattenFailedError(detail="ambiguous names in static copy")
-                reason = "with blank text" if blank else "requiring checkbox artwork"
-                raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
-            distinct.add(name)
+    if (static or blank or any(plan.generated for plan in plans)) and not _distinct_names(
+        found, static=static
+    ):
+        if static:
+            raise FlattenFailedError(detail="ambiguous names in static copy")
+        reason = "with blank text" if blank else "requiring checkbox artwork"
+        raise FlattenFailedError(detail=f"ambiguous names on a form {reason}")
     for plan in plans:
         plan.check(static)
     return pages
