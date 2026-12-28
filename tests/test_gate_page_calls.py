@@ -1,0 +1,76 @@
+"""Page-space checks on synthetic forms. No rendering or actions."""
+
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import pdfacts as p
+from synthetic.builder import build
+from test_flatten_compatible import missing
+from test_flatten_forms import _objects
+from test_flatten_static import form
+from test_flatten_static_blank import objects
+from test_static_marker_integration import slots
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "gates"))
+import static_acceptance as gate  # noqa: E402
+
+
+def offset():
+    source = form(actions=False)
+    source[7] = source[7].replace(b"/BBox", b"/Matrix [1 0 0 1 20 0] /BBox")
+    return source
+
+
+@pytest.mark.parametrize(
+    "make,mode,old,new",
+    [
+        (slots, "static", b"40 10 cm /PdfactsW0", b"41 10 cm /PdfactsW0"),
+        # The original marker is still a page resource, now unused.
+        (slots, "static", b"40 10 cm /PdfactsW0", b"40 10 cm /PdfactsW1"),
+        (slots, "static", b"/Courier", b"/Symbol "),
+        (objects, "static", b"10 10 cm /PdfactsW0", b"50 10 cm /PdfactsW0"),
+        (missing, "compatible", b"80 10 cm /PdfactsW0", b"81 10 cm /PdfactsW0"),
+        (_objects, "strict", b"4 0 0 3 20 10 cm", b"4 0 0 3 10 20 cm"),
+        (_objects, "default", b"2 0 0 2 50 20 cm", b"2 0 0 2 50 21 cm"),
+        (_objects, "strict", b"20 10 cm /PdfactsW1", b"20 10 cm /PdfactsW0"),
+        (_objects, "strict", b"0.8 g", b"0.9 g"),
+        (_objects, "strict", b"1 rg 10 20", b"0 rg 10 20"),
+        # A reflection has the same enclosing rectangle.
+        (offset, "strict", b"1 0 0 1 -10 10 cm", b"-1 0 0 1 50 10 cm"),
+        (slots, "static", b"q 1 0 0 1 40 10 cm /PdfactsW0 Do Q", b" " * 34),
+    ],
+)
+def test_wrong_copy_fails_even_when_replay_is_identical(monkeypatch, make, mode, old, new):
+    data = build(make(), 1)
+    apply = p.EditSession.apply
+
+    def change(self):
+        result = apply(self)
+        assert result.data.count(old) == 1 and len(old) == len(new)
+        return replace(result, data=result.data.replace(old, new))
+
+    monkeypatch.setattr(p.EditSession, "apply", change)
+    record = gate.run_mode(data, mode)
+    assert record["outcome"] == "success"
+    assert record["verifications"] and "placement" in record["verifications"][0]
+
+
+@pytest.mark.parametrize(
+    "make,mode",
+    [(slots, "static"), (objects, "static"), (missing, "compatible"), (_objects, "strict")],
+)
+def test_every_placement_checked_including_shared_and_normalized_forms(make, mode):
+    result = gate.run_mode(build(make(), 1), mode)
+    assert result["outcome"] == "success" and not result["verifications"]
+
+
+@pytest.mark.parametrize("matrix", [b"-1 0 0 1 0 0", b"1 0 -1 1 0 0", b"3 0 0 2 0 0"])
+def test_check_the_form_transform_before_the_placement(matrix):
+    source = form(actions=False)
+    source[5] = source[5].replace(b"10 10 30 30", b"30 30 10 10")
+    source[7] = source[7].replace(b"/BBox", b"/Matrix [" + matrix + b"] /BBox")
+    result = gate.run_mode(build(source, 1), "static")
+    assert result["outcome"] == "success" and not result["verifications"]
