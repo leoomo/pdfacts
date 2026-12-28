@@ -542,6 +542,14 @@ the full frame peak in `max channel` and the two artwork peaks in
 zero exactly when no pixel changed there. Only the saved region's
 own peak determines a saved-artwork finding.
 
+When a fully accepted run has static copies, the console also totals
+each `StaticLoss` field once per successful static input. Position lists
+contribute their lengths. Generated appearances, widget script triggers,
+Hide clicks and their hide or show steps, ResetForm clicks and their
+excluded fields are separate counts. Field triggers and document scripts
+stay in their own receipt fields. These totals use fixed labels and
+counts only. They do not change the private receipt or any comparison.
+
 For a diagnostic run, `--scales 1` measures just one scale. The gate
 records missing required scales as gaps and exits with status 1 if the
 run is otherwise successful. Full acceptance requires every page in both

@@ -2198,6 +2198,34 @@ def _missing_views(
     return missing
 
 
+def _static_totals(records: list[dict]) -> None:
+    """Summarize verified disclosures without printing any source positions."""
+    totals = Counter()
+    names = [field.name for field in dataclasses.fields(pdfacts.StaticLoss)]
+    for record in records:
+        for name in names:
+            value = record["loss"][name]
+            totals[name] += len(value) if name in _WIDGET_LISTS else value
+        totals["generated"] += len(record["generated"])
+        for row in record["actions"]:
+            trigger = _widget_trigger(row)
+            if trigger[5] == "Hide":
+                totals["hide"] += 1
+                totals["steps"] += len(trigger[6])
+            elif trigger[5] == "ResetForm":
+                totals["reset"] += 1
+                totals["exclusions"] += trigger[6]
+            else:
+                totals["scripts"] += 1
+    print(f"Static receipts | {len(records)} originals | generated {totals['generated']}")
+    print("StaticLoss" + "".join(f" | {name} {totals[name]}" for name in names))
+    print(
+        f"Removed widget actions | widget scripts {totals['scripts']}"
+        f" | Hide clicks {totals['hide']} | Hide steps {totals['steps']}"
+        f" | ResetForm clicks {totals['reset']} | exclusions {totals['exclusions']}"
+    )
+
+
 def _coverage(receipt: dict) -> None:
     """Summarize accepted originals once each, regardless of control reuse."""
     stats = receipt["stats"]
@@ -2217,18 +2245,19 @@ def _coverage(receipt: dict) -> None:
     )
     print(f"Eligible inputs refused in every mode | {eligible - stats['union']}")
     static = [
-        receipt["visuals"][record["visual"]]
+        record
         for entry in receipt["inputs"].values()
         if (record := entry["modes"]["static"])["outcome"] == "success"
     ]
     if not static:
         return
+    _static_totals(static)
     for view, label in (("scales", "display"), ("print scales", "print")):
         for scale in receipt["options"]["scales"]:
             total = Counter()
             peak = 0
-            for visual in static:
-                counts = visual[view][str(scale)]
+            for record in static:
+                counts = receipt["visuals"][record["visual"]][view][str(scale)]
                 total.update(counts)
                 peak = max(peak, counts["max channel"])
             print(
