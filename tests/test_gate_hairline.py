@@ -7,7 +7,7 @@ import pikepdf as q
 import pytest
 
 from synthetic.builder import build
-from test_flatten_compatible import missing
+from test_flatten_compatible import group, missing
 from test_flatten_static_blank import snapshot
 from test_gate_static_acceptance import end_to_end, gate, sha
 from test_static_hairline import EDGE, mixed, repeated
@@ -96,3 +96,47 @@ def test_gate_rejects_swapped_strokes_even_when_both_are_present():
     wrong = prefix + last + middle + first + suffix
     with pytest.raises(gate.VerificationError, match="incorrect hairline"):
         gate.verify_placements(data, replace(result, data=wrong))
+
+
+def tagged_article(both):
+    o = group(both=both)
+    o[1] = o[1].replace(b"/Pages", b"/Threads [50 0 R] /Pages")
+    o[3] = o[3].replace(b"/Annots", b"/B [51 0 R] /Annots")
+    o[4] = o[4].replace(b"/Rotate 90", b"/B [52 0 R]")
+    o[12] = o[12].replace(b"/F 68", b"/F 4")
+    o[50] = b"<< /F 51 0 R >>"
+    o[51] = b"<< /T 50 0 R /N 52 0 R /V 52 0 R /P 3 0 R /R [5 5 80 40] >>"
+    o[52] = b"<< /N 51 0 R /V 51 0 R /P 4 0 R /R [5 5 90 40] >>"
+    return build(o, 1)
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_article_and_reading_order_survive_shared_checkbox_placement(both):
+    data = tagged_article(both)
+    result = snapshot(data)
+    gate.verify_placements(data, result)
+    navigation = gate.navigation_digest(data)
+    assert navigation == gate.navigation_digest(result.data)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as doc:
+        first, second = doc.pages
+        bead = doc.Root.Threads[0].F
+        assert first.obj.B[0].objgen == bead.N.N.objgen == bead.objgen
+        assert second.obj.B[0].objgen == bead.N.objgen
+        assert first.obj.objgen == bead.P.objgen
+        assert second.obj.objgen == bead.N.P.objgen
+        # The reading order starts on page two and interleaves old and new marks.
+        old2, new2, old1, link, new1 = doc.Root.StructTreeRoot.K.K
+        assert old2.K.MCID == old1.K == 1
+        assert new2.K[0].MCID == 3 and new1.K.MCID == 2
+        assert old2.K.Pg.objgen == new2.K[0].Pg.objgen == second.obj.objgen
+        assert old1.Pg.objgen == new1.K.Pg.objgen == first.obj.objgen
+        assert link.K.Obj.objgen == first.Annots[0].objgen
+
+        # Neither change touches a single painting command.
+        bead.N.P = first.obj
+        assert navigation != gate.navigation_digest(gate._save_control(doc))
+        bead.N.P = second.obj
+        old2.K.Pg = first.obj
+        moved = gate._save_control(doc)
+    with pytest.raises(gate.VerificationError):
+        gate.verify_placements(data, replace(result, data=moved))
