@@ -212,25 +212,7 @@ def action_inventory(data: bytes) -> dict:
 
 
 def outline_entries(data: bytes) -> int:
-    """The bookmark entries a file writes, counted over the First/Next tree."""
-    count = 0
-    with qpdf_engine.open(
-        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
-    ) as pdf:
-        outlines = pdf.Root.get("/Outlines")
-        if outlines is None:
-            return 0
-        pending = [outlines.get("/First")] if outlines.get("/First") is not None else []
-        while pending:
-            item = pending.pop()
-            if not isinstance(item, qpdf_engine.Dictionary):
-                raise VerificationError("the outline tree is not readable")
-            count += 1
-            if item.get("/Next") is not None:
-                pending.append(item.get("/Next"))
-            if item.get("/First") is not None:
-                pending.append(item.get("/First"))
-    return count
+    return len(outline_items(data))
 
 
 def structure_ids(data: bytes) -> dict:
@@ -280,54 +262,75 @@ def structure_ids(data: bytes) -> dict:
         return result
 
 
-def outline_items(data: bytes) -> list[dict]:
-    """Record each title, destination page, structure role, page and /K presence."""
+def _bookmarks(pdf, positions, anchors):
+    """Bind each live /SE to its logical path, even between headings of the same role."""
     items = []
-    with qpdf_engine.open(
-        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
-    ) as pdf:
-        positions = {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
-        outlines = pdf.Root.get("/Outlines")
-        if outlines is None:
-            return items
-        pending = [outlines.get("/First")] if outlines.get("/First") is not None else []
-        while pending:
-            item = pending.pop()
-            if not isinstance(item, qpdf_engine.Dictionary):
-                raise VerificationError("the outline tree is not readable")
-            entry = {"title": bytes(item["/Title"]) if "/Title" in item else None}
-            for source, key in (("/Dest", "dest"), ("/A", "action")):
-                if source in item:
-                    target = item[source]
-                    if (
-                        isinstance(target, qpdf_engine.Array)
-                        and target
-                        and getattr(target[0], "is_indirect", False)
-                    ):
-                        entry[key] = positions.get(target[0].objgen, "unknown")
-                    else:
-                        entry[key] = "named"
+    outlines = pdf.Root.get("/Outlines")
+    if outlines is None:
+        return items
+    paths = None
+    seen = set()
+    pending = [outlines.get("/First")] if outlines.get("/First") is not None else []
+    while pending:
+        item = pending.pop()
+        if (
+            not isinstance(item, qpdf_engine.Dictionary)
+            or not item.is_indirect
+            or item.objgen in seen
+        ):
+            raise VerificationError("the outline tree is not readable")
+        seen.add(item.objgen)
+        entry = {"title": bytes(item["/Title"]) if "/Title" in item else None}
+        for source, key in (("/Dest", "dest"), ("/A", "action")):
+            if source in item:
+                target = item[source]
+                if (
+                    isinstance(target, qpdf_engine.Array)
+                    and target
+                    and getattr(target[0], "is_indirect", False)
+                ):
+                    entry[key] = positions.get(target[0].objgen, "unknown")
                 else:
-                    entry[key] = None
-            if "/SE" in item:
-                element = item.SE
-                pg = element.get("/Pg")
-                # A widget reference may become marked content at the same slot.
-                entry["se"] = {
-                    "s": bytes(element["/S"]) if "/S" in element else None,
-                    "pg": positions.get(pg.objgen, "unknown")
-                    if pg is not None and getattr(pg, "is_indirect", False)
-                    else None,
-                    "k": "/K" in element,
-                }
+                    entry[key] = "named"
             else:
-                entry["se"] = None
-            items.append(entry)
-            if item.get("/Next") is not None:
-                pending.append(item.get("/Next"))
-            if item.get("/First") is not None:
-                pending.append(item.get("/First"))
+                entry[key] = None
+        if "/SE" in item:
+            element = item.SE
+            if paths is None:
+                tree = pdf.Root.get("/StructTreeRoot")
+                if not isinstance(tree, qpdf_engine.Dictionary):
+                    raise VerificationError("missing logical tree for a bookmark")
+                paths = {node.objgen: path for path, node in logical_elements(tree)}
+            if (
+                not isinstance(element, qpdf_engine.Dictionary)
+                or not element.is_indirect
+                or element.objgen not in paths
+            ):
+                raise VerificationError("bookmark target has no logical position")
+            path = paths[element.objgen]
+            anchors[element.objgen] = ("element", path)
+            pg = element.get("/Pg")
+            # A widget reference may become marked content at the same slot.
+            entry["se"] = {
+                "path": path,
+                "s": bytes(element["/S"]) if "/S" in element else None,
+                "pg": positions.get(pg.objgen, "unknown")
+                if pg is not None and getattr(pg, "is_indirect", False)
+                else None,
+                "k": "/K" in element,
+            }
+        else:
+            entry["se"] = None
+        items.append(entry)
+        if item.get("/Next") is not None:
+            pending.append(item.get("/Next"))
+        if item.get("/First") is not None:
+            pending.append(item.get("/First"))
     return items
+
+
+def outline_items(data: bytes) -> list[dict]:
+    return _navigation(data)[1]
 
 
 def empty_extensions(data: bytes) -> int:
@@ -408,47 +411,33 @@ def link_count(data: bytes) -> int:
     return count
 
 
-def navigation_digest(data: bytes) -> str:
-    """A digest of the navigation a copy retains, with pages keyed by their
-    position, so a target that moved to another page reads differently."""
+def _navigation(data: bytes) -> tuple[str, list[dict]]:
+    """Compare retained roots together, with page and logical positions stable across saves."""
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
     ) as pdf:
         positions = {page.obj.objgen: index for index, page in enumerate(pdf.pages)}
-        seen: dict = {}
-        # A bookmark's structure element is tagged structure, not navigation:
-        # a rewrite may retarget it to marked content, and the digest is not
-        # about it.
-        skip = frozenset({"/Length", "/SE"})
-
-        def entry(obj):
-            prefix = None
-            if getattr(obj, "is_indirect", False):
-                if obj.objgen in positions:
-                    return ("page", positions[obj.objgen])
-                if obj.objgen in seen:
-                    return ("ref", seen[obj.objgen])
-                seen[obj.objgen] = prefix = len(seen)
-            if isinstance(obj, (qpdf_engine.Stream, qpdf_engine.Dictionary)):
-                return (
-                    prefix,
-                    "dict",
-                    tuple((key, entry(obj[key])) for key in sorted(obj.keys()) if key not in skip),
-                )
-            if isinstance(obj, qpdf_engine.Array):
-                return (prefix, "array", tuple(entry(child) for child in obj))
-            if isinstance(obj, (qpdf_engine.Name, qpdf_engine.String)):
-                return (prefix, str(obj._type_code), bytes(obj))
-            return (prefix, str(obj))
-
-        parts = [(key, entry(pdf.Root[key])) for key in NAVIGATION_KEYS if key in pdf.Root]
-        for page in pdf.pages:
+        anchors = {ref: ("page", index) for ref, index in positions.items()}
+        items = _bookmarks(pdf, positions, anchors)
+        roots = {key: pdf.Root[key] for key in NAVIGATION_KEYS if key in pdf.Root}
+        for index, page in enumerate(pdf.pages):
+            # Widget removal shifts annotation slots. Use the retained order
+            # and the actual source page, even for links without a /P.
+            slot = 0
             for annot in page.obj.get("/Annots", []):
+                if annot.get("/Subtype") == qpdf_engine.Name.Widget:
+                    continue
                 if annot.get("/Subtype") == qpdf_engine.Name.Link:
-                    parts.append(("link", entry(annot)))
+                    roots[index, slot] = annot
+                slot += 1
+        graph = fingerprint(tuple(roots.values()), anchors=anchors)
         if pdf.get_warnings():
             raise VerificationError("the navigation of the file is not readable")
-        return sha(repr(parts).encode("utf-8", "surrogatepass"))
+        return sha(repr((tuple(roots), graph)).encode("utf-8", "surrogatepass")), items
+
+
+def navigation_digest(data: bytes) -> str:
+    return _navigation(data)[0]
 
 
 def run_mode(data: bytes, mode: str) -> dict:
@@ -537,10 +526,10 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             retained.append(kept)
         record["pages"] = copy.page_count
         record["retained"] = retained
-        record["navigation"] = navigation_digest(answer.data)
-        if record["navigation"] != navigation_digest(data):
+        original_digest, before_items = _navigation(data)
+        record["navigation"], after_items = _navigation(answer.data)
+        if record["navigation"] != original_digest:
             raise VerificationError("the navigation of the copy differs from the input's")
-        before_items, after_items = outline_items(data), outline_items(answer.data)
         if before_items != after_items:
             raise VerificationError("a bookmark or its /SE identity changed")
         record["bookmarks"] = len(after_items)
@@ -607,7 +596,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "blank_widgets": inventory["blanks"],
         "alternate_names": inventory["tooltips"],
         "retained_links": link_count(answer.data),
-        "retained_bookmarks": outline_entries(answer.data),
+        "retained_bookmarks": len(after_items),
         # The omitted entries are the input's old ones: each carries a GoTo
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),

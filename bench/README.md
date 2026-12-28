@@ -382,6 +382,17 @@ In tagged originals count widget slots without a structure key.
 A duplicate of a whole page's widget list counts as detached only
 when no active object or trailer refers to it. Inspect stream
 dictionaries without interpreting stream bytes as references.
+For navigation, compare all catalog entries in scope and page links
+as a single graph. Match link sources by page and position among
+surviving annotations, even without a page backlink. Compare shared
+references and hash stored stream bytes, including indexed artwork
+that no page paints. Bind each bookmark's `/SE` to its path of child
+positions in the logical tree. Two headings can have the same role
+on the same page. The role, page and child presence checks still apply
+at that position after widget replacement. The private navigation
+digest format changed in #464. Compare input and output within a run.
+Cross-run regressions still use the PDF hashes and receipts.
+
 For an indexed static copy the gate maps each structure identifier to
 its path of child positions and its role in the reading order. Both
 must survive renumbering and widget replacement. The comparison stays

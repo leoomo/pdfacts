@@ -18,18 +18,27 @@ def sha(data: bytes) -> str:
 
 
 def fingerprint(
-    obj, skip: frozenset[str] = frozenset(), decode: bool = False, *, normalize: bool = False
+    obj,
+    skip: frozenset[str] = frozenset(),
+    decode: bool = False,
+    *,
+    normalize: bool = False,
+    anchors: dict | None = None,
 ) -> tuple:
     """A fingerprint of an object graph: sharing by first visit, keys without
-    /Length, stream bytes hashed, scalars as written. Keys in `skip` are left
+    stream /Length, stream bytes hashed, scalars as written. Keys in `skip` are left
     out of every dictionary. Streams hash their decoded content where
     `decode` holds, their stored bytes otherwise. For an untyped marker,
-    `normalize` adds /Subtype /Form at its root only."""
+    `normalize` adds /Subtype /Form at its root only. A tuple of roots
+    shares one traversal. Known page or structure references stop at
+    their positions instead of recursing into rewritten page data."""
     seen: dict = {}
 
     def entry(obj):
         prefix = None
         if getattr(obj, "is_indirect", False):
+            if anchors is not None and obj.objgen in anchors:
+                return anchors[obj.objgen]
             if obj.objgen in seen:
                 return ("ref", seen[obj.objgen])
             seen[obj.objgen] = prefix = len(seen)
@@ -40,7 +49,11 @@ def fingerprint(
                     digest = sha(obj.read_bytes() if decode else obj.read_raw_bytes())
                 except Exception:  # noqa: BLE001 - an undecodable stream, on both sides alike
                     digest = sha(obj.read_raw_bytes())
-            entries = {k: obj[k] for k in obj.keys() if k != "/Length" and k not in skip}
+            entries = {
+                k: obj[k]
+                for k in obj.keys()
+                if k not in skip and (k != "/Length" or digest is None)
+            }
             if normalize and obj is root:
                 entries["/Subtype"] = qpdf_engine.Name.Form
             return (
@@ -56,6 +69,8 @@ def fingerprint(
         return (prefix, str(obj))
 
     root = obj
+    if isinstance(obj, tuple):
+        return tuple(entry(child) for child in obj)
     return entry(obj)
 
 
