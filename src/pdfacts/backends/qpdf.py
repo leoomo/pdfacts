@@ -46,6 +46,7 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     AnnotationAppearance,
     AnnotationEntry,
+    AppearanceBinding,
     AppearanceStreamRow,
     Box,
     ButtonChange,
@@ -72,7 +73,6 @@ from pdfacts.backends.protocols import (
     KidEntry,
     Kids,
     NavigationAction,
-    NormalizedMarker,
     ObjectCounts,
     OtherAnnotation,
     PageAnnotations,
@@ -1316,7 +1316,7 @@ class QpdfDocument:
                 if plan.widgets:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
-            graph.static_losses(pdf, evidence, syntax.normalized)
+            graph.receipts(pdf, evidence, syntax.normalized, syntax.generated)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1370,7 +1370,7 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
             graph = _FlatGraph(pages)
             groups = dict(written.grouped)
-            drawn = {index for index, _, _ in written.generated}
+            drawn = {item.page for item, _ in written.generated}
             tags = None
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
@@ -1401,11 +1401,11 @@ class QpdfDocument:
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
-            for index, key, art in written.generated:
-                page = pdf.get_object(pages[index])
-                _saved_off(_resources_of(page)[0], key, art)
+            for item, art in written.generated:
+                page = pdf.get_object(pages[item.page])
+                _saved_off(_resources_of(page)[0], item.key, art)
             graph.structure(pdf.Root)
-            graph.static_losses(pdf, written.static, written.normalized)
+            graph.receipts(pdf, written.static, written.normalized, written.generated)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3165,8 +3165,14 @@ class _FlatGraph(_FormResources):
         self.digest.update(b"Opening")
         self.add(action)
 
-    def static_losses(self, pdf, evidence: StaticEvidence | None, markers):
-        """Freeze facts the output alone cannot reconstruct once the fields are gone."""
+    def receipts(self, pdf, evidence: StaticEvidence | None, markers, generated):
+        """Freeze evidence the output alone cannot reconstruct after widget removal."""
+        # The feature plan checks each input slot and drawing in page order.
+        # Bind the fresh resource names in that order too, even for equal ink.
+        # Their bytes are already charged in the page resource dictionary.
+        for item, _ in generated:
+            name = item.key.encode("ascii")
+            self.digest.update(b"GeneratedOff" + len(name).to_bytes(4) + name)
         if evidence is None:
             _static_check(not markers)
             return
@@ -7142,10 +7148,13 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             number += 1
         if profile is not None:
             placed.append(key)
-        if placement.generated is not None:
-            syntax.generated.append((page_index, key, placement.generated))
-        if normalized:
-            syntax.normalized.append(NormalizedMarker(page_index, index, placement.widget, key))
+        if placement.generated is not None or normalized:
+            binding = AppearanceBinding(page_index, index, placement.widget, key)
+            if normalized:
+                _static_check(placement.generated is None)
+                syntax.normalized.append(binding)
+            else:
+                syntax.generated.append((binding, placement.generated))
         added[key] = stream
         commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
         if marked:

@@ -278,7 +278,7 @@ class StaticEvidence:
     discarded_empty_extensions: int = 0
 
 
-class NormalizedMarker(NamedTuple):
+class AppearanceBinding(NamedTuple):
     """The input widget and the output resource binding on the same page."""
 
     page: int
@@ -293,7 +293,7 @@ class Flattened:
     expected: bytes
     # Page index and placement names, independent of save-time object numbers.
     grouped: tuple[tuple[int, tuple[str, ...]], ...]
-    generated: tuple[tuple[int, str, OffAppearance], ...] = ()
+    generated: tuple[tuple[AppearanceBinding, OffAppearance], ...] = ()
     # Structure-only annotation key, page index and original marked-content ID.
     retained: tuple[int, int, int] | None = None
     # None outside static mode. An empty static plan still requires verification.
@@ -301,7 +301,7 @@ class Flattened:
     # Includes definitions proven to have no incoming references.
     action_objects: frozenset[tuple[int, int]] = frozenset()
     static: StaticEvidence | None = None
-    normalized: tuple[NormalizedMarker, ...] = ()
+    normalized: tuple[AppearanceBinding, ...] = ()
 
 
 class FormWriter(Protocol):

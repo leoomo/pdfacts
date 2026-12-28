@@ -48,7 +48,9 @@ def test_resource_names_can_repeat_on_separate_pages():
     )
 
 
-@pytest.mark.parametrize("change", ["alias", "swap", "omit", "reverse"])
+@pytest.mark.parametrize(
+    "change", ["alias", "swap", "omit", "reverse", "page", "annotation", "widget", "generation"]
+)
 def test_identical_ink_cannot_substitute_for_a_distinct_binding(monkeypatch, change):
     write = QpdfDocument.write_flattened
     changed = False
@@ -57,13 +59,18 @@ def test_identical_ink_cannot_substitute_for_a_distinct_binding(monkeypatch, cha
         nonlocal changed
         result = write(*args)
         first, second = result.generated
-        a, key_a, ink_a = first
-        b, key_b, ink_b = second
+        a, ink_a = first
+        b, ink_b = second
         assert ink_a.data == ink_b.data and ink_a.rect != ink_b.rect
-        assert key_a != key_b
+        assert a.key != b.key
+        alias = (b._replace(key=a.key), ink_b)
         entries = {
-            "alias": (first, (b, key_a, ink_b)),
-            "swap": ((a, key_b, ink_a), (b, key_a, ink_b)),
+            "alias": (first, alias),
+            "swap": ((a._replace(key=b.key), ink_a), alias),
+            "page": (first, (b._replace(page=1), ink_b)),
+            "annotation": (first, (b._replace(annotation=1), ink_b)),
+            "widget": (first, (b._replace(widget=a.widget), ink_b)),
+            "generation": (first, (b._replace(widget=(13, 1)), ink_b)),
             "omit": (first,),
             "reverse": (second, first),
         }
