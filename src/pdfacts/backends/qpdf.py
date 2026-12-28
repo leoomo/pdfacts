@@ -1344,6 +1344,8 @@ class QpdfDocument:
                     isolated_text_slots=len(tags.isolated),
                     discarded_field_declarations=len(unused),
                 )
+            if snapshot is not None:
+                evidence = replace(evidence, encoding_uses=snapshot.encodings.verify(graph))
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
@@ -1446,6 +1448,8 @@ class QpdfDocument:
                     _saved_off(_resources_of(page)[0], item.key, art)
             graph.structure(pdf.Root)
             graph.receipts(pdf, written.static, written.normalized, written.generated, tags)
+            if snapshot is not None and written.static.encoding_uses:
+                snapshot.encodings.reopen(graph, written.static.encoding_uses)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3226,6 +3230,8 @@ class _FlatGraph(_FormResources):
         # The reader checks the actual navigation and actions separately.
         _static_check(type(evidence.unlinked) is bool)
         self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
+        for index, count in evidence.encoding_uses:
+            self.digest.update(b"Encoding" + index.to_bytes(4) + count.to_bytes(4))
         for click in evidence.visibility:
             self._bytes(b"Click", str(tuple(click)).encode("ascii"))
         if evidence.screen_only:
@@ -4760,6 +4766,229 @@ def _screen_properties(pdf):
     return pikepdf.Dictionary(OCGs=[group], D=settings)
 
 
+class _StaticEncodings:
+    """Bind discarded defaults to their owners without rebinding a saved resource.
+
+    The storage walk counts every reference. Count the permitted map entries
+    separately, then add a font's own edge just once, however often it is used.
+    Only distinct tables need this additional proof.
+    """
+
+    def __init__(self, pdf, storage, incoming):
+        self.pdf = pdf
+        self.storage = storage
+        self.incoming = incoming
+        self.checked = set()
+        self.pairs = set()
+        self.tables = {}
+        self.maps = Counter()
+        self.fonts = Counter()
+        self.retained = Counter()
+
+    def bindings(self, resources, *, retained=False):
+        # The form-wide defaults supply possible incoming edges only. They
+        # can never complete a widget's map or select its drawing font.
+        if not isinstance(resources, dict):
+            return
+        for key, counts in ((b"/Encoding", self.maps), (b"/Font", self.fonts)):
+            group = resources.get(key)
+            if isinstance(group, dict) and len(group) <= 16:
+                for ref in group.values():
+                    if isinstance(ref, _RawRef):
+                        counts[ref] += 1
+                        if retained:
+                            self.retained[ref] += 1
+
+    def _differences(self, ref):
+        detail = "unsupported widget editing resources"
+        obj = self.pdf.get_object(ref)
+        _static_check(
+            isinstance(obj, pikepdf.Dictionary)
+            and obj.objgen == ref
+            and _static_keys(obj) == {"/Type", "/Differences"}
+            and obj.get("/Type") == pikepdf.Name.Encoding,
+            detail,
+        )
+        diff = obj.get("/Differences")
+        _static_check(
+            isinstance(diff, pikepdf.Array) and not diff.is_indirect and 1 < len(diff) <= 512,
+            detail,
+        )
+        code = None
+        for index, part in enumerate(diff):
+            if isinstance(part, pikepdf.Name):
+                _static_check(code is not None and code <= 255, detail)
+                code += 1
+            else:
+                code = _integer(part)
+                _static_check(
+                    code is not None
+                    and 0 <= code <= 255
+                    and (index == 0 or isinstance(diff[index - 1], pikepdf.Name)),
+                    detail,
+                )
+        _static_check(isinstance(diff[-1], pikepdf.Name), detail)
+        return diff
+
+    def _font(self, ref):
+        detail = "unsupported widget editing resources"
+        font = self.pdf.get_object(ref)
+        _static_check(
+            isinstance(font, pikepdf.Dictionary)
+            and font.objgen == ref
+            and len(font) <= 5
+            and (keys := _static_keys(font))
+            <= {"/Type", "/Subtype", "/BaseFont", "/Name", "/Encoding"}
+            and font.get("/Type") == pikepdf.Name.Font
+            and font.get("/Subtype") == pikepdf.Name.Type1
+            and isinstance(font.get("/BaseFont"), pikepdf.Name)
+            and ("/Name" not in keys or isinstance(font.get("/Name"), pikepdf.Name)),
+            detail,
+        )
+        return font
+
+    def defaults(self, written):
+        """Check editing resources independently of the appearance's own resources."""
+        detail = "unsupported widget editing resources"
+        _static_check(
+            isinstance(written, dict)
+            and 0 < len(written) <= 2
+            and written.keys() <= {b"/Font", b"/Encoding"}
+            and all(isinstance(group, dict) and 0 < len(group) <= 16 for group in written.values()),
+            detail,
+        )
+        self.bindings(written)
+        table = written.get(b"/Encoding", {})
+        encodings = {_strict_ref_pair(v) for v in table.values()}
+        for ref in encodings - self.checked:
+            self._differences(ref)
+            self.checked.add(ref)
+        targets = set()
+        for raw in written.get(b"/Font", {}).values():
+            font = self._font(_strict_ref_pair(raw))
+            encoding = font.get("/Encoding")
+            if "/Encoding" not in _static_keys(font) or isinstance(encoding, pikepdf.Name):
+                continue
+            _static_check(isinstance(encoding, pikepdf.Dictionary) and encoding.is_indirect, detail)
+            targets.add(encoding.objgen)
+        if targets - encodings:
+            # There is no key on a font's dictionary reference. Never pick
+            # among alternative bindings or pair one entry with two targets.
+            _static_check(len(table) == len(targets) == 1, detail)
+            self.pairs.add((next(iter(targets)), next(iter(encodings))))
+
+    def sibling(self, resources, defaults):
+        if resources != defaults:
+            if (
+                not isinstance(defaults, dict)
+                or resources.keys() != defaults.keys()
+                or resources.get(b"/Font") != defaults.get(b"/Font")
+                or not isinstance(group := resources.get(b"/Encoding"), dict)
+                or group.keys() != defaults[b"/Encoding"].keys()
+            ):
+                return False
+            for key, raw in group.items():
+                other = defaults[b"/Encoding"][key]
+                if raw != other:
+                    if not isinstance(raw, _RawRef):
+                        return False
+                    self._compare(raw, other)
+        self.bindings(resources, retained=True)
+        return True
+
+    def _table(self, ref):
+        # After the complete raw walk, including packed definitions. A
+        # resolved integer can mask an indirect reference. Check every slot.
+        detail = "unverified static encoding table"
+        diff = self._differences(ref)
+        written = self.storage.raw.dict_at(ref)
+        _static_check(
+            written.get(b"/Type") == b"/Encoding"
+            and isinstance(items := written.get(b"/Differences"), list)
+            and len(items) == len(diff),
+            detail,
+        )
+        self.storage.charge(len(items))
+        result = []
+        next_code = 0
+        for token, value in zip(items, diff, strict=True):
+            if isinstance(token, bytes):
+                _static_check(1 < len(token) <= 128 and bytes(value) == token, detail)
+                result.append(token)
+                next_code += 1
+            else:
+                code = _integer(value)
+                _static_check(
+                    isinstance(token, _RawNumber)
+                    and token.length <= 10
+                    and code is not None
+                    and code >= next_code,
+                    detail,
+                )
+                next_code = code
+                result.append(code)
+        return tuple(result)
+
+    def _compare(self, left, right):
+        for ref in (left, right):
+            if ref not in self.tables:
+                self.tables[ref] = self._table(ref)
+        self.storage.charge(len(self.tables[left]))
+        _static_check(self.tables[left] == self.tables[right], "different static encoding tables")
+
+    def check_defaults(self):
+        # Wait for the active definitions, including later object streams.
+        for pair in self.pairs:
+            self._compare(*pair)
+
+    def verify(self, graph):
+        if not self.tables:
+            return ()
+        detail = "unverified static encoding ownership"
+        checked = set(self.tables)
+        for ref, uses in self.fonts.items():
+            obj = self.pdf.get_object(ref)
+            if not isinstance(obj, pikepdf.Dictionary):
+                continue
+            encoding = obj.get("/Encoding")
+            if not isinstance(encoding, pikepdf.Dictionary) or encoding.objgen not in self.tables:
+                continue
+            self._font(ref)
+            raw = self.storage.raw.dict_at(ref)
+            _static_check(
+                raw.get(b"/Type") == b"/Font"
+                and raw.get(b"/Subtype") == b"/Type1"
+                and raw.get(b"/Encoding") == encoding.objgen
+                and self.incoming[ref] == uses,
+                detail,
+            )
+            checked.add(ref)
+            self.maps[encoding.objgen] += 1
+            if self.retained[ref]:
+                self.retained[encoding.objgen] += 1
+        for ref in self.tables:
+            _static_check(self.incoming[ref] == self.maps[ref] > 0, detail)
+        # The graph binds keys, contents and sharing. Also bind actual
+        # incoming counts, including edges from outside the retained graph.
+        uses = []
+        for ref in checked:
+            count = self.retained[ref]
+            _static_check((ref in graph.seen) == bool(count), detail)
+            if count:
+                uses.append((graph.seen[ref], count))
+        return tuple(sorted(uses))
+
+    def reopen(self, graph, uses):
+        refs = {index: ref for ref, index in graph.seen.items()}
+        for index, count in uses:
+            ref = refs.get(index)
+            _static_check(ref is not None and self.incoming[ref] == count, "changed encoding owner")
+            if self.storage.raw.dict_at(ref).get(b"/Type") == b"/Encoding":
+                self._table(ref)
+            else:
+                self._font(ref)
+
+
 class _StaticCopy:
     """Prove field ownership, discarded bindings and retained navigation together.
 
@@ -4804,9 +5033,9 @@ class _StaticCopy:
         self.form_count = 0
         self.form_keys = None
         self.page_refs = graph.positions
-        self.edit_encodings = set()
         table = pdf.get_xref_table()
         self.storage = _StaticStorage(pdf, data, compressed, tags, self.page_refs, table)
+        self.encodings = _StaticEncodings(pdf, self.storage, self.incoming)
         self._retained(graph)
         if not self.saved:
             form = pdf.Root.AcroForm
@@ -4840,6 +5069,7 @@ class _StaticCopy:
                 "shared detached page mark",
             )
         self.interactions.verify(self.incoming)
+        self.encodings.check_defaults()
         if self.screen_pages:
             if self.saved:
                 # The group list, order, two usage applications and one
@@ -5025,6 +5255,7 @@ class _StaticCopy:
                 "unverified static field ownership",
             )
             self.form_keys = _static_form_keys(obj, written)
+            self.encodings.bindings(written.get(b"/DR"))
         if b"/Annots" in written:
             _static_check(
                 ref in self.page_refs and isinstance(obj.get("/Annots"), pikepdf.Array),
@@ -5107,73 +5338,6 @@ class _StaticCopy:
                 "unverified static structure attribute",
             )
 
-    def _defaults(self, written):
-        """Check editing resources independently of the appearance's own resources."""
-        detail = "unsupported widget editing resources"
-        _static_check(
-            isinstance(written, dict)
-            and 0 < len(written) <= 2
-            and written.keys() <= {b"/Font", b"/Encoding"}
-            and all(isinstance(group, dict) and 0 < len(group) <= 16 for group in written.values()),
-            detail,
-        )
-        # The object walk checks the exact raw bindings at every use. Only
-        # the contents of the encoding are independent of this widget's map.
-        encodings = {_strict_ref_pair(v) for v in written.get(b"/Encoding", {}).values()}
-        for ref in encodings - self.edit_encodings:
-            obj = self.pdf.get_object(ref)
-            _static_check(
-                isinstance(obj, pikepdf.Dictionary)
-                and obj.objgen == ref
-                and _static_keys(obj) == {"/Type", "/Differences"}
-                and obj.get("/Type") == pikepdf.Name.Encoding,
-                detail,
-            )
-            diff = obj.get("/Differences")
-            _static_check(
-                isinstance(diff, pikepdf.Array) and not diff.is_indirect and 1 < len(diff) <= 512,
-                detail,
-            )
-            code = None
-            for index, part in enumerate(diff):
-                if isinstance(part, pikepdf.Name):
-                    _static_check(code is not None and code <= 255, detail)
-                    code += 1
-                else:
-                    code = _integer(part)
-                    _static_check(
-                        code is not None
-                        and 0 <= code <= 255
-                        and (index == 0 or isinstance(diff[index - 1], pikepdf.Name)),
-                        detail,
-                    )
-            _static_check(isinstance(diff[-1], pikepdf.Name), detail)
-            self.edit_encodings.add(ref)
-        for raw in written.get(b"/Font", {}).values():
-            ref = _strict_ref_pair(raw)
-            font = self.pdf.get_object(ref)
-            _static_check(
-                isinstance(font, pikepdf.Dictionary)
-                and font.objgen == ref
-                and len(font) <= 5
-                and (keys := _static_keys(font))
-                <= {"/Type", "/Subtype", "/BaseFont", "/Name", "/Encoding"}
-                and font.get("/Type") == pikepdf.Name.Font
-                and font.get("/Subtype") == pikepdf.Name.Type1
-                and isinstance(font.get("/BaseFont"), pikepdf.Name)
-                and ("/Name" not in keys or isinstance(font.get("/Name"), pikepdf.Name)),
-                detail,
-            )
-            encoding = font.get("/Encoding")
-            _static_check(
-                "/Encoding" not in keys
-                or isinstance(encoding, pikepdf.Name)
-                or isinstance(encoding, pikepdf.Dictionary)
-                and encoding.is_indirect
-                and encoding.objgen in encodings,
-                detail,
-            )
-
     def _field(self, written, obj):
         ref = obj.objgen
         members = self.ownership
@@ -5191,7 +5355,7 @@ class _StaticCopy:
                 self.interactions.primary(obj, (page, index), written[b"/A"])
                 allowed.add(b"/A")
             if kind == b"Tx" and b"/DR" in written:
-                self._defaults(written[b"/DR"])
+                self.encodings.defaults(written[b"/DR"])
                 allowed.add(b"/DR")
             if ref in members.linked:
                 allowed.add(b"/StructParent")
@@ -6661,6 +6825,7 @@ class _FlatContent:
         self.remaining = snapshot.storage.remaining if snapshot else 32 * 1024 * 1024
         self.static_blanks = snapshot.ownership.blanks if snapshot else set()
         self.empty_siblings = snapshot.ownership.empty_siblings if snapshot else set()
+        self.encodings = snapshot.encodings if snapshot else None
         self.form_keys = snapshot.form_keys if snapshot else None
         self.static_off_paths = snapshot.ownership.off_paths if snapshot else {}
         self.clicks = snapshot.interactions.clicks if snapshot else {}
@@ -7576,6 +7741,8 @@ class _FlatContent:
         data = self.read(stream, marker=True)
         _static_check(_text_marker(data), failure)
         self.check(data, stream.Resources, form=stream)
+        if not saved:
+            self.encodings.bindings(resources, retained=True)
 
     def _single_normal(self, annot, stream):
         """One direct normal binding, with no alternate artwork or state table."""
@@ -7625,7 +7792,10 @@ class _FlatContent:
                 and written.keys() <= {b"/Type", b"/Subtype", b"/BBox", b"/Resources", b"/Length"}
                 and written.get(b"/Subtype") == b"/Form"
                 and isinstance(resources := written.get(b"/Resources"), dict)
-                and (not resources or resources == self.raw.dict_at(annot.objgen).get(b"/DR"))
+                and (
+                    not resources
+                    or self.encodings.sibling(resources, self.raw.dict_at(annot.objgen).get(b"/DR"))
+                )
                 and _static_integer(stream, written, "/Length") == 0
                 and stream.read_raw_bytes() == b"",
                 "unverified empty sibling appearance",

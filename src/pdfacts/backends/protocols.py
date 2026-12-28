@@ -316,6 +316,8 @@ class StaticEvidence:
     discarded_widget_dates: int = 0
     visibility: tuple[WidgetVisibility, ...] = ()
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
+    # Retained encodings and their fonts by graph position and incoming edge count.
+    encoding_uses: tuple[tuple[int, int], ...] = ()
 
 
 class AppearanceBinding(NamedTuple):
