@@ -444,7 +444,8 @@ def run_mode(data: bytes, mode: str) -> dict:
             for action in (answer.static_loss.field_actions if answer.static_loss else ())
         ],
         "generated": [
-            [ref.page_index, ref.annotation_index] for ref in answer.generated_appearances
+            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
+            for ref in answer.generated_appearances
         ],
         "verifications": [],
     }
@@ -549,7 +550,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "retained_bookmarks": loss.retained_bookmarks,
         "discarded_bookmarks": loss.discarded_bookmarks,
         "normalized_markers": [
-            [ref.page_index, ref.annotation_index] for ref in loss.normalized_markers
+            [ref.page_index, ref.annotation_index, ref.object_number, ref.generation]
+            for ref in loss.normalized_markers
         ],
         "discarded_widget_lists": loss.discarded_widget_lists,
         "discarded_empty_extensions": loss.discarded_empty_extensions,
@@ -584,7 +586,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             raise VerificationError(f"the loss receipt does not agree with the file on {key}")
     # A normalized marker keeps its stored bytes: the input's appearance
     # stream, without a Form subtype, survives as one with it in the copy.
-    for page_index, position in record["loss"]["normalized_markers"]:
+    for page_index, position, _, _ in record["loss"]["normalized_markers"]:
         if not marker_normalized(data, answer.data, page_index, position):
             raise VerificationError("a normalized marker's bytes did not survive")
 
@@ -1214,103 +1216,93 @@ def as_matrix(matrix: dict) -> dict:
     }
 
 
-def proof_field_actions(loss: dict) -> list:
-    """The proof's field actions as [object, generation, event, kind] rows,
-    with the V event of the wider trigger alphabet included as written."""
-    return [
-        [
-            one["field"]["object_number"],
-            one["field"]["generation"],
-            one["event"],
-            one["kind"],
+def _widget(page, position, number, generation):
+    return dict(
+        page_index=page,
+        annotation_index=position,
+        kind="Widget",
+        object_number=number,
+        generation=generation,
+    )
+
+
+def _proof(record: dict, *, losses_only: bool) -> dict:
+    """Expand only the measured rows. Never project away supplied evidence."""
+    loss = record.get("loss")
+    if loss is not None:
+        loss = dict(loss)
+        loss["normalized_markers"] = [_widget(*row) for row in loss["normalized_markers"]]
+        loss["field_actions"] = [
+            dict(field=dict(object_number=n, generation=g, path=None), event=e, kind=k)
+            for n, g, e, k in record["field_actions"]
         ]
-        for one in loss.get("field_actions", [])
+    result = dict(
+        loss=loss,
+        removed=[
+            dict(widget=_widget(*ref), event=event, kind=kind)
+            for *ref, event, kind in record["actions"]
+        ],
+    )
+    if not losses_only:
+        result.update(
+            output=record["output"],
+            pages=record.get("pages"),
+            generated=[_widget(*row) for row in record["generated"]],
+        )
+    return result
+
+
+def _compare_proof(receipt: dict, supplied: dict, *, losses_only: bool) -> list[str]:
+    """Compare the complete success set, including types, order and empty lists.
+
+    Serialize with sorted keys because Python equality treats True, 1 and
+    1.0 as interchangeable. Never put a key or value from a proof in a log.
+    """
+    expected = {}
+    for key, entry in receipt["inputs"].items():
+        if losses_only:
+            row = entry["modes"]["static"]
+            if row["outcome"] == "success":
+                expected[key] = _proof(row, losses_only=True)
+        else:
+            successes = {
+                mode: _proof(row, losses_only=False)
+                for mode, row in entry["modes"].items()
+                if row["outcome"] == "success"
+            }
+            if successes:
+                expected[key] = successes
+    if json.dumps(supplied, sort_keys=True) == json.dumps(expected, sort_keys=True):
+        return []
+    return [
+        "the loss receipt differs from the proof"
+        if losses_only
+        else "the per-mode receipt differs from the proof"
     ]
 
 
 def compare_losses(receipt: dict, losses: dict) -> list[str]:
-    """That every static success holds exactly the proof's loss receipt and
-    removed triggers, at the commit the proof ran."""
-    problems = []
-    for key, entry in receipt["inputs"].items():
-        record = entry["modes"]["static"]
-        if record["outcome"] != "success":
-            if key in losses:
-                problems.append("a refused input holds a proof loss")
-            continue
-        if key not in losses:
-            problems.append("a static success has no proof loss")
-            continue
-        proof = losses[key]
-        mine = dict(record["loss"])
-        theirs = dict(proof["loss"])
-        theirs["normalized_markers"] = [
-            [one["page_index"], one["annotation_index"]] for one in theirs["normalized_markers"]
-        ]
-        theirs["field_actions"] = len(theirs["field_actions"])
-        if mine != theirs:
-            differing = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
-            problems.append("the loss receipt differs in " + ", ".join(differing))
-        expected = [
-            [
-                one["widget"]["page_index"],
-                one["widget"]["annotation_index"],
-                one["widget"]["object_number"],
-                one["widget"]["generation"],
-                one["event"],
-                one["kind"],
-            ]
-            for one in proof["removed"]
-        ]
-        if record["actions"] != expected:
-            problems.append("the removed triggers differ from the proof's")
-        if record.get("field_actions", []) != proof_field_actions(proof["loss"]):
-            problems.append("the removed field triggers differ from the proof's")
-    return problems
+    return _compare_proof(receipt, losses, losses_only=True)
 
 
 def compare_receipts(receipt: dict, receipts: dict) -> list[str]:
-    """That every success agrees with the proof's per-mode receipt: the
-    output hash, the page count, the loss receipt, the generated appearances
-    and the removed triggers, exactly."""
-    problems = []
-    for key, entry in receipt["inputs"].items():
-        for mode in MODES:
-            record = entry["modes"][mode]
-            proof = receipts.get(key, {}).get(mode)
-            if record["outcome"] != "success":
-                if proof is not None:
-                    problems.append(f"{mode}: a refused input holds a proof receipt")
-                continue
-            if proof is None:
-                problems.append(f"{mode}: a success has no proof receipt")
-                continue
-            if record["output"] != proof["output"]:
-                problems.append(f"{mode}: the output hash differs from the proof's")
-            if record.get("pages") != proof["pages"]:
-                problems.append(f"{mode}: the page count differs from the proof's")
-            mine_loss = record.get("loss")
-            proof_loss = proof["loss"]
-            if (mine_loss is None) != (proof_loss is None):
-                problems.append(f"{mode}: the loss receipt presence differs from the proof's")
-            elif mine_loss is not None:
-                theirs = dict(proof_loss)
-                theirs["normalized_markers"] = [
-                    [one["page_index"], one["annotation_index"]]
-                    for one in theirs["normalized_markers"]
-                ]
-                theirs["field_actions"] = len(theirs["field_actions"])
-                if mine_loss != theirs:
-                    differing = sorted(
-                        k for k in set(mine_loss) | set(theirs) if mine_loss.get(k) != theirs.get(k)
-                    )
-                    problems.append(f"{mode}: the loss receipt differs in " + ", ".join(differing))
-            mine_generated = record.get("generated", [])
-            if mine_generated != [
-                [one["page_index"], one["annotation_index"]] for one in proof["generated"]
-            ]:
-                problems.append(f"{mode}: the generated appearances differ from the proof's")
-    return problems
+    return _compare_proof(receipt, receipts, losses_only=False)
+
+
+def check_proof(path: Path, receipt: dict, compare) -> list[str]:
+    """Refuse duplicate JSON keys before a decoder can silently replace a record."""
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(pairs) != len(obj):
+            raise ValueError
+        return obj
+
+    try:
+        proof = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        return ["unreadable or ambiguous proof"]
+    return compare(receipt, proof)
 
 
 def as_reference(matrix: dict) -> dict:
@@ -1689,7 +1681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 facts = page_facts(original_control)
                 generated = [set() for _ in facts]
-                for page, position in record["generated"]:
+                for page, position, _, _ in record["generated"]:
                     generated[page].add(position)
                 visual = compare_visual(
                     original_control, copy_control, record["_data"], facts, generated, scales
@@ -1744,12 +1736,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             receipt["matrix"] = compare_outcomes(receipt, as_matrix(matrix))
     if arguments.losses is not None:
-        losses = json.loads(arguments.losses.read_text(encoding="utf-8"))
-        receipt["proof losses"] = compare_losses(receipt, losses)
+        receipt["proof losses"] = check_proof(arguments.losses, receipt, compare_losses)
         problems.extend(receipt["proof losses"])
     if arguments.receipts is not None:
-        receipts = json.loads(arguments.receipts.read_text(encoding="utf-8"))
-        receipt["proof receipts"] = compare_receipts(receipt, receipts)
+        receipt["proof receipts"] = check_proof(arguments.receipts, receipt, compare_receipts)
         problems.extend(receipt["proof receipts"])
 
     receipt["problems"] = problems

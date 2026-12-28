@@ -46,6 +46,7 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     AnnotationAppearance,
     AnnotationEntry,
+    AppearanceBinding,
     AppearanceStreamRow,
     Box,
     ButtonChange,
@@ -69,10 +70,10 @@ from pdfacts.backends.protocols import (
     FileStructure,
     FlatPage,
     Flattened,
+    FlatWidget,
     KidEntry,
     Kids,
     NavigationAction,
-    NormalizedMarker,
     ObjectCounts,
     OtherAnnotation,
     PageAnnotations,
@@ -1316,9 +1317,7 @@ class QpdfDocument:
                 if plan.widgets:
                     changes.append((page, entries))
             graph.structure(pdf.Root)
-            graph.normalized(syntax.normalized)
-            if evidence is not None:
-                graph.extension_removal(pdf, evidence.discarded_empty_extensions)
+            graph.receipts(pdf, evidence, syntax.normalized, syntax.generated)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
             # Freeze the expected result before touching the page tree.
@@ -1372,7 +1371,7 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "unexpected form or document restrictions")
             graph = _FlatGraph(pages)
             groups = dict(written.grouped)
-            drawn = {index for index, _, _ in written.generated}
+            drawn = {item.page for item, _ in written.generated}
             tags = None
             if "/StructTreeRoot" in pdf.Root:
                 # Resolve the written associations from scratch, including
@@ -1403,13 +1402,11 @@ class QpdfDocument:
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
-            for index, key, art in written.generated:
-                page = pdf.get_object(pages[index])
-                _saved_off(_resources_of(page)[0], key, art)
+            for item, art in written.generated:
+                page = pdf.get_object(pages[item.page])
+                _saved_off(_resources_of(page)[0], item.key, art)
             graph.structure(pdf.Root)
-            graph.normalized(written.normalized)
-            if written.static is not None:
-                graph.extension_removal(pdf, written.static.discarded_empty_extensions)
+            graph.receipts(pdf, written.static, written.normalized, written.generated)
             for item in written.normalized:
                 _static_check(snapshot is not None and 0 <= item.page < len(pages))
                 page = pdf.get_object(pages[item.page])
@@ -3169,16 +3166,30 @@ class _FlatGraph(_FormResources):
         self.digest.update(b"Opening")
         self.add(action)
 
-    def normalized(self, entries):
-        # Bind the receipt to the plan as well as hashing the actual page
-        # commands, resource dictionaries and stream bytes on both reads.
-        for entry in entries:
+    def receipts(self, pdf, evidence: StaticEvidence | None, markers, generated):
+        """Freeze evidence the output alone cannot reconstruct after widget removal."""
+        # The feature plan checks each input slot and drawing in page order.
+        # Bind the fresh resource names in that order too, even for equal ink.
+        # Their bytes are already charged in the page resource dictionary.
+        for item, _ in generated:
+            name = item.key.encode("ascii")
+            self.digest.update(b"GeneratedOff" + len(name).to_bytes(4) + name)
+        if evidence is None:
+            _static_check(not markers)
+            return
+        # Fixed-size input counts, independent of the resource byte budget.
+        # The reader checks the actual navigation and actions separately.
+        _static_check(type(evidence.unlinked) is bool)
+        self.digest.update(b"StaticLoss" + bytes([evidence.unlinked]))
+        for count in (evidence.alternate_names, evidence.discarded_widget_lists):
+            _static_check(type(count) is int and 0 <= count < 2**32)
+            self.digest.update(count.to_bytes(4))
+        for entry in markers:
             self.digest.update(b"NormalizedMarker")
             for value in (entry.page, entry.annotation, *entry.widget, entry.key):
                 self._bytes(b"M", str(value).encode("ascii"))
 
-    def extension_removal(self, pdf, count):
-        """Bind the loss count and check for extra data outside the page plan."""
+        count = evidence.discarded_empty_extensions
         if not count:
             return
         _static_check(type(count) is int and 1 <= count <= MAX_EMPTY_EXTENSIONS)
@@ -3820,7 +3831,7 @@ class _StaticCopy:
         self.form_keys = None
         self.page_refs = graph.positions
         self.edit_encodings = set()
-        self.blanks = {w.widget for page in pages or () for w in page.widgets if w.stream is None}
+        self.blanks = {w.widget for page in pages or () for w in page.widgets if w.artwork is None}
         table = pdf.get_xref_table()
         self.remaining = 32 * 1024 * 1024
         self.packed = (
@@ -5644,7 +5655,7 @@ class _FlatTags:
             self._spend(len(plan.widgets))
             for w in plan.widgets:
                 _tag_check(
-                    self.static or w.stream is not None or w.generated is not None,
+                    self.static or w.artwork is not None,
                     "no painting for a tagged text widget",
                 )
                 link = self.widgets.pop(w.widget, None)
@@ -6660,7 +6671,7 @@ class _FlatContent:
         if placement.generated is not None:
             _off_check(profile is None, "generated checkbox on a transparency group page")
             return self.draw_off(placement.generated), False
-        if placement.stream is None:
+        if placement.artwork is None:
             self.blank_text(annot, placement.owner)
             return None, False
         stream = _selected_appearance(annot)
@@ -6684,14 +6695,7 @@ class _FlatContent:
             self.empty_marker(annot)
             self.blank_text(annot, placement.owner, marker=True)
             self.marker_stream(stream, saved=False)
-            body = stream.read_raw_bytes()
-            _static_check(len(body) == stream.Length)
-            copy = self.pdf.make_stream(body)
-            for key, value in stream.items():
-                if key != "/Length":
-                    copy[key] = value
-            copy.Subtype = pikepdf.Name.Form
-            return copy, True
+            return stream, True
         self.form(stream, appearance=profile)
         if self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
@@ -6706,6 +6710,35 @@ class _FlatContent:
         elif stream.objgen in self.markers:
             self.empty_marker(annot)
         return stream, False
+
+    def placement(self, annot, widget, profile, page_index):
+        """Check the selected object before copying it or freezing the page graph."""
+        stream, normalize = self.appearance(annot, widget, profile, page_index)
+        failure = "resolved artwork differs from the widget plan"
+        if widget.artwork is None:
+            _static_check(stream is None and not normalize, failure)
+            return None, False
+        _static_check(isinstance(stream, pikepdf.Stream), failure)
+        if widget.generated is not None:
+            _static_check(not normalize, failure)
+            return stream, False
+        _static_check(
+            stream.objgen == widget.stream
+            and normalize == (self.static and "/Subtype" not in stream),
+            failure,
+        )
+        if not normalize:
+            return stream, False
+        # The checked marker must be private, but the object number must
+        # still match the original selection until that copy is made.
+        body = stream.read_raw_bytes()
+        _static_check(len(body) == stream.Length)
+        copy = self.pdf.make_stream(body)
+        for key, value in stream.items():
+            if key != "/Length":
+                copy[key] = value
+        copy.Subtype = pikepdf.Name.Form
+        return copy, True
 
     def empty_marker(self, annot):
         # Validate each use even when a shared stream was already parsed.
@@ -7056,6 +7089,40 @@ class _FlatContent:
         )
 
 
+def _placement_operands(annot, stream, widget: FlatWidget) -> bytes:
+    """Match both rectangles in this view before encoding any page operands."""
+    failure = "appearance placement differs from the widget plan"
+    plan = widget.placement
+    rect = _box(annot.get("/Rect"))
+    if rect is None:
+        raise EngineFailure(FailureKind.FORMAT, failure)
+    x, y, r, t = rect
+    _static_check(plan.target == (min(x, r), min(y, t), max(x, r), max(y, t)), failure)
+    if stream is None:
+        _static_check(plan.source is None, failure)
+        return b""
+    if widget.generated is not None:
+        _static_check(plan.source is None and plan.target == widget.generated.rect, failure)
+        operands = (1, 0, 0, 1, *plan.target[:2])
+        digits = 6
+    else:
+        # Use the Form's own axes, including reflections and shears. A
+        # shared Form still has a separate target at each annotation slot.
+        box = _box(stream.get("/BBox"))
+        matrix = _numbers_of(stream.Matrix) if "/Matrix" in stream else (1, 0, 0, 1, 0, 0)
+        if box is None or matrix is None or len(matrix) != 6:
+            raise EngineFailure(FailureKind.FORMAT, failure)
+        a, b, c, d, e, f = matrix
+        corners = [(u, v) for u in box[::2] for v in box[1::2]]
+        xs = [a * u + c * v + e for u, v in corners]
+        ys = [b * u + d * v + f for u, v in corners]
+        _static_check(plan.source == (min(xs), min(ys), max(xs), max(ys)), failure)
+        sx, sy, tx, ty = plan.fit()
+        operands = (sx, 0, 0, sy, tx, ty)
+        digits = 12
+    return b" ".join(f"{n:.{digits}f}".rstrip("0").rstrip(".").encode() for n in operands)
+
+
 def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int, bound):
     """Plan a separate resources dictionary and annotation list for this page."""
     contents = page.get("/Contents")
@@ -7128,7 +7195,8 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
         if marked:
             mcid = syntax.tags.mcids[placement.widget]
             commands.extend(b"/Form << /MCID %d >> BDC\n" % mcid)
-        stream, normalized = syntax.appearance(annot, placement, profile, page_index)
+        stream, normalized = syntax.placement(annot, placement, profile, page_index)
+        operands = _placement_operands(annot, stream, placement)
         if stream is None:
             if marked:
                 # The verified empty widget keeps its place but paints nothing.
@@ -7138,12 +7206,14 @@ def _flat_page(pdf, page, plan: FlatPage, syntax: _FlatContent, page_index: int,
             number += 1
         if profile is not None:
             placed.append(key)
-        if placement.generated is not None:
-            syntax.generated.append((page_index, key, placement.generated))
-        if normalized:
-            syntax.normalized.append(NormalizedMarker(page_index, index, placement.widget, key))
+        if placement.generated is not None or normalized:
+            binding = AppearanceBinding(page_index, index, placement.widget, key)
+            if normalized:
+                syntax.normalized.append(binding)
+            else:
+                syntax.generated.append((binding, placement.generated))
         added[key] = stream
-        commands.extend(b"q " + placement.placement + b" cm " + key.encode() + b" Do Q\n")
+        commands.extend(b"q " + operands + b" cm " + key.encode() + b" Do Q\n")
         if marked:
             commands.extend(b"EMC\n")
         number += 1

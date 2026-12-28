@@ -15,6 +15,7 @@ from pdfacts.backends.protocols import (
     ActionPlace,
     ActiveContent,
     FlatPage,
+    FlatPlacement,
     FlatWidget,
     NavigationAction,
     OffAppearance,
@@ -273,8 +274,11 @@ def _check_bounds(box: Rect) -> None:
         raise FlattenFailedError(detail="unusable widget or appearance bounds")
 
 
-def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
+def _place(rect: Rect, art: AnnotationAppearance | OffAppearance | None) -> FlatPlacement:
     """Map the bounds *after* the Form's own matrix into the annotation rectangle."""
+    target = (rect.x0, rect.y0, rect.x1, rect.y1)
+    if art is None or isinstance(art, OffAppearance):
+        return FlatPlacement(target, None)
     if not isinstance(art.bbox, Rect) or isinstance(art.matrix, Unknown):
         raise FlattenFailedError(detail="invalid appearance box or matrix")
     matrix = art.matrix or Matrix(1, 0, 0, 1, 0, 0)
@@ -285,11 +289,13 @@ def _place(rect: Rect, art: AnnotationAppearance) -> bytes:
         raise FlattenFailedError(detail="singular or unusable appearance matrix") from exc
     _check_bounds(art.bbox)
     _check_bounds(transformed)
-    sx, sy = rect.width / transformed.width, rect.height / transformed.height
-    tx, ty = rect.x0 - sx * transformed.x0, rect.y0 - sy * transformed.y0
+    placement = FlatPlacement(
+        target, (transformed.x0, transformed.y0, transformed.x1, transformed.y1)
+    )
+    sx, sy, tx, ty = placement.fit()
     if not (1e-6 <= min(sx, sy) and max(sx, sy, abs(tx), abs(ty)) <= 1e6):
         raise FlattenFailedError(detail="excessive appearance placement")
-    return b" ".join(f"{n:.12f}".rstrip("0").rstrip(".").encode() for n in (sx, 0, 0, sy, tx, ty))
+    return placement
 
 
 def _artwork_error(widget: Widget, reason: str, suffix: str = "") -> FlattenFailedError:
@@ -418,7 +424,8 @@ def _page(
     owners: dict[FieldRef, Field],
     names: dict[FieldRef, set[Name]],
     seen: set,
-    generated: list[AnnotationRef] | None,
+    *,
+    compatible: bool,
 ) -> FlatPage:
     page = doc.pages[index]
     group = widgets(doc, index)
@@ -480,7 +487,7 @@ def _page(
             owner,
             names[owner.ref],
             pressed_off=widget.ref in pressed_off,
-            compatible=generated is not None,
+            compatible=compatible,
             rect=rect,
         )
         # A pair may proceed only if both still require the writer's
@@ -513,14 +520,8 @@ def _page(
                     ):
                         on_stream = _ref(row.ref)
         try:
-            if isinstance(art, OffAppearance):
-                assert generated is not None
-                generated.append(widget.ref)
-                stream = None
-                placement = b"1 0 0 1 " + _numbers(rect.x0, rect.y0)
-            else:
-                stream = _ref(art.ref) if art is not None else None
-                placement = _place(rect, art) if art is not None else b""
+            artwork = _ref(art.ref) if isinstance(art, AnnotationAppearance) else art
+            placement = _place(rect, art)
         except FlattenFailedError as exc:
             raise _artwork_error(widget, exc.detail) from exc
         result.append(
@@ -528,11 +529,10 @@ def _page(
                 widget.ref.annotation_index,
                 _ref(widget.ref),
                 _ref(owner.ref),
-                stream,
+                artwork,
                 placement,
                 on.raw if on is not None else None,
                 on_stream,
-                art if isinstance(art, OffAppearance) else None,
             )
         )
     added = sum(len(w.generated.data) for w in result if w.generated is not None)
@@ -546,10 +546,9 @@ def _page(
     return FlatPage(_ref(page.ref), count, tuple(result))
 
 
-def _plan(
-    doc: Document, generated: list[AnnotationRef] | None, *, static: bool
-) -> tuple[FlatPage, ...]:
+def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     _ready(doc)
+    static = mode == "static"
     found = fields(doc)
     if not isinstance(found, tuple) or not found:
         raise FlattenFailedError(detail="no verifiable AcroForm fields")
@@ -576,13 +575,14 @@ def _plan(
         owners[owner.ref] = owner
     names = defaultdict(set)
     seen = set()
-    pages = tuple(_page(doc, i, owners, names, seen, generated) for i in range(doc.page_count))
+    pages = tuple(
+        _page(doc, i, owners, names, seen, compatible=mode == "compatible")
+        for i in range(doc.page_count)
+    )
     drawing = {w.owner for page in pages for w in page.widgets if w.generated is not None}
-    blank = {
-        w.owner for page in pages for w in page.widgets if w.stream is None and w.generated is None
-    }
+    blank = {w.owner for page in pages for w in page.widgets if w.artwork is None}
     if blank:
-        if any(w.owner in blank and w.stream is not None for page in pages for w in page.widgets):
+        if any(w.owner in blank and w.artwork is not None for page in pages for w in page.widgets):
             raise FlattenFailedError(detail="mixed present and absent text appearances")
     if blank or drawing or static:
         # PDFium can source a value from another field with the same name.
@@ -621,6 +621,16 @@ def _plan(
             ):
                 raise FlattenFailedError(detail="unmatched button value")
     return pages
+
+
+def _widget_ref(page: int, index: int, ref: tuple[int, int]) -> AnnotationRef:
+    return AnnotationRef(
+        page_index=page,
+        annotation_index=index,
+        kind="Widget",
+        object_number=ref[0],
+        generation=ref[1],
+    )
 
 
 def _receipt(
@@ -704,13 +714,7 @@ def _receipt(
                 )
             )
         else:
-            widget = AnnotationRef(
-                page_index=i,
-                annotation_index=index,
-                kind="Widget",
-                object_number=ref[0],
-                generation=ref[1],
-            )
+            widget = _widget_ref(i, index, ref)
             on_widgets.append(
                 RemovedAction(widget=widget, event=event.decode("ascii"), kind="JavaScript")
             )
@@ -726,10 +730,9 @@ def flattened(
     mode: str,
 ) -> tuple[bytes, int, tuple[AnnotationRef, ...], tuple[RemovedAction, ...], StaticLoss | None]:
     loss = None
-    generated: list[AnnotationRef] = []
     removed: tuple[RemovedAction, ...] = ()
     with _open(data, password, limits, deadline) as source:
-        pages = _plan(source, generated if mode == "compatible" else None, static=mode == "static")
+        pages = _plan(source, mode)
         geometry = tuple(page.geometry for page in source.pages)
         if any(isinstance(page.user_unit, Unknown) for page in geometry):
             raise FlattenFailedError(detail="unknown page unit")
@@ -763,20 +766,12 @@ def flattened(
                     if position <= previous or (*position, item.widget) not in slots:
                         raise FlattenFailedError(detail="changed static marker owner")
                     previous = position
-                    normalized.append(
-                        AnnotationRef(
-                            page_index=item.page,
-                            annotation_index=item.annotation,
-                            kind="Widget",
-                            object_number=item.widget[0],
-                            generation=item.widget[1],
-                        )
-                    )
+                    normalized.append(_widget_ref(item.page, item.annotation, item.widget))
                 loss = StaticLoss(
                     normalized_markers=tuple(normalized),
                     fields=len({w.owner for w in placements}),
                     widgets=len(placements),
-                    blank_widgets=sum(w.stream is None for w in placements),
+                    blank_widgets=sum(w.artwork is None for w in placements),
                     alternate_names=written.static.alternate_names,
                     unlinked_widgets=len(placements) if written.static.unlinked else 0,
                     field_actions=field_actions,
@@ -786,13 +781,17 @@ def flattened(
                     discarded_widget_lists=written.static.discarded_widget_lists,
                     discarded_empty_extensions=extensions,
                 )
-        if tuple(
-            (i, w.generated)
+        drawings = tuple(
+            (i, w.index, w.widget, w.generated)
             for i, page in enumerate(pages)
             for w in page.widgets
             if w.generated is not None
-        ) != tuple((i, art) for i, _, art in written.generated):
+        )
+        if drawings != tuple(
+            (item.page, item.annotation, item.widget, art) for item, art in written.generated
+        ):
             raise FlattenFailedError(detail="generated checkbox plan changed")
+        generated = tuple(_widget_ref(i, index, ref) for i, index, ref, _ in drawings)
     deadline()
     try:
         result = _open(written.data, None, limits, deadline)
@@ -828,4 +827,4 @@ def flattened(
                     raise FlattenFailedError(detail="changed static navigation")
                 _receipt(access.active_content(), (), (), frozenset(), navigation)
         _clean(result)
-    return written.data, len(pages), tuple(generated), removed, loss
+    return written.data, len(pages), generated, removed, loss
