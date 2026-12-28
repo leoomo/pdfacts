@@ -425,17 +425,57 @@ class _FieldPlan:
             raise FlattenFailedError(detail="unmatched button value")
 
 
+class _PageAppearances:
+    """One bounded read per widget page, including nonselected streams."""
+
+    _limit = 8 * 1024 * 1024
+
+    def __init__(self, doc: Document, index: int):
+        rows = appearances(doc, index, self._limit)
+        if isinstance(rows, Unknown):
+            raise FlattenFailedError(detail=f"unverifiable appearances at input page {index}")
+        self.normal: dict[AnnotationRef, list[AppearanceStream]] = defaultdict(list)
+        self.pressed_off: set[AnnotationRef] = set()
+        self.rows = rows
+        for row in rows:
+            if row.kind is AppearanceKind.NORMAL:
+                self.normal[row.annotation].append(row)
+            elif (
+                row.kind is AppearanceKind.DOWN
+                and isinstance(row.state, Name)
+                and row.state.raw == b"Off"
+                and isinstance(row.ref, ObjectRef)
+                and isinstance(row.data, bytes)
+            ):
+                # Diagnostic evidence only. Never offer /D to the selector.
+                self.pressed_off.add(row.annotation)
+
+    def check_budget(self, planned: list[FlatWidget]) -> None:
+        added = sum(len(w.generated.data) for w in planned if w.generated is not None)
+        if not added:
+            return
+        # The reader charges shared sources once per page. Each generated
+        # drawing has its own placement and consumes its own bytes.
+        used = {}
+        for row in self.rows:
+            if not isinstance(row.data, bytes):
+                raise FlattenFailedError(detail="unreadable appearance on a page requiring artwork")
+            used[row.ref] = len(row.data)
+        if sum(used.values()) + added > self._limit:
+            raise FlattenFailedError(detail="excessive page appearance bytes")
+
+
 def _selected(
     widget: Widget,
-    normal: list[AppearanceStream],
+    sources: _PageAppearances,
     plan: _FieldPlan,
     *,
-    pressed_off: bool,
     compatible: bool,
     static: bool,
     rect: Rect,
-) -> tuple[AnnotationAppearance | OffAppearance | None, Name | None]:
-    """Select the drawing and its button's On name without changing the field."""
+) -> tuple[AnnotationAppearance | OffAppearance | None, Name | None, ObjectRef | None]:
+    """Choose artwork, the button's On name and its checkbox stream evidence."""
+    normal = sources.normal[widget.ref]
     owner = plan.owner
     art = widget.appearance
     # Absence here is only a candidate. The writer must also prove absence
@@ -449,7 +489,7 @@ def _selected(
         and owner.value in (None, "")
         and owner.default_value in (None, "")
     ):
-        return None, None
+        return None, None, None
     if not isinstance(art, AnnotationAppearance):
         suffix = ""
         # Report only the explicit selection and the known normal keys.
@@ -490,9 +530,9 @@ def _selected(
                 row = normal[0]
                 _place(rect, AnnotationAppearance(ref=row.ref, bbox=row.bbox, matrix=row.matrix))
                 drawing = _hairline(widget, rect) if static else _unchecked(widget, rect)
-                return drawing, widget.states[0]
+                return drawing, widget.states[0], row.ref
             suffix = " (checkbox /AS /Off has no matching normal state)"
-            if pressed_off:
+            if widget.ref in sources.pressed_off:
                 suffix += " (the readable pressed Off stream cannot replace normal artwork)"
         raise _artwork_error(widget, "no verified normal appearance", suffix)
     on = None
@@ -519,7 +559,19 @@ def _selected(
         or (rows[0].ref, rows[0].bbox, rows[0].matrix) != (art.ref, art.bbox, art.matrix)
     ):
         raise _artwork_error(widget, "unverifiable selected normal appearance")
-    return art, on
+    # A non-uniform checkbox group needs proof of the On
+    # state. Keep this optional until the writer has seen all siblings.
+    if owner.type is FieldType.CHECKBOX and len(normal) == 2:
+        for row in normal:
+            if (
+                row.state == on
+                and isinstance(row.data, bytes)
+                and isinstance(row.ref, ObjectRef)
+                and isinstance(row.bbox, Rect)
+                and not isinstance(row.matrix, Unknown)
+            ):
+                return art, on, row.ref
+    return art, on, None
 
 
 def _page(
@@ -541,23 +593,7 @@ def _page(
         return FlatPage(_ref(page.ref), count, ())
     if count > 1024:
         raise FlattenFailedError(detail="more than 1024 annotations on a widget page")
-    all_rows = appearances(doc, index, 8 * 1024 * 1024)
-    if isinstance(all_rows, Unknown):
-        raise FlattenFailedError(detail=f"unverifiable appearances at input page {index}")
-    normal = defaultdict(list)
-    pressed_off = set()
-    for row in all_rows:
-        if row.kind is AppearanceKind.NORMAL:
-            normal[row.annotation].append(row)
-        elif (
-            row.kind is AppearanceKind.DOWN
-            and isinstance(row.state, Name)
-            and row.state.raw == b"Off"
-            and isinstance(row.ref, ObjectRef)
-            and isinstance(row.data, bytes)
-        ):
-            # Evidence for the diagnostic only. Never offer /D to the selector.
-            pressed_off.add(row.annotation)
+    sources = _PageAppearances(doc, index)
     boxes = []
     for other in others:
         if not isinstance(other.rect, Rect):
@@ -588,15 +624,8 @@ def _page(
         if not isinstance(rect, Rect):
             raise FlattenFailedError(detail="unknown widget rectangle")
         _check_bounds(rect)
-        rows = normal[widget.ref]
-        art, on = _selected(
-            widget,
-            rows,
-            plan,
-            pressed_off=widget.ref in pressed_off,
-            compatible=compatible,
-            static=static,
-            rect=rect,
+        art, on, on_stream = _selected(
+            widget, sources, plan, compatible=compatible, static=static, rect=rect
         )
         # A pair may proceed only if both still require the writer's
         # blank-text proof. Keep every box for later painted neighbours.
@@ -627,21 +656,6 @@ def _page(
         ):
             raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
         boxes.append((area, blank))
-        # A non-uniform checkbox group also needs evidence for the
-        # unselected state. Reuse this page's bounded appearance read.
-        checkbox = on if plan.owner.type is FieldType.CHECKBOX else None
-        on_stream = None
-        if checkbox is not None:
-            if len(rows) == (1 if isinstance(art, OffAppearance) else 2):
-                for row in rows:
-                    if (
-                        row.state == checkbox
-                        and isinstance(row.data, bytes)
-                        and isinstance(row.ref, ObjectRef)
-                        and isinstance(row.bbox, Rect)
-                        and not isinstance(row.matrix, Unknown)
-                    ):
-                        on_stream = _ref(row.ref)
         try:
             artwork = _ref(art.ref) if isinstance(art, AnnotationAppearance) else art
             placement = _place(rect, art)
@@ -653,20 +667,13 @@ def _page(
             _ref(plan.owner.ref),
             artwork,
             placement,
-            checkbox.raw if checkbox is not None else None,
-            on_stream,
+            on.raw if on is not None and plan.owner.type is FieldType.CHECKBOX else None,
+            _ref(on_stream) if on_stream is not None else None,
             screen_only,
         )
         plan.record(item, on)
         result.append(item)
-    added = sum(len(w.generated.data) for w in result if w.generated is not None)
-    if added:
-        # The appearance reader charges each shared input stream once on this page.
-        if any(not isinstance(r.data, bytes) for r in all_rows):
-            raise FlattenFailedError(detail="unreadable appearance on a page requiring artwork")
-        used = {r.ref: len(r.data) for r in all_rows if isinstance(r.data, bytes)}
-        if sum(used.values()) + added > 8 * 1024 * 1024:
-            raise FlattenFailedError(detail="excessive page appearance bytes")
+    sources.check_budget(result)
     return FlatPage(_ref(page.ref), count, tuple(result))
 
 
