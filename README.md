@@ -477,6 +477,13 @@ intend to share.
 These modes cover different inputs. Choose explicitly before retrying
 a refused form. A `FlattenFailedError` leaves you with the original
 and no partial copy. Its detail describes the first failed check.
+
+In a static refusal, an input field index starts at zero in
+`pdfacts.fields(document)` order. A signature field can be empty.
+Its presence alone does not establish that the document was signed.
+Page and annotation indices also start at zero. Annotation indices
+include links. An overlap message identifies both positions and says
+when the check included clearance for a generated outline.
 Correct the source in its authoring application if possible. Keep the
 interactive version when users need its calculations or validation.
 

@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static flattening refusals distinguish pushbuttons, signature fields
+  and unknown field types by position. Flag and overlap failures locate
+  the affected annotations, including conflicts involving the clearance
+  for a generated outline (#532). Conversion decisions are unchanged.
+
 - Static form copies keep the opening view when discarding a verified
   primary widget click made up of Hide instructions (#520). Each
   `RemovedAction` for such a click includes ordered booleans in `hide`

@@ -613,6 +613,18 @@ def _selected(
     return art, on, None
 
 
+def _flag_reason(flags: int | Unknown) -> str:
+    if isinstance(flags, Unknown):
+        return "unverifiable widget flags"
+    if flags & 2:
+        return "hidden widget"
+    if flags & 128:
+        return "locked widget"
+    if flags & 512:
+        return "content-locked widget"
+    return "unsupported widget flags"
+
+
 def _page(
     doc: Document,
     index: int,
@@ -637,7 +649,7 @@ def _page(
     for other in others:
         if not isinstance(other.rect, Rect):
             raise FlattenFailedError(detail="unknown neighbouring annotation rectangle")
-        boxes.append((other.rect, False))
+        boxes.append((other.rect, False, other.ref.annotation_index, False))
     result = []
     for widget in group:
         owner = widget.field
@@ -653,6 +665,8 @@ def _page(
             and isinstance(widget.appearance, AnnotationAppearance)
         )
         if flags not in (4, 4 | 64) and not screen_only:
+            if static:
+                raise _artwork_error(widget, _flag_reason(flags))
             raise FlattenFailedError(detail="hidden, non-printing or unsupported widget flags")
         if widget.written_page is not None and (
             not isinstance(widget.written_page, ObjectRef)
@@ -672,7 +686,8 @@ def _page(
         # A device hairline straddles the boundary. Reserve a full user
         # unit on every side, including on both sides of a neighbouring pair.
         area = rect
-        if static and isinstance(art, OffAppearance):
+        clearance = static and isinstance(art, OffAppearance)
+        if clearance:
             area = Rect(rect.x0 - 1, rect.y0 - 1, rect.x1 + 1, rect.y1 + 1)
             geometry = page.geometry
             visible = geometry.visible_box
@@ -685,16 +700,22 @@ def _page(
                 or area.y1 > visible.y1
             ):
                 raise _artwork_error(widget, "unsupported page or clearance for checkbox outline")
-        if any(
-            not (blank and earlier_blank)
-            and area.x0 < b.x1
-            and b.x0 < area.x1
-            and area.y0 < b.y1
-            and b.y0 < area.y1
-            for b, earlier_blank in boxes
-        ):
-            raise FlattenFailedError(detail="overlapping annotations have ambiguous layering")
-        boxes.append((area, blank))
+        for b, earlier_blank, position, reserved in boxes:
+            if (
+                not (blank and earlier_blank)
+                and area.x0 < b.x1
+                and b.x0 < area.x1
+                and area.y0 < b.y1
+                and b.y0 < area.y1
+            ):
+                reason = "overlapping annotations have ambiguous layering"
+                if static:
+                    note = " including outline clearance" if clearance or reserved else ""
+                    raise _artwork_error(
+                        widget, reason, f" (conflict with annotation {position}{note})"
+                    )
+                raise FlattenFailedError(detail=reason)
+        boxes.append((area, blank, widget.ref.annotation_index, clearance))
         try:
             artwork = _ref(art.ref) if isinstance(art, AnnotationAppearance) else art
             placement = _place(rect, art)
@@ -779,7 +800,7 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
     if not isinstance(found, tuple) or not found:
         raise FlattenFailedError(detail="no verifiable AcroForm fields")
     owners: dict[FieldRef, _FieldPlan] = {}
-    for owner in found:
+    for index, owner in enumerate(found):
         _ref(owner.ref)
         if (
             owner.in_form is not True
@@ -795,6 +816,13 @@ def _plan(doc: Document, mode: str) -> tuple[FlatPage, ...]:
             FieldType.RADIO,
             FieldType.CHECKBOX,
         ):
+            if static:
+                reason = (
+                    f"unsupported {owner.type.value} field"
+                    if isinstance(owner.type, FieldType)
+                    else "unverifiable field type"
+                )
+                raise FlattenFailedError(detail=f"{reason} (input field {index})")
             raise FlattenFailedError(detail="unsupported field type or signature")
         if owner.type is FieldType.TEXT and owner.field_flags & (1 << 13 | 1 << 20):
             raise FlattenFailedError(detail="password and file selection fields are unsupported")
