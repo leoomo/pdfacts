@@ -169,6 +169,11 @@ may break callers.
   Verified obsolete sibling lists are omitted and counted in
   `StaticLoss.discarded_bookmarks`.
 
+- Static copies can verify a split initial cross-reference table when
+  only the primary stream supplies the catalog and document information
+  references (#416). Both streams must identify the same save and
+  account for all rows. Later revisions keep their existing checks.
+
 ## Unreleased
 
 ### Added

@@ -3536,6 +3536,32 @@ Other name collections, embedded files, script indexes, remote jumps,
 action chains and ambiguous ownership still prevent a static copy.
 Retained web links can still be clicked. No action runs during copying.
 
+### One identity for a split initial table
+
+On the post-1.0 development branch, #416 extends
+[Revisions in static copies](#revisions-in-static-copies) only for the
+lower rows of the first save. The primary cross-reference stream can
+supply both `/Root` and `/Info` when the other stream omits **both**.
+The following checks apply together in that case.
+
+- The first `startxref` for a complete save names the primary stream.
+  Its direct `/Prev` points forward to the second stream within the same
+  save. That stream has no `/Prev`. The two ranges meet without a gap
+  or overlap and cover the entire initial table, including free rows.
+- Each stream indexes its own position. Compressed rows must name an
+  object stream in their own range. Neither live nor superseded values
+  may refer to either cross-reference stream. The catalog and document
+  information references must already have live rows in this save.
+- Each stream supplies a direct `/ID` array of two nonempty direct byte
+  strings. Both strings must match the corresponding bytes in the other
+  stream. A later trailer cannot supply missing entries or resolve a
+  disagreement. A later revision must still link to the preceding
+  primary stream and meet the existing history and protection checks.
+
+The usual checks on stream contents, object slots, the effective table,
+permissions, signatures, warnings and limits still apply. The opening
+rules and default, strict and compatible copies are unchanged.
+
 ## Decryption
 
 `open()` reads an encrypted file as it is: the engines decrypt what they read.

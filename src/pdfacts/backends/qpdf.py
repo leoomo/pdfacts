@@ -3805,18 +3805,14 @@ class _StaticCopy:
         _static_check(size in range(1, 4097) and self.pdf.trailer.get("/Type") == pikepdf.Name.XRef)
         active = {}
         self.slots = {}
+        self.split_streams = ()
         previous = None
         start = 0
         for index, (end, offset) in enumerate(revisions):
-            latest = index + 1 == len(revisions)
-            limit, prev, rows, identity = self._section(offsets.get(offset), latest=latest)
+            limit, prev, rows = self._revision(
+                offsets, offset, end, initial=index == 0, latest=index + 1 == len(revisions)
+            )
             _static_check(len(active) <= limit <= size)
-            if index == 0 and prev is not None:
-                _static_check(offset < prev < end)
-                lower, prev, prefix, same = self._section(offsets.get(prev), latest=False)
-                _static_check(identity == same)
-                _static_check(lower == min(rows) and len(prefix) == lower)
-                rows.update(prefix)
             _static_check(prev == previous and offset < end)
             prior_size = len(active)
             for n, row in rows.items():
@@ -3854,6 +3850,41 @@ class _StaticCopy:
             self._members(ref, table, containers)
         _static_check(not self.slots and self.members == packed)
 
+    def _revision(self, offsets, offset, end, *, initial, latest):
+        """Only a forward link within the first save can supply missing rows."""
+        primary = offsets.get(offset)
+        limit, prev, rows, identity = self._section(primary, latest=latest)
+        if not initial or prev is None:
+            return limit, prev, rows
+
+        _static_check(offset < prev < end)
+        secondary = offsets.get(prev)
+        lower, link, prefix, other = self._section(secondary, latest=False, supplemental=True)
+        _static_check(link is None and lower == min(rows) and len(prefix) == lower)
+        other_root, _, other_pair = other
+        if other_root is not None:
+            _static_check(identity == other)
+        else:
+            # Compare both IDs to this primary, even when a later save
+            # has changed the second ID. Each stream must index itself.
+            root, info, pair = identity
+            _static_check(
+                info is not None
+                and pair is not None
+                and all(pair)
+                and pair == other_pair
+                and rows.get(primary[0]) == (1, offset, 0)
+                and prefix.get(secondary[0]) == (1, prev, 0)
+                and all(container in rows for kind, container, _ in rows.values() if kind == 2)
+            )
+            # A later save must not supply a missing initial object.
+            for n, _ in (root, info):
+                section = prefix if n < lower else rows
+                _static_check(n in section and section[n][0] != 0)
+            self.split_streams = (primary[0], secondary[0])
+        rows.update(prefix)
+        return limit, link, rows
+
     @staticmethod
     def _match_rows(table, active):
         """Check effective free, regular and compressed rows against QPDF."""
@@ -3887,6 +3918,9 @@ class _StaticCopy:
                 pending.extend(value.values())
             elif isinstance(value, list):
                 pending.extend(value)
+            elif isinstance(value, tuple):
+                # The live graph checks incoming edges separately.
+                _static_check(value[0] not in self.split_streams)
 
     def _container(self, ref, kind, keys):
         _static_check(ref is not None and ref not in self.infrastructure)
@@ -3922,7 +3956,7 @@ class _StaticCopy:
         self.remaining -= len(body)
         return written, stream, body
 
-    def _section(self, ref, *, latest):
+    def _section(self, ref, *, latest, supplemental=False):
         written, xref, rows = self._container(
             ref,
             b"/XRef",
@@ -3940,12 +3974,7 @@ class _StaticCopy:
         trailer = self.pdf.trailer
         limit = _static_integer(xref, written, "/Size")
         _static_check(1 <= limit <= 4096)
-        _static_check(_strict_ref_pair(written.get(b"/Root")) == self.pdf.Root.objgen)
-        _static_check(
-            (b"/Info" in written) == ("/Info" in trailer)
-            and (b"/ID" in written) == ("/ID" in trailer)
-        )
-        identity = self._identity(xref, written, latest)
+        identity = self._identity(xref, written, latest, supplemental)
         previous = _static_integer(xref, written, "/Prev") if b"/Prev" in written else None
         ranges = [0, limit]
         if b"/Index" in written:
@@ -4011,11 +4040,19 @@ class _StaticCopy:
             result[n] = kind, value, gen
         return limit, previous, result, identity
 
-    def _identity(self, xref, written, latest):
+    def _identity(self, xref, written, latest, supplemental):
         """A split revision has one identity. Later saves may update metadata
         and the second identifier but must keep the original file identifier.
         """
         trailer = self.pdf.trailer
+        if supplemental and written.keys().isdisjoint({b"/Root", b"/Info"}):
+            root = None
+            _static_check(b"/ID" in written)
+        else:
+            root = _strict_ref_pair(written.get(b"/Root"))
+            _static_check(root == self.pdf.Root.objgen)
+            _static_check((b"/Info" in written) == ("/Info" in trailer))
+        _static_check((b"/ID" in written) == ("/ID" in trailer))
         info = identifier = None
         if b"/Info" in written:
             info = _strict_ref_pair(written[b"/Info"])
@@ -4062,7 +4099,7 @@ class _StaticCopy:
                 and (not latest or xref.ID == trailer.ID)
             )
             identifier = tuple(bytes(v) for v in xref.ID)
-        return info, identifier
+        return root, info, identifier
 
     def _members(self, ref, table, containers):
         written, stream, body = self._container(ref, b"/ObjStm", {b"/N", b"/First", b"/Extends"})

@@ -1295,6 +1295,42 @@ copies had no blank or empty-marker rectangles to measure.
 | 2 | 10,028,220 | 1 | 0 | 1 |
 | 3 | 22,557,180 | 0 | 0 | 0 |
 
+### Split initial cross-reference streams in static copies
+
+The byte-built inputs in `tests/test_static_split_identity.py` (#416)
+distinguish a complementary pair of streams in one save from a later
+revision. They cover direct identifiers in different string encodings,
+packed metadata, a replacement widget and a changed second identifier.
+The refusal cases include incomplete or conflicting identity, missing
+or overlapping rows, misplaced stream records, external references,
+skipped saves and protection indicators.
+
+A separate synthetic form had a blue drawing, a blank widget on cyan
+paper and an unused red drawing in the catalog. Both documents passed
+the action-free checks before rendering. At 1, 1.5, 2 and 3 times scale,
+all 81,250 RGB pixels matched between the interactive input and ordinary
+output, including both widget rectangles and the surrounding page.
+Public rendering matched ordinary PDFium output. The red drawing stayed
+in the index and never appeared on the page.
+
+On the 104 original hashes, the default, strict and compatible calls
+kept 20, 20 and 21 successes and every refusal detail against both
+baselines. All earlier successes kept their bytes and existing receipts.
+All 29 static results repeated exactly. Reopening checked page geometry
+and removal of the interactive form for all 90 successful calls.
+
+| Static baseline | Same successful bytes | New successes | Same refusals | Changed refusal details | Union over 62 at baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| #389 | 4 | 25 | 63 | 12 | 24 |
+| #414 | 29 | 0 | 74 | 1 | 35 |
+
+The union remained 35 of 62. The stream mentioned under #409 belongs
+to the same initial save as the primary trailer. The input now reaches
+the object stream extension check. An `/Extends` reference points
+forward to a stream stored later in the file. The other input with this
+split still fails the widget visibility check. Both remain refused.
+There was no new real output for a rendering comparison.
+
 ## Milestone M0: install gate
 
 Run on 2026-09-27 with the wheel `pdfacts-0.0.1-py3-none-any.whl`, installed
