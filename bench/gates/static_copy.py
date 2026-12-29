@@ -114,35 +114,6 @@ def _refuse(ok, reason):
         raise VerificationError(reason)
 
 
-# The typed definitions a static copy may not hold, by /S. Transitions
-# are on the list too: the writer refuses a page transition, so no honest
-# copy carries one in any role.
-_ACTION_KINDS = frozenset(
-    qpdf_engine.Name("/" + kind)
-    for kind in (
-        "GoTo",
-        "GoToR",
-        "GoToE",
-        "Launch",
-        "Thread",
-        "URI",
-        "Sound",
-        "Movie",
-        "Hide",
-        "Named",
-        "SubmitForm",
-        "ResetForm",
-        "ImportData",
-        "JavaScript",
-        "SetOCGState",
-        "Rendition",
-        "Annot",
-        "GoTo3DView",
-        "Trans",
-    )
-)
-
-
 def _check_fit(widget, form, call, generated):
     """Project the actual four corners, independently of the library's fit."""
     sx, sy, dx, dy = (Decimal(x.decode("ascii")) for x in call.groups()[:4])
