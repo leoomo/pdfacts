@@ -923,6 +923,9 @@ Omit that flag to check an existing copy without writing.
   or restore the field labels counted by `alternate_names`.
   If `logical_artifacts` is nonzero, a reader may skip text that the
   structure tree includes. Check the copy with the intended reader.
+  A nonzero `detached_layout_paragraphs` count identifies paragraphs
+  with layout attributes that remain outside that order. Assistive
+  readers may skip them. A zero count cannot establish accessibility.
 - **Print.** Check generated outlines and verify that the printer
   respects the layer used by `screen_only_widgets`. For positions in
   `cmyk_hairlines`, proof line widths and separations on the intended
@@ -1465,6 +1468,16 @@ objects preserved four text slots, their child order, a detached
 figure and both logical widget positions. Action-free controls
 matched at every pixel inside and outside the widgets at scales
 1, 1.5, 2 and 3. A missing physical mark stopped the copy.
+
+### Paragraph layout outside the reading order (#613)
+
+On synthetic two-page forms, static copies preserve the paragraph's
+indirect layout, the page-bound span and its existing mark without
+inserting a logical child. The tests cover ordinary and packed objects,
+two distinct paragraphs with equal layout values, and a class on the
+span. The independent check matches the original positions on reopening
+and rejects a changed line height, a changed mark or an incorrect count.
+These are construction tests. They do not add a file to the fixed cohort.
 
 ### Validation and streamed text events (#413)
 

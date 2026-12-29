@@ -339,6 +339,7 @@ class StaticEvidence:
     overprint: tuple[AppearanceBinding, ...] = ()
     cmyk_pages: tuple[int, ...] = ()
     logical_artifacts: int = 0
+    detached_layout_paragraphs: int = 0
 
 
 class AppearanceBinding(NamedTuple):

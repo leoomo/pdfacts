@@ -93,6 +93,8 @@ class FlattenForms:
     review information in `StaticLoss.retained_strikeouts`.
     Readers may skip text counted by `StaticLoss.logical_artifacts` even
     though the structure tree includes it in the reading order.
+    Assistive readers may also skip paragraphs counted by
+    `StaticLoss.detached_layout_paragraphs`. These remain outside that order.
     Check `StaticLoss.retained_embedded_files` before sharing. Recipients
     can access retained attachments. Review their contents separately.
 
@@ -277,6 +279,9 @@ class StaticLoss:
       popup, contents and author information can remain hidden in the copy.
     - `logical_artifacts`: Existing text sequences marked as artifacts on
       the page and included in the reading order. Readers may skip this text.
+    - `detached_layout_paragraphs`: Paragraphs with verified layout attributes
+      retained outside the logical reading order. Assistive readers may skip
+      their text. Zero does not establish that all text is accessible.
     - `unowned_artifacts`: Numbered page decorations preserved at empty
       parent positions. The copy leaves these marks outside the reading order.
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
@@ -310,6 +315,7 @@ class StaticLoss:
     retained_embedded_files: int = 0
     cmyk_hairlines: tuple[AnnotationRef, ...] = ()
     logical_artifacts: int = 0
+    detached_layout_paragraphs: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -326,6 +332,7 @@ class StaticLoss:
             self.isolated_text_slots,
             self.unowned_artifacts,
             self.logical_artifacts,
+            self.detached_layout_paragraphs,
             self.retained_strikeouts,
             self.retained_embedded_files,
             self.discarded_document_scripts,
@@ -1306,6 +1313,7 @@ def _static_receipts(
             isolated_text_slots=isolated,
             unowned_artifacts=artifacts,
             logical_artifacts=evidence.logical_artifacts,
+            detached_layout_paragraphs=evidence.detached_layout_paragraphs,
             discarded_document_scripts=int(evidence.document_script is not None),
             screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
         )

@@ -345,12 +345,114 @@ def _artifact_paths(pdf, tree, elements, conflicts, containers):
 _ARTIFACT_TEXT = frozenset("""BT ET Tc Tw Tz TL Tr Ts Tf Td TD Tm T* Tj TJ ' " """.split())
 
 
+def _layout_paths(pdf, tree, logical, detached, layouts, containers):
+    """Trace each physical slot upwards, independently of the writer's tree walk."""
+    error = "unverified detached layout"
+    incoming = walk_references(pdf)
+    roles = tree.get("/RoleMap", {})
+    _require(
+        not {"/P", "/Span", "/Sect"} & {k for k, _ in roles.items()}
+        and "/Namespaces" not in {k for k, _ in tree.items()}
+        and incoming[tree.objgen] == 1 + len(_kids(tree))
+        and all(incoming[ref] == 1 for ref in containers),
+        error,
+    )
+    seen = set()
+    children = {}
+    for address in layouts:
+        index, _, mcid = address
+        span = detached[address]
+        parent = span.P
+        attr = parent.get("/A")
+        _require(
+            set(span.keys()) <= {"/Type", "/S", "/K", "/Pg", "/P", "/C"}
+            and span.get("/S") == qpdf_engine.Name.Span
+            and not span.S.is_indirect
+            and getattr(span.get("/Pg"), "objgen", None) == pdf.pages[index].obj.objgen
+            and type(span.get("/K")) is int
+            and span.K == mcid
+            and incoming[span.objgen] == 2
+            and parent.is_indirect
+            and parent.objgen not in logical
+            and parent.objgen not in seen
+            and all(
+                obj.get("/Type", qpdf_engine.Name.StructElem) == qpdf_engine.Name.StructElem
+                and {k for k, _ in obj.items()} == set(obj.keys())
+                for obj in (span, parent)
+            )
+            and set(parent.keys()) <= {"/Type", "/S", "/P", "/A", "/K"}
+            and parent.get("/S") == qpdf_engine.Name.P
+            and not parent.S.is_indirect
+            and getattr(parent.get("/K"), "objgen", None) == span.objgen
+            and incoming[parent.objgen] == 1 + int("/P" in parent)
+            and isinstance(attr, qpdf_engine.Dictionary)
+            and attr.is_indirect
+            and incoming[attr.objgen] == 1
+            and {k for k, _ in attr.items()} == {"/O", "/LineHeight", "/TextAlign"}
+            and attr.get("/O") == qpdf_engine.Name.Layout
+            and not attr.O.is_indirect
+            and type(attr.get("/LineHeight")) in (int, Decimal)
+            and attr.LineHeight > 0
+            and isinstance(attr.get("/TextAlign"), qpdf_engine.Name)
+            and not attr.TextAlign.is_indirect
+            and bytes(attr.TextAlign) in (b"/Start", b"/End", b"/Center", b"/Justify"),
+            error,
+        )
+        if "/C" in span:
+            classes = tree.get("/ClassMap")
+            _require(
+                isinstance(span.C, qpdf_engine.Name)
+                and not span.C.is_indirect
+                and isinstance(classes, qpdf_engine.Dictionary)
+                and isinstance(classes.get(str(span.C)), qpdf_engine.Dictionary)
+                and classes[str(span.C)].get("/O") == qpdf_engine.Name.Layout,
+                error,
+            )
+        seen.add(parent.objgen)
+        # In this three-entry dictionary only the height can conceal a
+        # reference. Inspect its tokens without re-encoding a decimal, which
+        # could round it. The integer slot can be compared by substitution.
+        _require(b"R" not in attr.unparse(resolved=True).split(), error)
+        literal = copy(span)
+        literal.K = mcid
+        _require(literal.unparse() == span.unparse(resolved=True), error)
+        node = parent
+        depth = 1
+        while "/P" in node:
+            ancestor = node.P
+            depth += 1
+            _require(
+                depth <= 24
+                and isinstance(ancestor, qpdf_engine.Dictionary)
+                and ancestor.is_indirect
+                and ancestor.objgen not in logical,
+                error,
+            )
+            if ancestor.objgen not in children:
+                kids = _kids(ancestor)
+                _require(
+                    not getattr(kids, "is_indirect", False)
+                    and all(
+                        isinstance(k, qpdf_engine.Dictionary)
+                        and k.is_indirect
+                        and getattr(k.get("/P"), "objgen", None) == ancestor.objgen
+                        for k in kids
+                    )
+                    and incoming[ancestor.objgen] == len(kids) + int("/P" in ancestor),
+                    error,
+                )
+                children[ancestor.objgen] = {k.objgen for k in kids}
+                _require(len(children[ancestor.objgen]) == len(kids), error)
+            _require(node.objgen in children[ancestor.objgen], error)
+            node = ancestor
+
+
 def _page_marks(pdf, rows, loss, containers):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
         _require(loss is None or not loss.retained_strikeouts, "unexpected hidden annotation count")
-        return {}, {}, {}, (), set(), {}
+        return {}, {}, {}, (), set(), {}, {}
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
     anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
@@ -361,6 +463,7 @@ def _page_marks(pdf, rows, loss, containers):
     holes = {}
     artifacts = set()
     conflicts = {}
+    layouts = {}
     seen_keys = set()
     for index, page in enumerate(pdf.pages):
         key = page.obj.get("/StructParents")
@@ -432,6 +535,16 @@ def _page_marks(pdf, rows, loss, containers):
                     continue
                 _require(mcid in missing, "unexpected physical mark")
                 owner = detached.get(address)
+                if (
+                    owner is not None
+                    and isinstance(owner.get("/P"), qpdf_engine.Dictionary)
+                    and "/A" in owner.P
+                ):
+                    _require(
+                        tag in (qpdf_engine.Name.P, qpdf_engine.Name.Span),
+                        "wrong detached layout mark",
+                    )
+                    layouts[address] = bytes(tag)
                 if tag == qpdf_engine.Name.Artifact and address in marks:
                     path, slot, role, _, kind = marks[address]
                     _require(
@@ -478,7 +591,9 @@ def _page_marks(pdf, rows, loss, containers):
     metadata = _reading_metadata(pdf, tree, elements, detached, anchors, links)
     if conflicts:
         _artifact_paths(pdf, tree, elements, conflicts, containers)
-    return holes, slots, marks, metadata, artifacts, conflicts
+    if layouts:
+        _layout_paths(pdf, tree, logical, detached, layouts, containers)
+    return holes, slots, marks, metadata, artifacts, conflicts, layouts
 
 
 def _object_references(elements):
@@ -1117,11 +1232,24 @@ def _verify_placements(data, answer):
         _require(len(saved_rows) <= 2048, "excessive saved parent tree")
         marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
-        holes, slots, original, metadata, artifacts, conflicts = _page_marks(
+        holes, slots, original, metadata, artifacts, conflicts, layouts = _page_marks(
             src, source_rows, answer.static_loss, source_containers
         )
-        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts, saved_conflicts = (
-            _page_marks(dst, saved_rows, answer.static_loss, saved_containers)
+        (
+            saved_holes,
+            saved_slots,
+            saved,
+            saved_metadata,
+            saved_artifacts,
+            saved_conflicts,
+            saved_layouts,
+        ) = _page_marks(dst, saved_rows, answer.static_loss, saved_containers)
+        _require(layouts == saved_layouts, "changed detached layout positions")
+        count = (
+            answer.static_loss.detached_layout_paragraphs if answer.static_loss is not None else 0
+        )
+        _require(
+            type(count) is int and count == len(layouts), "wrong detached layout paragraph count"
         )
         _require(conflicts == saved_conflicts, "changed logical artifact positions")
         count = answer.static_loss.logical_artifacts if answer.static_loss is not None else 0

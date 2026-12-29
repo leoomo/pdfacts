@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static form copies retain verified paragraph layout outside the
+  logical reading order (#613). `StaticLoss.detached_layout_paragraphs`
+  counts these paragraphs and defaults to zero. The review command
+  warns in text and JSON that assistive readers may skip them.
+
 - Static form copies retain the PDF process set on a verified empty text
   appearance in an RGB ICC transparency group (#609).
 

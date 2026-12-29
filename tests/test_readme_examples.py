@@ -582,6 +582,15 @@ def test_static_example_warns_about_text_marked_as_artifact(capsys):
     assert "sample" not in output
 
 
+def test_static_example_warns_about_layout_outside_the_reading_order(capsys):
+    from test_static_detached_layout import layout
+
+    continued(block_with(STATIC), build(layout(), 1))
+    output = capsys.readouterr().out
+    assert "Readers may skip paragraphs outside the reading order 1" in output
+    assert "sample" not in output
+
+
 def test_static_example_reports_hidden_review_information(capsys):
     from test_flatten_strikeout import strikeout
 

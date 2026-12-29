@@ -2081,6 +2081,8 @@ produce no generation receipt. Static mode reports this hidden
 review information in `StaticLoss.retained_strikeouts`.
 Readers may skip text counted by `StaticLoss.logical_artifacts` even
 though the structure tree includes it in the reading order.
+Assistive readers may also skip paragraphs counted by
+`StaticLoss.detached_layout_paragraphs`. These remain outside that order.
 Check `StaticLoss.retained_embedded_files` before sharing. Recipients
 can access retained attachments. Review their contents separately.
 
@@ -2191,6 +2193,7 @@ class StaticLoss:
     retained_embedded_files: int = 0
     cmyk_hairlines: tuple[AnnotationRef, ...] = ()
     logical_artifacts: int = 0
+    detached_layout_paragraphs: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2242,6 +2245,9 @@ What a static snapshot removes and which navigation it preserves.
   popup, contents and author information can remain hidden in the copy.
 - `logical_artifacts`: Existing text sequences marked as artifacts on
   the page and included in the reading order. Readers may skip this text.
+- `detached_layout_paragraphs`: Paragraphs with verified layout attributes
+  retained outside the logical reading order. Assistive readers may skip
+  their text. Zero does not establish that all text is accessible.
 - `unowned_artifacts`: Numbered page decorations preserved at empty
   parent positions. The copy leaves these marks outside the reading order.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off

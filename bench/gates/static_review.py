@@ -106,6 +106,8 @@ def _warnings(totals: dict) -> Iterator[str]:
         yield "Recipients can access attachments. Check them separately before sharing."
     if loss["logical_artifacts"]:
         yield "Readers may skip text marked as an artifact despite its reading position."
+    if loss["detached_layout_paragraphs"]:
+        yield "Readers may skip paragraphs outside the reading order. Check before sharing."
     if loss["retained_strikeouts"]:
         yield "Review hidden annotation text and author details before sharing."
     if loss["cmyk_hairlines"]:

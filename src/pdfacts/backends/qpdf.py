@@ -1351,6 +1351,7 @@ class QpdfDocument:
                     isolated_text_slots=len(tags.isolated),
                     unowned_artifacts=len(tags.unowned_artifacts),
                     logical_artifacts=len(tags.logical_artifacts),
+                    detached_layout_paragraphs=len(tags.layout_paragraphs),
                     discarded_field_declarations=len(unused),
                 )
             syntax.verify_space_fonts()
@@ -3333,6 +3334,12 @@ class _FlatGraph(_FormResources):
                 evidence.logical_artifacts,
                 tags.logical_artifacts if tags else (),
                 "changed logical artifact count",
+            ),
+            (
+                b"DetachedLayout",
+                evidence.detached_layout_paragraphs,
+                tags.layout_paragraphs.values() if tags else (),
+                "changed detached layout paragraph count",
             ),
         ):
             _static_check(type(count) is int and count == len(positions), error)
@@ -5431,6 +5438,16 @@ class _StaticCopy:
                 all(self.incoming[r] == n for r, n in tags.detached.items()),
                 "shared detached page mark",
             )
+            if tags.layout_paragraphs:
+                # Include the route through the structure root. Its only
+                # owners are the catalog and its immediate children's backlinks.
+                kids = tags.tree.K
+                _tag_check(
+                    self.incoming[tags.tree.objgen]
+                    == 1 + (len(kids) if isinstance(kids, pikepdf.Array) else 1)
+                    and all(self.incoming[r] == 1 for r in tags.parent_containers),
+                    "shared detached layout parent index",
+                )
         self.interactions.verify(self)
         self.encodings.check_defaults()
         if self.screen_pages:
@@ -5500,6 +5517,10 @@ class _StaticCopy:
         if self.tags is not None:
             if ref in self.tags.parts:
                 self.tags.part_children(written, obj)
+            if self.tags.layout_paragraphs:
+                self.tags.check_layout_tokens(ref, written)
+                if ref == self.tags.tree.objgen:
+                    _tag_check(b"/Namespaces" not in written, "namespaced detached layout")
             if ref in self.tags.artifacts:
                 _tag_check(
                     isinstance(written.get(b"/K"), _RawNumber)
@@ -5511,6 +5532,13 @@ class _StaticCopy:
                 ref == self.tags.tree.objgen and self.storage.roles is None
             ):
                 roles = written if ref == self.storage.roles else written.get(b"/RoleMap")
+                if self.tags.layout_paragraphs:
+                    _tag_check(
+                        (ref == self.tags.tree.objgen and b"/RoleMap" not in written)
+                        or isinstance(roles, dict)
+                        and not roles.keys() & {b"/P", b"/Span", b"/Sect"},
+                        "ambiguous detached layout roles",
+                    )
                 self.tags.artifact_roles_unmapped = (
                     ref == self.tags.tree.objgen and b"/RoleMap" not in written
                 ) or (isinstance(roles, dict) and not roles.keys() & {b"/Part", b"/Artifact"})
@@ -6350,6 +6378,9 @@ class _FlatTags:
         self.static = static
         self.detached = {}
         self.detached_marks = {}
+        self.layout_paragraphs = {}
+        self.layout_spans = set()
+        self.layout_attributes = set()
         self.artifacts = set()
         self.artifact_mapping = False
         self.unowned_artifacts = set()
@@ -6557,7 +6588,7 @@ class _FlatTags:
         self.elements.add(ref)
         keys = _static_keys(obj)
         _tag_check(
-            keys <= {"/S", "/K", "/P", "/Pg", "/C", "/Type"}
+            keys <= {"/S", "/K", "/P", "/Pg", "/C", "/Type", "/A"}
             and isinstance(obj.get("/S"), pikepdf.Name)
             and obj.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem
             and (
@@ -6601,6 +6632,8 @@ class _FlatTags:
         # One incoming /K from the parent, if present. Each child
         # contributes one backlink or one independent page-array slot.
         self.detached[ref] = int(parent is not None) + len(kids)
+        if "/A" in keys:
+            self._paragraph_layout(obj, keys, child, page)
         if "/Pg" not in keys:
             _tag_check(role != pikepdf.Name.Span, error)
             for kid in kids:
@@ -6624,6 +6657,66 @@ class _FlatTags:
     def _spend(self, count):
         self.remaining -= count
         _tag_check(self.remaining >= 0, "excessive tagged structure")
+
+    def _paragraph_layout(self, obj, keys, child, page):
+        # The existing branch walk proves every backlink, child, page and
+        # physical mark. Only one literal paragraph above one page span can
+        # carry an attribute here. A class on the span is checked separately.
+        attr = obj.get("/A")
+        _tag_check(
+            obj.S == pikepdf.Name.P
+            and keys == set(obj.keys())
+            and not keys & {"/C", "/Pg"}
+            and isinstance(child, pikepdf.Dictionary)
+            and child.is_indirect
+            and child.get("/S") == pikepdf.Name.Span
+            and _static_keys(child) == set(child.keys())
+            and type(child.get("/K")) is int
+            and isinstance(attr, pikepdf.Dictionary)
+            and attr.is_indirect
+            and attr.objgen not in self.seen
+            and len(attr) == 3
+            and _static_keys(attr) == {"/O", "/LineHeight", "/TextAlign"}
+            and attr.get("/O") == pikepdf.Name.Layout
+            and (_number(attr.get("/LineHeight")) or 0) > 0
+            and _name_or_none(attr.get("/TextAlign")) in (b"Start", b"End", b"Center", b"Justify"),
+            "unverified detached paragraph layout",
+        )
+        self._spend(1)
+        self.seen.add(attr.objgen)
+        self.layout_attributes.add(attr.objgen)
+        self.detached[attr.objgen] = 1
+        self.layout_spans.add(child.objgen)
+        self.layout_paragraphs[obj.objgen] = self.positions[page], self.page_keys[page], child.K
+
+    def check_layout_tokens(self, ref, written):
+        # The storage walk matches raw keys and reference pairs to resolved
+        # values. In particular, indirect numbers can resolve as Python scalars.
+        error = "invalid detached layout declaration"
+        if ref in self.layout_paragraphs:
+            _tag_check(
+                written.get(b"/S") == b"/P"
+                and isinstance(written.get(b"/A"), tuple)
+                and isinstance(written.get(b"/K"), tuple),
+                error,
+            )
+        elif ref in self.layout_spans:
+            token = written.get(b"/K")
+            _tag_check(
+                written.get(b"/S") == b"/Span"
+                and isinstance(token, _RawNumber)
+                and token.length <= 10
+                and (b"/C" not in written or isinstance(written[b"/C"], bytes)),
+                error,
+            )
+        elif ref in self.layout_attributes:
+            _tag_check(
+                written.keys() == {b"/O", b"/LineHeight", b"/TextAlign"}
+                and written[b"/O"] == b"/Layout"
+                and isinstance(written[b"/LineHeight"], _RawNumber)
+                and isinstance(written[b"/TextAlign"], bytes),
+                error,
+            )
 
     def check_single_span(self, written, obj, layout):
         # The detached walk already proved the unremapped role, page

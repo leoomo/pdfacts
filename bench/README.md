@@ -395,6 +395,9 @@ original, writes a receipt file or affects the fixed corpus.
   The command counts attachments without opening or assessing their contents.
   A nonzero `logical_artifacts` count warns that readers may skip text
   even though the structure tree gives it a reading position.
+  A nonzero `detached_layout_paragraphs` count warns that readers may
+  skip paragraphs outside that order. Both text and JSON reports include
+  these counts and warnings without quoting the page text.
   Proof overprint and screen-only layers on the intended print path.
 - Exit 1 means a mismatch, a failed check or missing evidence. Treat any
   displayed counts as diagnostic. In particular, text edges can exceed the

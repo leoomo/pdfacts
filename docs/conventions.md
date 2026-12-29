@@ -3832,6 +3832,31 @@ the isolated positions described below. Verify the structure again
 after reopening and compare it with the original plan. The detached figure check and the rules for default, strict
 and compatible copies remain unchanged.
 
+### Paragraph layout outside the reading order in static copies
+
+On the post-1.0 branch (#613), a detached paragraph checked as above
+may carry one layout dictionary. Require a literal, unmapped `/P`
+role without a class or page of its own. Its single `/K` reference
+must lead to an indirect, unmapped `/Span` with an explicit page,
+a backlink to that paragraph and one literal integer child. Match
+the span to its page parent slot and exactly one physical `/Span`
+or `/P` mark. A verified named layout class on the span may remain.
+A role mapping or class cannot supply the paragraph or its layout.
+
+Require the paragraph's `/A` to reference an indirect dictionary
+owned by that paragraph alone. Both the written and resolved entries
+must be exactly `/O /Layout`, a positive numeric `/LineHeight` and
+`/TextAlign` set to `/Start`, `/End`, `/Center` or `/Justify`. All three
+values must be direct. Reject namespace ambiguity, additional routes
+through the structure root, parent index or branch, and action entries.
+Use the same bounded storage and structure walks on both reads.
+
+Preserve the layout, reference sharing, page content, child order
+and absence from the logical tree. Never create a reading position.
+Count each such paragraph once in `StaticLoss.detached_layout_paragraphs`,
+zero when absent. Assistive readers may skip this text. Check the
+reading order before distributing the copy.
+
 ### Detached page artifacts in static copies
 
 A page can mark painted content as an artifact while its parent array

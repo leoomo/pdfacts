@@ -584,6 +584,7 @@ for label, count in (
     ("Document scripts removed", loss.discarded_document_scripts),
     ("Decorations without a reading position", loss.unowned_artifacts),
     ("Text marked as an artifact, readers may skip it", loss.logical_artifacts),
+    ("Readers may skip paragraphs outside the reading order", loss.detached_layout_paragraphs),
     ("Empty text positions preserved", loss.isolated_text_slots),
     ("Empty form extensions removed", loss.discarded_empty_extensions),
     ("Unused widget lists removed", loss.discarded_widget_lists),
@@ -712,6 +713,12 @@ empty. This preserves a tagging defect without adding to the reading order.
 even though the reading order includes them. The copy preserves both
 declarations. **Readers may skip that text.** Check the reading order
 with the intended reader before distributing the copy.
+
+`detached_layout_paragraphs` counts paragraphs with verified layout
+attributes that remain outside the logical reading order. Assistive
+readers may skip them even when the words look right on the page.
+Check the copy with the intended reader before sharing. A zero count
+does not establish that every paragraph is accessible.
 
 `retained_strikeouts` counts a hidden strikeout and its closed popup as
 one pair. The copy keeps the original drawing and may contain review

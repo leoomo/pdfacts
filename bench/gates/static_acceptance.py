@@ -797,6 +797,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
         "logical_artifacts": loss.logical_artifacts,
+        "detached_layout_paragraphs": loss.detached_layout_paragraphs,
         "retained_strikeouts": loss.retained_strikeouts,
         "retained_embedded_files": loss.retained_embedded_files,
         "discarded_document_scripts": loss.discarded_document_scripts,
