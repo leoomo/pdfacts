@@ -68,6 +68,8 @@ def _refusal_hint(reason: str) -> str | None:
             return "Check the saved appearance of the affected control in the source form."
         case "overlapping annotations have ambiguous layering":
             return "Overlapping items have uncertain stacking order. Check the page layout."
+        case "unverified detached page mark" | "unverified closed parent record":
+            return "Check the reading order. A structure entry could not be verified."
         case "unverified static navigation":
             return "Check the document navigation, including links, bookmarks and indexes."
         case "unsupported static field events":
@@ -104,6 +106,10 @@ def _warnings(totals: dict) -> Iterator[str]:
         yield "A focus script was removed. Check the saved view before sharing."
     if loss["retained_embedded_files"]:
         yield "Recipients can access attachments. Check them separately before sharing."
+    if loss["discarded_parent_entries"]:
+        yield "Independent reading index records were removed. Keep the original for this metadata."
+    if loss["discarded_unlisted_links"]:
+        yield "Unlisted links, their annotation contents and web actions were removed."
     if loss["logical_artifacts"]:
         yield "Readers may skip text marked as an artifact despite its reading position."
     if loss["detached_layout_paragraphs"]:

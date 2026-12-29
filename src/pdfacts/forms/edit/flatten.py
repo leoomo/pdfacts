@@ -277,6 +277,11 @@ class StaticLoss:
       to recipients. Its contents have not been checked for safety.
     - `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
       popup, contents and author information can remain hidden in the copy.
+    - `discarded_parent_entries`: Independent index entries removed outside
+      all pages and the logical reading order.
+    - `discarded_structure_titles`: Empty title records removed with those entries.
+    - `discarded_unlisted_links`: Unlisted links removed with their annotation
+      contents and private web actions. No target is visited.
     - `logical_artifacts`: Existing text sequences marked as artifacts on
       the page and included in the reading order. Readers may skip this text.
     - `detached_layout_paragraphs`: Paragraphs with verified layout attributes
@@ -316,6 +321,9 @@ class StaticLoss:
     cmyk_hairlines: tuple[AnnotationRef, ...] = ()
     logical_artifacts: int = 0
     detached_layout_paragraphs: int = 0
+    discarded_parent_entries: int = 0
+    discarded_structure_titles: int = 0
+    discarded_unlisted_links: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -333,6 +341,9 @@ class StaticLoss:
             self.unowned_artifacts,
             self.logical_artifacts,
             self.detached_layout_paragraphs,
+            self.discarded_parent_entries,
+            self.discarded_structure_titles,
+            self.discarded_unlisted_links,
             self.retained_strikeouts,
             self.retained_embedded_files,
             self.discarded_document_scripts,
@@ -351,6 +362,13 @@ class StaticLoss:
             or self.discarded_field_declarations != self.discarded_field_alternate_names
             or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
             or (self.discarded_field_declarations and self.unlinked_widgets)
+            or self.discarded_parent_entries > 64
+            or self.discarded_structure_titles > 4096
+            or not (
+                int(bool(self.discarded_structure_titles))
+                <= self.discarded_parent_entries - self.discarded_unlisted_links
+                <= self.discarded_structure_titles
+            )
             or self.retained_strikeouts > 1
             or self.retained_embedded_files > 1
             or self.discarded_document_scripts > 1
@@ -1012,6 +1030,8 @@ def _action_receipts(
     retained = set(navigation.bindings)
     actions = {(row.action, row.kind) for row in retained}
     actions.update((ref, b"GoTo") for ref in navigation.detached)
+    if evidence:
+        actions.update((ref, b"URI") for ref in evidence.unlisted_actions)
     actions.update((ref, b"JavaScript") for ref in definitions)
     clicks = {(v.page, v.annotation, v.owner): v.steps for v in visibility}
     instructions = {ref for v in visibility for ref, _ in v.steps}
@@ -1314,6 +1334,9 @@ def _static_receipts(
             unowned_artifacts=artifacts,
             logical_artifacts=evidence.logical_artifacts,
             detached_layout_paragraphs=evidence.detached_layout_paragraphs,
+            discarded_parent_entries=evidence.discarded_parent_entries,
+            discarded_structure_titles=evidence.discarded_structure_titles,
+            discarded_unlisted_links=len(evidence.unlisted_actions),
             discarded_document_scripts=int(evidence.document_script is not None),
             screen_only_widgets=tuple(_widget_ref(*slot) for slot in screen),
         )

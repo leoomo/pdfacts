@@ -1296,7 +1296,11 @@ class QpdfDocument:
             tags = None
             if "/StructTreeRoot" in pdf.Root:
                 tags = _FlatTags(
-                    pdf, graph.positions, mode == "compatible" or static, static=static
+                    pdf,
+                    graph.positions,
+                    mode == "compatible" or static,
+                    static=static,
+                    discard=static,
                 )
                 if not static:
                     tags.plan(pages)
@@ -1310,7 +1314,8 @@ class QpdfDocument:
                 removed = tuple(interactions.bindings)
                 action_objects = frozenset(interactions.definitions)
                 bound = interactions.owners
-                if tags is not None and tags.widgets:
+                closed = tags.closed if tags else None
+                if tags is not None and (tags.widgets or closed):
                     tags.plan(pages)
                     graph.replacements.update(tags.replacements)
                 evidence = StaticEvidence(
@@ -1318,6 +1323,9 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
+                    discarded_parent_entries=len(closed.keys) if closed else 0,
+                    discarded_structure_titles=len(closed.titles) if closed else 0,
+                    unlisted_actions=tuple(sorted(closed.actions)) if closed else (),
                     discarded_widget_dates=snapshot.ownership.dates,
                     visibility=tuple(interactions.visibility),
                     resets=tuple(interactions.resets),
@@ -1442,6 +1450,17 @@ class QpdfDocument:
             snapshot = None
             if written.removed is not None:
                 snapshot = _static_plan(pdf, self._data, self._compressed(), None, tags, graph)
+                if written.static is not None and written.static.discarded_parent_entries:
+                    # Rewriting can renumber objects. An old record left in
+                    # the xref would still disclose metadata to a recipient.
+                    live = _reachable(pdf.trailer)
+                    _closed_check(
+                        all(
+                            obj.objgen in live
+                            for obj in pdf.objects
+                            if isinstance(obj, (pikepdf.Array, pikepdf.Dictionary, pikepdf.Stream))
+                        )
+                    )
             syntax = None
             if tags is not None or groups or drawn or snapshot is not None:
                 syntax = _FlatContent(pdf, self._data, self._compressed(), tags, snapshot)
@@ -3286,6 +3305,8 @@ class _FlatGraph(_FormResources):
             self._bytes(b"Click", str(tuple(click)).encode("ascii"))
         if evidence.document_script is not None:
             self._bytes(b"DocumentScript", str(evidence.document_script).encode("ascii"))
+        for ref in evidence.unlisted_actions:
+            self._bytes(b"UnlistedURI", str(ref).encode("ascii"))
         for reset in evidence.resets:
             self._bytes(b"Reset", str(reset[:4]).encode("ascii"))
             for name, owner in reset.exclusions:
@@ -3301,6 +3322,8 @@ class _FlatGraph(_FormResources):
             evidence.discarded_widget_lists,
             evidence.discarded_field_declarations,
             evidence.discarded_widget_dates,
+            evidence.discarded_parent_entries,
+            evidence.discarded_structure_titles,
         ):
             _static_check(type(count) is int and 0 <= count < 2**32)
             self.digest.update(count.to_bytes(4))
@@ -4693,6 +4716,8 @@ class _StaticStorage:
             if strike is not None:
                 strike._visit(self.tags, value, obj)
             visit(value, obj)
+            if self.tags is not None and self.tags.closed:
+                self.tags.closed.written(ref, value, obj)
         if self.packed:
             # The active xref dictionary *is* the trailer. Its references
             # were counted in the indirect-object walk above.
@@ -4728,6 +4753,8 @@ class _StaticStorage:
     def role(self, ref):
         if ref == self.roles:
             return "map"
+        if self.tags is not None and self.tags.closed and ref in self.tags.closed.titles:
+            return "closed-title"
         if self.tags is not None and ref in self.tags.elements:
             return "element"
         return None
@@ -5449,6 +5476,8 @@ class _StaticCopy:
             self.nav.embedded.verify(self.storage, table, self.incoming)
             self.nav.digest(graph, pdf.Root)
         if tags is not None:
+            if tags.closed:
+                tags.closed.verify(self.incoming)
             _tag_check(
                 all(self.incoming[r] == n for r, n in tags.detached.items()),
                 "shared detached page mark",
@@ -5532,6 +5561,12 @@ class _StaticCopy:
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
         if self.tags is not None:
+            if self.tags.closed and (
+                ref in self.tags.closed.annotations or ref in self.tags.closed.actions
+            ):
+                # Exact closed shapes only. The caller still visits all direct
+                # children, counts their edges and verifies the raw slots.
+                return
             if ref in self.tags.parts:
                 self.tags.part_children(written, obj)
             if self.tags.layout_paragraphs:
@@ -6391,6 +6426,172 @@ class _StructureStrike:
         syntax.check(data, res, form=stream)
 
 
+def _closed_check(ok):
+    _tag_check(ok, "unverified closed parent record")
+
+
+def _closed_dict(obj, keys, *, indirect=True):
+    _closed_check(
+        isinstance(obj, pikepdf.Dictionary)
+        and obj.is_indirect == indirect
+        and _static_keys(obj) == set(obj.keys()) == set(keys.split())
+    )
+
+
+def _closed_key(token, value):
+    _closed_check(
+        isinstance(token, _RawNumber)
+        and type(value) is int
+        and 0 <= value < 2**31
+        and token.unsigned == value
+        and token.length == len(str(value))
+    )
+
+
+class _ClosedParents:
+    """Prove exclusive subtrees of otherwise unclaimed number-tree values.
+
+    Each member has one required incoming edge at a checked position.
+    Matching every written reference and counting all active definitions
+    then rules out any other route, including through a dormant object.
+    """
+
+    def __init__(self, tags, keys):
+        self.keys = keys
+        self.members = set()
+        self.titles = set()
+        self.annotations = set()
+        self.actions = set()
+        self.containers = tags.parent_containers
+        _closed_check(tags.tree.ParentTree.is_indirect and len(keys) <= 64)
+        for key in keys:
+            elem = tags.entries[key]
+            if isinstance(elem, pikepdf.Array):
+                self._titles(tags, elem)
+            else:
+                self._link(tags, elem, key)
+
+    def _own(self, obj):
+        _closed_check(
+            isinstance(obj, (pikepdf.Dictionary, pikepdf.Array))
+            and obj.is_indirect
+            and obj.objgen not in self.members
+            and obj.objgen not in self.containers
+        )
+        self.members.add(obj.objgen)
+
+    def _titles(self, tags, row):
+        self._own(row)
+        _closed_check(0 < len(row) <= 4096)
+        tags._spend(len(row))
+        start = len(self.titles)
+        for item in row:
+            if item is None:
+                continue
+            self._own(item)
+            _closed_dict(item, "/S /T")
+            # A title is empty. The role spelling supplies no logical claim.
+            _closed_check(
+                isinstance(item.get("/S"), pikepdf.Name)
+                and not item.S.is_indirect
+                and not any(c in b"#%/()<>[]{}" for c in bytes(item.S)[1:])
+                and bytes(item.S)[1:] not in _ACTION_KINDS
+                and bytes(item.S) not in (b"/Form", b"/Annot", b"/Link", b"/Artifact")
+                and isinstance(item.get("/T"), pikepdf.String)
+                and not item.T.is_indirect
+                and not bytes(item.T)
+            )
+            self.titles.add(item.objgen)
+        _closed_check(start < len(self.titles) <= 4096)
+
+    def _link(self, tags, elem, key):
+        self._own(elem)
+        _closed_dict(elem, "/S /K /Lang")
+        _closed_check(elem.S == pikepdf.Name.Link and "/Link" not in tags.tree.get("/RoleMap", {}))
+        _closed_dict(elem.K, "/Type /Obj", indirect=False)
+        _closed_check(elem.K.Type == pikepdf.Name.OBJR)
+        annot = elem.K.Obj
+        self._own(annot)
+        _closed_dict(
+            annot, "/Type /Subtype /StructParent /A /H /Border /BS /QuadPoints /Rect /Contents"
+        )
+        _closed_dict(annot.BS, "/Type /W /S", indirect=False)
+        _closed_check(
+            annot.Type == pikepdf.Name.Annot
+            and annot.Subtype == pikepdf.Name.Link
+            and _tag_key(annot.StructParent) == key
+            and annot.H == pikepdf.Name.N
+            and annot.BS.Type == pikepdf.Name.Border
+            and annot.BS.S == pikepdf.Name.S
+            and _integer(annot.BS.W) == 0
+            and isinstance(annot.Border, pikepdf.Array)
+            and len(annot.Border) == 3
+            and all(_integer(v) == 0 for v in annot.Border)
+        )
+        self.annotations.add(annot.objgen)
+        action = annot.A
+        self._own(action)
+        _closed_dict(action, "/S /IsMap /URI")
+        for value in (elem.Lang, annot.Contents, action.URI):
+            _closed_check(
+                isinstance(value, pikepdf.String)
+                and not value.is_indirect
+                and len(bytes(value)) <= 4096
+            )
+        _closed_check(
+            action.S == pikepdf.Name.URI
+            and action.IsMap is False
+            and _web_address(bytes(action.URI))
+        )
+        self.actions.add(action.objgen)
+
+    def written(self, ref, raw, obj):
+        # The paired walk checks all names, direct types, reference positions
+        # and array lengths. Additionally check exact index numbers and require
+        # direct arrays so a shared carrier cannot supply a second owner.
+        if ref in self.containers and not isinstance(obj, pikepdf.Array):
+            _closed_check(isinstance(raw, dict))
+            if b"/Nums" in raw:
+                nums = raw[b"/Nums"]
+                _closed_check(isinstance(nums, list) and len(nums) == len(obj.Nums))
+                for i in range(0, len(nums), 2):
+                    _closed_key(nums[i], obj.Nums[i])
+                    _closed_check(
+                        isinstance(nums[i + 1], tuple)
+                        or (obj.Nums[i] not in self.keys and isinstance(nums[i + 1], list))
+                    )
+            else:
+                _closed_check(isinstance(raw.get(b"/Kids"), list))
+            if b"/Limits" in raw:
+                bounds = raw[b"/Limits"]
+                _closed_check(isinstance(bounds, list) and len(bounds) == 2 and "/Limits" in obj)
+                for token, value in zip(bounds, obj.Limits, strict=True):
+                    _closed_key(token, value)
+        if isinstance(raw, dict):
+            for key in (b"/StructParent", b"/StructParents", b"/ParentTreeNextKey"):
+                if key in raw:
+                    _closed_key(raw[key], obj.get(key.decode()))
+        if ref in self.annotations:
+            _closed_check(isinstance(raw[b"/BS"], dict))
+            _closed_key(raw[b"/BS"][b"/W"], obj.BS.W)
+            for key, size in ((b"/Rect", 4), (b"/QuadPoints", 8), (b"/Border", 3)):
+                vector = raw[key]
+                _closed_check(
+                    isinstance(vector, list)
+                    and len(vector) == size
+                    and all(isinstance(t, _RawNumber) and t.length <= 32 for t in vector)
+                )
+        elif ref in self.actions:
+            _closed_check(raw[b"/IsMap"] is _RAW_OTHER)
+        elif ref in self.members and isinstance(obj, pikepdf.Array):
+            _closed_check(
+                isinstance(raw, list) and all(t is None or isinstance(t, tuple) for t in raw)
+            )
+
+    def verify(self, incoming):
+        _closed_check(all(incoming[ref] == 1 for ref in self.members | self.containers))
+
+
 class _FlatTags:
     """Bind the two directions of each structural link before assigning any IDs.
 
@@ -6402,7 +6603,7 @@ class _FlatTags:
     proven structure-only pair in compatible or static mode.
     """
 
-    def __init__(self, pdf, pages, allow_strike, *, static=False):
+    def __init__(self, pdf, pages, allow_strike, *, static=False, discard=False):
         self.pdf = pdf
         self.static = static
         self.detached = {}
@@ -6515,7 +6716,17 @@ class _FlatTags:
                 )
                 claimed.add(key)
                 self.objects[obj.objgen] = (ref, key, elem.objgen, index)
-        if len(claimed) != len(self.entries):
+        self.closed = None
+        if discard and len(claimed) != len(self.entries):
+            keys = [k for k in self.entries if k not in claimed]
+            if all(
+                isinstance(self.entries[k], pikepdf.Array)
+                or isinstance(self.entries[k], pikepdf.Dictionary)
+                and self.entries[k].get("/S") == pikepdf.Name.Link
+                for k in keys
+            ):
+                self.closed = _ClosedParents(self, keys)
+        if self.closed is None and len(claimed) != len(self.entries):
             # The number tree was already checked in increasing key order.
             key = next(k for k in self.entries if k not in claimed)
             elem = self.entries[key]
@@ -7064,6 +7275,9 @@ class _FlatTags:
                     self.replacements[elem.objgen] = ("/K", ref)
             self.entries[key] = self.pdf.make_indirect(row)
         _tag_check(not self.widgets, "unplanned tagged widget")
+        if self.closed:
+            for key in self.closed.keys:
+                del self.entries[key]
         # No new number-tree key is needed. Retain the high water mark and
         # every surviving key, including those for unrelated annotations.
         _tag_check(len(self.entries) <= 2048, "excessive remaining parent tree")
@@ -15826,10 +16040,11 @@ class _RawNumber:
     decimal point included), kept so /Filter and /DecodeParms can refuse long
     numeric tokens (#169 round 8) instead of trusting a truncated reading."""
 
-    __slots__ = ("length",)
+    __slots__ = ("length", "unsigned")
 
-    def __init__(self, length: int) -> None:
+    def __init__(self, length: int, unsigned: int | None = None) -> None:
         self.length = length
+        self.unsigned = unsigned
 
 
 class _RawRef(tuple):
@@ -16027,6 +16242,21 @@ def _rawvalue(
                     if key in step if isinstance(step, frozenset) else key == step:
                         path = off_path[1:]
                 child_role = None
+                if role == "closed-title":
+                    start = _rawskip(buf, p)
+                    if key == b"/T" and buf[start : start + 2] != b"()":
+                        raise _CannotCount("unverified private title")
+                    if key == b"/S":
+                        label = _RAW_NAME_RE.match(buf, start + 1)
+                        if (
+                            label is None
+                            or not 1 <= len(label.group()) <= 254
+                            or not re.fullmatch(
+                                rb"(?:[a-zA-Z0-9_-]|#[0-9a-fA-F]{2}){1,127}", label.group()
+                            )
+                        ):
+                            raise _CannotCount("unverified private name")
+                        child_role = "old-name"
                 if key == b"/S":
                     if role == "element":
                         child_role = "name"
@@ -16098,7 +16328,9 @@ def _rawvalue(
                         and (r + 1 == n or _raw_boundary(buf[r + 1]))
                     ):
                         return _RawRef(first, int(text2), end1 - pos, end2 - q), r + 1
-        return _RawNumber(end1 - pos), end1
+        return _RawNumber(
+            end1 - pos, int(text1) if len(text1) <= 10 and text1.isdigit() else None
+        ), end1
     p = pos
     while p < n and not _raw_boundary(buf[p]):
         p += 1

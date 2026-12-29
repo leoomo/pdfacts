@@ -164,29 +164,44 @@ def logical_elements(tree):
                 pending.append((child, (*path, slot)))
 
 
-def walk_references(pdf) -> Counter:
-    """Collect incoming object identities, including from unreachable definitions.
-
-    Inspect each active object and the trailer as roots. Descend only into
-    direct values. A stream contributes its dictionary, never its payload.
-    """
-    referenced = Counter()
-    for root in chain((pdf.trailer,), pdf.objects):
-        pending = [root]
-        while pending:
-            obj = pending.pop()
-            if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
-                items = obj.values()
-            elif isinstance(obj, qpdf_engine.Array):
-                items = obj
+def _edges(root):
+    """Indirect children, including through direct containers. Never read a payload."""
+    pending = [root]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+            items = obj.values()
+        elif isinstance(obj, qpdf_engine.Array):
+            items = obj
+        else:
+            continue
+        for child in items:
+            if getattr(child, "is_indirect", False):
+                yield child
             else:
-                continue
-            for child in items:
-                if getattr(child, "is_indirect", False):
-                    referenced[child.objgen] += 1
-                else:
-                    pending.append(child)
-    return referenced
+                pending.append(child)
+
+
+def walk_references(pdf) -> Counter:
+    """Collect incoming object identities, including from unreachable definitions."""
+    return Counter(
+        child.objgen for root in chain((pdf.trailer,), pdf.objects) for child in _edges(root)
+    )
+
+
+def _no_dormant_records(pdf):
+    remaining = {
+        obj.objgen
+        for obj in pdf.objects
+        if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream, qpdf_engine.Array))
+    }
+    pending = [pdf.trailer]
+    while pending:
+        for child in _edges(pending.pop()):
+            if child.objgen in remaining:
+                remaining.remove(child.objgen)
+                pending.append(child)
+    _require(not remaining, "unreachable objects after parent record removal")
 
 
 def _parents(tree):
@@ -246,6 +261,128 @@ def _parents(tree):
     if "/ParentTreeNextKey" in tree:
         increasing(tree.ParentTreeNextKey)
     return dict(pairs), containers
+
+
+def closed_records(pdf, rows, containers):
+    """Independently find parent records without page or reading-order owners."""
+    claimed = set()
+    for page in pdf.pages:
+        claimed.add(page.obj.get("/StructParents"))
+        claimed.update(a.get("/StructParent") for a in page.obj.get("/Annots", ()))
+    extra = rows.keys() - claimed
+    if not extra:
+        return set(), 0, []
+    logical = {node.objgen for _, node in logical_elements(pdf.Root.StructTreeRoot)}
+    # A structure-only strikeout is in the logical tree and has its own check.
+    extra = {key for key in extra if getattr(rows[key], "objgen", None) not in logical}
+    if not extra:
+        return set(), 0, []
+    error = "unverified closed parent record"
+    _require(len(extra) <= 64, error)
+    refs = walk_references(pdf)
+    private = set()
+    titles = 0
+    links = []
+
+    def own(obj):
+        _require(
+            isinstance(obj, (qpdf_engine.Array, qpdf_engine.Dictionary))
+            and obj.is_indirect
+            and obj.objgen not in logical
+            and obj.objgen not in containers
+            and obj.objgen not in private
+            and refs[obj.objgen] == 1,
+            error,
+        )
+        private.add(obj.objgen)
+
+    def exact(obj, keys):
+        _require(
+            isinstance(obj, qpdf_engine.Dictionary)
+            and set(obj.keys()) == set(keys.split()) == {k for k, _ in obj.items()},
+            error,
+        )
+
+    _require(all(refs[r] == 1 for r in containers), error)
+    for k in extra:
+        owner = rows[k]
+        own(owner)
+        if isinstance(owner, qpdf_engine.Array):
+            _require(0 < len(owner) <= 4096, error)
+            count = 0
+            for title in owner:
+                if title is None:
+                    continue
+                own(title)
+                exact(title, "/S /T")
+                _require(
+                    isinstance(title.S, qpdf_engine.Name)
+                    and not title.S.is_indirect
+                    and not any(c in b"#%/()<>[]{}" for c in bytes(title.S)[1:])
+                    and title.S
+                    not in (
+                        qpdf_engine.Name.Form,
+                        qpdf_engine.Name.Link,
+                        qpdf_engine.Name.Annot,
+                        qpdf_engine.Name.Artifact,
+                    )
+                    and isinstance(title.T, qpdf_engine.String)
+                    and not title.T.is_indirect
+                    and not bytes(title.T),
+                    error,
+                )
+                count += 1
+            titles += count
+            _require(count and titles <= 4096, error)
+            continue
+        exact(owner, "/S /Lang /K")
+        exact(owner.K, "/Obj /Type")
+        _require(
+            owner.S == qpdf_engine.Name.Link
+            and "/Link" not in pdf.Root.StructTreeRoot.get("/RoleMap", {})
+            and not owner.K.is_indirect
+            and owner.K.Type == qpdf_engine.Name.OBJR,
+            error,
+        )
+        link = owner.K.Obj
+        own(link)
+        exact(link, "/A /BS /Border /Contents /H /QuadPoints /Rect /StructParent /Subtype /Type")
+        exact(link.BS, "/S /W /Type")
+        _require(
+            link.Type == qpdf_engine.Name.Annot
+            and link.Subtype == qpdf_engine.Name.Link
+            and type(link.StructParent) is int
+            and link.StructParent == k
+            and link.H == qpdf_engine.Name.N
+            and not link.BS.is_indirect
+            and link.BS.Type == qpdf_engine.Name.Border
+            and link.BS.W == 0
+            and link.BS.S == qpdf_engine.Name.S,
+            error,
+        )
+        for vector, n in ((link.Rect, 4), (link.QuadPoints, 8), (link.Border, 3)):
+            _require(
+                isinstance(vector, qpdf_engine.Array)
+                and not vector.is_indirect
+                and len(vector) == n
+                and all(type(v) in (int, Decimal) for v in vector),
+                error,
+            )
+        _require(list(link.Border) == [0, 0, 0], error)
+        own(link.A)
+        exact(link.A, "/S /IsMap /URI")
+        _require(
+            all(
+                isinstance(v, qpdf_engine.String) and not v.is_indirect and len(bytes(v)) <= 4096
+                for v in (owner.Lang, link.Contents, link.A.URI)
+            )
+            and link.A.S == qpdf_engine.Name.URI
+            and link.A.IsMap is False
+            and bytes(link.A.URI).startswith((b"http://", b"https://")),
+            error,
+        )
+        links.append(link)
+    return extra, titles, links
 
 
 def _logical_marks(elements, anchors, rows):
@@ -1286,6 +1423,32 @@ def _verify_placements(data, answer):
         source_rows, source_containers = _parents(src.Root.get("/StructTreeRoot"))
         saved_rows, saved_containers = _parents(dst.Root.get("/StructTreeRoot"))
         _require(len(saved_rows) <= 2048, "excessive saved parent tree")
+        loss = answer.static_loss
+        if loss is not None:
+            extra, titles, unlisted = closed_records(src, source_rows, source_containers)
+            for actual, expected in (
+                (loss.discarded_parent_entries, len(extra)),
+                (loss.discarded_structure_titles, titles),
+                (loss.discarded_unlisted_links, len(unlisted)),
+            ):
+                _require(type(actual) is int and actual == expected, "wrong closed parent count")
+            _require(extra.isdisjoint(saved_rows), "retained a discarded parent record")
+            if extra:
+                _no_dormant_records(dst)
+                before = src.Root.StructTreeRoot
+                after = dst.Root.StructTreeRoot
+                widget_keys = {
+                    a.StructParent
+                    for p in src.pages
+                    for a in p.obj.get("/Annots", ())
+                    if a.Subtype == qpdf_engine.Name.Widget and "/StructParent" in a
+                }
+                _require(
+                    before.get("/ParentTreeNextKey") == after.get("/ParentTreeNextKey")
+                    and source_rows.keys() - extra - widget_keys == saved_rows.keys(),
+                    "changed surviving parent keys",
+                )
+                source_rows = {k: v for k, v in source_rows.items() if k not in extra}
         marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         holes, slots, original, metadata, artifacts, conflicts, layouts = _page_marks(
