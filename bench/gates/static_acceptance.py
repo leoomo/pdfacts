@@ -74,6 +74,7 @@ from gates.static_copy import (  # noqa: E402
     logical_elements,
     project_link_clicks,
     sha,
+    verify_copy_actions,
     verify_placements,
     walk_references,
 )
@@ -747,6 +748,15 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
+    # Before any rendering control is built: the raw scan reads the copy
+    # with QPDF alone (#629), independently of the reader above. The two
+    # evidences must agree on how many actions the copy holds.
+    with qpdf_engine.open(
+        io.BytesIO(answer.data), inherit_page_attributes=False, attempt_recovery=False
+    ) as raw_copy:
+        scanned = verify_copy_actions(raw_copy)
+    if scanned != after["actions"]:
+        raise VerificationError("the raw action scan disagrees with the copy inventory")
     clicks = before["clicks"]
     if clicks is None or before["chained"] != any(len(v) > 1 for v in clicks.values()):
         raise VerificationError("a static input has an unverified action chain")

@@ -108,6 +108,26 @@ def _require(ok, reason):
         raise VerificationError(f"placement check failed: {reason}")
 
 
+def _refuse(ok, reason):
+    """The action scan reports its own role failures without the
+    placement prefix: it runs in the structural stage, before any
+    rendering control is built."""
+    if not ok:
+        raise VerificationError(reason)
+
+
+def _is_null(value):
+    """A PDF null: Python None or the engine's null object."""
+    return value is None or str(value) == "null"
+
+
+def _is_element(ref, container, elements):
+    """A structure element: whatever the tree walk reached, plus the
+    element shape for the detached parent records the copy preserves.
+    Their role names can be custom, so /Type alone does not decide."""
+    return ref in elements or ("/S" in container and "/P" in container)
+
+
 def _check_fit(widget, form, call, generated):
     """Project the actual four corners, independently of the library's fit."""
     sx, sy, dx, dy = (Decimal(x.decode("ascii")) for x in call.groups()[:4])
@@ -187,6 +207,315 @@ def walk_references(pdf) -> Counter:
     return Counter(
         child.objgen for root in chain((pdf.trailer,), pdf.objects) for child in _edges(root)
     )
+
+
+# The action kinds a dictionary can carry. /Trans is a page transition,
+# never an action; structure roles are read through /Type /StructElem.
+_ACTION_KINDS = frozenset(
+    (
+        "GoTo",
+        "GoToR",
+        "GoToE",
+        "Launch",
+        "Thread",
+        "URI",
+        "Sound",
+        "Movie",
+        "Hide",
+        "Named",
+        "SubmitForm",
+        "ResetForm",
+        "ImportData",
+        "JavaScript",
+        "SetOCGState",
+        "Rendition",
+        "Annot",
+        "GoTo3DView",
+    )
+)
+
+
+def _outline_items(pdf, work):
+    """The outline items of a copy, bounded. A sibling may use /Next."""
+    root = pdf.Root.get("/Outlines")
+    items = {}
+    if not isinstance(root, qpdf_engine.Dictionary):
+        return items
+    pending = [child for child in (root.get("/First"), root.get("/Last")) if child is not None]
+    while pending:
+        item = pending.pop()
+        _refuse(
+            isinstance(item, qpdf_engine.Dictionary) and item.is_indirect,
+            "the static copy holds an unexpected outline entry",
+        )
+        ref = item.objgen
+        if ref in items:
+            continue
+        work[0] -= 1
+        _refuse(work[0] >= 0, "excessive static outline")
+        items[ref] = item
+        for child in (item.get("/First"), item.get("/Next")):
+            if child is not None:
+                pending.append(child)
+    return items
+
+
+def _retained_actions(pdf, items, work):
+    """The action dictionaries a static copy may hold, by their role.
+
+    An outline item keeps one GoTo; the catalog keeps one GoTo opening
+    view; a Link annotation keeps one GoTo or one web-address URI action
+    wherever it sits: on a page, in an unlisted structure record or in an
+    obsolete sibling list. Each role owns the action once. The address
+    bytes stay unread; the navigation digest and the placement comparison
+    verify them."""
+    allowed: dict[tuple[int, int], str] = {}
+
+    def _jump(action, role):
+        _refuse(
+            isinstance(action, qpdf_engine.Dictionary)
+            and action.is_indirect
+            and action.objgen not in allowed
+            and {key for key, _ in action.items()} <= {"/Type", "/S", "/D"}
+            and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+            and action.get("/S") == qpdf_engine.Name.GoTo
+            and "/D" in action,
+            f"an unexpected {role} action in the static copy",
+        )
+        allowed[action.objgen] = role
+
+    pending = [(pdf.trailer, 0)] + [(obj, 0) for obj in pdf.objects]
+    while pending:
+        container, depth = pending.pop()
+        if not isinstance(container, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+            continue
+        work[0] -= 1
+        _refuse(work[0] >= 0, "excessive static action scan")
+        if container.get("/Subtype") == qpdf_engine.Name.Link and "/A" in container:
+            action = container.A
+            _refuse(
+                isinstance(action, qpdf_engine.Dictionary)
+                and action.is_indirect
+                and action.objgen not in allowed
+                and {key for key, _ in action.items()} <= {"/Type", "/S", "/D", "/URI", "/IsMap"}
+                and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+                and action.get("/IsMap", False) is False,
+                "an unexpected retained link action in the static copy",
+            )
+            _refuse(
+                action.get("/S") == qpdf_engine.Name.GoTo
+                and "/D" in action
+                and "/URI" not in action
+                or action.get("/S") == qpdf_engine.Name.URI
+                and isinstance(action.get("/URI"), qpdf_engine.String)
+                and "/D" not in action,
+                "an unexpected retained link action in the static copy",
+            )
+            allowed[action.objgen] = "link"
+        for value in container.values():
+            if (
+                not _is_null(value)
+                and not getattr(value, "is_indirect", False)
+                and isinstance(
+                    value, (qpdf_engine.Dictionary, qpdf_engine.Stream, qpdf_engine.Array)
+                )
+            ):
+                _refuse(depth < 32, "excessive static action scan depth")
+                pending.append((value, depth + 1))
+    work[0] -= 1
+    _refuse(work[0] >= 0, "excessive static action scan")
+    for item in items.values():
+        if "/A" in item:
+            _jump(item.A, "outline")
+    opening = pdf.Root.get("/OpenAction")
+    if opening is not None:
+        _jump(opening, "opening")
+    return allowed
+
+
+def _structure_elements(pdf, work):
+    """The structure elements of a copy, bounded.
+
+    Walk the structure tree's /K chains. Elements may omit /Type and may
+    carry a custom role name, so membership decides the /A attribute role.
+    """
+    root = pdf.Root.get("/StructTreeRoot")
+    elements = {}
+    if not isinstance(root, qpdf_engine.Dictionary):
+        return elements
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        work[0] -= 1
+        _refuse(work[0] >= 0, "excessive static action scan")
+        kids = node.get("/K")
+        if isinstance(kids, qpdf_engine.Array):
+            candidates = list(kids)
+        elif kids is not None:
+            candidates = [kids]
+        else:
+            candidates = []
+        if node is root:
+            parent_tree = node.get("/ParentTree")
+            if isinstance(parent_tree, qpdf_engine.Dictionary) and isinstance(
+                parent_tree.get("/Nums"), qpdf_engine.Array
+            ):
+                # Parent keys can name elements no /K chain reaches: the
+                # isolated text slots the copy preserves.
+                nums = parent_tree.Nums
+                candidates.extend(nums[i] for i in range(1, len(nums), 2))
+        for kid in candidates:
+            if _is_null(kid):
+                continue
+            if isinstance(kid, qpdf_engine.Array):
+                # A parent entry can hold marked-content references.
+                candidates.extend(item for item in kid if not _is_null(item))
+                continue
+            if isinstance(kid, qpdf_engine.Dictionary):
+                if kid.is_indirect:
+                    if kid.objgen not in elements:
+                        elements[kid.objgen] = kid
+                        if "/K" in kid:
+                            pending.append(kid)
+                # A direct dictionary is visited with its owner; an
+                # indirect element owns its own /A and /K keys.
+    return elements
+
+
+def verify_copy_actions(pdf):
+    """Scan every action role of a static copy with QPDF alone (#629).
+
+    The walk covers the trailer and every current definition, including
+    direct children and objects outside the reachable page graph. It is
+    bounded and role-aware: /A holds an action on a link, an outline item
+    or the catalog, and a structure attribute under a structure element;
+    /Next chains bookmark siblings, never actions. No /AA or JavaScript
+    survives anywhere. Every retained action is owned once by the role
+    that names it and no action-kind definition stands detached. Fail
+    closed on anything the roles do not name. Nothing is executed and no
+    destination is resolved."""
+    work = [131072]
+    items = _outline_items(pdf, work)
+    allowed = _retained_actions(pdf, items, work)
+    elements = _structure_elements(pdf, work)
+    found: dict[tuple[int, int], str] = {}
+    # Each indirect definition is one root; a direct child reports its
+    # owner's object number, so identity comes from the visit, not objgen.
+    pending = [(pdf.trailer, 0)] + [(obj, 0) for obj in pdf.objects]
+    while pending:
+        container, depth = pending.pop()
+        if not isinstance(container, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+            continue
+        ref = getattr(container, "objgen", None)
+        work[0] -= 1
+        _refuse(work[0] >= 0, "excessive static action scan")
+        is_item = ref in items
+        for key, value in container.items():
+            work[0] -= 1
+            _refuse(work[0] >= 0, "excessive static action scan")
+            if key == "/AA":
+                raise VerificationError("the static copy holds an additional-action entry")
+            if key == "/JS":
+                raise VerificationError("the static copy holds JavaScript")
+            if key == "/OpenAction":
+                _refuse(
+                    ref == pdf.Root.objgen,
+                    "the static copy holds an unexpected action reference",
+                )
+                if not _is_null(value):
+                    _refuse(
+                        isinstance(value, qpdf_engine.Dictionary)
+                        and value.is_indirect
+                        and allowed.get(value.objgen) == "opening",
+                        "the static copy holds an unexpected action reference",
+                    )
+                    found[value.objgen] = "opening"
+                continue
+            if key == "/A":
+                if isinstance(container, qpdf_engine.Stream):
+                    raise VerificationError("the static copy holds an unexpected action reference")
+                if _is_null(value):
+                    # An element may declare that it has no attributes.
+                    _refuse(
+                        _is_element(ref, container, elements),
+                        "the static copy holds an unexpected /A",
+                    )
+                    continue
+                role = None
+                if container.get("/Subtype") == qpdf_engine.Name.Link:
+                    # A retained, an unlisted or an obsolete sibling link
+                    # can each keep one jump or web address, on or off the
+                    # pages. The role owns the action once.
+                    _refuse(
+                        isinstance(value, qpdf_engine.Dictionary)
+                        and value.is_indirect
+                        and found.get(value.objgen) is None
+                        and allowed.get(value.objgen) == "link",
+                        "an unexpected retained link action in the static copy",
+                    )
+                    found[value.objgen] = "link"
+                    continue
+                elif ref in items:
+                    role = "outline"
+                elif _is_element(ref, container, elements):
+                    # A structure attribute is never an action: /A holds one
+                    # attribute dictionary or an array of them, one per
+                    # nesting level. Their layout roles and values belong to
+                    # the placement comparison.
+                    attributes = list(value) if isinstance(value, qpdf_engine.Array) else [value]
+                    for attribute in attributes:
+                        _refuse(
+                            _is_null(attribute)
+                            or (
+                                isinstance(attribute, qpdf_engine.Dictionary)
+                                and not (
+                                    isinstance(attribute.get("/S"), qpdf_engine.Name)
+                                    and str(attribute.S).lstrip("/") in _ACTION_KINDS
+                                )
+                            ),
+                            "the static copy holds an unexpected action reference",
+                        )
+                    continue
+                else:
+                    raise VerificationError("the static copy holds an unexpected action reference")
+                _refuse(
+                    isinstance(value, qpdf_engine.Dictionary)
+                    and value.is_indirect
+                    and found.get(value.objgen) is None
+                    and allowed.get(value.objgen) == role,
+                    "the static copy holds an unexpected action reference",
+                )
+                found[value.objgen] = role
+                continue
+            if key == "/Next":
+                _refuse(
+                    is_item and (_is_null(value) or getattr(value, "objgen", None) in items),
+                    "the static copy holds an unexpected /Next",
+                )
+                continue
+            if (
+                key == "/S"
+                and isinstance(value, qpdf_engine.Name)
+                and str(value).lstrip("/") in _ACTION_KINDS
+                and ref not in allowed
+                and not _is_element(ref, container, elements)
+            ):
+                raise VerificationError("the static copy holds a detached action")
+            if (
+                not _is_null(value)
+                and not getattr(value, "is_indirect", False)
+                and isinstance(
+                    value, (qpdf_engine.Dictionary, qpdf_engine.Stream, qpdf_engine.Array)
+                )
+            ):
+                _refuse(depth < 32, "excessive static action scan depth")
+                pending.append((value, depth + 1))
+    _refuse(
+        all(found.get(ref) == role for ref, role in allowed.items())
+        and all(role == "link" for ref, role in found.items() if ref not in allowed),
+        "a retained action is not owned by its role in the static copy",
+    )
+    return len(found)
 
 
 def link_click_discards(pdf):
