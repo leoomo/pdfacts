@@ -13,6 +13,7 @@ from pdfacts.backends.protocols import (
     MAX_EMPTY_EXTENSIONS,
     MAX_VISIBILITY_STEPS,
     STATIC_FORM_EVENTS,
+    STATIC_WIDGET_EVENTS,
     ActionPlace,
     ActiveContent,
     AppearanceBinding,
@@ -68,6 +69,8 @@ class FlattenForms:
     `Edited.removed_actions` lists widget triggers. A primary click can
     contain multiple hide or show instructions. The copy keeps the
     opening view without resolving their targets or applying any step.
+    A removed focus script is listed as Fo. The copy cannot show changes
+    that would only have appeared after the widget gained focus.
     Reset clicks report the number of fields excluded from the reset.
     No field is reset. A discarded document script is counted separately.
     Saved artwork can disagree with the field value
@@ -117,7 +120,8 @@ class FlattenForms:
             raise ValueError("mode must be 'strict', 'compatible' or 'static'")
 
 
-_EVENT_ORDER = tuple(event.decode("ascii") for event in STATIC_FORM_EVENTS)
+_EVENT_ORDER = tuple(event.decode("ascii") for event in STATIC_WIDGET_EVENTS)
+_FIELD_EVENT_ORDER = tuple(event.decode("ascii") for event in STATIC_FORM_EVENTS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -126,9 +130,9 @@ class RemovedAction:
 
     - `widget`: The indirect widget in the input, before flattening.
     - `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
-      format or `"V"` for validation.
+      format, `"V"` for validation or `"Fo"` for focus.
     - `kind`: `"Hide"` or `"ResetForm"` for a primary click, or `"JavaScript"`
-      for a field event.
+      for a text event.
     - `reset_exclusions`: Number of distinct fields excluded from a reset,
       zero for other events. No field names are reported.
     - `hide`: In instruction order, True for hide and False for show.
@@ -184,16 +188,16 @@ class RemovedAction:
             ):
                 raise ValueError("expected a bounded primary visibility action")
         else:
-            _event(self.event, self.kind)
+            _event(self.event, self.kind, _EVENT_ORDER)
             if self.hide:
                 raise ValueError("unexpected visibility instructions on a field event")
 
 
-def _event(event: str, kind: str) -> None:
+def _event(event: str, kind: str, allowed: tuple[str, ...]) -> None:
     if type(event) is not str or type(kind) is not str:
         raise TypeError("event and kind must be strings")
-    if event not in _EVENT_ORDER or kind != "JavaScript":
-        raise ValueError("expected a JavaScript keystroke, format or validation action")
+    if event not in allowed or kind != "JavaScript":
+        raise ValueError("expected a supported JavaScript text event")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -214,7 +218,7 @@ class RemovedFieldAction:
             raise TypeError("field must be a FieldRef")
         if type(self.field.object_number) is not int or type(self.field.generation) is not int:
             raise ValueError("expected an indirect input field")
-        _event(self.event, self.kind)
+        _event(self.event, self.kind, _FIELD_EVENT_ORDER)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -384,7 +388,7 @@ class StaticLoss:
                 raise TypeError("field_actions holds RemovedFieldAction values")
             owner = _ref(item.field)
             owners.add(owner)
-            order = (*owner, _EVENT_ORDER.index(item.event))
+            order = (*owner, _FIELD_EVENT_ORDER.index(item.event))
             if order <= previous or len(owners) > self.fields or owner in marked:
                 raise ValueError("expected unique field triggers in input object and event order")
             previous = order
@@ -1108,7 +1112,8 @@ def _action_receipts(
                 )
             )
             continue
-        if trigger.place != ActionPlace.FIELD:
+        focus = trigger.place == ActionPlace.ANNOTATION and trigger.event == b"Fo"
+        if trigger.place != ActionPlace.FIELD and not focus:
             event = b"OpenAction" if trigger.place == ActionPlace.DOCUMENT else b"A"
             if trigger.event != event or not isinstance(action.kind, bytes):
                 raise FlattenFailedError(detail=failure)
@@ -1126,12 +1131,18 @@ def _action_receipts(
             continue
         slot = (trigger.page, trigger.annotation, trigger.owner)
         on_parent = trigger.page is None and trigger.annotation is None and trigger.owner in parents
-        if (
-            trigger.event is None
-            or trigger.event not in STATIC_FORM_EVENTS
-            or action.kind != b"JavaScript"
-            or (not on_parent and slot not in widgets)
-        ):
+        if focus:
+            widget = widgets.get(slot)
+            if (
+                widget is None
+                or widget.owner != trigger.owner
+                or widget.artwork is not None
+                or widget.screen_only
+            ):
+                raise FlattenFailedError(detail=failure)
+        elif trigger.event not in STATIC_FORM_EVENTS or not (on_parent or slot in widgets):
+            raise FlattenFailedError(detail=failure)
+        if action.kind != b"JavaScript":
             raise FlattenFailedError(detail=failure)
         found.add(
             RemovedTrigger(
@@ -1151,7 +1162,12 @@ def _action_receipts(
     on_fields = []
     for i, index, ref, event, _ in sorted(
         removed,
-        key=lambda r: (r.page or 0, r.annotation or 0, r.owner, STATIC_FORM_EVENTS.index(r.event)),
+        key=lambda r: (
+            r.page or 0,
+            r.annotation or 0,
+            r.owner,
+            STATIC_WIDGET_EVENTS.index(r.event),
+        ),
     ):
         if i is None or index is None:
             on_fields.append(

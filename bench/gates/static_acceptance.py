@@ -284,7 +284,12 @@ def action_inventory(data: bytes) -> dict:
             kind = content.actions[trigger.action].kind.decode()
             triggers[place, kind] += 1
             bound.add(trigger.action)
-            if place == "field" and kind == "JavaScript":
+            if kind == "JavaScript" and (
+                place == "field"
+                and trigger.event != b"Fo"
+                or place == "annotation"
+                and trigger.event == b"Fo"
+            ):
                 bindings[
                     trigger.page,
                     trigger.annotation,
@@ -1370,6 +1375,49 @@ def _click_steps(action, incoming, seen):
         action = action.Next
 
 
+def _focus_owner(widget, incoming):
+    """Independently check the merged widget and private action before inerting."""
+    action = widget.AA.Fo
+    owner = widget
+    text = False
+    for _ in range(33):
+        if not isinstance(owner, qpdf_engine.Dictionary) or not owner.is_indirect:
+            raise VerificationError("invalid focus owner")
+        if "/FT" in owner:
+            if owner.FT != qpdf_engine.Name.Tx:
+                raise VerificationError("unexpected focus field type")
+            text = True
+        for key in ("/V", "/DV"):
+            if key in owner and (
+                not isinstance(owner[key], qpdf_engine.String) or bytes(owner[key])
+            ):
+                raise VerificationError("nonblank focus field")
+        if "/Parent" not in owner:
+            break
+        owner = owner.Parent
+    else:
+        raise VerificationError("excessive focus field depth")
+    if not (
+        text
+        and isinstance(widget.get("/T"), qpdf_engine.String)
+        and widget.get("/F") == 4
+        and not any(k in widget for k in ("/AP", "/AS", "/A", "/Kids"))
+        and isinstance(action, qpdf_engine.Dictionary)
+        and action.is_indirect
+        and incoming[action.objgen] == 1
+        and set(action.keys()) <= {"/S", "/JS", "/Type"}
+        and action.get("/S") == qpdf_engine.Name.JavaScript
+        and action.get("/Type", qpdf_engine.Name.Action) == qpdf_engine.Name.Action
+        and (
+            isinstance(action.get("/JS"), qpdf_engine.String)
+            and not action.JS.is_indirect
+            or isinstance(action.get("/JS"), qpdf_engine.Stream)
+            and incoming[action.JS.objgen] == 1
+        )
+    ):
+        raise VerificationError("unverified widget focus action")
+
+
 def inert_control(data: bytes, record: dict) -> bytes:
     """The inert control of one side: the file with the receipt's verified
     widget triggers and its navigation actions removed, written in memory,
@@ -1383,7 +1431,9 @@ def inert_control(data: bytes, record: dict) -> bytes:
         removed: list[tuple] = []
         scripts = record.get("loss", {}).get("discarded_document_scripts", 0)
         incoming = (
-            walk_references(pdf) if scripts or any(row[4] == "A" for row in expected) else Counter()
+            walk_references(pdf)
+            if scripts or any(row[4] in ("A", "Fo") for row in expected)
+            else Counter()
         )
         _discard_script(pdf, scripts, incoming)
         targets = _reset_targets(pdf) if any(row[5] == "ResetForm" for row in expected) else {}
@@ -1391,6 +1441,8 @@ def inert_control(data: bytes, record: dict) -> bytes:
         for page_index, page in enumerate(pdf.pages):
             for position, annot in enumerate(page.obj.get("/Annots", [])):
                 if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/A" in annot:
+                    if "/AA" in annot and "/Fo" in annot.AA:
+                        raise VerificationError("primary click on a focus widget")
                     slot = (page_index, position, *annot.objgen, "A")
                     if (
                         isinstance(annot.A, qpdf_engine.Dictionary)
@@ -1405,9 +1457,12 @@ def inert_control(data: bytes, record: dict) -> bytes:
                     del annot["/A"]
                 if annot.get("/Subtype") == qpdf_engine.Name.Widget and "/AA" in annot:
                     events = annot.AA
-                    if events.is_indirect or not set(events.keys()) <= {"/K", "/F", "/V"}:
+                    order = ("/K", "/F", "/V", "/Fo")
+                    if events.is_indirect or not set(events.keys()) <= set(order):
                         raise VerificationError("a trigger the receipt does not hold")
-                    for event in ("/K", "/F", "/V"):
+                    if "/Fo" in events:
+                        _focus_owner(annot, incoming)
+                    for event in order:
                         if event not in events:
                             continue
                         # The payload may be a direct string or a stream; the
@@ -1418,7 +1473,7 @@ def inert_control(data: bytes, record: dict) -> bytes:
                         ):
                             raise VerificationError("a trigger the receipt does not hold")
                         removed.append(
-                            (page_index, position, *annot.objgen, event[1], "JavaScript")
+                            (page_index, position, *annot.objgen, event[1:], "JavaScript")
                         )
                     del annot["/AA"]
                 elif annot.get("/Subtype") == qpdf_engine.Name.Link:

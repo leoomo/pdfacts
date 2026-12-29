@@ -3861,6 +3861,27 @@ explicit static mode discards these events.
   Reject a saved copy with a remaining field trigger or script action.
   Ordinary, strict and compatible flattening keep their previous rules.
 
+### Focus events on blank text widgets (#591)
+
+In the post-1.0 draft, static copies may remove a private focus
+script from a printable merged text widget. The maintainer approved
+this extension on 2026-12-29. A focus event is an annotation trigger.
+
+- Require a verified blank omission, no saved appearance or primary
+  action, print flag 4 and a direct `/AA` dictionary. Check the
+  effective text type and all values and defaults in the parent chain.
+  No separate child widget or field can supply this binding.
+- Require a single indirect JavaScript action for `/Fo` and exactly
+  one incoming reference across the active definitions. The same
+  private payload, stream limits and chain exclusions apply as for
+  [text editing events](#text-editing-events-in-static-copies).
+  Match the annotation inventory by page, position, owner, event and
+  action identity. Never execute the action.
+- Report `Fo` once after any `K`, `F` and `V` for the widget in
+  `Edited.removed_actions`. Keep it out of the separate field list.
+  Changes that required focus are unavailable in the saved view.
+  The other flattening modes keep their rules.
+
 ### Primary widget visibility actions in static copies (#520)
 
 On the post-1.0 development branch, the maintainer approved one

@@ -53,8 +53,8 @@ class Edited:
       Empty by default. A static copy can also have removed actions.
       These references identify the original widgets, absent from the copy.
     - `removed_actions`: Triggers discarded by static flattening, in input
-      page and annotation order, then primary click, keystroke, format
-      and validation. A click reports its ordered hide/show instructions
+      page and annotation order, then primary click, keystroke, format,
+      validation and focus. A click reports its ordered hide/show instructions
       or the number of fields excluded from a reset.
       Empty by default.
       Review these before sharing the copy. Their order is independent
@@ -112,6 +112,8 @@ class Edited:
         order = ("A", *_EVENT_ORDER)
         previous = (-1, -1)
         prior = None
+        focused = set()
+        clicked = set()
         for action in self.removed_actions:
             if not isinstance(action, RemovedAction):
                 raise TypeError("removed_actions holds RemovedAction values")
@@ -120,6 +122,12 @@ class Edited:
             obj = (ref.object_number, ref.generation)
             if action.event == "A" and self.static_loss is None:
                 raise ValueError("a primary click requires a static loss receipt")
+            if action.event == "A":
+                clicked.add(obj)
+            if action.event == "Fo":
+                if self.static_loss is None or obj in clicked:
+                    raise ValueError("focus requires a blank widget without a click")
+                focused.add(obj)
             if self.static_loss and action.reset_exclusions > self.static_loss.fields:
                 raise ValueError("more reset exclusions than fields")
             if position == previous and prior is not None:
@@ -152,7 +160,9 @@ class Edited:
             + loss.overprint_widgets
         )
         if (
-            len(drawn) + len(listed) + loss.blank_widgets > loss.widgets
+            len(focused) > loss.blank_widgets
+            or any((ref.object_number, ref.generation) in focused for ref in listed)
+            or len(drawn) + len(listed) + loss.blank_widgets > loss.widgets
             or any(
                 ref.page_index >= self.page_count or (ref.page_index, ref.annotation_index) in drawn
                 for ref in listed

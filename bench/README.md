@@ -554,6 +554,9 @@ as preserved, distinctly from actions. The field triggers a static copy
 discards carry their events (keystroke, format, validation) and the /V and
 /DV storage of the field tree is counted per owner. Separate counts
 for indirect strings appear only when present. No text is recorded.
+The gate matches a focus trigger to the annotation inventory and the
+printed blank text widget. It checks private ownership before removing
+the binding from the control. The receipt keeps `Fo` distinct from `F`.
 For reset clicks the gate matches the excluded names to terminal fields,
 checks the written byte strings against the page-side parent chains and
 compares counts per input slot. For a document script it checks ownership

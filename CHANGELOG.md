@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static form copies report a discarded focus script on a verified
+  blank text widget as `Fo` in `Edited.removed_actions` (#591).
+  The saved view cannot reproduce changes that required focus.
+
 - Static form copies can preserve one independently indexed attachment
   (#587). Check `StaticLoss.retained_embedded_files` before sharing.
   Recipients can access the attachment. Its contents have not been

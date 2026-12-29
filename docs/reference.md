@@ -2057,6 +2057,8 @@ printing. A preview cannot establish the ink on a physical press.
 `Edited.removed_actions` lists widget triggers. A primary click can
 contain multiple hide or show instructions. The copy keeps the
 opening view without resolving their targets or applying any step.
+A removed focus script is listed as Fo. The copy cannot show changes
+that would only have appeared after the widget gained focus.
 Reset clicks report the number of fields excluded from the reset.
 No field is reset. A discarded document script is counted separately.
 Saved artwork can disagree with the field value
@@ -2112,9 +2114,9 @@ One trigger removed from a static copy. Contains no action payload.
 
 - `widget`: The indirect widget in the input, before flattening.
 - `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
-  format or `"V"` for validation.
+  format, `"V"` for validation or `"Fo"` for focus.
 - `kind`: `"Hide"` or `"ResetForm"` for a primary click, or `"JavaScript"`
-  for a field event.
+  for a text event.
 - `reset_exclusions`: Number of distinct fields excluded from a reset,
   zero for other events. No field names are reported.
 - `hide`: In instruction order, True for hide and False for show.
@@ -2258,8 +2260,8 @@ A file written by the edit session, checked against its operations.
   Empty by default. A static copy can also have removed actions.
   These references identify the original widgets, absent from the copy.
 - `removed_actions`: Triggers discarded by static flattening, in input
-  page and annotation order, then primary click, keystroke, format
-  and validation. A click reports its ordered hide/show instructions
+  page and annotation order, then primary click, keystroke, format,
+  validation and focus. A click reports its ordered hide/show instructions
   or the number of fields excluded from a reset.
   Empty by default.
   Review these before sharing the copy. Their order is independent

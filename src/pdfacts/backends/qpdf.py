@@ -4174,7 +4174,14 @@ class _StaticInteractions:
         ref = obj.objgen
         _static_check(
             isinstance(aa, dict)
-            and aa.keys() <= self._keys
+            and (
+                aa.keys() <= self._keys
+                or (
+                    merged_blank
+                    and _integer(obj.get("/F")) == 4
+                    and aa.keys() <= self._keys | {b"/Fo"}
+                )
+            )
             and isinstance(obj.AA, pikepdf.Dictionary)
             and not obj.AA.is_indirect
             and (aa or separate_widget and "/AA" in obj.Parent or merged_blank),
@@ -4264,6 +4271,7 @@ class _StaticInteractions:
         _static_check(
             uses.keys() <= self.definitions
             and all(uses[r] == 1 for r in self.stream_actions)
+            and all(uses[row.action] == 1 for row in self.bindings if row.event == b"Fo")
             and all(incoming[r] == uses[r] for r in self.definitions)
             and len({(row.action, row.event) for row in self.bindings})
             == len(uses) - int(walk.nav.script is not None),

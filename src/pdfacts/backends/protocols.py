@@ -260,6 +260,8 @@ class FlatPage:
 
 # Written field events supported by static copies, in public receipt order.
 STATIC_FORM_EVENTS = (b"K", b"F", b"V")
+# Focus is an annotation trigger, never a separate field event.
+STATIC_WIDGET_EVENTS = (*STATIC_FORM_EVENTS, b"Fo")
 MAX_VISIBILITY_STEPS = 32
 
 
