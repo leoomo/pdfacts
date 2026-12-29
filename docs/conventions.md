@@ -3837,6 +3837,37 @@ IDs again on reopen. Report the number of these marks in
 original structure defect without creating a reading position. Unmarked
 nulls and artifacts with existing owners do not contribute to this count.
 
+### Artifact text in the reading order
+
+On the post-1.0 branch (#592, approved 2026-12-29), only static copies
+can preserve this existing conflict. A page marks text as an artifact
+while a live Part includes the same ID in the reading order. Keep both
+declarations. Readers may skip the text. Report one per such sequence in
+`StaticLoss.logical_artifacts`, zero when absent. Never include the text in
+the receipt or add a reading position for it.
+
+Require a single physical `/Artifact` sequence on that page for the ID,
+with a direct property dictionary containing only the integer `/MCID`.
+Allow only text objects, text state, positioning and showing operators in
+the sequence. Require at least one nonempty string shown with a selected
+font. Reject nested marks and other drawing operations within the sequence.
+This identifies text instructions without inferring the characters or
+their visibility.
+
+The existing page parent slot must point to a unique live `/Part` with
+an explicit matching page and a literal integer child, alone or in a
+direct `/K` array. Reject an indirect integer, a marked content reference
+in its place, a namespace declaration on the root or owner, and role
+mappings for `/Part` or `/Artifact`. Require the original parent index
+containers and the logical path to have no extra incoming references,
+including from unused objects. Each path element has one incoming
+parent edge and one backlink or parent index entry per child.
+
+Reconstruct the physical mark and ownership on reopen. Compare the page,
+parent key, ID, path from the structure root, child index and count along
+with the original content bytes and structure graph. Existing null slots,
+detached owners and widget placements retain their separate checks.
+
 ### Isolated text positions in static copies
 
 On the post-1.0 branch (#471, approved 2026-12-28), a page parent

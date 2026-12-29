@@ -4,6 +4,8 @@ import hashlib
 import io
 import re
 import zlib
+from collections import Counter
+from copy import copy
 from decimal import (
     Context,
     Decimal,
@@ -14,7 +16,7 @@ from decimal import (
     localcontext,
 )
 from fractions import Fraction
-from itertools import product
+from itertools import chain, product
 
 import pikepdf as qpdf_engine
 
@@ -162,10 +164,36 @@ def logical_elements(tree):
                 pending.append((child, (*path, slot)))
 
 
+def walk_references(pdf) -> Counter:
+    """Collect incoming object identities, including from unreachable definitions.
+
+    Inspect each active object and the trailer as roots. Descend only into
+    direct values. A stream contributes its dictionary, never its payload.
+    """
+    referenced = Counter()
+    for root in chain((pdf.trailer,), pdf.objects):
+        pending = [root]
+        while pending:
+            obj = pending.pop()
+            if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+                items = obj.values()
+            elif isinstance(obj, qpdf_engine.Array):
+                items = obj
+            else:
+                continue
+            for child in items:
+                if getattr(child, "is_indirect", False):
+                    referenced[child.objgen] += 1
+                else:
+                    pending.append(child)
+    return referenced
+
+
 def _parents(tree):
     """Validate the written order and subtree endpoints before indexing the pairs."""
+    containers = set()
     if tree is None:
-        return {}
+        return {}, containers
     pairs = []
     remaining = 131072
     seen = set()
@@ -191,6 +219,7 @@ def _parents(tree):
         seen.add(node.objgen)
         values = node.Nums if "/Nums" in node else node.Kids
         _require(isinstance(values, qpdf_engine.Array) and len(values), "invalid parent entries")
+        containers.update(o.objgen for o in (node, values) if o.is_indirect)
         remaining -= 1 + len(values)
         _require(remaining >= 0, "excessive parent tree")
         start = len(pairs)
@@ -216,7 +245,7 @@ def _parents(tree):
     visit(tree.get("/ParentTree"), 0)
     if "/ParentTreeNextKey" in tree:
         increasing(tree.ParentTreeNextKey)
-    return dict(pairs)
+    return dict(pairs), containers
 
 
 def _logical_marks(elements, anchors, rows):
@@ -271,12 +300,57 @@ def _artifact_mark(tree, page, owner, tag, props, mcid):
     )
 
 
-def _page_marks(pdf, rows, loss):
+def _artifact_paths(pdf, tree, elements, conflicts, containers):
+    """Check incoming references on each logical path and the original index."""
+    incoming = walk_references(pdf)
+    _require(all(incoming[ref] == 1 for ref in containers), "shared artifact parent index")
+    _require("/Namespaces" not in {k for k, _ in tree.items()}, "namespaced artifact")
+    roles = tree.get("/RoleMap", {})
+    _require(not {"/Part", "/Artifact"} & {k for k, _ in roles.items()}, "remapped artifact")
+    by_path = {}
+    for path, slot in conflicts.values():
+        by_path.setdefault(path, []).append(slot)
+    nodes = {(): tree, **elements}
+    checked = set()
+    for path, slots in by_path.items():
+        owner = nodes[path]
+        # An indirect integer resolves to a Python int. Substituting
+        # only these slots in a direct copy must leave the references intact.
+        _require("/NS" not in {k for k, _ in owner.items()}, "namespaced artifact owner")
+        literal = copy(owner)
+        if isinstance(owner.K, qpdf_engine.Array):
+            _require(not owner.K.is_indirect, "indirect artifact children")
+            children = copy(owner.K)
+            for slot in slots:
+                children[slot] = owner.K[slot]
+            literal.K = children
+        else:
+            literal.K = owner.K
+        _require(literal.unparse() == owner.unparse(resolved=True), "indirect artifact MCID")
+        while path not in checked:
+            checked.add(path)
+            node = nodes[path]
+            children = _kids(node)
+            _require(
+                incoming[node.objgen] == len(children) + 1
+                and (not getattr(children, "is_indirect", False) or incoming[children.objgen] == 1)
+                and (
+                    not path or getattr(node.get("/P"), "objgen", None) == nodes[path[:-1]].objgen
+                ),
+                "ambiguous logical artifact path",
+            )
+            path = path[:-1]
+
+
+_ARTIFACT_TEXT = frozenset("""BT ET Tc Tw Tz TL Tr Ts Tf Td TD Tm T* Tj TJ ' " """.split())
+
+
+def _page_marks(pdf, rows, loss, containers):
     """Check page operators against parent rows and distinguish isolated spans."""
     tree = pdf.Root.get("/StructTreeRoot")
     if tree is None:
         _require(loss is None or not loss.retained_strikeouts, "unexpected hidden annotation count")
-        return {}, {}, {}, (), set()
+        return {}, {}, {}, (), set(), {}
     elements = dict(logical_elements(tree))
     logical = {e.objgen for e in elements.values()}
     anchors = {page.obj.objgen: ("page", i) for i, page in enumerate(pdf.pages)}
@@ -286,6 +360,7 @@ def _page_marks(pdf, rows, loss):
     slots = {}
     holes = {}
     artifacts = set()
+    conflicts = {}
     seen_keys = set()
     for index, page in enumerate(pdf.pages):
         key = page.obj.get("/StructParents")
@@ -295,6 +370,8 @@ def _page_marks(pdf, rows, loss):
         _require(isinstance(row, qpdf_engine.Array), "invalid page row")
         # Replacements only append non-null owners. Preserve all original
         # gaps, including trailing ones on pages without linked widgets.
+        if row.is_indirect:
+            containers.add(row.objgen)
         holes[index, key] = gaps = []
         missing = set()
         for mcid, elem in enumerate(row):
@@ -311,8 +388,21 @@ def _page_marks(pdf, rows, loss):
                     "invalid detached page marks",
                 )
                 detached[address] = elem
+        showing = None
         for item in qpdf_engine.parse_content_stream(page):
-            if str(item.operator) != "BDC":
+            op = str(item.operator)
+            if showing is not None:
+                if op == "EMC":
+                    _require(showing, "missing logical artifact text")
+                    showing = None
+                else:
+                    _require(op in _ARTIFACT_TEXT, "unexpected logical artifact operator")
+                    if op in ("Tj", "TJ", "'", '"'):
+                        strings = item.operands[0] if op == "TJ" else item.operands
+                        showing |= any(
+                            isinstance(v, qpdf_engine.String) and bytes(v) for v in strings
+                        )
+            if op != "BDC":
                 continue
             tag, properties = item.operands
             if isinstance(properties, qpdf_engine.Name):
@@ -342,11 +432,24 @@ def _page_marks(pdf, rows, loss):
                     continue
                 _require(mcid in missing, "unexpected physical mark")
                 owner = detached.get(address)
-                if tag == qpdf_engine.Name.Artifact or (
+                if tag == qpdf_engine.Name.Artifact and address in marks:
+                    path, slot, role, _, kind = marks[address]
+                    _require(
+                        loss is not None
+                        and isinstance(item.operands[1], qpdf_engine.Dictionary)
+                        and {k for k, _ in properties.items()} == {"/MCID"}
+                        and role == b"/Part"
+                        and kind == "integer",
+                        "ambiguous logical artifact owner",
+                    )
+                    conflicts[address] = path, slot
+                    showing = False
+                elif tag == qpdf_engine.Name.Artifact or (
                     owner is not None and owner.get("/S") == qpdf_engine.Name.Artifact
                 ):
                     _artifact_mark(tree, page, owner, tag, item.operands[1], mcid)
                 missing.remove(mcid)
+        _require(showing is None, "unfinished logical artifact")
         for mcid in missing:
             elem = row[mcid]
             _require(
@@ -373,7 +476,9 @@ def _page_marks(pdf, rows, loss):
             slots[index, key, mcid] = fingerprint((elem, layout), anchors=anchors)
     links = _annotation_links(pdf, elements, rows, rows.keys() - seen_keys, loss)
     metadata = _reading_metadata(pdf, tree, elements, detached, anchors, links)
-    return holes, slots, marks, metadata, artifacts
+    if conflicts:
+        _artifact_paths(pdf, tree, elements, conflicts, containers)
+    return holes, slots, marks, metadata, artifacts, conflicts
 
 
 def _object_references(elements):
@@ -1007,17 +1112,20 @@ def _verify_placements(data, answer):
         ) as dst,
     ):
         _require(len(src.pages) == len(dst.pages), "page count changed")
-        source_rows = _parents(src.Root.get("/StructTreeRoot"))
-        saved_rows = _parents(dst.Root.get("/StructTreeRoot"))
+        source_rows, source_containers = _parents(src.Root.get("/StructTreeRoot"))
+        saved_rows, saved_containers = _parents(dst.Root.get("/StructTreeRoot"))
         _require(len(saved_rows) <= 2048, "excessive saved parent tree")
         marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
-        holes, slots, original, metadata, artifacts = _page_marks(
-            src, source_rows, answer.static_loss
+        holes, slots, original, metadata, artifacts, conflicts = _page_marks(
+            src, source_rows, answer.static_loss, source_containers
         )
-        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts = _page_marks(
-            dst, saved_rows, answer.static_loss
+        saved_holes, saved_slots, saved, saved_metadata, saved_artifacts, saved_conflicts = (
+            _page_marks(dst, saved_rows, answer.static_loss, saved_containers)
         )
+        _require(conflicts == saved_conflicts, "changed logical artifact positions")
+        count = answer.static_loss.logical_artifacts if answer.static_loss is not None else 0
+        _require(type(count) is int and count == len(conflicts), "wrong logical artifact count")
         _require(holes == saved_holes, "changed unused parent slots")
         _require(slots == saved_slots, "changed isolated text slots")
         _require(artifacts == saved_artifacts, "changed unowned artifact positions")

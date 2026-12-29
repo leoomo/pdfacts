@@ -1350,6 +1350,7 @@ class QpdfDocument:
                     evidence,
                     isolated_text_slots=len(tags.isolated),
                     unowned_artifacts=len(tags.unowned_artifacts),
+                    logical_artifacts=len(tags.logical_artifacts),
                     discarded_field_declarations=len(unused),
                 )
             syntax.verify_space_fonts()
@@ -3326,6 +3327,12 @@ class _FlatGraph(_FormResources):
                 evidence.unowned_artifacts,
                 tags.unowned_artifacts if tags else (),
                 "changed unowned artifact count",
+            ),
+            (
+                b"LogicalArtifact",
+                evidence.logical_artifacts,
+                tags.logical_artifacts if tags else (),
+                "changed logical artifact count",
             ),
         ):
             _static_check(type(count) is int and count == len(positions), error)
@@ -5491,6 +5498,8 @@ class _StaticCopy:
         ref = obj.objgen
         catalog = ref == self.pdf.Root.objgen
         if self.tags is not None:
+            if ref in self.tags.parts:
+                self.tags.part_children(written, obj)
             if ref in self.tags.artifacts:
                 _tag_check(
                     isinstance(written.get(b"/K"), _RawNumber)
@@ -5502,6 +5511,9 @@ class _StaticCopy:
                 ref == self.tags.tree.objgen and self.storage.roles is None
             ):
                 roles = written if ref == self.storage.roles else written.get(b"/RoleMap")
+                self.tags.artifact_roles_unmapped = (
+                    ref == self.tags.tree.objgen and b"/RoleMap" not in written
+                ) or (isinstance(roles, dict) and not roles.keys() & {b"/Part", b"/Artifact"})
                 self.tags.artifact_mapping = (
                     isinstance(roles, dict)
                     and roles.get(b"/Artifact") == b"/P"
@@ -6304,6 +6316,10 @@ class _FlatTags:
         self.artifacts = set()
         self.artifact_mapping = False
         self.unowned_artifacts = set()
+        self.logical_artifacts = set()
+        self.artifact_roles_unmapped = False
+        self.parts = {}
+        self.part_marks = {}
         self.parent_containers = set()
         self.original_lengths = {}
         self.positions = pages
@@ -6417,7 +6433,7 @@ class _FlatTags:
             # The normal logical walk must consume this reference and the
             # original MCID under the very same element. Never add a page entry.
             self.objects[self.strike.mark.objgen] = (page, key, elem.objgen, None)
-        self._walk(tree, 0)
+        self._walk(tree, ())
         self.unlinked = static and not self.widgets
         if static and self.owners and "/Figure" not in roles:
             self._detached_marks(roles)
@@ -6590,8 +6606,53 @@ class _FlatTags:
         ):
             self.single_spans.setdefault(obj.Pg.objgen, set()).add(obj.K)
 
+    def part_children(self, written, elem):
+        """Keep only literal integer children already matched to live row slots."""
+        # QPDF resolves an indirect integer to the same scalar. Check its
+        # actual token during the bounded storage walk, including packed /K.
+        if written.get(b"/S") != b"/Part" or b"/NS" in written:
+            return
+        path, lineage = self.parts[elem.objgen]
+        tokens = written.get(b"/K")
+        kids = elem.K
+        if isinstance(tokens, list):
+            _tag_check(
+                isinstance(kids, pikepdf.Array) and len(kids) == len(tokens),
+                "inconsistent Part children",
+            )
+        else:
+            tokens, kids = (tokens,), (kids,)
+        for slot, token in enumerate(tokens):
+            if isinstance(token, _RawNumber) and token.length <= 10:
+                mcid = kids[slot]
+                if type(mcid) is int:
+                    self.part_marks[elem.Pg.objgen, mcid] = path, slot, lineage
+
+    def _logical_artifact(self, page, mcid, incoming):
+        error = "unverified logical artifact"
+        match = self.part_marks.get((page, mcid))
+        _tag_check(self.artifact_roles_unmapped and match is not None, error)
+        path, slot, lineage = match
+        self._spend(len(lineage))
+        if not self.logical_artifacts:
+            _tag_check(
+                "/Namespaces" not in _static_keys(self.tree)
+                and all(incoming[r] == 1 for r in self.parent_containers),
+                error,
+            )
+        _tag_check(
+            all(
+                incoming[ref] == count and (array is None or incoming[array] == 1)
+                for ref, count, array in lineage
+            ),
+            error,
+        )
+        self.logical_artifacts.add(
+            (self.positions[page], self.page_keys[page], mcid, len(path), *path, slot)
+        )
+
     def record_mark(self, page, tag, operand, props, marked, incoming):
-        """Match one physical ID to its page slot, including existing defects."""
+        """Return true only for a live artifact that must contain a text show."""
         mcid = _tag_key(props.MCID)
         error = "unexpected or repeated marked content ID"
         _tag_check(page is not None and mcid not in marked, error)
@@ -6600,13 +6661,16 @@ class _FlatTags:
         _tag_check(mcid not in detached or tag in detached[mcid], error)
         if tag != pikepdf.Name.Artifact:
             _tag_check(mcid in self.marked[page], error)
-            return
+            return False
         _tag_check(
             isinstance(operand, pikepdf.Dictionary) and _static_keys(props) == {"/MCID"}, error
         )
         if mcid in self.marked[page]:
-            _tag_check(mcid in detached, error)
-            return
+            if mcid in detached:
+                return False
+            _tag_check(self.static, error)
+            self._logical_artifact(page, mcid, incoming)
+            return True
 
         # The storage walk paired every row entry with its original token.
         # An indirect reference resolving to None fails that walk. Inside
@@ -6621,6 +6685,7 @@ class _FlatTags:
                 "shared artifact parent index",
             )
         self.unowned_artifacts.add((self.positions[page], self.page_keys[page], mcid))
+        return False
 
     def verify_marks(self, page, marked):
         missing = self.marked[page] - marked
@@ -6680,12 +6745,19 @@ class _FlatTags:
             )
         return first, last
 
-    def _walk(self, elem, depth):
-        _tag_check(depth <= 24, "excessive structure element depth")
+    def _walk(self, elem, path, lineage=()):
+        _tag_check(len(path) <= 24, "excessive structure element depth")
         if "/K" not in elem:
             return
         kids = elem.K if isinstance(elem.K, pikepdf.Array) else (elem.K,)
         self._spend(len(kids))
+        if self.static:
+            # One parent edge (catalog for the root), plus a backlink
+            # or parent-tree entry for each child, including widget slots.
+            array = kids.objgen if isinstance(kids, pikepdf.Array) and kids.is_indirect else None
+            lineage = (*lineage, (elem.objgen, 1 + len(kids), array))
+            if path and elem.S == pikepdf.Name.Part and "/Pg" in elem:
+                self.parts[elem.objgen] = path, lineage
         for slot, kid in enumerate(kids):
             if isinstance(kid, pikepdf.Dictionary) and "/S" in kid:
                 parent = kid.get("/P")
@@ -6705,9 +6777,9 @@ class _FlatTags:
                         isinstance(kid.Pg, pikepdf.Dictionary) and kid.Pg.objgen in self.page_keys,
                         "unknown structure page",
                     )
-                self._walk(kid, depth + 1)
+                self._walk(kid, (*path, slot), lineage)
             else:
-                _tag_check(depth > 0, "invalid child of structure root")
+                _tag_check(bool(path), "invalid child of structure root")
                 self._content_item(elem, kid, len(kids), slot)
 
     def _content_item(self, elem, kid, count, slot):
@@ -8676,9 +8748,12 @@ class _FlatContent:
         # page. The graph digest also checks their exact calls and bytes.
         placements = {name.encode() for name in saved or ()}
         nonpainting = iter(("TL", "q", "BMC", "EMC", "Q"))
+        # None outside a conflicting sequence. Inside, require a text
+        # show before its own EMC, without borrowing from a nested mark.
+        artifact_text = None
 
         def read(op, values, count):
-            nonlocal states, compatibility, shadings
+            nonlocal states, compatibility, shadings, artifact_text
             self.work -= 1
             if (
                 self.work < 0
@@ -8689,6 +8764,26 @@ class _FlatContent:
                 or not _well_formed(op, values, count)
             ):
                 raise EngineFailure(FailureKind.FORMAT, "unsupported graphics content")
+            if artifact_text is not None:
+                if op == "EMC":
+                    _tag_check(artifact_text, "logical artifact without text")
+                    artifact_text = None
+                else:
+                    _tag_check(
+                        op in _TEXT_OPERATORS and op not in ("Do", "cm", "q", "Q"),
+                        "non-text logical artifact",
+                    )
+                    if op == "TJ" and count == 1 and isinstance(values[0], pikepdf.Array):
+                        self.work -= len(values[0])
+                        _tag_check(self.work >= 0, "excessive artifact text")
+                    try:
+                        args = _operands(op, values, count)
+                    except TextUnread:
+                        raise EngineFailure(FailureKind.FORMAT, "invalid artifact text") from None
+                    if op == "TJ":
+                        artifact_text |= any(isinstance(v, bytes) and v for v in args[0])
+                    elif op in ("Tj", "'", '"'):
+                        artifact_text |= bool(args[-1])
             if empty:
                 _group_check(op == next(nonpainting, None) and (op != "TL" or _numbers(values, 1)))
             if paint is not None:
@@ -8726,9 +8821,10 @@ class _FlatContent:
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
                 if self.tags is not None and "/MCID" in props:
-                    self.tags.record_mark(
+                    if self.tags.record_mark(
                         page_ref, values[0], values[1], props, marked, self.incoming
-                    )
+                    ):
+                        artifact_text = False
                 op = "BMC"
                 count = 1
             if op in ("q", "BT", "BMC"):

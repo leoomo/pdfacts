@@ -12,6 +12,11 @@ may break callers.
   transparency pages (#593). `StaticLoss.cmyk_hairlines` lists the input
   positions that need line width and separation checks before printing.
 
+- Static form copies can preserve text marked as an artifact on the
+  page and claimed by a verified Part in the reading order (#592).
+  `StaticLoss.logical_artifacts` counts these conflicts and defaults
+  to zero. Readers may skip the text.
+
 - Static form copies report a discarded focus script on a verified
   blank text widget as `Fo` in `Edited.removed_actions` (#591).
   The saved view cannot reproduce changes that required focus.

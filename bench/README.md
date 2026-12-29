@@ -393,6 +393,8 @@ original, writes a receipt or affects the fixed corpus.
   [writer's receipts](../README.md#flattening-forms-development-branch-after-10).
   Check hidden review information and retained attachments before sharing.
   The command counts attachments without opening or assessing their contents.
+  A nonzero `logical_artifacts` count warns that readers may skip text
+  even though the structure tree gives it a reading position.
   Proof overprint and screen-only layers on the intended print path.
 - Exit 1 means a mismatch, a failed check or missing evidence. Treat any
   displayed counts as diagnostic. In particular, text edges can exceed the
@@ -515,7 +517,11 @@ unused parent slot by page, key and index, including trailing gaps on
 pages without linked widgets. Count isolated empty text positions
 separately. For numbered artifacts at empty slots, independently match
 each direct page mark to its page, key and slot on both reads. Compare
-the exact set of positions and the reported count. The gate does not judge the meaning
+the exact set of positions and the reported count. For artifact text in
+the reading order, count the conflicts separately. Match each physical
+sequence to its Part, logical path and literal integer child slot before
+and after writing. Check the incoming references on both paths, including
+unused definitions. The gate does not judge the meaning
 of tags or decide whether a saved appearance expresses the field value.
 
 For each static success, check the inert input before accepting a new
