@@ -160,7 +160,8 @@ class Edited:
             + loss.overprint_widgets
         )
         if (
-            len(focused) > loss.blank_widgets
+            not generated.issuperset(loss.cmyk_hairlines)
+            or len(focused) > loss.blank_widgets
             or any((ref.object_number, ref.generation) in focused for ref in listed)
             or len(drawn) + len(listed) + loss.blank_widgets > loss.widgets
             or any(

@@ -60,6 +60,7 @@ def marked():
         screen_only_widgets=[],
         normalized_spaces=[],
         overprint_widgets=[],
+        cmyk_hairlines=[],
         overlapping_markers=[],
         normalized_markers=[widget(1, 6)],
         field_actions=[
@@ -77,6 +78,7 @@ def marked():
     [
         "marker",
         "overprint",
+        "cmyk",
         "field",
         "path",
         "widget",
@@ -105,6 +107,8 @@ def test_independent_proof(marked, channel, change):
         loss["normalized_markers"][0]["object_number"] += 1
     elif change == "overprint":
         loss["overprint_widgets"].append(widget(2, 7))
+    elif change == "cmyk":
+        loss["cmyk_hairlines"].append(widget(2, 7))
     elif change == "field":
         loss["field_actions"][0]["field"]["generation"] += 1
     elif change == "path":

@@ -89,6 +89,8 @@ def review(data: bytes, saved: bytes | None = None, *, create: Path | None = Non
         print("Recipients can access attachments. Check them separately before sharing.")
     if loss["retained_strikeouts"]:
         print("Review hidden annotation text and author details before sharing.")
+    if loss["cmyk_hairlines"]:
+        print("Check CMYK hairline widths and colour separations on the intended print path.")
     if loss["overprint_widgets"]:
         print("Proof checkbox colour separations on the intended print path.")
     if loss["screen_only_widgets"]:

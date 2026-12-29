@@ -487,7 +487,11 @@ order. Projecting the four corners through the Form and page matrices
 must recover the widget rectangle to one millionth of a page unit, or two
 millionths for a compatible generated box whose size and position round
 separately. For a static checkbox hairline compare the exact stroke at
-its input slot against the original rectangle.
+its input slot against the original rectangle. Independently collect
+generated positions on DeviceCMYK transparency pages, check both groups
+and the retained resource graph, and match the ordered subset against
+`cmyk_hairlines`. The two preview passes cannot certify physical line
+widths or press separations.
 
 For a tagged widget, match its original object reference to the same
 child slot in the saved reading order. Its mark must identify the actual

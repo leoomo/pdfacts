@@ -615,6 +615,8 @@ if loss.screen_only_widgets:
     print("Check that the printer respects layer settings.")
 for widget in result.generated_appearances:
     print("New checkbox outline", widget.page_index, widget.annotation_index)
+for widget in loss.cmyk_hairlines:
+    print("Check width and separations", widget.page_index, widget.annotation_index)
 for binding in loss.field_actions:
     print(binding.field.object_number, binding.field.generation, binding.event, binding.kind)
 for action in result.removed_actions:
@@ -682,6 +684,9 @@ is missing. Check every position in `generated_appearances` even when
 the copy also reports removed actions. The interior stays transparent.
 The line thickness depends on the display or printer. Use strict
 flattening if every painted checkbox must have saved artwork.
+On DeviceCMYK transparency pages, `cmyk_hairlines` lists the affected
+positions. The original spot colours stay in the copy. Proof line widths
+and colour separations on the intended printer before distribution.
 
 For a text widget with saved artwork and no annotation flags, static
 mode can keep the artwork visible on screen in a vector layer set to

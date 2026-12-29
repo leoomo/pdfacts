@@ -2051,6 +2051,9 @@ distinct calls. A plain printable checkbox explicitly set to Off with
 a missing normal Off drawing can receive a gray vector hairline
 on its boundary. Print thickness depends on the device. Each such
 input widget appears in `Edited.generated_appearances`.
+`Edited.static_loss.cmyk_hairlines` lists generated outlines on
+DeviceCMYK transparency pages. Check their line widths and colour
+separations on the intended print path.
 `Edited.static_loss.overprint_widgets` identifies saved checkbox
 outlines with verified overprint settings. Check separations before
 printing. A preview cannot establish the ink on a physical press.
@@ -2184,6 +2187,7 @@ class StaticLoss:
     retained_strikeouts: int = 0
     overprint_widgets: tuple[AnnotationRef, ...] = ()
     retained_embedded_files: int = 0
+    cmyk_hairlines: tuple[AnnotationRef, ...] = ()
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2205,6 +2209,9 @@ What a static snapshot removes and which navigation it preserves.
 - `retained_links`: Number of links left on the pages, including web links.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `cmyk_hairlines`: Input checkboxes with generated hairlines on
+  DeviceCMYK transparency pages, in page and annotation order.
+  Check physical line widths and separations before printing.
 - `overprint_widgets`: Input checkboxes whose saved Off outlines use
   the verified overprint pattern. The copy keeps the local settings
   and ICC profile. Check colour separations before printing.

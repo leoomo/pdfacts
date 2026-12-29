@@ -580,3 +580,12 @@ def test_static_example_reports_hidden_review_information(capsys):
     assert capsys.readouterr().out == (
         "1 2 0 0 0\nHidden strikeouts retained, check contents and author 1\nLinks retained 2\n"
     )
+
+
+def test_static_copy_example_with_cmyk_hairline(capsys):
+    from test_static_cmyk import process, source
+
+    continued(block_with(STATIC), source(process()))
+    assert capsys.readouterr().out == (
+        "2 2 1 0 0\nLinks retained 1\nNew checkbox outline 0 2\nCheck width and separations 0 2\n"
+    )

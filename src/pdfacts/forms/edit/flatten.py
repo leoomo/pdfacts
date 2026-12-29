@@ -63,6 +63,9 @@ class FlattenForms:
     a missing normal Off drawing can receive a gray vector hairline
     on its boundary. Print thickness depends on the device. Each such
     input widget appears in `Edited.generated_appearances`.
+    `Edited.static_loss.cmyk_hairlines` lists generated outlines on
+    DeviceCMYK transparency pages. Check their line widths and colour
+    separations on the intended print path.
     `Edited.static_loss.overprint_widgets` identifies saved checkbox
     outlines with verified overprint settings. Check separations before
     printing. A preview cannot establish the ink on a physical press.
@@ -242,6 +245,9 @@ class StaticLoss:
     - `retained_links`: Number of links left on the pages, including web links.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+    - `cmyk_hairlines`: Input checkboxes with generated hairlines on
+      DeviceCMYK transparency pages, in page and annotation order.
+      Check physical line widths and separations before printing.
     - `overprint_widgets`: Input checkboxes whose saved Off outlines use
       the verified overprint pattern. The copy keeps the local settings
       and ICC profile. Check colour separations before printing.
@@ -298,6 +304,7 @@ class StaticLoss:
     retained_strikeouts: int = 0
     overprint_widgets: tuple[AnnotationRef, ...] = ()
     retained_embedded_files: int = 0
+    cmyk_hairlines: tuple[AnnotationRef, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (
@@ -346,6 +353,7 @@ class StaticLoss:
             self.overlapping_markers,
             self.normalized_spaces,
             self.overprint_widgets,
+            self.cmyk_hairlines,
         )
         if any(type(group) is not tuple for group in groups):
             raise TypeError("expected tuples of input widgets")
@@ -1205,6 +1213,12 @@ def _static_receipts(
     extensions = evidence.discarded_empty_extensions
     if type(extensions) is not int or not 0 <= extensions <= MAX_EMPTY_EXTENSIONS:
         raise FlattenFailedError(detail="invalid static extension count")
+    if type(evidence.cmyk_pages) is not tuple or any(
+        type(i) is not int for i in evidence.cmyk_pages
+    ):
+        raise FlattenFailedError(detail="invalid process colour pages")
+    cmyk = set(evidence.cmyk_pages)
+    hairlines = []
     widgets: dict[_Slot, FlatWidget] = {}
     parents = set()
     blanks = 0
@@ -1214,6 +1228,8 @@ def _static_receipts(
         for w in page.widgets:
             slot = (i, w.index, w.widget)
             widgets[slot] = w
+            if i in cmyk and w.generated is not None:
+                hairlines.append(_widget_ref(*slot))
             if w.owner != w.widget:
                 parents.add(w.owner)
             blanks += w.artwork is None
@@ -1235,6 +1251,8 @@ def _static_receipts(
         previous = position
         target = spaces if item.space else normalized
         target.append(_widget_ref(item.page, item.annotation, item.widget))
+    if tuple(dict.fromkeys(w.page_index for w in hairlines)) != evidence.cmyk_pages:
+        raise FlattenFailedError(detail="invalid process colour placements")
     overprint = []
     for item in evidence.overprint:
         if not isinstance(item, AppearanceBinding) or item.space is not False:
@@ -1264,6 +1282,7 @@ def _static_receipts(
             normalized_markers=tuple(normalized),
             normalized_spaces=tuple(spaces),
             overprint_widgets=tuple(overprint),
+            cmyk_hairlines=tuple(hairlines),
             overlapping_markers=tuple(overlapping),
             fields=fields_count,
             widgets=len(widgets),

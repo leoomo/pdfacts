@@ -3690,8 +3690,9 @@ require it. Compatible mode keeps its [inset frame](#compatible-flattening).
   Refuse damaged or null entries, a missing selector or any uncertainty.
 - Require no `/Border`, `/BS`, background, border color, icon or
   rotation. An `/MK` dictionary can carry a string On caption and
-  zero rotation. Require an unrotated unit-scale page without a
-  transparency group or default color-space overrides. Use an ordered
+  zero rotation. Require an unrotated unit-scale page without default
+  color-space overrides. Exclude transparency groups except for the
+  [DeviceCMYK case](#hairlines-on-devicecmyk-pages). Use an ordered
   rectangle with at most six fractional digits and both sides greater
   than two user units. Reserve one additional user unit on each side
   inside the visible page and against all other annotation rectangles.
@@ -3712,6 +3713,35 @@ require it. Compatible mode keeps its [inset frame](#compatible-flattening).
   in page and annotation order, independently of `Edited.removed_actions`.
   A generated widget counts as painted. It cannot count as a blank,
   normalized marker, screen-only widget or text trigger owner.
+
+### Hairlines on DeviceCMYK pages
+
+The post-1.0 exception (#593, approved 2026-12-29) applies only to
+static copies. Keep every checkbox check above. Require at least one
+generated hairline on the page. Other widgets on the page may only be
+verified blank omissions. Never use a saved placement in this group.
+
+- Require a transparency group with explicit `/CS /DeviceCMYK` and
+  absent or false isolation and knockout. Require direct local resources
+  and direct colour and XObject dictionaries when present. Keep the
+  original graphics and restore the page state before adding any stroke.
+- A page colour dictionary may hold up to 64 named spaces. Each must
+  point to a singly referenced Separation array with a printable ASCII
+  colourant of 1 to 127 bytes other than `All` or `None`. Escaped spaces
+  are allowed only at the colourant position of a verified array.
+  Require a CMYK alternate and a direct type 2 tint function with
+  exponent one, unit domain, four unit ranges and two four-component
+  endpoints in those ranges. Keep all names and parameters.
+- A directly called Form with its own matching group must have a single
+  owner. Check its local Separation and the path program, including
+  explicit single-component tints, graphics saves and restores and any
+  opaque normal states with overprint off. Zero text leading may occur
+  without text painting. No nested group can reuse this permission.
+- Repeat the checks on reopen. Compare the original content, resources,
+  group and shared references along with the exact added intervals.
+  Report the affected subset of `generated_appearances` once in input
+  order in `StaticLoss.cmyk_hairlines`, empty by default. Display and
+  print preview cannot verify physical line widths or separations.
 
 ### Unused text declarations in static copies
 

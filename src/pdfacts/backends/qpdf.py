@@ -1358,7 +1358,9 @@ class QpdfDocument:
                     evidence,
                     encoding_uses=snapshot.encodings.verify(graph),
                     overprint=tuple(syntax.overprint),
+                    cmyk_pages=tuple(syntax.cmyk_pages),
                 )
+            _group_check(not syntax.spaced_inks, "unowned spot colour")
             graph.receipts(pdf, evidence, syntax.normalized, syntax.generated, tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned planning flattening")
@@ -1452,11 +1454,21 @@ class QpdfDocument:
                     or index in drawn
                     or index in graph.screen_pages
                 ):
-                    syntax.page(page, _resources_of(page)[0], saved=groups.get(index))
+                    syntax.page(
+                        page,
+                        _resources_of(page)[0],
+                        saved=groups.get(index),
+                        hairlines=snapshot is not None and index in drawn,
+                    )
                 graph.page(
                     page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
                 )
             if written.static is not None:
+                _group_check(
+                    not syntax.spaced_inks
+                    and tuple(syntax.cmyk_pages) == written.static.cmyk_pages,
+                    "changed process colour placements",
+                )
                 _saved_hairlines(pdf, pages, written.generated)
             else:
                 for item, art in written.generated:
@@ -4603,6 +4615,9 @@ class _StaticStorage:
         self.raw = _RawObjects(pdf, data, compressed)
         self.tags = tags
         self.roles = None
+        # A spaced colourant is provisional until a checked resource consumes
+        # its unique incoming edge. Never cache it as an ordinary raw array.
+        self.spaced_inks = {}
         self.page_refs = page_refs
         self.work = 131072
         self.members = set()
@@ -4627,11 +4642,25 @@ class _StaticStorage:
             # active graph. Never grant a role or unused state exception here.
             role = self.role(ref) if strike is None else None
             path = off_paths.get(ref, ()) if strike is None else ()
+            obj = self.pdf.get_object(ref)
+            if (
+                strike is None
+                and not role
+                and not path
+                and isinstance(obj, pikepdf.Array)
+                and len(obj) == 4
+                and obj[0] == pikepdf.Name.Separation
+                and isinstance(obj[1], pikepdf.Name)
+                and b" " in bytes(obj[1])
+                and obj[2] == pikepdf.Name.DeviceCMYK
+            ):
+                role = "separation"
             if slot is None:
                 value = self.raw.value_at(ref, role=role, off_path=path)
             else:
                 value = self.raw.packed_member(ref, slot, role=role, off_path=path)
-            obj = self.pdf.get_object(ref)
+            if role == "separation":
+                self.spaced_inks[ref] = value
             if strike is not None:
                 strike._visit(self.tags, value, obj)
             visit(value, obj)
@@ -7012,6 +7041,24 @@ def _group_dict(obj, entry, raw):
     return written
 
 
+def _group_ink(key):
+    ink = _pdf_name_key_bytes(key)
+    _group_check(
+        2 <= len(ink) <= 86
+        and ink
+        not in (
+            b"/DeviceRGB",
+            b"/DeviceGray",
+            b"/DeviceCMYK",
+            b"/Pattern",
+            b"/RGB",
+            b"/G",
+            b"/CMYK",
+        )
+    )
+    return ink
+
+
 def _rgb_header(data):
     """A bounded RGB display profile envelope, without interpreting the transforms."""
     _group_check(
@@ -7079,8 +7126,9 @@ def _outline(data, stream):
 class _GroupPaint:
     """Track selected and set fill/stroke colours, including saves and restores."""
 
-    def __init__(self, ink, states, outline=None):
+    def __init__(self, ink, states, outline=None, *, components=3):
         self.outline = outline
+        self.components = components
         self.ink = ink
         self.states = states
         # ICC artwork must select the matching profile explicitly.
@@ -7108,7 +7156,8 @@ class _GroupPaint:
             _group_check(
                 self.ink is not None
                 and current[index] is not None
-                and _numbers(values, 3)
+                and (self.components != 1 or op in ("scn", "SCN"))
+                and _numbers(values, self.components)
                 and all(0 <= v <= 1 for v in values)
             )
             current[index] = True
@@ -7139,8 +7188,11 @@ class _GroupPaint:
             )
         elif op == "h":
             _group_check(not values)
+        elif op == "TL" and self.components == 1:
+            # Text painting is excluded. Zero leading cannot mark the page.
+            _group_check(_numbers(values, 1) and values[0] == 0)
         elif op in ("BMC", "EMC"):
-            _group_check(self.ink is not None)
+            _group_check(self.ink is not None and self.components != 1)
         else:
             _group_check(op in ("m", "l", "c", "v", "y", "re", "cm"))
 
@@ -7256,6 +7308,9 @@ class _FlatContent:
         self.rgb_text = set()
         self.outlines = set()
         self.overprint = []
+        self.cmyk_pages = []
+        self.page_refs = snapshot.page_refs if snapshot else {}
+        self.spaced_inks = snapshot.storage.spaced_inks if snapshot else {}
         self.saved_fonts = {}
         self.space_owners = snapshot.ownership.space_owners if snapshot else set()
         self.space_fonts = {}
@@ -7392,9 +7447,9 @@ class _FlatContent:
                 for k in ("/I", "/K")
             )
         )
-        if self.static and raw.get(b"/CS") == b"/DeviceRGB":
-            _group_check(_name_or_none(group.get("/CS")) == b"DeviceRGB")
-            return b"/DeviceRGB"
+        if self.static and raw.get(b"/CS") in (b"/DeviceRGB", b"/DeviceCMYK"):
+            _group_check(_name_or_none(group.get("/CS")) == raw[b"/CS"][1:])
+            return raw[b"/CS"]
         return self._profile(group.get("/CS"), raw.get(b"/CS"))
 
     def _space_encoding(self, obj, entry):
@@ -7613,6 +7668,48 @@ class _FlatContent:
             return obj.OP, obj.op, obj.OPM
         return None
 
+    def _spot(self, space, entry):
+        """One private Separation with a direct linear four-channel tint transform."""
+        _group_check(
+            isinstance(space, pikepdf.Array)
+            and space.is_indirect
+            and len(space) == 4
+            and _strict_ref_pair(entry) == space.objgen
+            and self.incoming[space.objgen] == 1
+        )
+        raw = self.spaced_inks.pop(space.objgen, None)
+        if raw is None:
+            raw = self.raw.value_at(space.objgen)
+        _group_check(
+            isinstance(raw, list)
+            and len(raw) == 4
+            and raw[0] == b"/Separation"
+            and raw[2] == b"/DeviceCMYK"
+            and isinstance(raw[1], bytes)
+            and 2 <= len(raw[1]) <= 128
+            and raw[1] not in (b"/All", b"/None")
+            and isinstance(raw[3], dict)
+        )
+        # The static walk already matched all direct names and bounded numbers.
+        fn = space[3]
+        keys = {b"/FunctionType", b"/Domain", b"/Range", b"/C0", b"/C1", b"/N"}
+        _group_check(
+            raw[3].keys() == keys
+            and isinstance(raw[3][b"/FunctionType"], _RawNumber)
+            and _integer(fn.FunctionType) == 2
+            and isinstance(raw[3][b"/N"], _RawNumber)
+            and fn.N == 1
+        )
+        for key, size in (("/Domain", 2), ("/Range", 8), ("/C0", 4), ("/C1", 4)):
+            tokens = raw[3][key.encode()]
+            _group_check(
+                isinstance(tokens, list)
+                and len(tokens) == size
+                and all(isinstance(t, _RawNumber) for t in tokens)
+                and all(0 <= v <= 1 for v in fn[key])
+            )
+        _group_check(tuple(fn.Domain) == (0, 1) and tuple(fn.Range) == (0, 1) * 4)
+
     def _paint(self, resources, written, profile):
         raw = _group_dict(resources, written.get(b"/Resources"), self.raw)
         _group_keys(resources, raw, {b"/ColorSpace", b"/ExtGState"})
@@ -7620,21 +7717,12 @@ class _FlatContent:
         colors = _group_dict(spaces, raw.get(b"/ColorSpace"), self.raw)
         _group_check(len(colors) == len(spaces) == 1)
         key, space = next(iter(spaces.items()))
-        ink = _pdf_name_key_bytes(key)
-        _group_check(
-            2 <= len(ink) <= 86
-            and ink
-            not in (
-                b"/DeviceRGB",
-                b"/DeviceGray",
-                b"/DeviceCMYK",
-                b"/Pattern",
-                b"/RGB",
-                b"/G",
-                b"/CMYK",
-            )
-        )
-        if profile is not None:
+        ink = _group_ink(key)
+        process = profile == b"/DeviceCMYK"
+        if process:
+            _group_check(not resources.is_indirect and not spaces.is_indirect)
+            self._spot(space, colors.get(ink))
+        elif profile is not None:
             _group_check(self._profile(space, colors.get(ink)) == profile)
         else:
             # Outside groups identify the ICCBased declaration and retain
@@ -7652,6 +7740,9 @@ class _FlatContent:
                 _group_check(2 <= len(name) <= 86)
                 names[name] = self._paint_state(obj, entries.get(name))
                 enabled |= obj.get("/OP") is True or obj.get("/op") is True
+        if process:
+            _group_check(not enabled, _OVERPRINT)
+            return _GroupPaint(ink, names, components=1)
         outline = None
         if enabled:
             _group_check(
@@ -8045,6 +8136,12 @@ class _FlatContent:
             profile = self._group(page, written)
         _check_written_contents(written, page, self.raw)
         raw_res = _raw_top(page, resources, self.raw, reject_null=True).raw_res
+        if profile == b"/DeviceCMYK":
+            _group_check(
+                hairlines and not saved and isinstance(written.get(b"/Resources"), dict),
+                "unverified process colour placements",
+            )
+            self.cmyk_pages.append(self.page_refs[page.objgen])
         if hairlines and b"/ColorSpace" in raw_res:
             spaces = resources.get("/ColorSpace")
             _off_check(isinstance(spaces, pikepdf.Dictionary))
@@ -8054,7 +8151,13 @@ class _FlatContent:
                 and not entries.keys() & {b"/DefaultGray", b"/DefaultRGB", b"/DefaultCMYK"},
                 "unsupported colour space defaults",
             )
+            if profile == b"/DeviceCMYK":
+                _group_check(not spaces.is_indirect and len(entries) == len(spaces) <= 64)
+                for key, space in spaces.items():
+                    self._spot(space, entries.get(_group_ink(key)))
         group, xobjects = _raw_group(raw_res, resources, self.raw)
+        if profile == b"/DeviceCMYK" and group is not None:
+            _group_check(isinstance(raw_res[b"/XObject"], dict))
         if group is not None:
             if not isinstance(group, dict) or not isinstance(xobjects, pikepdf.Dictionary):
                 raise EngineFailure(FailureKind.FORMAT, "invalid XObject resources")
@@ -8106,21 +8209,22 @@ class _FlatContent:
     def form(self, stream, *, appearance=None, page_group=None, screen_marker=False) -> int:
         if stream.objgen in self.active or len(self.active) >= 16:
             raise EngineFailure(FailureKind.FORMAT, "cyclic or excessive Form nesting")
-        # A page may call a nonpainting group directly. Neither its
-        # descendants nor an appearance can reuse that permission.
+        # Only a direct page call can use the page group permission.
+        # Descendants and placements have their own cache entries.
         cache_key = (stream.objgen, appearance, page_group, screen_marker)
         if cache_key in self.heights:
             height = self.heights[cache_key]
             if len(self.active) + height > 16:
                 raise EngineFailure(FailureKind.FORMAT, "excessive shared Form nesting")
             return height
-        empty = page_group is not None and b"/Group" in self.raw.dict_at(stream.objgen)
+        grouped = page_group is not None and b"/Group" in self.raw.dict_at(stream.objgen)
+        empty = grouped and page_group != b"/DeviceCMYK"
         if (
             stream.get("/Subtype") != pikepdf.Name.Form
             or _integer(stream.get("/FormType", 1)) != 1
             or stream.get("/Type", pikepdf.Name.XObject) != pikepdf.Name.XObject
             or any(k in stream for k in ("/OC", "/Ref", "/StructParent", "/StructParents", "/OPI"))
-            or ("/Group" in stream and not empty)
+            or ("/Group" in stream and not grouped)
             or not isinstance(stream.get("/BBox"), pikepdf.Array)
             or not _numbers(stream.BBox, 4)
             or (
@@ -8132,7 +8236,7 @@ class _FlatContent:
         paint = None
         marker = False
         resources = stream.get("/Resources")
-        if empty or appearance is not None:
+        if grouped or appearance is not None:
             written = self.raw.dict_at(stream.objgen)
             allowed = {
                 b"/Type",
@@ -8144,12 +8248,18 @@ class _FlatContent:
                 b"/Filter",
                 b"/Length",
             }
-            if empty:
+            if grouped:
                 _group_check(page_group != b"/DeviceRGB")
                 allowed.add(b"/Group")
                 _group_check(self._group(stream, written) == page_group)
-                res = _group_dict(resources, written.get(b"/Resources"), self.raw)
-                _group_check(not res and not len(resources))
+                if page_group == b"/DeviceCMYK":
+                    # Original page artwork only. Require a local, opaque
+                    # spot path. No placement can reuse this permission.
+                    _group_check(not self.active and self.incoming[stream.objgen] == 1)
+                    paint = self._paint(resources, written, page_group)
+                else:
+                    res = _group_dict(resources, written.get(b"/Resources"), self.raw)
+                    _group_check(not res and not len(resources))
             elif appearance == b"/DeviceRGB":
                 res = _group_dict(resources, written.get(b"/Resources"), self.raw)
                 paint = self._rgb_paint(stream, written, res)
@@ -8341,11 +8451,15 @@ class _FlatContent:
     def appearance(self, annot, placement, profile, page_index):
         """Resolve a saved Form, compatible frame, direct stroke or verified omission."""
         if placement.generated is not None:
-            _off_check(profile is None, "generated checkbox on a transparency group page")
+            _off_check(
+                profile is None or self.static and profile == b"/DeviceCMYK",
+                "generated checkbox on a transparency group page",
+            )
             return self.draw_off(placement.generated), False
         if placement.artwork is None:
             self.blank_text(annot, placement.owner)
             return None, False
+        _group_check(profile != b"/DeviceCMYK", "saved artwork on a process colour page")
         stream = _selected_appearance(annot)
         if not isinstance(stream, pikepdf.Stream) or stream.objgen != placement.stream:
             raise EngineFailure(
@@ -15460,10 +15574,12 @@ def _rawname(
 
     Refuses a name holding any byte outside printable ASCII 0x21..0x7E once
     '#XX' escapes are decoded, whether that byte was written literally or as an
-    escape (round 5 rule (1)). Only the unused button key in the explicit
-    Off check may contain escaped spaces. The exact unused key in a
+    escape (round 5 rule (1)), except at verified positions. The unused
+    button key in the explicit Off check may contain escaped spaces. The exact unused key in a
     verified static state map can also have high bytes. It never selects artwork.
-    Static structure role names have a separate, exact UTF-8 comparison."""
+    Static structure role names have a separate, exact UTF-8 comparison.
+    A registered Separation operand uses the same escape checks with a
+    further printable ASCII restriction and an exclusive resource owner."""
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
     end = m.end() if m is not None else pos + 1
@@ -15487,7 +15603,7 @@ def _rawname(
             pass
         else:
             # Preserve significant spaces, including consecutive ones.
-            # Only a role map key or an element's /S gets this context.
+            # The array reader restricts colourants further after decoding.
             if (b" " in body or role == "old-name") and (
                 end - pos - 1 > 254
                 or not label.strip(" ")
@@ -15646,7 +15762,14 @@ def _rawvalue(
                 return items, p + 1
             if b in (0x29, 0x3E, 0x7B, 0x7D):  # unmatched delimiters
                 raise _CannotCount("unexpected delimiter in raw array")
-            value, p = _rawvalue(buf, p, depth + 1)
+            # Only the second operand of the registered outer array.
+            # Nested values, alternate space and tint function stay strict.
+            if role == "separation" and items == [b"/Separation"] and b == 0x2F:
+                value, p = _rawname(buf, p, role="name")
+                if not value.isascii():
+                    raise _CannotCount("invalid spot colour name")
+            else:
+                value, p = _rawvalue(buf, p, depth + 1)
             items.append(value)
             if len(items) > 4096:
                 raise _CannotCount("raw array has more than 4096 entries")

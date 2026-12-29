@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static form copies can draw missing Off outlines on verified DeviceCMYK
+  transparency pages (#593). `StaticLoss.cmyk_hairlines` lists the input
+  positions that need line width and separation checks before printing.
+
 - Static form copies report a discarded focus script on a verified
   blank text widget as `Fo` in `Edited.removed_actions` (#591).
   The saved view cannot reproduce changes that required focus.

@@ -665,6 +665,7 @@ _WIDGET_LISTS = (
     "overlapping_markers",
     "normalized_spaces",
     "overprint_widgets",
+    "cmyk_hairlines",
 )
 
 

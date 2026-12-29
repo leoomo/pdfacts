@@ -995,6 +995,7 @@ def verify_placements(data, answer):
 
 def _verify_placements(data, answer):
     untyped, generated, overlapping = [], [], []
+    cmyk = []
     overprint = [] if answer.static_loss is not None else None
     bindings = []
     with (
@@ -1038,6 +1039,7 @@ def _verify_placements(data, answer):
         for index, (before, after) in enumerate(zip(src.pages, dst.pages, strict=True)):
             if answer.static_loss is not None:
                 overlapping.extend(_intersecting_markers(before.obj, index))
+            start = len(generated)
             streams, additions = _page(
                 before.obj,
                 after.obj,
@@ -1049,6 +1051,19 @@ def _verify_placements(data, answer):
                 layer,
                 overprint,
             )
+            if answer.static_loss is not None and len(generated) > start and "/Group" in before.obj:
+                for page in (before, after):
+                    group = page.obj.get("/Group")
+                    _require(
+                        isinstance(group, qpdf_engine.Dictionary)
+                        and group.get("/S") == qpdf_engine.Name.Transparency
+                        and group.get("/CS") == qpdf_engine.Name.DeviceCMYK
+                        and group.get("/I", False) is False
+                        and group.get("/K", False) is False,
+                        "unverified process colour group",
+                    )
+                _require(not additions["/XObject"], "mixed process colour placement")
+                cmyk.extend(generated[start:])
             original, retained = _retained(before.obj, after.obj, additions)
             source_graph.extend(
                 (original, before.obj.get("/Group"), qpdf_engine.Array(_contents(before.obj)))
@@ -1080,6 +1095,7 @@ def _verify_placements(data, answer):
         return [(w.page_index, w.annotation_index, w.object_number, w.generation) for w in items]
 
     if answer.static_loss is not None:
+        _require(cmyk == identities(answer.static_loss.cmyk_hairlines), "wrong CMYK hairlines")
         _require(
             overprint == identities(answer.static_loss.overprint_widgets), "wrong overprint widgets"
         )
