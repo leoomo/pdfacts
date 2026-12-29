@@ -3474,6 +3474,106 @@ def _web_address(value: bytes) -> bool:
     return True
 
 
+def _embedded_string(value):
+    return (
+        isinstance(value, pikepdf.String)
+        and not value.is_indirect
+        and 0 < len(bytes(value)) <= 4096
+    )
+
+
+class _EmbeddedBinding(NamedTuple):
+    """The four private objects of a single, opaque file in a catalog index."""
+
+    tree: tuple[int, int]
+    leaf: tuple[int, int]
+    specification: tuple[int, int]
+    stream: tuple[int, int]
+
+    @classmethod
+    def bind(cls, tree, leaf, spec):
+        _nav_check(
+            isinstance(spec, pikepdf.Dictionary) and spec.is_indirect, "embedded file index key"
+        )
+        _nav_check(
+            _static_keys(spec) == {"/Type", "/F", "/UF", "/EF"}
+            and spec.get("/Type") == pikepdf.Name.Filespec
+            and _embedded_string(spec.get("/F"))
+            and _embedded_string(spec.get("/UF"))
+            and bytes(spec.F) == bytes(spec.UF)
+        )
+        ef = spec.get("/EF")
+        _nav_check(
+            isinstance(ef, pikepdf.Dictionary) and not ef.is_indirect and _static_keys(ef) == {"/F"}
+        )
+        body = ef.get("/F")
+        _nav_check(isinstance(body, pikepdf.Stream) and body.is_indirect)
+        _nav_check(
+            _static_keys(body) - {"/Type"} == {"/Length", "/Filter", "/Subtype", "/DL", "/Params"}
+            and body.get("/Type", pikepdf.Name.EmbeddedFile) == pikepdf.Name.EmbeddedFile
+        )
+        refs = cls(tree.objgen, leaf.objgen, spec.objgen, body.objgen)
+        _nav_check(len(set(refs)) == 4)
+        return refs
+
+    def verify(self, storage, table, incoming):
+        """Check storage only after the active walk has proved exclusive ownership."""
+        _nav_check(all(incoming[ref] == 1 for ref in self))
+        raw = storage.raw
+        stream = storage.pdf.get_object(self.stream)
+        slot = table[self.stream]
+        _nav_check(slot.type == 1 and slot.offset is not None)
+        written, end = _raw_object_after_header(raw.data, slot.offset, *self.stream)
+        _nav_check(
+            written.get(b"/Type", b"/EmbeddedFile") == b"/EmbeddedFile"
+            and written.get(b"/Filter") == b"/FlateDecode"
+            and isinstance(written.get(b"/Subtype"), bytes)
+            and isinstance(written.get(b"/Params"), dict)
+        )
+        params = stream.Params
+        declared = _static_integer(stream, written, "/DL")
+        _nav_check(
+            _static_keys(params) == {"/Size", "/CheckSum", "/CreationDate", "/ModDate"}
+            and all(
+                _embedded_string(params.get(k)) for k in ("/CheckSum", "/CreationDate", "/ModDate")
+            )
+            and len(bytes(params.CheckSum)) == 16
+            and 0 <= declared == _static_integer(params, written[b"/Params"], "/Size")
+        )
+        # The declared decoded size and checksum are retained metadata only.
+        # Locate both delimiters by the *stored* length, never by scanning the payload.
+        length = _static_integer(stream, written, "/Length")
+        _static_check(
+            0 < length <= min(storage.remaining, 8 * 1024 * 1024), "excessive embedded file storage"
+        )
+        storage.remaining -= length
+        self._extent(raw.data, table, slot.offset, end, length, stream)
+
+    @staticmethod
+    def _extent(data, table, offset, end, length, stream):
+        start = _rawskip(data, end)
+        _nav_check(data.startswith((b"stream\n", b"stream\r\n"), start))
+        start += 8 if data.startswith(b"stream\r\n", start) else 7
+        stop = start + length
+        if data.startswith(b"\r\n", stop):
+            stop += 2
+        elif data.startswith((b"\r", b"\n"), stop):
+            stop += 1
+        _nav_check(
+            stop + 9 < len(data)
+            and data.startswith(b"endstream", stop)
+            and data[stop + 9] in _RAW_WS
+        )
+        finish = _rawskip(data, stop + 9)
+        _nav_check(
+            finish + 6 < len(data)
+            and data.startswith(b"endobj", finish)
+            and _raw_boundary(data[finish + 6])
+            and not any(e.type == 1 and offset < e.offset < finish + 6 for e in table.values())
+            and data[start : start + length] == stream.read_raw_bytes()
+        )
+
+
 class _StaticNavigation:
     """Bind the saved navigation to pages and reject unaccounted incoming edges.
 
@@ -3491,6 +3591,7 @@ class _StaticNavigation:
         self.destinations = set()
         self.appearances = []
         self.leaves = {}
+        self.embedded = None
         self.pairs_left = 4096
         self.links = set()
         self.items = {}  # Outline item to depth, including closed children.
@@ -3523,14 +3624,8 @@ class _StaticNavigation:
             self._children(outlines, 0, False)
             if not saved:
                 self._obsolete(pdf, top)
-        graph.digest.update(b"Navigation")
-        for key in ("/Names", "/Outlines", "/PageMode", "/PageLayout", "/ViewerPreferences"):
-            if key == "/Outlines" and self.structured:
-                # Following the structure before planning would visit
-                # widget objects that will be replaced by marked content.
-                graph.deferred_outline = True
-            else:
-                graph.add(root.get(key))
+        if self.embedded is None:
+            self.digest(graph, root)
         remaining = 131072
         for ref, index in self.pages.items():
             annots = pdf.get_object(ref).get("/Annots")
@@ -3582,7 +3677,18 @@ class _StaticNavigation:
             frozenset(self.detached),
             len(self.links),
             len(self.items) - len(self.detached),
+            (self.embedded.specification, self.embedded.stream) if self.embedded else None,
         )
+
+    def digest(self, graph, root):
+        graph.digest.update(b"Navigation")
+        for key in ("/Names", "/Outlines", "/PageMode", "/PageLayout", "/ViewerPreferences"):
+            if key == "/Outlines" and self.structured:
+                # Following the structure before planning would visit
+                # widget objects that will be replaced by marked content.
+                graph.deferred_outline = True
+            else:
+                graph.add(root.get(key))
 
     def _pairs(self, leaf, kind):
         """One private leaf per namespace. Charge every pair to the same budget."""
@@ -3613,9 +3719,15 @@ class _StaticNavigation:
         # Report only fixed categories. A declared key, even a null entry,
         # does not establish a valid leaf or the presence of a payload.
         _nav_check(kinds, "empty catalog name dictionary")
-        _nav_check("/EmbeddedFiles" not in kinds, "embedded file index key")
-        _nav_check(not kinds & {"/IDS", "/URLS"}, "web capture index key")
-        if "/JavaScript" in kinds:
+        if "/EmbeddedFiles" in kinds:
+            _nav_check(
+                kinds <= {"/EmbeddedFiles", "/Dests"}
+                and isinstance(tree.get("/EmbeddedFiles"), pikepdf.Dictionary),
+                "embedded file index key",
+            )
+        elif kinds & {"/IDS", "/URLS"}:
+            _nav_check(False, "web capture index key")
+        elif "/JavaScript" in kinds:
             _nav_check(
                 not self.saved and kinds == {"/AP", "/JavaScript"},
                 "unsupported script index combination",
@@ -3627,6 +3739,12 @@ class _StaticNavigation:
             for key, target in self._pairs(tree.get(kind), kind):
                 if kind == "/Dests":
                     self.destinations.add(key)
+                elif kind == "/EmbeddedFiles":
+                    _nav_check(self.embedded is None)
+                    self.embedded = _EmbeddedBinding.bind(tree, tree.EmbeddedFiles, target)
+                    for ref in (self.embedded.specification, self.embedded.stream):
+                        _nav_check(ref not in self.expected)
+                        self.expected[ref] = 1
                 elif kind == "/JavaScript":
                     _nav_check(self.script is None)
                     self.script = (tree.JavaScript.objgen, _nav_ref(target))
@@ -3832,6 +3950,28 @@ class _StaticNavigation:
 
     def dictionary(self, written, obj):
         ref = obj.objgen
+        if b"/EmbeddedFiles" in written or b"/EF" in written:
+            _nav_check(self.embedded is not None)
+            if b"/EmbeddedFiles" in written:
+                _nav_check(
+                    ref == self.embedded.tree
+                    and _strict_ref_pair(written[b"/EmbeddedFiles"]) == self.embedded.leaf
+                )
+            if b"/EF" in written:
+                _nav_check(
+                    ref == self.embedded.specification
+                    and written.get(b"/Type") == b"/Filespec"
+                    and isinstance(written[b"/EF"], dict)
+                    and _strict_ref_pair(written[b"/EF"].get(b"/F")) == self.embedded.stream
+                )
+        if self.embedded is not None:
+            if ref == self.catalog:
+                _nav_check(_strict_ref_pair(written.get(b"/Names")) == self.embedded.tree)
+            if obj.get("/Type") == pikepdf.Name.Filespec:
+                _nav_check(ref == self.embedded.specification)
+            if obj.get("/Type") == pikepdf.Name.EmbeddedFile:
+                _nav_check(ref == self.embedded.stream)
+            _nav_check(b"/RF" not in written)
         if b"/IDTree" in written:
             _nav_check(
                 self.tags is not None
@@ -5239,6 +5379,9 @@ class _StaticCopy:
         )
         self.ownership.verify(self.incoming)
         _nav_check(all(self.incoming[r] == count for r, count in self.nav.expected.items()))
+        if self.nav.embedded:
+            self.nav.embedded.verify(self.storage, table, self.incoming)
+            self.nav.digest(graph, pdf.Root)
         if tags is not None:
             _tag_check(
                 all(self.incoming[r] == n for r, n in tags.detached.items()),
@@ -5368,8 +5511,6 @@ class _StaticCopy:
             & {
                 b"/XFA",
                 b"/CO",
-                b"/EmbeddedFiles",
-                b"/EF",
                 b"/AF",
                 b"/Perms",
                 b"/ByteRange",

@@ -3974,9 +3974,44 @@ Default, strict and compatible calls keep their existing behaviour.
   reconnect a list or repair a target. Count every omitted item once
   in `StaticLoss.discarded_bookmarks` and verify its removal.
 
-Other name collections, embedded files, script indexes, remote jumps,
+Other name collections, unsupported attachments, script indexes, remote jumps,
 action chains and ambiguous ownership still prevent a static copy.
 Retained web links can still be clicked. No action runs during copying.
+
+### Retaining a private embedded file in a static copy (#587)
+
+A verified catalog index may keep one opaque attachment. This exception
+to the initial static exclusions applies only to the following structure.
+
+- Require an indirect catalog `/Names` dictionary with an indirect
+  `/EmbeddedFiles` leaf and optionally a separate verified `/Dests` leaf.
+  Charge the single direct key and value pair to the shared index budget.
+  Its direct string key identifies an index slot only. The value references
+  an indirect `/Type /Filespec` dictionary. Require byte-equal direct
+  `/F` and `/UF` strings, each 1 to 4,096 bytes, and a direct `/EF` with
+  just `/F` pointing to an indirect stream. No other specification keys.
+- Prove each of the four distinct objects has exactly one incoming edge
+  at its prescribed slot. Count references in the complete current graph,
+  including unreachable definitions. Check both written and resolved
+  bindings and the independent embedded file inventory on each read.
+  Extra owners, associated files, external references, additional file
+  specifications and unresolved entries prevent a copy.
+- Require direct stream entries for `/Length`, `/Filter /FlateDecode`,
+  a subtype name, `/DL` and a `/Params` dictionary. Only the optional
+  `/Type /EmbeddedFile` may accompany them. Parameters contain a nonnegative
+  integer `/Size` equal to `/DL`, a 16-byte `/CheckSum` and nonempty
+  `/CreationDate` and `/ModDate` strings of at most 4,096 bytes each.
+  These direct values are declarations only. Neither size nor checksum
+  verifies the contents.
+- Check the stored length, stream boundaries and raw bytes independently
+  on each read. Charge at most 8 MiB against the shared 32 MiB budget.
+  Compare the entire retained graph across renumbering, including names,
+  metadata and stored bytes. Never extract, decode or execute the file.
+  Rendering controls omit the name tree. The actual copy keeps it.
+
+`StaticLoss.retained_embedded_files` counts zero or one retained file.
+Recipients can access that file and its metadata. Review attachments
+separately before distribution. Flattening makes no safety claim.
 
 ### Exact custom text roles in static copies (#417)
 

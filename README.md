@@ -588,6 +588,7 @@ for label, count in (
     ("Unused widget lists removed", loss.discarded_widget_lists),
     ("Widget modification dates lost", loss.discarded_widget_dates),
     ("Hidden strikeouts retained, check contents and author", loss.retained_strikeouts),
+    ("Attachments retained, review before sharing", loss.retained_embedded_files),
     ("Links retained", loss.retained_links),
     ("Bookmarks retained", loss.retained_bookmarks),
     ("Obsolete bookmarks removed", loss.discarded_bookmarks),
@@ -628,7 +629,7 @@ with pdfacts.open(result.data) as copy:
 ```
 
 From a development checkout you can [create a verified static copy or
-check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-create/bench/README.md#review-one-static-copy).
+check an existing one](https://github.com/leoomo/pdfacts/blob/forms/static-embedded/bench/README.md#review-one-static-copy).
 The command compares display and print at four scales. With `--create` it
 writes a new file only after verification and never replaces an existing file.
 A successful write alone does not establish visual agreement.
@@ -738,6 +739,13 @@ tagged pages, the copy keeps the page's reading order. Widget artwork
 without a logical link stays outside that order. A verified local
 opening view can remain. Review the copy for accessibility and appearance.
 A static copy offers no redaction or sanitization.
+
+**Recipients can still access attachments.** Check
+`loss.retained_embedded_files` before distribution. Static mode can
+preserve one independently indexed attachment, including its original
+name and metadata. The copy check verifies the stored bytes and their
+ownership. It never opens the attachment or assesses its safety.
+Review it separately before sharing.
 
 For a form saved several times, static mode checks supported
 cross-reference streams against the current object table. It uses

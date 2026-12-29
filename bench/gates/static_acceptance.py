@@ -317,6 +317,7 @@ def action_inventory(data: bytes) -> dict:
             "resets": _reset_inventory(content, document),
             "chained": bool(content.sequences),
             "actions": len(content.actions),
+            "embedded": (content.embedded_files, content.embedded_streams),
             "unbound": sum(unbound.values()),
             "unbound kinds": unbound,
         }
@@ -788,6 +789,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
         "retained_strikeouts": loss.retained_strikeouts,
+        "retained_embedded_files": loss.retained_embedded_files,
         "discarded_document_scripts": loss.discarded_document_scripts,
     }
     for key in _WIDGET_LISTS:
@@ -819,6 +821,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
         "discarded_document_scripts": scripts,
+        "retained_embedded_files": embedded_count(
+            data, before["embedded"], answer.data, after["embedded"]
+        ),
         **annotation_losses(data),
         "discarded_empty_extensions": empty_extensions(data),
     }
@@ -904,6 +909,55 @@ def walk_references(pdf) -> Counter:
                 else:
                     pending.append(child)
     return referenced
+
+
+def embedded_count(data: bytes, before, copy: bytes, after) -> int:
+    """Check both inventories independently of the writer and its loss count.
+
+    The navigation fingerprint compares names, sharing, stream metadata and
+    stored bytes across saves. Check the omitted /Length and outside owners here.
+    """
+
+    def count(source, inventory):
+        specs, streams = inventory
+        with qpdf_engine.open(io.BytesIO(source), attempt_recovery=False) as pdf:
+            names = pdf.Root.get("/Names")
+            if names is None or "/EmbeddedFiles" not in names:
+                if specs != () or streams != ():
+                    raise VerificationError("unindexed embedded file")
+                return 0
+            leaf = names.EmbeddedFiles
+            pairs = leaf.get("/Names") if isinstance(leaf, qpdf_engine.Dictionary) else None
+            if (
+                not specs
+                or len(specs) != 1
+                or specs[0].streams != 0
+                or not isinstance(pairs, qpdf_engine.Array)
+                or len(pairs) != 2
+                or not isinstance(pairs[1], qpdf_engine.Dictionary)
+                or pairs[1].objgen != specs[0].specification
+                or not isinstance(pairs[1].get("/EF"), qpdf_engine.Dictionary)
+                or set(pairs[1].EF.keys()) != {"/F"}
+                or not isinstance(pairs[1].EF.F, qpdf_engine.Stream)
+            ):
+                raise VerificationError("unverified embedded file binding")
+            stream = pairs[1].EF.F
+            roles = {o.objgen for o in (names, leaf, pairs[1], stream)}
+            refs = walk_references(pdf)
+            if (
+                len(roles) != 4
+                or streams != ((stream.objgen,),)
+                or any(refs[r] != 1 for r in roles)
+                or stream.get("/Length") != len(stream.read_raw_bytes())
+                or pdf.get_warnings()
+            ):
+                raise VerificationError("unverified embedded file storage")
+            return 1
+
+    original = count(data, before)
+    if count(copy, after) != original:
+        raise VerificationError("changed embedded file count")
+    return original
 
 
 def check_no_field_records(data: bytes) -> None:

@@ -55,6 +55,7 @@ def marked():
         isolated_text_slots=0,
         unowned_artifacts=0,
         retained_strikeouts=0,
+        retained_embedded_files=0,
         discarded_document_scripts=0,
         screen_only_widgets=[],
         normalized_spaces=[],

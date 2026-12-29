@@ -83,6 +83,8 @@ def review(data: bytes, saved: bytes | None = None, *, create: Path | None = Non
         return 1
     gate.print_static_totals([record])
     loss = record["loss"]
+    if loss["retained_embedded_files"]:
+        print("Recipients can access attachments. Check them separately before sharing.")
     if loss["retained_strikeouts"]:
         print("Review hidden annotation text and author details before sharing.")
     if loss["overprint_widgets"]:

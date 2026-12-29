@@ -310,6 +310,8 @@ class StaticNavigation(NamedTuple):
     detached: frozenset[tuple[int, int]]
     links: int
     bookmarks: int
+    # Specification and stream in this read's object space, never filenames.
+    embedded: tuple[tuple[int, int], tuple[int, int]] | None = None
 
 
 MAX_EMPTY_EXTENSIONS = 16

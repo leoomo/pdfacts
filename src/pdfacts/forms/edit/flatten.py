@@ -16,6 +16,7 @@ from pdfacts.backends.protocols import (
     ActionPlace,
     ActiveContent,
     AppearanceBinding,
+    EmbeddedFile,
     FlatPage,
     FlatPlacement,
     Flattened,
@@ -84,6 +85,8 @@ class FlattenForms:
     and its closed popup. They remain outside page annotation lists and
     produce no generation receipt. Static mode reports this hidden
     review information in `StaticLoss.retained_strikeouts`.
+    Check `StaticLoss.retained_embedded_files` before sharing. Recipients
+    can access retained attachments. Review their contents separately.
 
     Use alone in an EditSession, after saving any fills. Every field must
     have visible widgets with verifiable artwork. They must print unless
@@ -256,6 +259,8 @@ class StaticLoss:
       text spans with no page mark. The copy leaves this structure defect in place.
     - `discarded_document_scripts`: Number of document script entries removed,
       zero or one. The saved view can differ from a viewer after scripts run.
+    - `retained_embedded_files`: Zero or one opaque attachment still available
+      to recipients. Its contents have not been checked for safety.
     - `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
       popup, contents and author information can remain hidden in the copy.
     - `unowned_artifacts`: Numbered page decorations preserved at empty
@@ -288,6 +293,7 @@ class StaticLoss:
     normalized_spaces: tuple[AnnotationRef, ...] = ()
     retained_strikeouts: int = 0
     overprint_widgets: tuple[AnnotationRef, ...] = ()
+    retained_embedded_files: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -304,6 +310,7 @@ class StaticLoss:
             self.isolated_text_slots,
             self.unowned_artifacts,
             self.retained_strikeouts,
+            self.retained_embedded_files,
             self.discarded_document_scripts,
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
@@ -321,6 +328,7 @@ class StaticLoss:
             or self.discarded_field_declarations > min(self.fields, self.blank_widgets)
             or (self.discarded_field_declarations and self.unlinked_widgets)
             or self.retained_strikeouts > 1
+            or self.retained_embedded_files > 1
             or self.discarded_document_scripts > 1
             or self.discarded_widget_lists > self.widgets
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
@@ -970,6 +978,11 @@ def _action_receipts(
     visibility = evidence.visibility if evidence else ()
     resets = evidence.resets if evidence else ()
     document_script = evidence.document_script if evidence else None
+    embedded = navigation.embedded
+    files = (EmbeddedFile(specification=embedded[0], streams=0),) if embedded else ()
+    streams = ((embedded[1],),) if embedded else ()
+    if active.embedded_files != files or active.embedded_streams != streams:
+        raise FlattenFailedError(detail="unverified static embedded file inventory")
     failure = "unverified static copy actions"
     retained = set(navigation.bindings)
     actions = {(row.action, row.kind) for row in retained}
@@ -992,8 +1005,6 @@ def _action_receipts(
         or active.triggers is None
         or active.sequences is None
         or active.xfa is not None
-        or active.embedded_files != ()
-        or active.embedded_streams != ()
         or len(active.actions) != len(actions)
         or {(a.written_in, a.kind) for a in active.actions} != actions
         or any(a.next is not None for a in active.actions if a.kind != b"Hide")
@@ -1245,6 +1256,7 @@ def _static_receipts(
             unlinked_widgets=len(widgets) if evidence.unlinked else 0,
             field_actions=field_actions,
             retained_strikeouts=int(written.retained is not None),
+            retained_embedded_files=int(evidence.navigation.embedded is not None),
             retained_links=evidence.navigation.links,
             retained_bookmarks=evidence.navigation.bookmarks,
             discarded_bookmarks=len(evidence.navigation.detached),
@@ -1319,6 +1331,7 @@ def flattened(
                 before = written.static.navigation
                 if (
                     navigation.detached
+                    or (navigation.embedded is None) != (before.embedded is None)
                     or navigation.links != before.links
                     or navigation.bookmarks != before.bookmarks
                     or len(navigation.bindings) != len(before.bindings)
