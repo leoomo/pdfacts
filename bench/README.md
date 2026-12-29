@@ -386,7 +386,7 @@ same inert controls, blank checks, public rendering check and
 [regional comparisons](#the-form-snapshot-acceptance-gate) as the corpus
 gate. They run display and print at 1, 1.5, 2 and 3 times the page size.
 No script runs and no link is followed. Neither command modifies the
-original, writes a receipt or affects the fixed corpus.
+original, writes a receipt file or affects the fixed corpus.
 
 - Exit 0 means the copy was created or matched and all checks passed.
   Review the printed loss counts. For individual widget details, use the
@@ -409,6 +409,36 @@ original, writes a receipt or affects the fixed corpus.
   Each regular file must fit in 64 MiB and
   each page must fit in 16 million pixels at 3x. These local review limits
   do not apply to the corpus gate.
+
+#### Read the result as JSON
+
+Add `--json` to either command to read one object from standard output.
+
+```bash
+uv run --locked python bench/gates/static_review.py --json original.pdf static.pdf
+```
+
+Check that `version` is 1 and `status` matches the exit code. Only status 0
+includes an `outcome` of `verified` (existing file) or `created` (new file).
+
+- `loss` gives one count per `StaticLoss` field. Lists become counts.
+  `generated` counts generated appearances.
+- `actions` counts removed widget scripts (`scripts`, including the `focus`
+  subset), Hide clicks and steps (`hide`, `steps`), and ResetForm clicks
+  and excluded fields (`reset`, `exclusions`).
+- `regions` gives one row per `view` (`display` or `print`) and `scale`.
+  Each row includes total `pages` and `pixels`, changed pixel counts
+  (`saved`, `drawn`, `blank`, `shared`, `outside`) and the largest absolute
+  RGB channel difference (`peak`).
+- Show the `warnings` to the person preparing the copy for distribution.
+
+Failure returns a fixed `reason` and may include a human-readable `hint`.
+For example, `copy_mismatch` means the supplied bytes differ from the
+writer's output. `writer_refused` means the writer declined the input.
+No failure includes success counts, even when publication fails after
+the visual checks. Paths, digests, widget positions, field values and
+engine messages stay out of the result. Counts can still distinguish
+documents, so keep results private.
 
 This developer tool is not a sandbox. Keep normal process isolation and
 resource limits in place. The command cannot establish that a saved

@@ -2455,31 +2455,41 @@ def verify_visuals(
         failures.extend(f"static {key}: {one}" for one in _static_artwork_failures(visual, scales))
 
 
-def print_static_totals(records: list[dict]) -> None:
-    """Summarize verified disclosures without printing any source positions."""
-    totals = Counter()
-    names = [field.name for field in dataclasses.fields(pdfacts.StaticLoss)]
+def static_totals(records: list[dict]) -> dict:
+    """Count verified disclosures without forwarding widget addresses or action data."""
+    loss = dict.fromkeys((field.name for field in dataclasses.fields(pdfacts.StaticLoss)), 0)
+    actions = dict(scripts=0, focus=0, hide=0, steps=0, reset=0, exclusions=0)
+    generated = 0
     for record in records:
-        for name in names:
+        for name in loss:
             value = record["loss"][name]
-            totals[name] += len(value) if name in _WIDGET_LISTS else value
-        totals["generated"] += len(record["generated"])
+            count = len(value) if name in _WIDGET_LISTS else value
+            if type(count) is not int or count < 0:
+                raise VerificationError("invalid static disclosure count")
+            loss[name] += count
+        generated += len(record["generated"])
         for row in record["actions"]:
             trigger = _widget_trigger(row)
             if trigger[5] == "Hide":
-                totals["hide"] += 1
-                totals["steps"] += len(trigger[6])
+                actions["hide"] += 1
+                actions["steps"] += len(trigger[6])
             elif trigger[5] == "ResetForm":
-                totals["reset"] += 1
-                totals["exclusions"] += trigger[6]
+                actions["reset"] += 1
+                actions["exclusions"] += trigger[6]
             else:
-                totals["scripts"] += 1
-    print(f"Static receipts | {len(records)} originals | generated {totals['generated']}")
-    print("StaticLoss" + "".join(f" | {name} {totals[name]}" for name in names))
+                actions["scripts"] += 1
+                actions["focus"] += int(trigger[4] == "Fo")
+    return {"loss": loss, "generated": generated, "actions": actions}
+
+
+def print_static_totals(originals: int, totals: dict) -> None:
+    print(f"Static receipts | {originals} originals | generated {totals['generated']}")
+    print("StaticLoss" + "".join(f" | {name} {count}" for name, count in totals["loss"].items()))
+    actions = totals["actions"]
     print(
-        f"Removed widget actions | widget scripts {totals['scripts']}"
-        f" | Hide clicks {totals['hide']} | Hide steps {totals['steps']}"
-        f" | ResetForm clicks {totals['reset']} | exclusions {totals['exclusions']}"
+        f"Removed widget actions | widget scripts {actions['scripts']}"
+        f" | Hide clicks {actions['hide']} | Hide steps {actions['steps']}"
+        f" | ResetForm clicks {actions['reset']} | exclusions {actions['exclusions']}"
     )
 
 
@@ -2508,12 +2518,13 @@ def _coverage(receipt: dict) -> None:
     ]
     if not static:
         return
-    print_static_totals(static)
-    print_regions(static, receipt["visuals"], receipt["options"]["scales"])
+    print_static_totals(len(static), static_totals(static))
+    print_regions(region_totals(static, receipt["visuals"], receipt["options"]["scales"]))
 
 
-def print_regions(static: list[dict], visuals: dict, scales: Sequence[float]) -> None:
-    """Print measured region totals without identifying a document or its controls."""
+def region_totals(static: list[dict], visuals: dict, scales: Sequence[float]) -> list[dict]:
+    """Summarize measured regions using only the reported counts and peak."""
+    rows = []
     for view, label in (("scales", "display"), ("print scales", "print")):
         for scale in scales:
             total = Counter()
@@ -2522,11 +2533,30 @@ def print_regions(static: list[dict], visuals: dict, scales: Sequence[float]) ->
                 counts = visuals[record["visual"]][view][str(scale)]
                 total.update(counts)
                 peak = max(peak, counts["max channel"])
-            print(
-                f"static {label} {scale:g}x | {total['pages']} pages | {total['pixels']} pixels"
-                f" | saved {total['saved']} | drawn {total['drawn']} | blank {total['blank']}"
-                f" | shared {total['shared changed']} | outside {total['outside']} | peak {peak}"
+            rows.append(
+                {
+                    "view": label,
+                    "scale": scale,
+                    "pages": total["pages"],
+                    "pixels": total["pixels"],
+                    "saved": total["saved"],
+                    "drawn": total["drawn"],
+                    "blank": total["blank"],
+                    "shared": total["shared changed"],
+                    "outside": total["outside"],
+                    "peak": peak,
+                }
             )
+    return rows
+
+
+def print_regions(rows: list[dict]) -> None:
+    for row in rows:
+        print(
+            "static {view} {scale:g}x | {pages} pages | {pixels} pixels"
+            " | saved {saved} | drawn {drawn} | blank {blank}"
+            " | shared {shared} | outside {outside} | peak {peak}".format_map(row)
+        )
 
 
 def aggregate(receipt: dict) -> None:

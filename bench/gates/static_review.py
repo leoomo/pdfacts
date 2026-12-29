@@ -1,18 +1,20 @@
 """Check a saved static copy or create a verified copy of a trusted original.
 
-    uv run --locked python bench/gates/static_review.py [--create] ORIGINAL COPY
+    uv run --locked python bench/gates/static_review.py [--create] [--json] ORIGINAL COPY
 
-This command does not read a manifest or write a receipt. It cannot certify
+This command does not read a manifest or write a receipt file. It cannot certify
 corpus coverage, the absence of private data or a printer's colour separations.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import NoReturn
 
@@ -77,98 +79,147 @@ def _refusal_hint(reason: str) -> str | None:
     return None
 
 
-def review(data: bytes, saved: bytes | None = None, *, create: Path | None = None) -> int:
+def _warnings(totals: dict) -> Iterator[str]:
+    loss = totals["loss"]
+    if totals["actions"]["focus"]:
+        yield "A focus script was removed. Check the saved view before sharing."
+    if loss["retained_embedded_files"]:
+        yield "Recipients can access attachments. Check them separately before sharing."
+    if loss["logical_artifacts"]:
+        yield "Readers may skip text marked as an artifact despite its reading position."
+    if loss["retained_strikeouts"]:
+        yield "Review hidden annotation text and author details before sharing."
+    if loss["cmyk_hairlines"]:
+        yield "Check CMYK hairline widths and colour separations on the intended print path."
+    if loss["overprint_widgets"]:
+        yield "Proof checkbox colour separations on the intended print path."
+    if loss["screen_only_widgets"]:
+        yield "Check that the printer respects screen-only layers."
+
+
+def _failure(as_json: bool, status: int, reason: str, message: str, hint: str | None = None) -> int:
+    if as_json:
+        result = {"version": 1, "status": status, "reason": reason}
+        if hint:
+            result["hint"] = hint
+        print(json.dumps(result))
+    else:
+        print(message)
+        if hint:
+            print(hint)
+    return status
+
+
+def review(
+    data: bytes, saved: bytes | None = None, *, create: Path | None = None, as_json: bool = False
+) -> int:
     if (saved is None) == (create is None):
         raise ValueError("supply either a saved copy or a new destination")
     group = gate.classify(data)
+    if group in ("encrypted", "no-fields"):
+        return _failure(as_json, 2, group, f"cannot review original ({group})")
     if group != "eligible":
-        print(f"cannot review original ({group})")
-        return 2
+        raise gate.VerificationError("unknown input classification")
     record = gate.run_mode(data, "static")
     if record["outcome"] != "success":
-        print("static writer refused the original or could not make a copy")
-        if record["outcome"] == "refused" and (hint := _refusal_hint(record["class"])):
-            print(hint)
-        return 2
+        refused = record["outcome"] == "refused"
+        return _failure(
+            as_json,
+            2,
+            "writer_refused" if refused else "writer_failed",
+            "static writer refused the original or could not make a copy",
+            _refusal_hint(record["class"]) if refused else None,
+        )
     if record["verifications"]:
-        print("copy verification failed before rendering")
-        return 1
+        return _failure(
+            as_json, 1, "verification_failed", "copy verification failed before rendering"
+        )
     # Never parse the supplied copy. Only a byte match permits using the
     # controls derived from the verified writer result.
     output = record["_data"]
     if create is not None and len(output) > MAX_BYTES:
-        print("static output exceeds the review size limit")
-        return 2
+        return _failure(as_json, 2, "output_limit", "static output exceeds the review size limit")
     if saved is not None and saved != output:
-        print("saved file does not match the current static output")
-        return 1
+        return _failure(
+            as_json, 1, "copy_mismatch", "saved file does not match the current static output"
+        )
     if any(gate._area([size], max(gate.SCALES)) > MAX_PAGE_PIXELS for size in record["_sizes"]):
-        print("page exceeds the review pixel limit")
-        return 2
+        return _failure(as_json, 2, "page_limit", "page exceeds the review pixel limit")
     receipt = {"visuals": {}, "omissions": {}, "failures": [], "gaps": []}
     gate.verify_visuals(data, "local", {"static": record}, receipt, gate.SCALES)
     if receipt["gaps"] or "visual" not in record:
-        print("incomplete control or visual evidence")
-        return 1
-    gate.print_regions([record], receipt["visuals"], gate.SCALES)
+        return _failure(as_json, 1, "incomplete_evidence", "incomplete control or visual evidence")
+    regions = gate.region_totals([record], receipt["visuals"], gate.SCALES)
+    if not as_json:
+        gate.print_regions(regions)
     if receipt["failures"] or receipt.get("findings"):
-        print("visual comparison failed")
-        return 1
-    gate.print_static_totals([record])
-    loss = record["loss"]
-    if any(row[4] == "Fo" for row in record["actions"]):
-        print("A focus script was removed. Check the saved view before sharing.")
-    if loss["retained_embedded_files"]:
-        print("Recipients can access attachments. Check them separately before sharing.")
-    if loss["logical_artifacts"]:
-        print("Readers may skip text marked as an artifact despite its reading position.")
-    if loss["retained_strikeouts"]:
-        print("Review hidden annotation text and author details before sharing.")
-    if loss["cmyk_hairlines"]:
-        print("Check CMYK hairline widths and colour separations on the intended print path.")
-    if loss["overprint_widgets"]:
-        print("Proof checkbox colour separations on the intended print path.")
-    if loss["screen_only_widgets"]:
-        print("Check that the printer respects screen-only layers.")
+        return _failure(as_json, 1, "visual_failure", "visual comparison failed")
+    totals = gate.static_totals([record])
+    warnings = list(_warnings(totals))
+    if as_json:
+        # Encode only aggregate values before publication. Emit success only
+        # after the final no-overwrite operation has succeeded.
+        message = json.dumps(
+            {
+                "version": 1,
+                "status": 0,
+                "outcome": "created" if create is not None else "verified",
+                **totals,
+                "regions": regions,
+                "warnings": warnings,
+            },
+            allow_nan=False,
+        )
+    else:
+        gate.print_static_totals(1, totals)
+        for warning in warnings:
+            print(warning)
+        message = "created verified static copy" if create is not None else "verified static copy"
     if create is not None:
         try:
             _publish(create, output)
         except OSError:
-            print("cannot publish a new static copy")
-            return 2
-        print("created verified static copy")
-    else:
-        print("verified static copy")
+            return _failure(as_json, 2, "publish_failed", "cannot publish a new static copy")
+    print(message)
     return 0
 
 
 class _Parser(argparse.ArgumentParser):
+    json_errors = False
+
     def error(self, message: str) -> NoReturn:
         # Argparse can include private filenames in the error message.
-        super().error("expected [--create] ORIGINAL COPY")
+        usage = "expected [--create] [--json] ORIGINAL COPY"
+        if self.json_errors:
+            self.exit(_failure(True, 2, "usage", usage))
+        super().error(usage)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--create", action="store_true", help="write a new file only after review")
+    parser.add_argument("--json", action="store_true", help="print one redacted JSON result")
     parser.add_argument("original", type=Path)
     parser.add_argument("copy", type=Path)
-    args = parser.parse_args(argv)
+    # Parse errors happen before there is a namespace. Respect literal filenames after --.
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    options = tokens[: tokens.index("--")] if "--" in tokens else tokens
+    parser.json_errors = "--json" in options
+    args = parser.parse_args(tokens)
     if args.create and os.path.lexists(args.copy):
-        print("destination already exists")
-        return 2
+        return _failure(args.json, 2, "destination_exists", "destination already exists")
     try:
         original = _read(args.original)
         copy = None if args.create else _read(args.copy)
     except OSError:
         inputs = "original" if args.create else "both regular files"
-        print(f"cannot read {inputs} within the review size limit")
-        return 2
+        return _failure(
+            args.json, 2, "read_failed", f"cannot read {inputs} within the review size limit"
+        )
     try:
-        return review(original, copy, create=args.copy if args.create else None)
+        return review(original, copy, create=args.copy if args.create else None, as_json=args.json)
     except Exception:  # noqa: BLE001 - never print an engine message containing document data
-        print("unable to finish static review")
-        return 2
+        return _failure(args.json, 2, "internal_error", "unable to finish static review")
 
 
 if __name__ == "__main__":

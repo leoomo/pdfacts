@@ -632,9 +632,11 @@ with pdfacts.open(result.data) as copy:
 ```
 
 From a development checkout you can [create a verified static copy or
-check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-review-refusals/bench/README.md#review-one-static-copy).
+check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-review-json/bench/README.md#review-one-static-copy).
 The command compares display and print at four scales. With `--create` it
 writes a new file only after verification and never replaces an existing file.
+Add `--json` to either command for structured counts and warnings on success
+or a fixed reason on failure.
 For common refusals, the command explains the first obstacle without
 printing document contents. Keep signed originals for verification.
 A successful write alone does not establish visual agreement.
