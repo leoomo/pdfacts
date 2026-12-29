@@ -164,12 +164,19 @@ def test_content_ids_must_be_accounted_for(extra):
         _flat(build(o, 1))
 
 
-def test_page_order_for_ids_and_logical_order_for_reading():
-    o = tagged(branching=True)
+def both_on_first_page(*, marked):
+    """Leave page two untouched, with its resources on the pages node."""
+    o = tagged(branching=True) if marked else _objects()
     o[3] = o[3].replace(b"11 0 R", b"11 0 R 12 0 R")
     o[4] = o[4].replace(b"12 0 R", b"")
     o[12] = o[12].replace(b"/P 4", b"/P 3").replace(b"50 20 70 60", b"62 25 78 55")
-    o[24] = o[24].replace(b"/Pg 4", b"/Pg 3")
+    if marked:
+        o[24] = o[24].replace(b"/Pg 4", b"/Pg 3")
+    return o
+
+
+def test_page_order_for_ids_and_logical_order_for_reading():
+    o = both_on_first_page(marked=True)
     result = _flat(build(o, 1))
     with q.open(io.BytesIO(result)) as doc:
         tree = doc.Root.StructTreeRoot

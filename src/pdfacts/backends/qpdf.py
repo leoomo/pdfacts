@@ -1475,15 +1475,19 @@ class QpdfDocument:
                     or index in drawn
                     or index in graph.screen_pages
                 ):
+                    resources = _resources_of(page)[0]
                     syntax.page(
                         page,
-                        _resources_of(page)[0],
+                        resources,
                         saved=groups.get(index),
                         hairlines=snapshot is not None and index in drawn,
                     )
-                graph.page(
-                    page, (page.get("/Contents"), _resources_of(page)[0], page.get("/Annots"))
-                )
+                    contents = page.get("/Contents")
+                else:
+                    # Preserve the graph-only read order for QPDF diagnostics.
+                    contents = page.get("/Contents")
+                    resources = _resources_of(page)[0]
+                graph.page(page, (contents, resources, page.get("/Annots")))
             if written.static is not None:
                 _group_check(
                     not syntax.spaced_inks
