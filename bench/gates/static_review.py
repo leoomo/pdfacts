@@ -79,6 +79,25 @@ def _refusal_hint(reason: str) -> str | None:
     return None
 
 
+def _visual_hint(visual: dict) -> str | None:
+    """Summarize complete measurements without quoting failures or inferring causes."""
+    hints = []
+    for view, label in gate.VIEWS:
+        affected: dict[str, list[str]] = {}
+        for scale in gate.SCALES:
+            row = visual[view][str(scale)]
+            regions = gate.artwork_excesses(row)
+            if row["outside"]:
+                regions.append("outside widgets")
+            if row["blank"]:
+                regions.append("blank widgets")
+            for region in regions:
+                affected.setdefault(region, []).append(f"{scale:g}x")
+        for region, scales in affected.items():
+            hints.append(f"Check {region} ({label} {', '.join(scales)}).")
+    return " ".join(hints) or None
+
+
 def _warnings(totals: dict) -> Iterator[str]:
     loss = totals["loss"]
     if totals["actions"]["focus"]:
@@ -153,7 +172,13 @@ def review(
     if not as_json:
         gate.print_regions(regions)
     if receipt["failures"] or receipt.get("findings"):
-        return _failure(as_json, 1, "visual_failure", "visual comparison failed")
+        return _failure(
+            as_json,
+            1,
+            "visual_failure",
+            "visual comparison failed",
+            _visual_hint(receipt["visuals"][record["visual"]]),
+        )
     totals = gate.static_totals([record])
     warnings = list(_warnings(totals))
     if as_json:

@@ -948,6 +948,28 @@ changes ranged from 63 to 74. Removing text on both sides for diagnosis
 left at most one level of difference. Omitting that text from a copy
 would lose visible information.
 
+An additional check on these five controls bounded the error for
+adjustments that preserve the channel order of the paint. The background
+was neutral under the lettering. Every paint colour satisfied R ≥ G ≥ B,
+as did every pixel of the page drawings. Mixing those colours with the
+same coverage for all three channels preserves that order. The original
+widget overlay reversed it at some letter edges.
+
+For example, if the overlay has B greater than R by 100 levels, moving
+both channels by at most 49 cannot produce R ≥ B. For each pixel the
+largest of G − R, B − G, B − R and zero therefore gives a lower bound
+on twice the largest absolute channel error of an ordered replacement.
+Across the 20 display comparisons the largest reversal per comparison
+ranged from 101 to 142 levels. The corresponding lower bounds were 51
+to 71 levels, well above the one-level limit. In total 9,175 pixel
+observations exceeded a reversal of two levels.
+
+This rules out a placement adjustment alone while that colour ordering
+holds. In a separate diagnostic, enabling LCD text on the page copy
+reduced the peak to at most one in all 20 comparisons. A PDF cannot
+rely on the recipient selecting that renderer setting. The default
+checks and the pushbutton refusal remain unchanged.
+
 A separate two-page synthetic form combined a hidden note and saved
 checkbox outlines. All four combinations of page grouping and overprint
 matched exactly at the four display and print scales. Making the note

@@ -632,7 +632,7 @@ with pdfacts.open(result.data) as copy:
 ```
 
 From a development checkout you can [create a verified static copy or
-check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-review-json/bench/README.md#review-one-static-copy).
+check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-review-regions/bench/README.md#review-one-static-copy).
 The command compares display and print at four scales. With `--create` it
 writes a new file only after verification and never replaces an existing file.
 Add `--json` to either command for structured counts and warnings on success

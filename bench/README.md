@@ -435,6 +435,12 @@ includes an `outcome` of `verified` (existing file) or `created` (new file).
 Failure returns a fixed `reason` and may include a human-readable `hint`.
 For example, `copy_mismatch` means the supplied bytes differ from the
 writer's output. `writer_refused` means the writer declined the input.
+For `visual_failure`, a hint can identify which view and scale exceeded
+the limit in saved artwork, a generated outline, a blank widget or the
+area outside widgets. A region identifies where the pixels changed.
+Page content behind a control can also affect that region. The command
+makes no diagnosis from incomplete measurements and never retries with
+different rendering settings.
 No failure includes success counts, even when publication fails after
 the visual checks. Paths, digests, widget positions, field values and
 engine messages stay out of the result. Counts can still distinguish

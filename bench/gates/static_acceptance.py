@@ -77,6 +77,8 @@ from gates.static_copy import (  # noqa: E402
 MANIFEST = ROOT / "bench" / "corpus" / "manifest.csv"
 MODES = ("default", "strict", "compatible", "static")
 SCALES = (1.0, 1.5, 2.0, 3.0)
+VIEWS = (("scales", "display"), ("print scales", "print"))
+ARTWORK_LIMIT = 1
 MANIFEST_FILES = 104
 GROUPS = ("no-fields", "encrypted", "eligible")
 # The group sizes the baseline pins; the eligible denominator is fixed.
@@ -1887,7 +1889,7 @@ def compare_visual(
             for region in ("outside", "blank", "public difference", "shared changed"):
                 if counts[region]:
                     failures.append(f"{label}: {region} on {counts[region]} pixels")
-            if counts["saved max channel"] > 1:
+            if counts["saved max channel"] > ARTWORK_LIMIT:
                 findings.append(
                     f"{label}: saved artwork differs on {counts['saved']} pixels,"
                     f" max channel {counts['saved max channel']}"
@@ -2279,18 +2281,23 @@ def _missing_views(
     return missing
 
 
+def artwork_excesses(row: dict) -> list[str]:
+    """Name only the artwork regions whose own measured peak exceeds the limit."""
+    return [
+        name
+        for region, name in (("saved", "saved artwork"), ("drawn", "generated outline"))
+        if row[f"{region} max channel"] > ARTWORK_LIMIT
+    ]
+
+
 def _static_artwork_failures(visual: dict, scales: Sequence[float]) -> list[str]:
     """Apply the static budget to a complete pair, whoever rendered it first."""
-    failures = []
-    for view, label in (("scales", "display"), ("print scales", "print")):
-        for scale in scales:
-            row = visual[view][str(scale)]
-            for region, name in (("saved", "saved artwork"), ("drawn", "generated outline")):
-                if row[f"{region} max channel"] > 1:
-                    failures.append(
-                        f"{label} scale {scale}: {name} differs by more than one channel level"
-                    )
-    return failures
+    return [
+        f"{label} scale {scale}: {name} differs by more than one channel level"
+        for view, label in VIEWS
+        for scale in scales
+        for name in artwork_excesses(visual[view][str(scale)])
+    ]
 
 
 def verify_visuals(
@@ -2525,7 +2532,7 @@ def _coverage(receipt: dict) -> None:
 def region_totals(static: list[dict], visuals: dict, scales: Sequence[float]) -> list[dict]:
     """Summarize measured regions using only the reported counts and peak."""
     rows = []
-    for view, label in (("scales", "display"), ("print scales", "print")):
+    for view, label in VIEWS:
         for scale in scales:
             total = Counter()
             peak = 0
