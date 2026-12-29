@@ -2191,6 +2191,9 @@ class StaticLoss:
     retained_embedded_files: int = 0
     cmyk_hairlines: tuple[AnnotationRef, ...] = ()
     logical_artifacts: int = 0
+    discarded_parent_entries: int = 0
+    discarded_structure_titles: int = 0
+    discarded_unlisted_links: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2240,6 +2243,11 @@ What a static snapshot removes and which navigation it preserves.
   to recipients. Its contents have not been checked for safety.
 - `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
   popup, contents and author information can remain hidden in the copy.
+- `discarded_parent_entries`: Independent index entries removed outside
+  all pages and the logical reading order.
+- `discarded_structure_titles`: Empty title records removed with those entries.
+- `discarded_unlisted_links`: Unlisted links removed with their annotation
+  contents and private web actions. No target is visited.
 - `logical_artifacts`: Existing text sequences marked as artifacts on
   the page and included in the reading order. Readers may skip this text.
 - `unowned_artifacts`: Numbered page decorations preserved at empty

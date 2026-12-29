@@ -67,6 +67,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 from gates.m4a import commit_argument  # noqa: E402
 from gates.static_copy import (  # noqa: E402
     VerificationError,
+    _parents,
+    closed_records,
     fingerprint,
     logical_elements,
     sha,
@@ -797,6 +799,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
         "logical_artifacts": loss.logical_artifacts,
+        "discarded_parent_entries": loss.discarded_parent_entries,
+        "discarded_structure_titles": loss.discarded_structure_titles,
+        "discarded_unlisted_links": loss.discarded_unlisted_links,
         "retained_strikeouts": loss.retained_strikeouts,
         "retained_embedded_files": loss.retained_embedded_files,
         "discarded_document_scripts": loss.discarded_document_scripts,
@@ -829,6 +834,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         # The omitted entries are the input's old ones: each carries a GoTo
         # action that no live trigger reaches.
         "discarded_bookmarks": before["unbound kinds"].get("GoTo", 0),
+        "discarded_unlisted_links": before["unbound kinds"].get("URI", 0),
         "discarded_document_scripts": scripts,
         "retained_embedded_files": embedded_count(
             data, before["embedded"], answer.data, after["embedded"]
@@ -1414,6 +1420,24 @@ def inert_control(data: bytes, record: dict) -> bytes:
             if scripts or any(row[4] in ("A", "Fo") for row in expected)
             else Counter()
         )
+        loss = record.get("loss", {})
+        if loss.get("discarded_parent_entries"):
+            # Remove the entire proved private branch. Deleting only /A
+            # would leave an orphan that no longer has the verified shape.
+            tree = pdf.Root.StructTreeRoot
+            rows, containers = _parents(tree)
+            extra, titles, links = closed_records(pdf, rows, containers)
+            if (
+                len(extra) != loss["discarded_parent_entries"]
+                or len(links) != loss["discarded_unlisted_links"]
+                or titles != loss["discarded_structure_titles"]
+            ):
+                raise VerificationError("wrong independent parent record counts")
+            nums = qpdf_engine.Array()
+            for key, value in rows.items():
+                if key not in extra:
+                    nums.extend([key, value])
+            tree.ParentTree = pdf.make_indirect(qpdf_engine.Dictionary(Nums=nums))
         _discard_script(pdf, scripts, incoming)
         targets = _reset_targets(pdf) if any(row[5] == "ResetForm" for row in expected) else {}
         seen = set()

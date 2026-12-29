@@ -3316,6 +3316,32 @@ bounded sequence of saves. Only static copies use these rules.
   contains the current snapshot and does not preserve revision history.
   Keep the original for that history. A failure returns no copy.
 
+### Isolated parent index records in static copies
+
+On the post-1.0 branch (#611), account for the page, annotation and
+logical owners before dropping any unclaimed parent index entries.
+Check written and resolved references, direct numeric keys and ranges,
+and exclusive ownership through the number tree. Count incoming edges
+from all active definitions, including objects outside the catalog.
+Accept at most 64 such entries under the existing traversal limits.
+
+- A sparse indirect array of up to 4,096 slots may contain literal nulls
+  and distinct indirect dictionaries with just a direct role name and
+  an empty literal title. Require at least one title per array and at most
+  4,096 titles in total. Infer no role or page from these names.
+- An unmapped Link element may point through one direct object reference
+  to a private, unlisted link annotation with the matching parent key.
+  Require the verified borderless shape, no page or appearance, and one
+  exclusive HTTP or HTTPS action with no image map or successor. Never
+  visit the target. An annotation listed on a page cannot use this rule.
+
+Remove the verified records from the copy, including private annotation
+contents and actions. Report counts in `discarded_parent_entries`,
+`discarded_structure_titles` and `discarded_unlisted_links`. Keep the
+original for this metadata. Preserve surviving keys and the next-key
+declaration. Reopen the result and reject leftover disconnected records.
+Ordinary modes and the separate structure-only strikeout rule are unchanged.
+
 ### Data cell spans in static copies
 
 On the post-1.0 branch (#607), a logical table data cell can retain

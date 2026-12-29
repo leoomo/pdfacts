@@ -8,6 +8,10 @@ may break callers.
 
 ### Added
 
+- Static form copies can discard independently owned parent index records
+  outside the page and reading order. `StaticLoss` reports the numbers of
+  entries, empty titles and unlisted links removed (#611).
+
 - Static form copies retain the PDF process set on a verified empty text
   appearance in an RGB ICC transparency group (#609).
 
