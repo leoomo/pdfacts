@@ -346,8 +346,10 @@ def link_click_discards(
     library: one exclusive indirect URI action with exactly /S and /URI, a
     direct nonempty address of at most 4,096 bytes without a colon (its
     bytes may be any encoding), no catalog base, no chains and no sharing.
-    The bytes are never decoded, resolved or visited. Returns rows of
-    (page index, annotation slot, link object, action object)."""
+    Exclusive means the full reference walk finds one incoming edge only:
+    the annotation's own /A. The bytes are never decoded, resolved or
+    visited. Returns rows of (page index, annotation slot, link object,
+    action object)."""
     discards: list[tuple[int, int, tuple[int, int], tuple[int, int]]] = []
     with contextlib.ExitStack() as stack:
         pdf = (
@@ -361,6 +363,7 @@ def link_click_discards(
         )
         if "/URI" in pdf.Root:
             return discards
+        referenced = walk_references(pdf)
         owners: dict = {}
         for page_index, page in enumerate(pdf.pages):
             annots = page.obj.get("/Annots", [])
@@ -382,7 +385,7 @@ def link_click_discards(
                     continue
                 owners.setdefault(action.objgen, []).append((page_index, slot, annot.objgen))
         for action, sites in owners.items():
-            if len(sites) != 1:
+            if len(sites) != 1 or referenced[action] != 1:
                 continue
             page_index, slot, link = sites[0]
             discards.append((page_index, slot, link, action))
@@ -824,6 +827,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     if structure_ids(data) != structure_ids(answer.data):
         raise VerificationError("a structure identifier changed its logical position or role")
     loss = answer.static_loss
+    if loss is None:
+        raise VerificationError("a static copy without its loss receipt")
     if loss.discarded_link_actions != len(discards):
         raise VerificationError(
             "the loss receipt does not agree with the file on discarded link actions"
@@ -832,8 +837,6 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         io.BytesIO(answer.data), inherit_page_attributes=False, attempt_recovery=False
     ) as raw_copy:
         assert_no_discarded_survivor(raw_copy)
-    if loss is None:
-        raise VerificationError("a static copy without its loss receipt")
     # Match the inventory independently of the raw control walk. A field
     # without a page slot must be in the separate field receipt.
     resets = before["resets"]
@@ -863,7 +866,11 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     if (
         removed != before["bindings"]
         or before["triggers"].total()
-        != sum(navigation.values()) + removed.total() + len(expected_clicks) + scripts
+        != sum(navigation.values())
+        + removed.total()
+        + len(expected_clicks)
+        + scripts
+        + len(discards)
         or removed.total() + len(expected_clicks)
         != len(answer.removed_actions) + len(loss.field_actions)
     ):

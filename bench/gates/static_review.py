@@ -104,6 +104,11 @@ def _warnings(totals: dict) -> Iterator[str]:
         yield "A focus script was removed. Check the saved view before sharing."
     if loss["retained_embedded_files"]:
         yield "Recipients can access attachments. Check them separately before sharing."
+    if loss["discarded_link_actions"]:
+        yield (
+            "A scheme-less link lost its click action. The link stays but no longer opens"
+            " a target; its address text can remain in the original file."
+        )
     if loss["logical_artifacts"]:
         yield "Readers may skip text marked as an artifact despite its reading position."
     if loss["retained_strikeouts"]:

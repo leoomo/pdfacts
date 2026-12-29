@@ -3972,6 +3972,10 @@ class _StaticNavigation:
                 self.owners.add(obj.objgen)
                 self.actions[ref] = kind
                 self.graph.replacements[obj.objgen] = ("/A", None)
+                # The one incoming edge this copy removes must be the only
+                # route to the action object: a dormant alias elsewhere would
+                # keep the discarded click reachable in the copy.
+                self.expected[ref] = 1
                 return
             else:
                 _nav_check(
@@ -3981,8 +3985,7 @@ class _StaticNavigation:
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind
-        if ref not in (row.action for row in self.discarded):
-            self.expected[ref] = 1
+        self.expected[ref] = 1
         if detached:
             self.detached.add(ref)
         else:

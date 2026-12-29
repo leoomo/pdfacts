@@ -337,12 +337,12 @@ class StaticEvidence:
     resets: tuple[WidgetReset, ...] = field(default=(), repr=False)
     document_script: tuple[tuple[int, int], tuple[int, int]] | None = None
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
-    discarded_link_actions: int = 0
     # Retained encodings and their fonts by graph position and incoming edge count.
     encoding_uses: tuple[tuple[int, int], ...] = ()
     overprint: tuple[AppearanceBinding, ...] = ()
     cmyk_pages: tuple[int, ...] = ()
     logical_artifacts: int = 0
+    discarded_link_actions: int = 0
 
 
 class AppearanceBinding(NamedTuple):

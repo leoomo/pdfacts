@@ -137,6 +137,34 @@ def test_a_shared_action_is_refused():
         snapshot(build(o, 1))
 
 
+@pytest.mark.parametrize(
+    "route",
+    [
+        b"<< /Meta 19 0 R >>",
+        b"<< /Value [ << /Ref 19 0 R >> ] >>",
+    ],
+)
+def test_a_dormant_route_to_the_action_is_refused(route):
+    """An unreachable definition that still names the action object keeps
+    the discarded click reachable; the copy must refuse the discard."""
+    o = link_form()
+    o[70] = route
+    with pytest.raises(p.FlattenFailedError):
+        snapshot(build(o, 1))
+
+
+def test_a_loss_count_above_the_retained_links_is_refused():
+    """The receipt field is validated like every other count."""
+    from dataclasses import replace
+
+    result = snapshot(build(link_form(), 1))
+    loss = result.static_loss
+    assert loss.retained_links == 1 and loss.discarded_link_actions == 1
+    for bad, error in ((True, TypeError), (-1, ValueError), (2, ValueError)):
+        with pytest.raises(error):
+            replace(loss, discarded_link_actions=bad)
+
+
 def test_a_catalog_base_is_refused():
     o = link_form()
     o[1] = o[1].replace(b"/Pages", b"/URI << /Base (https://x.invalid/) >> /Pages")

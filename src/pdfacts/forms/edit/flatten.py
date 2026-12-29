@@ -245,9 +245,6 @@ class StaticLoss:
     - `field_actions`: Triggers on separate fields in input object order,
       then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
     - `retained_links`: Number of links left on the pages, including web links.
-    - `discarded_link_actions`: Click actions of retained links the copy
-      discards (#612): scheme-less stored addresses whose removal keeps the
-      link annotation inert. The copy can no longer click them.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
     - `cmyk_hairlines`: Input checkboxes with generated hairlines on
@@ -285,6 +282,9 @@ class StaticLoss:
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
       layer, in page and annotation order. A reader that ignores the layer's
       print settings may print this artwork.
+    - `discarded_link_actions`: Click actions of retained links the copy
+      discards (#612): scheme-less stored addresses whose removal keeps the
+      link annotation inert. The copy can no longer click them.
     """
 
     fields: int
@@ -294,7 +294,6 @@ class StaticLoss:
     unlinked_widgets: int
     field_actions: tuple[RemovedFieldAction, ...]
     retained_links: int = 0
-    discarded_link_actions: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
@@ -314,6 +313,7 @@ class StaticLoss:
     retained_embedded_files: int = 0
     cmyk_hairlines: tuple[AnnotationRef, ...] = ()
     logical_artifacts: int = 0
+    discarded_link_actions: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -336,6 +336,7 @@ class StaticLoss:
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
             self.discarded_widget_dates,
+            self.discarded_link_actions,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -355,6 +356,7 @@ class StaticLoss:
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
+            or self.discarded_link_actions > self.retained_links
         ):
             raise ValueError("inconsistent static loss counts")
         groups = (
