@@ -478,3 +478,53 @@ def test_a_page_listed_link_control_passes_with_its_single_action():
     ) as copy:
         assert gate.verify_copy_actions(copy) == 1
         assert not copy.get_warnings()
+
+
+def test_packed_navigation_after_renumbering():
+    from test_static_parent_integration import joint, packed
+
+    data = packed(joint(), extra=(60, 70, 71, 72, 73, 74, 75, 61, 62))
+    record = gate.run_mode(data, "static")
+    assert record["outcome"] == "success"
+    assert record["verifications"] == []
+    with gate.qpdf_engine.open(io.BytesIO(record["_data"]), attempt_recovery=False) as copy:
+        first, second = copy.pages[0].obj.Annots
+        assert "/A" not in first
+        assert second.A.objgen != (62, 0)
+        assert bytes(second.A.URI) == b"https://example.invalid/kept"
+        assert gate.verify_copy_actions(copy) == 1
+
+
+@pytest.mark.parametrize("kind", [b"GoTo", b"URI", b"ResetForm", b"Hide"])
+def test_a_structure_claim_cannot_authorize_an_action_kind(kind):
+    objects = nested()
+    objects[21] = b"<< /S /" + kind + b" /P 20 0 R /Pg 3 0 R /K 0 >>"
+    # Start from the tagged graph, without widgets or their event dictionaries.
+    objects[1] = b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 20 0 R >>"
+    objects[3] = (
+        b"<< /Type /Page /Parent 2 0 R /Resources << >> /StructParents 3 "
+        b"/MediaBox [0 0 100 100] /Contents 4 0 R >>"
+    )
+    data = build({i: objects[i] for i in (1, 2, 3, 4, 20, 21, 22)}, 1)
+    with gate.qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as copy:
+        with pytest.raises(gate.VerificationError, match="detached action"):
+            gate.verify_copy_actions(copy)
+
+
+def test_repeated_parent_array_visits_consume_the_scan_budget():
+    # The array has one definition and many independent index entries.
+    rows = b" ".join(b"%d 6 0 R" % n for n in range(512))
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>",
+            2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            3: b"<< /Type /Page /Resources << >> /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+            4: b"<< /Type /StructTreeRoot /ParentTree 5 0 R >>",
+            5: b"<< /Nums [" + rows + b"] >>",
+            6: b"[" + b"null " * 256 + b"]",
+        },
+        1,
+    )
+    with gate.qpdf_engine.open(io.BytesIO(data), attempt_recovery=False) as copy:
+        with pytest.raises(gate.VerificationError, match="excessive static action scan"):
+            gate.verify_copy_actions(copy)
