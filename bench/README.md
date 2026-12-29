@@ -430,10 +430,11 @@ inputs that complete in at least one mode. Every copy is written again and
 compared for determinism, reopened, and checked for page count, geometry, an
 empty form and widget inventory, its retained non-widget annotations, the
 surviving navigation digest with pages keyed by position, and — for a static
-copy — its `StaticLoss` against counts read independently of it: fields,
+copy — its `StaticLoss` against independent counts. These include fields,
 widgets, blanks, tooltips, unlinked widgets, discarded widget lists,
-retained links, live and discarded bookmarks. Count labels only on
-members of the field tree and page widgets, once per declaration.
+retained links and attachments, and live and discarded bookmarks.
+Count labels only on members of the field tree and page widgets,
+once per declaration.
 In tagged originals count widget slots without a structure key.
 A duplicate of a whole page's widget list counts as detached only
 when no active object or trailer refers to it. Inspect stream
@@ -448,6 +449,13 @@ on the same page. The role, page and child presence checks still apply
 at that position after widget replacement. The private navigation
 digest format changed in #464. Compare input and output within a run.
 Cross-run regressions still use the PDF hashes and receipts.
+
+For an embedded file, match the file specification and stream to the
+active-content inventory on each read. Count references from all active
+objects, including unused definitions. Check the stored length separately
+because the navigation fingerprint omits stream lengths. The fingerprint
+covers the names, other metadata and stored bytes. Only the actual PDF
+keeps the attachment. Both inert rendering controls omit the name tree.
 
 For an indexed static copy the gate maps each structure identifier to
 its path of child positions and its role in the reading order. Both

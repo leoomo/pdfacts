@@ -761,47 +761,59 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-28 the post-1.0 development branch at `c88967a8` (#577)
+On 2026-12-29 the post-1.0 development branch at `f3c644b5` (#588)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
 widgets. The other 42 comprise 14 encrypted files and 28 without
 fields. Constructed tests and modified inputs contribute no successes.
 
-| Call | At #389 | At #577 | Share of 62 at #577 |
-| --- | ---: | ---: | ---: |
-| Default | 20 | 20 | 32.3% |
-| Explicit strict | 20 | 20 | 32.3% |
-| Compatible | 21 | 21 | 33.9% |
-| Static | 4 | 47 | 75.8% |
-| At least one call | 24 | 49 | 79.0% |
+| Call | At #389 | At #577 | At #588 | Share of 62 at #588 |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 20 | 20 | 20 | 32.3% |
+| Explicit strict | 20 | 20 | 20 | 32.3% |
+| Compatible | 21 | 21 | 21 | 33.9% |
+| Static | 4 | 47 | 48 | 77.4% |
+| At least one call | 24 | 49 | 49 | 79.0% |
 
 Default, strict and compatible kept every output hash and refusal
 detail from #389. Static kept all four earlier output hashes.
-Of the 49 distinct successes, 18 worked in every mode, 28 only in
-static, two in all modes except static and one in compatible and static.
+Of the 49 distinct successes, 19 worked in every mode, 28 only in
+static, one in all modes except static and one in compatible and static.
+The new static result preserved a verified attachment in a five-page
+form already covered by all three ordinary calls. The number of distinct
+originals covered therefore stayed the same.
+
+The follow-up commit `8b455ea5` regenerated the API reference and left
+the writer and verification code unchanged. A separate run of the
+[single-copy command](../bench/README.md#review-one-static-copy) on that
+revision created and reopened 48 copies. It produced no file for the
+other 56 originals. All 384 display and print rows and 1,152 disclosure
+counts matched the corpus run. Every original kept its bytes and
+modification time.
+
 Each mode makes a different commitment about artwork and interaction.
 A caller must choose which losses it accepts.
 
 ### Display and print
 
-All 108 successful calls repeated deterministically and reopened with
+All 109 successful calls repeated deterministically and reopened with
 the original page geometry and no remaining form or widgets. The gate
 compared 49 pairs of inert controls and checked the public RGB renderer
-on 67 distinct outputs. The ordinary modes retain one known discrepancy
+on 68 distinct outputs. The ordinary modes retain one known discrepancy
 in saved artwork. Its eight observations cover four scales and two views
 of one input, with a peak channel change of 84.
 
-The 47 static copies contain 190 pages. Display and PDFium print
+The 48 static copies contain 195 pages. Display and PDFium print
 comparisons gave the same totals below, counted once per view.
 The largest static change was one RGB channel level out of 255.
 
 | Scale | Pixels per view | Changed in saved artwork | Changed in generated outlines | Changed in blank or shared regions | Changed outside widgets |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 95,356,424 | 61 | 0 | 0 | 0 |
-| 1.5 | 214,323,408 | 1,453 | 0 | 0 | 0 |
-| 2 | 381,097,459 | 1,752 | 24 | 0 | 0 |
-| 3 | 857,233,222 | 3,783 | 289 | 0 | 0 |
+| 1 | 97,865,584 | 63 | 0 | 0 | 0 |
+| 1.5 | 219,962,703 | 1,692 | 0 | 0 | 0 |
+| 2 | 391,125,679 | 1,765 | 24 | 0 | 0 |
+| 3 | 879,790,402 | 4,273 | 289 | 0 | 0 |
 
 Hiding the 715 verified omissions in 19 separate input controls changed
 no pixels in either view. Four screen-only placements use a layer that
@@ -810,8 +822,8 @@ renderer. Check the intended print path before distribution.
 
 ### What the static receipts recorded
 
-The copies removed 3,888 terminal fields and 4,356 widgets. They
-retained 54 links and 288 bookmarks. A total of 837 widgets had no
+The copies removed 3,957 terminal fields and 4,450 widgets. They
+retained 55 links and 301 bookmarks. A total of 837 widgets had no
 logical position on tagged pages. The copies preserve that limitation.
 
 - The writer generated 163 checkbox outlines and added a Form subtype
@@ -819,7 +831,7 @@ logical position on tagged pages. The copies preserve that limitation.
   Four overlapping markers retained separate drawing calls. A saved
   appearance can differ from a stored value. The gate checks the saved
   drawing.
-- The copies lost 3,393 live alternate names, 38 separate field
+- The copies lost 3,464 live alternate names, 38 separate field
   triggers and 419 widget script triggers. Eleven click bindings lost
   34 hide or show instructions. Twelve reset clicks with a total of 512
   field exclusions and one document script were removed. The saved
@@ -829,6 +841,10 @@ logical position on tagged pages. The copies preserve that limitation.
   one empty form extension removed. Two widget modification dates were
   discarded. The copies preserve two isolated text positions and 26
   numbered decorations without a place in the reading order.
+- One copy kept an indexed attachment. The checks compared its stored
+  bytes, metadata and references in the original and the reopened copy.
+  Neither rendering control carried the attachment. No attachment was
+  opened, executed or assessed for safety.
 - One copy kept a structure-only strikeout and its closed popup. A
   different copy retained 12 checkbox outlines with verified overprint
   settings, ten on a grouped page and two on an ungrouped page.
@@ -837,12 +853,12 @@ logical position on tagged pages. The copies preserve that limitation.
 
 ### Limits on this corpus
 
-Static mode refused 15 eligible originals. The first reason reported
+Static mode refused 14 eligible originals. The first reason reported
 for each falls into one of these groups.
 
 | First static refusal | Originals |
 | --- | ---: |
-| Embedded file index | 2 |
+| Unsupported field event | 1 |
 | Web capture index | 1 |
 | Pushbutton | 2 |
 | Signature field | 2 |
@@ -869,22 +885,28 @@ bound applies to this corpus and these protections.
 
 Two of the four have screen-only buttons.
 One has ambiguous links and unclaimed structure entries. The fourth
-combines an embedded file index with unsupported drawing conditions.
+has an unsupported field event and additional drawing restrictions.
 Each still needs a verified solution. The actual success rate may
 stay below this upper bound.
 
-Two other originals passed the three ordinary calls but static mode
-refused them. One has web capture indexes and field export names.
-The other has an embedded file index. Supporting them in static mode
-alone would leave the union unchanged.
+One original passed the three ordinary calls but static mode refused
+its web capture index. Its ordinary copies also account for the eight
+saved-artwork observations above. A separate diagnostic that removed
+field export names while preserving the source indexes reproduced
+those differences. It contributes no static success.
 
 ### What to check before distribution
 
 Keep the original and save the copy separately. The
 [flattening example](../README.md#flattening-forms-development-branch-after-10)
 shows how to read the result. Positions in the receipt refer to the
-original file.
+original file. Use `--create` to write a verified copy to a new path.
+Omit that flag to check an existing copy without writing.
 
+- **Attachments.** If `retained_embedded_files` is nonzero, recipients
+  can access the file and its metadata. Review the attachment separately
+  before sharing. A successful visual comparison cannot establish that
+  it is safe to distribute.
 - **Saved values.** Check the displayed text and selected buttons
   against the intended result. Review `removed_actions`, `field_actions`
   and `discarded_document_scripts` for lost behaviour. The copy shows

@@ -474,12 +474,11 @@ intend to share.
 | `compatible` | Allow a replacement frame for a supported unchecked box with missing artwork. Inspect each generated frame. |
 | `static` | Keep the opening appearance and accept the reported loss of form behaviour and metadata. Check the receipt, display and print preview. |
 
-The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/6fb59bf6cb0c1cdf401d874035015a8f9d8ef9b1/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
+The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/docs/static-embedded-evidence/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
 shows which modes succeeded and how the copies compared on screen and
-in print. That run predates static strikeout support. Choose explicitly
-before retrying a refused form. A `FlattenFailedError` leaves you with
-the original and no partial copy. Its detail describes the first failed
-check.
+in print. Choose a mode explicitly before retrying a refused form.
+A `FlattenFailedError` leaves you with the original and no partial copy.
+Its detail describes the first failed check.
 
 In a static refusal, an input field index starts at zero in
 `pdfacts.fields(document)` order. A signature field can be empty.
