@@ -35,12 +35,12 @@ def layout():
     return o
 
 
-def packed(objects):
+def packed(objects, *, extra=()):
     o = objects.copy()
     o[42], o[43] = o.pop(7), o.pop(8)
     o[3] = o[3].replace(b"7 0 R", b"42 0 R")
     o[5] = o[5].replace(b"8 0 R", b"43 0 R")
-    members = [(n, o.pop(n)) for n in (20, 30, 31, 33, 34, 50, 51, 52, 53)]
+    members = [(n, o.pop(n)) for n in (*extra, 20, 30, 31, 33, 34, 50, 51, 52, 53)]
     return build_with_object_stream(
         o, members, {n: i for i, (n, _) in enumerate(members)}, 1, deflate=True
     )

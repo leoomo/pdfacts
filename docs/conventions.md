@@ -3857,6 +3857,29 @@ Count each such paragraph once in `StaticLoss.detached_layout_paragraphs`,
 zero when absent. Assistive readers may skip this text. Check the
 reading order before distributing the copy.
 
+### One-step role mappings for detached paragraph layout
+
+On the post-1.0 branch, #616 extends only the literal paragraph role
+requirement in #613. The one-step mapping in #411 can also identify
+a paragraph with layout. Its direct custom `/S` name must match a key
+in the structure root's indirect `/RoleMap` exactly. The value must be
+the literal name `/P`, with no further mapping. An enclosing section
+can likewise use a direct mapping to `/Sect`. Check the original name
+bytes after decoding escapes, including every space. Keep the limits
+of 254 written and 127 decoded bytes per custom name.
+
+Check the map's sole owner across all active definitions, including
+unreachable ones. Reject standard types used as custom roles, namespace
+ambiguity, indirect names or targets, and chains into or out of a
+binding on this path. Preserve the map and every element's original
+role, hierarchy and page binding. Repeat the checks on reopening.
+
+The page-bound child must still be a literal `/Span`. The layout,
+class, ownership and physical mark checks remain in force. Count
+literal and mapped paragraphs together in
+`StaticLoss.detached_layout_paragraphs`. Neither acquires a reading
+position. Assistive readers may skip these paragraphs.
+
 ### Detached page artifacts in static copies
 
 A page can mark painted content as an artifact while its parent array

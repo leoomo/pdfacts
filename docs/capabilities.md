@@ -1479,6 +1479,15 @@ span. The independent check matches the original positions on reopening
 and rejects a changed line height, a changed mark or an incorrect count.
 These are construction tests. They do not add a file to the fixed cohort.
 
+### Mapped paragraph layout outside the reading order (#616)
+
+Byte-built tests cover a single mapping to a paragraph, a separately
+mapped section, escaped names and mixed literal and mapped paragraphs
+in one branch. The writer and independent check reject a shared map,
+a chain or a substituted binding, even when the paragraph count stays
+the same. The same warning applies to both kinds of paragraph. No role
+names or page text appear in the report.
+
 ### Validation and streamed text events (#413)
 
 All 104 original hashes matched. The 62 unencrypted originals with

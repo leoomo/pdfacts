@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- Static form copies retain a detached paragraph's layout when its
+  custom role maps directly to the standard paragraph role (#616).
+  The existing count and warning still apply. Assistive readers may
+  skip this text.
+
 - Static form copies retain verified paragraph layout outside the
   logical reading order (#613). `StaticLoss.detached_layout_paragraphs`
   counts these paragraphs and defaults to zero. The review command

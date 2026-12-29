@@ -715,8 +715,9 @@ declarations. **Readers may skip that text.** Check the reading order
 with the intended reader before distributing the copy.
 
 `detached_layout_paragraphs` counts paragraphs with verified layout
-attributes that remain outside the logical reading order. Assistive
-readers may skip them even when the words look right on the page.
+attributes that remain outside the logical reading order. The count
+includes paragraphs identified by a verified one-step role mapping.
+Assistive readers may skip them even when the words look right on the page.
 Check the copy with the intended reader before sharing. A zero count
 does not establish that every paragraph is accessible.
 

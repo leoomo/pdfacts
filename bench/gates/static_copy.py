@@ -345,6 +345,35 @@ def _artifact_paths(pdf, tree, elements, conflicts, containers):
 _ARTIFACT_TEXT = frozenset("""BT ET Tc Tw Tz TL Tr Ts Tf Td TD Tm T* Tj TJ ' " """.split())
 
 
+_RESERVED_LAYOUT_ROLES = frozenset(
+    """Document DocumentFragment Part Art Sect Div Aside BlockQuote Caption
+    TOC TOCI Index NonStruct Private Title P H Sub L LI Lbl LBody Table TR
+    TH TD THead TBody TFoot Span Quote Note FENote Reference BibEntry Code
+    Link Annot Em Strong Ruby RB RT RP Warichu WT WP Figure Formula Form
+    Artifact""".split()
+)
+
+
+def _mapped_layout_role(node, roles, targets, expected):
+    """Match the exact name bytes and reject a standard role or a chain."""
+    error = "unverified detached layout role"
+    name = node.get("/S")
+    _require(isinstance(name, qpdf_engine.Name) and not name.is_indirect, error)
+    key = str(name)
+    target = roles.get(key)
+    _require(
+        1 < len(bytes(name)) <= 128
+        and key.encode("utf-8", "surrogateescape") == bytes(name)
+        and key[1:] not in _RESERVED_LAYOUT_ROLES
+        and not (key.startswith("/H") and bytes(name)[2:].isdigit())
+        and bytes(name) not in targets
+        and isinstance(target, qpdf_engine.Name)
+        and not target.is_indirect
+        and target in expected,
+        error,
+    )
+
+
 def _layout_paths(pdf, tree, logical, detached, layouts, containers):
     """Trace each physical slot upwards, independently of the writer's tree walk."""
     error = "unverified detached layout"
@@ -359,6 +388,8 @@ def _layout_paths(pdf, tree, logical, detached, layouts, containers):
     )
     seen = set()
     children = {}
+    targets = None
+    checked_roles = set()
     for address in layouts:
         index, _, mcid = address
         span = detached[address]
@@ -381,7 +412,7 @@ def _layout_paths(pdf, tree, logical, detached, layouts, containers):
                 for obj in (span, parent)
             )
             and set(parent.keys()) <= {"/Type", "/S", "/P", "/A", "/K"}
-            and parent.get("/S") == qpdf_engine.Name.P
+            and isinstance(parent.get("/S"), qpdf_engine.Name)
             and not parent.S.is_indirect
             and getattr(parent.get("/K"), "objgen", None) == span.objgen
             and incoming[parent.objgen] == 1 + int("/P" in parent)
@@ -409,6 +440,20 @@ def _layout_paths(pdf, tree, logical, detached, layouts, containers):
                 error,
             )
         seen.add(parent.objgen)
+        mapped = parent.S != qpdf_engine.Name.P
+        if mapped:
+            if targets is None:
+                _require(
+                    not {"/NS", "/RoleMapNS"} & {k for k, _ in tree.items()}
+                    and isinstance(roles, qpdf_engine.Dictionary)
+                    and roles.is_indirect
+                    and incoming[roles.objgen] == 1
+                    and len(roles) <= 4096
+                    and all(isinstance(v, qpdf_engine.Name) for v in roles.values()),
+                    error,
+                )
+                targets = {bytes(v) for v in roles.values()}
+            _mapped_layout_role(parent, roles, targets, (qpdf_engine.Name.P,))
         # In this three-entry dictionary only the height can conceal a
         # reference. Inspect its tokens without re-encoding a decimal, which
         # could round it. The integer slot can be compared by substitution.
@@ -428,6 +473,17 @@ def _layout_paths(pdf, tree, logical, detached, layouts, containers):
                 and ancestor.objgen not in logical,
                 error,
             )
+            if mapped and ancestor.objgen not in checked_roles:
+                checked_roles.add(ancestor.objgen)
+                _require(
+                    {k for k, _ in ancestor.items()} <= {"/Type", "/S", "/K", "/P", "/C"}
+                    and isinstance(ancestor.get("/S"), qpdf_engine.Name)
+                    and not ancestor.S.is_indirect,
+                    error,
+                )
+                grouping = (qpdf_engine.Name.Sect, qpdf_engine.Name.P)
+                if ancestor.S not in grouping:
+                    _mapped_layout_role(ancestor, roles, targets, grouping)
             if ancestor.objgen not in children:
                 kids = _kids(ancestor)
                 _require(

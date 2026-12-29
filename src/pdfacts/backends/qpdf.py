@@ -4046,6 +4046,16 @@ class _StaticNavigation:
 
 
 _STATIC_TEXT_ROLES = tuple(b"/P /Span /Sect /H /H1 /H2 /H3 /H4 /H5 /H6".split())
+# Neither PDF 1.7 nor PDF 2.0 structure types may serve as a custom
+# layout role. Numbered headings also include levels above six.
+_STANDARD_STRUCTURE_TYPES = frozenset(
+    b"""/Document /DocumentFragment /Part /Art /Sect /Div /Aside /BlockQuote
+    /Caption /TOC /TOCI /Index /NonStruct /Private /Title /P /H /Sub
+    /L /LI /Lbl /LBody /Table /TR /TH /TD /THead /TBody /TFoot
+    /Span /Quote /Note /FENote /Reference /BibEntry /Code /Link /Annot
+    /Em /Strong /Ruby /RB /RT /RP /Warichu /WT /WP /Figure /Formula /Form
+    /Artifact""".split()
+)
 _FORM_KEYS = frozenset({"/Fields", "/DR", "/DA", "/Q", "/SigFlags", "/NeedAppearances"})
 
 
@@ -4655,6 +4665,11 @@ class _StaticStorage:
             # A structure-only note requires strict spelling throughout the
             # active graph. Never grant a role or unused state exception here.
             role = self.role(ref) if strike is None else None
+            if role and self.tags is not None and self.tags.layout_roles:
+                if role == "map":
+                    role = "layout-map"
+                elif ref in self.tags.layout_ancestors:
+                    role = "layout-element"
             path = off_paths.get(ref, ()) if strike is None else ()
             obj = self.pdf.get_object(ref)
             if (
@@ -5470,7 +5485,9 @@ class _StaticCopy:
                 _static_check(
                     len(roles) <= 4096
                     and all(
-                        isinstance(v, pikepdf.Name) and v != pikepdf.Name.Form
+                        isinstance(v, pikepdf.Name)
+                        and v != pikepdf.Name.Form
+                        and (not self.tags.layout_roles or bytes(v) not in self.tags.layout_roles)
                         for v in roles.values()
                     ),
                     "ambiguous static structure roles",
@@ -5520,7 +5537,13 @@ class _StaticCopy:
             if self.tags.layout_paragraphs:
                 self.tags.check_layout_tokens(ref, written)
                 if ref == self.tags.tree.objgen:
-                    _tag_check(b"/Namespaces" not in written, "namespaced detached layout")
+                    _tag_check(
+                        b"/Namespaces" not in written
+                        and not (
+                            self.tags.layout_roles and written.keys() & {b"/NS", b"/RoleMapNS"}
+                        ),
+                        "namespaced detached layout",
+                    )
             if ref in self.tags.artifacts:
                 _tag_check(
                     isinstance(written.get(b"/K"), _RawNumber)
@@ -5552,6 +5575,12 @@ class _StaticCopy:
                     "invalid detached artifact mapping",
                 )
         if ref == self.storage.roles:
+            # The map may be packed before or after its elements. Compare
+            # every required binding with a direct name in the active table.
+            _tag_check(
+                all(written.get(k) == v for k, v in self.tags.layout_roles.items()),
+                "unverified detached layout mapping",
+            )
             # The raw table includes unused keys and distinguishes an
             # indirect target from a literal name. Keep the mapping one hop.
             for key, target in written.items():
@@ -6379,6 +6408,8 @@ class _FlatTags:
         self.detached = {}
         self.detached_marks = {}
         self.layout_paragraphs = {}
+        self.layout_roles = {}
+        self.layout_ancestors = set()
         self.layout_spans = set()
         self.layout_attributes = set()
         self.artifacts = set()
@@ -6633,7 +6664,7 @@ class _FlatTags:
         # contributes one backlink or one independent page-array slot.
         self.detached[ref] = int(parent is not None) + len(kids)
         if "/A" in keys:
-            self._paragraph_layout(obj, keys, child, page)
+            self._paragraph_layout(obj, keys, child, page, role, roles)
         if "/Pg" not in keys:
             _tag_check(role != pikepdf.Name.Span, error)
             for kid in kids:
@@ -6658,13 +6689,40 @@ class _FlatTags:
         self.remaining -= count
         _tag_check(self.remaining >= 0, "excessive tagged structure")
 
-    def _paragraph_layout(self, obj, keys, child, page):
+    def _layout_bindings(self, node, roles):
+        # The branch walk reached this paragraph through checked backlinks.
+        # Bind the custom names on that path once, even with shared ancestors.
+        error = "unverified detached layout mapping"
+        _tag_check(roles.is_indirect, error)
+        while node.objgen not in self.layout_ancestors:
+            self._spend(1)
+            self.layout_ancestors.add(node.objgen)
+            name = node.S
+            _tag_check(not name.is_indirect, error)
+            if name not in (pikepdf.Name.P, pikepdf.Name.Sect):
+                key = bytes(name)
+                target = roles.get(str(name))
+                _tag_check(
+                    1 < len(key) <= 128
+                    and key == _static_key(str(name))
+                    and key not in _STANDARD_STRUCTURE_TYPES
+                    and not re.fullmatch(rb"/H[0-9]+", key)
+                    and isinstance(target, pikepdf.Name)
+                    and not target.is_indirect
+                    and target in (pikepdf.Name.P, pikepdf.Name.Sect),
+                    error,
+                )
+                self.layout_roles[key] = bytes(target)
+            if "/P" not in node:
+                break
+            node = node.P
+
+    def _paragraph_layout(self, obj, keys, child, page, role, roles):
         # The existing branch walk proves every backlink, child, page and
-        # physical mark. Only one literal paragraph above one page span can
-        # carry an attribute here. A class on the span is checked separately.
+        # physical mark. The child must still be a literal page span.
         attr = obj.get("/A")
         _tag_check(
-            obj.S == pikepdf.Name.P
+            role == pikepdf.Name.P
             and keys == set(obj.keys())
             and not keys & {"/C", "/Pg"}
             and isinstance(child, pikepdf.Dictionary)
@@ -6682,6 +6740,8 @@ class _FlatTags:
             and _name_or_none(attr.get("/TextAlign")) in (b"Start", b"End", b"Center", b"Justify"),
             "unverified detached paragraph layout",
         )
+        if obj.S != pikepdf.Name.P:
+            self._layout_bindings(obj, roles)
         self._spend(1)
         self.seen.add(attr.objgen)
         self.layout_attributes.add(attr.objgen)
@@ -6694,8 +6754,10 @@ class _FlatTags:
         # values. In particular, indirect numbers can resolve as Python scalars.
         error = "invalid detached layout declaration"
         if ref in self.layout_paragraphs:
+            name = written.get(b"/S")
             _tag_check(
-                written.get(b"/S") == b"/P"
+                isinstance(name, bytes)
+                and (name == b"/P" or self.layout_roles.get(name) == b"/P")
                 and isinstance(written.get(b"/A"), tuple)
                 and isinstance(written.get(b"/K"), tuple),
                 error,
@@ -15822,6 +15884,9 @@ def _rawname(
     m = _RAW_NAME_RE.match(buf, pos + 1)
     body = m.group() if m is not None else b""
     end = m.end() if m is not None else pos + 1
+    # Count the original spelling, including escapes of ordinary ASCII.
+    if role in ("layout-map", "layout-name") and end - pos - 1 > 254:
+        raise _CannotCount("excessive layout role spelling")
     if b"#" in body:
         # Only well-formed '#XX' pairs decode (PDF 1.7 7.2.2); a stray '#' stays.
         out = bytearray()
@@ -15932,7 +15997,9 @@ def _rawvalue(
         raise _CannotCount("raw dictionary bytes end inside a value")
     byte = buf[pos]
     if byte == 0x2F:  # '/'
-        name, end = _rawname(buf, pos, role=role if role in ("name", "old-name") else None)
+        name, end = _rawname(
+            buf, pos, role=role if role in ("name", "old-name", "layout-name") else None
+        )
         return name, end
     if byte == 0x3C:  # '<' or '<<'
         if buf[pos : pos + 2] == b"<<":
@@ -15950,7 +16017,7 @@ def _rawvalue(
                     off_key=off_path[0]
                     if len(off_path) == 1 and isinstance(off_path[0], bytes)
                     else None,
-                    role="map" if role == "map" else None,
+                    role=role if role in ("map", "layout-map") else None,
                 )
                 if key in out:
                     raise _CannotCount("duplicate key in a raw dictionary")
@@ -15965,6 +16032,8 @@ def _rawvalue(
                         child_role = "name"
                     elif role == "old-element":
                         child_role = "old-name"
+                    elif role == "layout-element":
+                        child_role = "layout-name"
                 value, p = _rawvalue(buf, p, depth + 1, off_path=path, role=child_role)
                 out[key] = value
                 if len(out) > 4096:
