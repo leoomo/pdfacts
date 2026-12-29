@@ -591,6 +591,19 @@ def test_static_example_warns_about_layout_outside_the_reading_order(capsys):
     assert "sample" not in output
 
 
+def test_static_example_separates_link_and_index_losses(capsys):
+    from test_static_parent_integration import joint
+
+    continued(block_with(STATIC), build(joint(), 1))
+    output = capsys.readouterr().out
+    assert "Independent index entries removed 2" in output
+    assert "Empty title records removed 2" in output
+    assert "Unlisted links and annotation contents removed 1" in output
+    assert "Links retained 2" in output
+    assert "Click actions removed, address text may remain 1" in output
+    assert not any(token in output for token in ("private-", "example.invalid", "First", "sample"))
+
+
 def test_static_example_reports_hidden_review_information(capsys):
     from test_flatten_strikeout import strikeout
 

@@ -917,7 +917,9 @@ Omit that flag to check an existing copy without writing.
 - **Privacy.** A nonzero `retained_strikeouts` count means the file
   still carries review information, potentially including text and
   author details invisible in a preview. Links and bookmarks can
-  remain active. Flattening provides no redaction.
+  remain active. `discarded_link_actions` counts retained links whose
+  click actions were removed. The address can remain in page or
+  annotation text. Flattening provides no redaction.
 - **Reading order.** Review `unlinked_widgets` and `unowned_artifacts`.
   Keeping the page appearance cannot supply missing reading positions
   or restore the field labels counted by `alternate_names`.
@@ -926,6 +928,10 @@ Omit that flag to check an existing copy without writing.
   A nonzero `detached_layout_paragraphs` count identifies paragraphs
   with layout attributes that remain outside that order. Assistive
   readers may skip them. A zero count cannot establish accessibility.
+  Keep the original for independent records removed from the parent
+  index. `discarded_parent_entries` counts the entries. Their empty title
+  records and unlisted links are counted in `discarded_structure_titles`
+  and `discarded_unlisted_links` respectively.
 - **Print.** Check generated outlines and verify that the printer
   respects the layer used by `screen_only_widgets`. For positions in
   `cmyk_hairlines`, proof line widths and separations on the intended

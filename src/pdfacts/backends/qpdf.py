@@ -3305,6 +3305,10 @@ class _FlatGraph(_FormResources):
             self._bytes(b"Click", str(tuple(click)).encode("ascii"))
         if evidence.document_script is not None:
             self._bytes(b"DocumentScript", str(evidence.document_script).encode("ascii"))
+        # A retained and a discarded URI may have the same kind. Bind
+        # each removal to the precise input edge even if totals agree.
+        for binding in evidence.navigation.discarded_link_actions:
+            self._bytes(b"DiscardedURI", str(tuple(binding)).encode("ascii"))
         for ref in evidence.unlisted_actions:
             self._bytes(b"UnlistedURI", str(ref).encode("ascii"))
         for reset in evidence.resets:
@@ -3635,6 +3639,7 @@ class _StaticNavigation:
     def __init__(self, pdf, graph, saved, tags):
         self.pages = graph.positions
         root = pdf.Root
+        self.has_uri_base = "/URI" in _static_keys(root)
         self.catalog = root.objgen
         self.saved = saved
         self.destinations = set()
@@ -3651,6 +3656,9 @@ class _StaticNavigation:
         self.expected = Counter()
         self.detached = set()
         self.bindings = []
+        # Scheme-less link addresses the copy discards: bindings whose click
+        # action is removed with the link annotation kept. Input side only.
+        self.discarded = []
         self.opening_ref = None
         if "/OpenAction" in root:
             self._action(root, ActionPlace.DOCUMENT)
@@ -3719,6 +3727,8 @@ class _StaticNavigation:
                 # A Link without either entry remains an inert annotation.
                 if _static_keys(obj) & {"/A", "/Dest"}:
                     self._target(obj, ActionPlace.ANNOTATION, index, slot)
+        for binding in self.discarded:
+            graph.replacements[binding.owner] = ("/A", None)
         if tags is not None and "/IDTree" in tags.tree:
             self._structure_ids(pdf)
         self.evidence = StaticNavigation(
@@ -3727,6 +3737,7 @@ class _StaticNavigation:
             len(self.links),
             len(self.items) - len(self.detached),
             (self.embedded.specification, self.embedded.stream) if self.embedded else None,
+            tuple(self.discarded),
         )
 
     def digest(self, graph, root):
@@ -3963,6 +3974,7 @@ class _StaticNavigation:
         )
         kind = _name_or_none(action.get("/S"))
         keys = _static_keys(action)
+        discard = False
         if kind == b"GoTo":
             _nav_check(keys <= {"/Type", "/S", "/D"} and "/D" in action)
         else:
@@ -3974,11 +3986,18 @@ class _StaticNavigation:
                 and isinstance(action.get("/URI"), pikepdf.String)
                 and not action.URI.is_indirect
             )
-            location = "copy" if self.saved else "input"
-            _nav_check(
-                _web_address(bytes(action.URI)),
-                f"link address at {location} page {page}, annotation {slot}",
-            )
+            address = bytes(action.URI)
+            if not _web_address(address):
+                location = "copy" if self.saved else "input"
+                _nav_check(
+                    not self.saved
+                    and not self.has_uri_base
+                    and keys == {"/S", "/URI"}
+                    and 0 < len(address) <= 4096
+                    and b":" not in address,
+                    f"link address at {location} page {page}, annotation {slot}",
+                )
+                discard = True
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind
@@ -3986,7 +4005,8 @@ class _StaticNavigation:
         if detached:
             self.detached.add(ref)
         else:
-            self.bindings.append(NavigationAction(place, obj.objgen, page, slot, ref, kind))
+            bindings = self.discarded if discard else self.bindings
+            bindings.append(NavigationAction(place, obj.objgen, page, slot, ref, kind))
 
     def _destination(self, dest, written, *, named=True):
         if named and isinstance(dest, pikepdf.String):

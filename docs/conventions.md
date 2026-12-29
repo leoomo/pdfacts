@@ -3370,6 +3370,21 @@ ordinary calls unchanged.
   Keep a web action only on a link, with a direct HTTP or HTTPS address
   of at most 4,096 bytes and no image map. Never fetch or follow it.
   **The link can still be clicked in the copy.**
+- A retained link whose stored address has no scheme is kept without its
+  click action (#612, approved 2026-12-29). The removal is limited to one
+  exclusive indirect URI action with exactly `/S` and `/URI`, naming a
+  direct, nonempty address of at most 4,096 bytes that contains no colon,
+  whatever the byte values. No catalog base, alternative destination,
+  additional action, chain or sharing is permitted, and the catalog must
+  declare no URI base. Exclusivity covers the complete graph: the action
+  object must have exactly one incoming edge, the link's own `/A`, so a
+  dormant alias anywhere in the file keeps the refusal. The bytes are
+  never decoded to infer a protocol, resolved or visited. The annotation
+  stays with every visible and structural attribute; only the `/A` entry
+  goes, so the link becomes inert like one without a target. Count each
+  removal once in `StaticLoss.discarded_link_actions` beside
+  `retained_links`, never above it, and verify the count against the
+  file. Other unsupported addresses and actions remain refusals.
 - Keep the existing printable ASCII addresses. For a non-ASCII address
   (#473, approved 2026-12-28), require a canonical UTF-8 host in NFC.
   Use dot-separated labels of 1 to 63 characters. Allow Latin uppercase
@@ -4164,6 +4179,8 @@ Default, strict and compatible calls keep their existing behaviour.
 Other name collections, unsupported attachments, script indexes, remote jumps,
 action chains and ambiguous ownership still prevent a static copy.
 Retained web links can still be clicked. No action runs during copying.
+For a verified link without a scheme (#612), only its click action is
+removed. The address may still appear in page or annotation text.
 
 ### Retaining a private embedded file in a static copy (#587)
 

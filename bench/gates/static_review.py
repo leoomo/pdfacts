@@ -110,6 +110,11 @@ def _warnings(totals: dict) -> Iterator[str]:
         yield "Independent reading index records were removed. Keep the original for this metadata."
     if loss["discarded_unlisted_links"]:
         yield "Unlisted links, their annotation contents and web actions were removed."
+    if loss["discarded_link_actions"]:
+        yield (
+            "A scheme-less link lost its click action. The link stays but no longer opens"
+            " a target. Page or annotation text in the copy may still contain the address."
+        )
     if loss["logical_artifacts"]:
         yield "Readers may skip text marked as an artifact despite its reading position."
     if loss["detached_layout_paragraphs"]:

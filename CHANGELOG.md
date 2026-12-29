@@ -444,6 +444,19 @@ may break callers.
   correctness oracle; gaps withhold a full acceptance. No public interface
   changes.
 
+- `FlattenForms(mode="static")` keeps a retained link whose stored address
+  has no scheme and removes its click action (#612, approved 2026-12-29).
+  The removal is limited to one exclusive indirect URI action with exactly
+  `/S` and `/URI`, naming a direct, nonempty address of at most 4,096 bytes
+  that contains no colon, whatever the byte values, with no catalog base,
+  alternative destination, additional action, chain or sharing, and no
+  second route to the action object anywhere in the file. The link
+  annotation and every visible and structural attribute stay; only the
+  `/A` entry goes, so the link becomes inert. The bytes are never decoded,
+  resolved or visited. `StaticLoss.discarded_link_actions` counts the
+  removals beside `retained_links` and never exceeds it. Other unsupported
+  addresses and actions remain refusals.
+
 ### Changed
 
 - When a page's text demonstrably uses an embedded TrueType program under

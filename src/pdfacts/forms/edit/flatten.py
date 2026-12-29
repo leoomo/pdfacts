@@ -292,6 +292,9 @@ class StaticLoss:
     - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
       layer, in page and annotation order. A reader that ignores the layer's
       print settings may print this artwork.
+    - `discarded_link_actions`: Retained links that lost a click action
+      because the stored address had no scheme. Page and annotation text
+      can still contain the address.
     """
 
     fields: int
@@ -324,6 +327,7 @@ class StaticLoss:
     discarded_parent_entries: int = 0
     discarded_structure_titles: int = 0
     discarded_unlisted_links: int = 0
+    discarded_link_actions: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -350,6 +354,7 @@ class StaticLoss:
             self.discarded_field_declarations,
             self.discarded_field_alternate_names,
             self.discarded_widget_dates,
+            self.discarded_link_actions,
         )
         if any(type(n) is not int for n in counts) or type(self.field_actions) is not tuple:
             raise TypeError("expected integer counts and a tuple of field actions")
@@ -376,6 +381,7 @@ class StaticLoss:
             or self.discarded_empty_extensions > MAX_EMPTY_EXTENSIONS
             or self.unlinked_widgets not in (0, self.widgets)
             or self.alternate_names > self.fields + self.widgets
+            or self.discarded_link_actions > self.retained_links
         ):
             raise ValueError("inconsistent static loss counts")
         groups = (
@@ -1028,7 +1034,9 @@ def _action_receipts(
         raise FlattenFailedError(detail="unverified static embedded file inventory")
     failure = "unverified static copy actions"
     retained = set(navigation.bindings)
+    discarded = set(navigation.discarded_link_actions)
     actions = {(row.action, row.kind) for row in retained}
+    actions.update((row.action, row.kind) for row in discarded)
     actions.update((ref, b"GoTo") for ref in navigation.detached)
     if evidence:
         actions.update((ref, b"URI") for ref in evidence.unlisted_actions)
@@ -1056,6 +1064,7 @@ def _action_receipts(
         or len(active.triggers)
         != len(removed)
         + len(retained)
+        + len(discarded)
         + len(clicks)
         + len(resets)
         + int(document_script is not None)
@@ -1166,6 +1175,9 @@ def _action_receipts(
                 action.written_in,
                 action.kind,
             )
+            if binding in discarded:
+                discarded.remove(binding)
+                continue
             if binding not in retained:
                 raise FlattenFailedError(detail=failure)
             retained.remove(binding)
@@ -1196,6 +1208,7 @@ def _action_receipts(
         or document_script is not None
         or len(sequences) != len(active.sequences)
         or retained
+        or discarded
         or len(found) != len(removed)
         or found != set(removed)
     ):
@@ -1326,6 +1339,7 @@ def _static_receipts(
             retained_strikeouts=int(written.retained is not None),
             retained_embedded_files=int(evidence.navigation.embedded is not None),
             retained_links=evidence.navigation.links,
+            discarded_link_actions=len(evidence.navigation.discarded_link_actions),
             retained_bookmarks=evidence.navigation.bookmarks,
             discarded_bookmarks=len(evidence.navigation.detached),
             discarded_widget_lists=evidence.discarded_widget_lists,

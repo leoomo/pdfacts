@@ -591,7 +591,11 @@ for label, count in (
     ("Widget modification dates lost", loss.discarded_widget_dates),
     ("Hidden strikeouts retained, check contents and author", loss.retained_strikeouts),
     ("Attachments retained, review before sharing", loss.retained_embedded_files),
+    ("Independent index entries removed", loss.discarded_parent_entries),
+    ("Empty title records removed", loss.discarded_structure_titles),
+    ("Unlisted links and annotation contents removed", loss.discarded_unlisted_links),
     ("Links retained", loss.retained_links),
+    ("Click actions removed, address text may remain", loss.discarded_link_actions),
     ("Bookmarks retained", loss.retained_bookmarks),
     ("Obsolete bookmarks removed", loss.discarded_bookmarks),
 ):
@@ -721,6 +725,12 @@ Assistive readers may skip them even when the words look right on the page.
 Check the copy with the intended reader before sharing. A zero count
 does not establish that every paragraph is accessible.
 
+`discarded_parent_entries` counts independent index entries outside all
+pages and the reading order. An entry can contain several empty title
+records or one unlisted link. Check `discarded_structure_titles` and
+`discarded_unlisted_links` for their separate counts. Keep the original
+for these titles, link annotation contents and actions.
+
 `retained_strikeouts` counts a hidden strikeout and its closed popup as
 one pair. The copy keeps the original drawing and may contain review
 text and author information. Check this count before sharing the file,
@@ -784,7 +794,10 @@ UTF-8 Latin letters in the domain. The copy keeps the original bytes.
 Different viewers may display the same domain differently.
 Check `loss.retained_links` for the number
 of remaining link annotations and `loss.retained_bookmarks` for the
-number of live bookmarks. The counts do not disclose the targets.
+number of live bookmarks. A link can stay on the page even when its
+stored address has no scheme and the copy removes its click action.
+`loss.discarded_link_actions` counts these links. Page or annotation
+text may still reveal the address. The counts do not disclose targets.
 `loss.discarded_bookmarks` counts obsolete entries that the input
 outline tree no longer reaches. On fully linked forms the artwork
 takes the widget's place in the reading order. An existing figure

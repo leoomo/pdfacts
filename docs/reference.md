@@ -2197,6 +2197,7 @@ class StaticLoss:
     discarded_parent_entries: int = 0
     discarded_structure_titles: int = 0
     discarded_unlisted_links: int = 0
+    discarded_link_actions: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2261,6 +2262,9 @@ What a static snapshot removes and which navigation it preserves.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off
   layer, in page and annotation order. A reader that ignores the layer's
   print settings may print this artwork.
+- `discarded_link_actions`: Retained links that lost a click action
+  because the stored address had no scheme. Page and annotation text
+  can still contain the address.
 
 ### Edited
 

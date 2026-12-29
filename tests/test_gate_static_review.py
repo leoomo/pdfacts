@@ -111,6 +111,16 @@ def test_privacy_and_print_warnings(tmp_path, capsys):
     assert "Author" not in out
 
 
+def test_click_loss_warning_names_no_address(tmp_path, capsys):
+    from test_flatten_static_link_clicks import link_form
+
+    paths = pair(tmp_path, build(link_form(), 1))
+    out = check(paths, capsys, 0)
+    assert "lost its click action" in out and "discarded_link_actions 1" in out
+    # The redacted output never carries the address itself.
+    assert b"../local" not in out.encode() and b"notes page" not in out.encode()
+
+
 def test_reject_original_above_limit_before_parsing(tmp_path, capsys, monkeypatch):
     paths = pair(tmp_path, build(form(), 1))
     monkeypatch.setattr(review, "MAX_BYTES", paths[0].stat().st_size - 1)
