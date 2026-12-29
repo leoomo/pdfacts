@@ -66,6 +66,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 from gates.m4a import commit_argument  # noqa: E402
 from gates.static_copy import (  # noqa: E402
+    ACTION_KINDS,
+    INERT_ATTRIBUTE_OWNERS,
     VerificationError,
     _parents,
     closed_records,
@@ -107,16 +109,6 @@ FORBIDDEN_KEYS = (
     "/RichMedia",
     "/EmbeddedFiles",
 )
-# The /S kinds of an action dictionary, and the /O owners of inert
-# marked-content attributes.
-ACTION_KINDS = tuple(
-    qpdf_engine.Name("/" + kind)
-    for kind in (
-        "GoTo GoToR GoToE GoToDp Launch Thread URI Sound Movie Hide Named SubmitForm "
-        "ResetForm ImportData SetOCGState Rendition Trans GoTo3DView JavaScript RichMediaExecute"
-    ).split()
-)
-INERT_ATTRIBUTE_OWNERS = (qpdf_engine.Name.Table, qpdf_engine.Name.Layout)
 # The navigation a control strips, and the keys its digest walks.
 STRIPPED_ROOT_KEYS = ("/Names", "/Outlines", "/OpenAction")
 NAVIGATION_KEYS = (
