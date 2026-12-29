@@ -761,90 +761,93 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-29 the post-1.0 development branch at `f3c644b5` (#588)
+On 2026-12-29 the post-1.0 development branch at `1dc0c96e` (#598)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
 widgets. The other 42 comprise 14 encrypted files and 28 without
 fields. Constructed tests and modified inputs contribute no successes.
 
-| Call | At #389 | At #577 | At #588 | Share of 62 at #588 |
+| Call | At #389 | At #588 | At #598 | Share of 62 at #598 |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 20 | 20 | 20 | 32.3% |
 | Explicit strict | 20 | 20 | 20 | 32.3% |
 | Compatible | 21 | 21 | 21 | 33.9% |
-| Static | 4 | 47 | 48 | 77.4% |
-| At least one call | 24 | 49 | 49 | 79.0% |
+| Static | 4 | 48 | 49 | 79.0% |
+| At least one call | 24 | 49 | 50 | 80.6% |
 
 Default, strict and compatible kept every output hash and refusal
 detail from #389. Static kept all four earlier output hashes.
-Of the 49 distinct successes, 19 worked in every mode, 28 only in
+Of the 50 distinct successes, 19 worked in every mode, 29 only in
 static, one in all modes except static and one in compatible and static.
-The new static result preserved a verified attachment in a five-page
-form already covered by all three ordinary calls. The number of distinct
-originals covered therefore stayed the same.
+Compared with #588, all 109 successful calls kept their output hashes.
+One more original passed in static mode. On its single page, the
+writer removed a private focus event, drew seven missing Off outlines
+on a DeviceCMYK transparency group and preserved a conflict in the
+reading order. The copy retained its attachment, link
+and six bookmarks. All eight display and print comparisons were exact.
 
-The follow-up commit `8b455ea5` regenerated the API reference and left
-the writer and verification code unchanged. A separate run of the
-[single-copy command](../bench/README.md#review-one-static-copy) on that
-revision created and reopened 48 copies. It produced no file for the
-other 56 originals. All 384 display and print rows and 1,152 disclosure
-counts matched the corpus run. Every original kept its bytes and
-modification time.
+The [single-copy review](../bench/README.md#review-one-static-copy)
+also verified the new result in a separate run.
+It warned about the lost focus behaviour, the reading conflict,
+the retained attachment and the need to check print separations.
 
 Each mode makes a different commitment about artwork and interaction.
 A caller must choose which losses it accepts.
 
 ### Display and print
 
-All 109 successful calls repeated deterministically and reopened with
+All 110 successful calls repeated deterministically and reopened with
 the original page geometry and no remaining form or widgets. The gate
-compared 49 pairs of inert controls and checked the public RGB renderer
-on 68 distinct outputs. The ordinary modes retain one known discrepancy
+compared 50 pairs of inert controls and checked the public RGB renderer
+on 69 distinct outputs. The ordinary modes retain one known discrepancy
 in saved artwork. Its eight observations cover four scales and two views
 of one input, with a peak channel change of 84.
 
-The 48 static copies contain 195 pages. Display and PDFium print
+The 49 static copies contain 196 pages. Display and PDFium print
 comparisons gave the same totals below, counted once per view.
 The largest static change was one RGB channel level out of 255.
 
 | Scale | Pixels per view | Changed in saved artwork | Changed in generated outlines | Changed in blank or shared regions | Changed outside widgets |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 97,865,584 | 63 | 0 | 0 | 0 |
-| 1.5 | 219,962,703 | 1,692 | 0 | 0 | 0 |
-| 2 | 391,125,679 | 1,765 | 24 | 0 | 0 |
-| 3 | 879,790,402 | 4,273 | 289 | 0 | 0 |
+| 1 | 98,367,416 | 63 | 0 | 0 | 0 |
+| 1.5 | 221,090,562 | 1,692 | 0 | 0 | 0 |
+| 2 | 393,131,323 | 1,765 | 24 | 0 | 0 |
+| 3 | 884,301,838 | 4,273 | 289 | 0 | 0 |
 
-Hiding the 715 verified omissions in 19 separate input controls changed
+Hiding the 739 verified omissions in 20 separate input controls changed
 no pixels in either view. Four screen-only placements use a layer that
 a printer or viewer may ignore. These measurements cover the pinned
 renderer. Check the intended print path before distribution.
 
 ### What the static receipts recorded
 
-The copies removed 3,957 terminal fields and 4,450 widgets. They
-retained 55 links and 301 bookmarks. A total of 837 widgets had no
+The copies removed 3,983 terminal fields and 4,481 widgets. They
+retained 56 links and 307 bookmarks. A total of 837 widgets had no
 logical position on tagged pages. The copies preserve that limitation.
 
-- The writer generated 163 checkbox outlines and added a Form subtype
+- The writer generated 170 checkbox outlines and added a Form subtype
   to eight nonpainting markers and one drawing of a single space.
   Four overlapping markers retained separate drawing calls. A saved
   appearance can differ from a stored value. The gate checks the saved
   drawing.
-- The copies lost 3,464 live alternate names, 38 separate field
-  triggers and 419 widget script triggers. Eleven click bindings lost
-  34 hide or show instructions. Twelve reset clicks with a total of 512
-  field exclusions and one document script were removed. The saved
-  view can differ from a view after scripts run. No action was run.
+- The copies lost 3,490 live alternate names, 38 separate field
+  triggers and 444 widget script triggers, including one focus event.
+  Eleven click bindings lost 34 hide or show instructions. Twelve
+  reset clicks with a total of 512 field exclusions and one document
+  script were removed. The saved view can differ from a view after
+  scripts run. No action was run.
 - Other receipts account for 14 obsolete bookmarks, three unused
   field descriptions with three labels, two unused widget lists and
   one empty form extension removed. Two widget modification dates were
   discarded. The copies preserve two isolated text positions and 26
   numbered decorations without a place in the reading order.
-- One copy kept an indexed attachment. The checks compared its stored
-  bytes, metadata and references in the original and the reopened copy.
-  Neither rendering control carried the attachment. No attachment was
-  opened, executed or assessed for safety.
+  One other text position is marked as an artifact on the page and
+  claimed by the reading tree. The copy preserves both declarations.
+- Two copies each kept an indexed attachment. The checks compared the
+  stored bytes, metadata and references before and after the write.
+  Rendering controls excluded attachments. No attachment was opened,
+  executed or assessed for safety.
 - One copy kept a structure-only strikeout and its closed popup. A
   different copy retained 12 checkbox outlines with verified overprint
   settings, ten on a grouped page and two on an ungrouped page.
@@ -853,12 +856,11 @@ logical position on tagged pages. The copies preserve that limitation.
 
 ### Limits on this corpus
 
-Static mode refused 14 eligible originals. The first reason reported
+Static mode refused 13 eligible originals. The first reason reported
 for each falls into one of these groups.
 
 | First static refusal | Originals |
 | --- | ---: |
-| Unsupported field event | 1 |
 | Web capture index | 1 |
 | Pushbutton | 2 |
 | Signature field | 2 |
@@ -869,7 +871,7 @@ for each falls into one of these groups.
 | Locked widget | 1 |
 | Unclaimed structure parent entry | 1 |
 
-All four calls refused 13 eligible originals. Nine distinct inputs
+All four calls refused 12 eligible originals. Nine distinct inputs
 meet independent exclusion conditions under the current rules. Three
 have usage rights signatures, two have empty signature fields, two
 exceed object or cross-reference limits, one has locked widgets and
@@ -879,13 +881,12 @@ signature dictionaries with contents and byte ranges. This inventory
 does not validate the signatures. Two of those forms also contain XFA.
 The first refusal can occur earlier in planning.
 
-Even if all four other inputs passed, the ceiling under those exclusions
+Even if all three other inputs passed, the ceiling under those exclusions
 would be 53/62 (85.5%). Reaching 90% would require at least 56. This
 bound applies to this corpus and these protections.
 
-Two of the four have screen-only buttons.
-One has ambiguous links and unclaimed structure entries. The fourth
-has an unsupported field event and additional drawing restrictions.
+Two of the three have screen-only buttons with visible lettering.
+The third has ambiguous links and unclaimed structure entries.
 Each still needs a verified solution. The actual success rate may
 stay below this upper bound.
 
@@ -911,6 +912,8 @@ Omit that flag to check an existing copy without writing.
   against the intended result. Review `removed_actions`, `field_actions`
   and `discarded_document_scripts` for lost behaviour. The copy shows
   saved artwork, which can differ from a value formatted by a script.
+  A removed `Fo` event means that focusing the original widget could
+  have changed its displayed content.
 - **Privacy.** A nonzero `retained_strikeouts` count means the file
   still carries review information, potentially including text and
   author details invisible in a preview. Links and bookmarks can
@@ -921,7 +924,9 @@ Omit that flag to check an existing copy without writing.
   If `logical_artifacts` is nonzero, a reader may skip text that the
   structure tree includes. Check the copy with the intended reader.
 - **Print.** Check generated outlines and verify that the printer
-  respects the layer used by `screen_only_widgets`. Proof colour
+  respects the layer used by `screen_only_widgets`. For positions in
+  `cmyk_hairlines`, proof line widths and separations on the intended
+  device. The preview cannot predict physical line width. Proof colour
   separations for each entry in `overprint_widgets`. An incorrect
   setting can look identical in a preview. An empty list does not
   rule out overprint in other artwork.
