@@ -66,6 +66,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 from gates.m4a import commit_argument  # noqa: E402
 from gates.static_copy import (  # noqa: E402
+    ACTION_KINDS,
+    INERT_ATTRIBUTE_OWNERS,
     VerificationError,
     _parents,
     closed_records,
@@ -74,6 +76,7 @@ from gates.static_copy import (  # noqa: E402
     logical_elements,
     project_link_clicks,
     sha,
+    verify_copy_actions,
     verify_placements,
     walk_references,
 )
@@ -106,16 +109,6 @@ FORBIDDEN_KEYS = (
     "/RichMedia",
     "/EmbeddedFiles",
 )
-# The /S kinds of an action dictionary, and the /O owners of inert
-# marked-content attributes.
-ACTION_KINDS = tuple(
-    qpdf_engine.Name("/" + kind)
-    for kind in (
-        "GoTo GoToR GoToE GoToDp Launch Thread URI Sound Movie Hide Named SubmitForm "
-        "ResetForm ImportData SetOCGState Rendition Trans GoTo3DView JavaScript RichMediaExecute"
-    ).split()
-)
-INERT_ATTRIBUTE_OWNERS = (qpdf_engine.Name.Table, qpdf_engine.Name.Layout)
 # The navigation a control strips, and the keys its digest walks.
 STRIPPED_ROOT_KEYS = ("/Names", "/Outlines", "/OpenAction")
 NAVIGATION_KEYS = (
@@ -747,6 +740,15 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         if after["triggers"] != before["triggers"]:
             raise VerificationError("the copy lost or gained a trigger")
         return
+    # Before any rendering control is built: the raw scan reads the copy
+    # with QPDF alone (#629), independently of the reader above. The two
+    # evidences must agree on how many actions the copy holds.
+    with qpdf_engine.open(
+        io.BytesIO(answer.data), inherit_page_attributes=False, attempt_recovery=False
+    ) as raw_copy:
+        scanned = verify_copy_actions(raw_copy)
+    if scanned != after["actions"]:
+        raise VerificationError("the raw action scan disagrees with the copy inventory")
     clicks = before["clicks"]
     if clicks is None or before["chained"] != any(len(v) > 1 for v in clicks.values()):
         raise VerificationError("a static input has an unverified action chain")
