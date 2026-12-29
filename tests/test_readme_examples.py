@@ -573,6 +573,15 @@ def test_static_example_distinguishes_a_missing_mark_from_an_unowned_one(capsys,
     assert capsys.readouterr().out == f"1 2 0 0 0\n{label} 1\nLinks retained 2\n"
 
 
+def test_static_example_warns_about_text_marked_as_artifact(capsys):
+    from test_static_logical_artifacts import conflict
+
+    continued(block_with(STATIC), build(conflict(), 1))
+    output = capsys.readouterr().out
+    assert "Text marked as an artifact, readers may skip it 1" in output
+    assert "sample" not in output
+
+
 def test_static_example_reports_hidden_review_information(capsys):
     from test_flatten_strikeout import strikeout
 

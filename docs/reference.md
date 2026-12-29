@@ -2076,6 +2076,8 @@ Compatible and static modes can retain a structure-only strikeout
 and its closed popup. They remain outside page annotation lists and
 produce no generation receipt. Static mode reports this hidden
 review information in `StaticLoss.retained_strikeouts`.
+Readers may skip text counted by `StaticLoss.logical_artifacts` even
+though the structure tree includes it in the reading order.
 Check `StaticLoss.retained_embedded_files` before sharing. Recipients
 can access retained attachments. Review their contents separately.
 
@@ -2184,6 +2186,7 @@ class StaticLoss:
     retained_strikeouts: int = 0
     overprint_widgets: tuple[AnnotationRef, ...] = ()
     retained_embedded_files: int = 0
+    logical_artifacts: int = 0
 ```
 
 What a static snapshot removes and which navigation it preserves.
@@ -2230,6 +2233,8 @@ What a static snapshot removes and which navigation it preserves.
   to recipients. Its contents have not been checked for safety.
 - `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
   popup, contents and author information can remain hidden in the copy.
+- `logical_artifacts`: Existing text sequences marked as artifacts on
+  the page and included in the reading order. Readers may skip this text.
 - `unowned_artifacts`: Numbered page decorations preserved at empty
   parent positions. The copy leaves these marks outside the reading order.
 - `screen_only_widgets`: Input text widgets placed in a view-on, print-off

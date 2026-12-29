@@ -337,6 +337,7 @@ class StaticEvidence:
     # Retained encodings and their fonts by graph position and incoming edge count.
     encoding_uses: tuple[tuple[int, int], ...] = ()
     overprint: tuple[AppearanceBinding, ...] = ()
+    logical_artifacts: int = 0
 
 
 class AppearanceBinding(NamedTuple):

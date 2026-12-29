@@ -918,6 +918,8 @@ Omit that flag to check an existing copy without writing.
 - **Reading order.** Review `unlinked_widgets` and `unowned_artifacts`.
   Keeping the page appearance cannot supply missing reading positions
   or restore the field labels counted by `alternate_names`.
+  If `logical_artifacts` is nonzero, a reader may skip text that the
+  structure tree includes. Check the copy with the intended reader.
 - **Print.** Check generated outlines and verify that the printer
   respects the layer used by `screen_only_widgets`. Proof colour
   separations for each entry in `overprint_widgets`. An incorrect

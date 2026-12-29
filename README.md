@@ -583,6 +583,7 @@ if loss.discarded_field_declarations:
 for label, count in (
     ("Document scripts removed", loss.discarded_document_scripts),
     ("Decorations without a reading position", loss.unowned_artifacts),
+    ("Text marked as an artifact, readers may skip it", loss.logical_artifacts),
     ("Empty text positions preserved", loss.isolated_text_slots),
     ("Empty form extensions removed", loss.discarded_empty_extensions),
     ("Unused widget lists removed", loss.discarded_widget_lists),
@@ -697,6 +698,12 @@ defect and supplies no missing text.
 `unowned_artifacts` counts numbered page decorations whose corresponding
 index positions are empty. The drawing stays visible and the index stays
 empty. This preserves a tagging defect without adding to the reading order.
+
+`logical_artifacts` counts text sequences that the page marks as artifacts
+even though the reading order includes them. The copy preserves both
+declarations. **Readers may skip that text.** Check the reading order
+with the intended reader before distributing the copy.
+
 `retained_strikeouts` counts a hidden strikeout and its closed popup as
 one pair. The copy keeps the original drawing and may contain review
 text and author information. Check this count before sharing the file,

@@ -53,7 +53,6 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
-from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -72,6 +71,7 @@ from gates.static_copy import (  # noqa: E402
     logical_elements,
     sha,
     verify_placements,
+    walk_references,
 )
 
 MANIFEST = ROOT / "bench" / "corpus" / "manifest.csv"
@@ -793,6 +793,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "discarded_empty_extensions": loss.discarded_empty_extensions,
         "isolated_text_slots": loss.isolated_text_slots,
         "unowned_artifacts": loss.unowned_artifacts,
+        "logical_artifacts": loss.logical_artifacts,
         "retained_strikeouts": loss.retained_strikeouts,
         "retained_embedded_files": loss.retained_embedded_files,
         "discarded_document_scripts": loss.discarded_document_scripts,
@@ -889,31 +890,6 @@ def widget_inventory(data: bytes) -> dict:
             if isinstance(kids, qpdf_engine.Array):
                 pending.extend(kids)
     return counts
-
-
-def walk_references(pdf) -> Counter:
-    """Collect incoming object identities, including from unreachable definitions.
-
-    Inspect each active object and the trailer as roots. Descend only into
-    direct values. A stream contributes its dictionary, never its payload.
-    """
-    referenced = Counter()
-    for root in chain((pdf.trailer,), pdf.objects):
-        pending = [root]
-        while pending:
-            obj = pending.pop()
-            if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
-                items = obj.values()
-            elif isinstance(obj, qpdf_engine.Array):
-                items = obj
-            else:
-                continue
-            for child in items:
-                if getattr(child, "is_indirect", False):
-                    referenced[child.objgen] += 1
-                else:
-                    pending.append(child)
-    return referenced
 
 
 def embedded_count(data: bytes, before, copy: bytes, after) -> int:

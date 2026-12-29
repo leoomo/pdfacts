@@ -87,6 +87,8 @@ def review(data: bytes, saved: bytes | None = None, *, create: Path | None = Non
         print("A focus script was removed. Check the saved view before sharing.")
     if loss["retained_embedded_files"]:
         print("Recipients can access attachments. Check them separately before sharing.")
+    if loss["logical_artifacts"]:
+        print("Readers may skip text marked as an artifact despite its reading position.")
     if loss["retained_strikeouts"]:
         print("Review hidden annotation text and author details before sharing.")
     if loss["overprint_widgets"]:
