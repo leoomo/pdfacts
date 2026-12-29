@@ -1318,6 +1318,7 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
+                    discarded_link_actions=len(snapshot.nav.evidence.discarded_link_actions),
                     discarded_widget_dates=snapshot.ownership.dates,
                     visibility=tuple(interactions.visibility),
                     resets=tuple(interactions.resets),
@@ -3604,6 +3605,8 @@ class _StaticNavigation:
 
     def __init__(self, pdf, graph, saved, tags):
         self.pages = graph.positions
+        self.graph = graph
+        self.source = pdf
         root = pdf.Root
         self.catalog = root.objgen
         self.saved = saved
@@ -3621,6 +3624,9 @@ class _StaticNavigation:
         self.expected = Counter()
         self.detached = set()
         self.bindings = []
+        # Scheme-less link addresses the copy discards: bindings whose click
+        # action is removed with the link annotation kept. Input side only.
+        self.discarded = []
         self.opening_ref = None
         if "/OpenAction" in root:
             self._action(root, ActionPlace.DOCUMENT)
@@ -3697,6 +3703,7 @@ class _StaticNavigation:
             len(self.links),
             len(self.items) - len(self.detached),
             (self.embedded.specification, self.embedded.stream) if self.embedded else None,
+            tuple(self.discarded),
         )
 
     def digest(self, graph, root):
@@ -3945,14 +3952,37 @@ class _StaticNavigation:
                 and not action.URI.is_indirect
             )
             location = "copy" if self.saved else "input"
-            _nav_check(
-                _web_address(bytes(action.URI)),
-                f"link address at {location} page {page}, annotation {slot}",
-            )
+            if _web_address(bytes(action.URI)):
+                pass
+            elif (
+                not self.saved
+                and place == ActionPlace.ANNOTATION
+                and keys == {"/S", "/URI"}
+                and action.is_indirect
+                and "/URI" not in self.source.Root
+                and 0 < len(bytes(action.URI)) <= 4096
+                and b":" not in bytes(action.URI)
+            ):
+                # The maintainer-approved static-only discard (#612): one
+                # exclusive indirect URI action whose stored address has no
+                # scheme. The bytes are never decoded, resolved or visited.
+                # The link annotation stays; only the click action goes.
+                binding = NavigationAction(place, obj.objgen, page, slot, ref, kind)
+                self.discarded.append(binding)
+                self.owners.add(obj.objgen)
+                self.actions[ref] = kind
+                self.graph.replacements[obj.objgen] = ("/A", None)
+                return
+            else:
+                _nav_check(
+                    False,
+                    f"link address at {location} page {page}, annotation {slot}",
+                )
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind
-        self.expected[ref] = 1
+        if ref not in (row.action for row in self.discarded):
+            self.expected[ref] = 1
         if detached:
             self.detached.add(ref)
         else:

@@ -39,6 +39,7 @@ receipt saying which.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import dataclasses
 import io
@@ -271,6 +272,13 @@ def _reset_inventory(content, document):
     return resets
 
 
+def assert_no_discarded_survivor(copy) -> None:
+    """No discarded click action survives anywhere in the copy: the copy
+    holds no retained link whose action matches the discard profile."""
+    if link_click_discards(copy):
+        raise VerificationError("a discarded link click action survives in the copy")
+
+
 def action_inventory(data: bytes) -> dict:
     """The triggers of a file, by where they hang and what kind they are, and
     the actions no trigger reaches. Nothing is executed."""
@@ -328,6 +336,65 @@ def action_inventory(data: bytes) -> dict:
             "unbound": sum(unbound.values()),
             "unbound kinds": unbound,
         }
+
+
+def link_click_discards(
+    data: bytes | qpdf_engine.Pdf,
+) -> list[tuple[int, int, tuple[int, int], tuple[int, int]]]:
+    """The retained link annotations whose click action the maintainer-
+    approved static discard (#612) removes, read independently of the
+    library: one exclusive indirect URI action with exactly /S and /URI, a
+    direct nonempty address of at most 4,096 bytes without a colon (its
+    bytes may be any encoding), no catalog base, no chains and no sharing.
+    The bytes are never decoded, resolved or visited. Returns rows of
+    (page index, annotation slot, link object, action object)."""
+    discards: list[tuple[int, int, tuple[int, int], tuple[int, int]]] = []
+    with contextlib.ExitStack() as stack:
+        pdf = (
+            data
+            if isinstance(data, qpdf_engine.Pdf)
+            else stack.enter_context(
+                qpdf_engine.open(
+                    io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+                )
+            )
+        )
+        if "/URI" in pdf.Root:
+            return discards
+        owners: dict = {}
+        for page_index, page in enumerate(pdf.pages):
+            annots = page.obj.get("/Annots", [])
+            for slot, annot in enumerate(annots):
+                if annot.get("/Subtype") != qpdf_engine.Name.Link or "/A" not in annot:
+                    continue
+                action = annot.A
+                if not getattr(action, "is_indirect", False):
+                    continue
+                if {str(k) for k in action.keys()} != {"/S", "/URI"}:
+                    continue
+                if action.get("/S") != qpdf_engine.Name.URI:
+                    continue
+                address = action.get("/URI")
+                if not isinstance(address, qpdf_engine.String) or address.is_indirect:
+                    continue
+                raw = bytes(address)
+                if not 0 < len(raw) <= 4096 or b":" in raw:
+                    continue
+                owners.setdefault(action.objgen, []).append((page_index, slot, annot.objgen))
+        for action, sites in owners.items():
+            if len(sites) != 1:
+                continue
+            page_index, slot, link = sites[0]
+            discards.append((page_index, slot, link, action))
+    return discards
+
+
+def _discard_links(pdf, discards) -> None:
+    """Project the verified discard in this private input view: the link
+    annotation stays and its click action goes."""
+    for page_index, slot, _link, _action in discards:
+        annot = pdf.pages[page_index].obj.get("/Annots", [])[slot]
+        del annot[qpdf_engine.Name.A]
 
 
 def outline_entries(data: bytes) -> int:
@@ -569,7 +636,7 @@ def _discard_script(pdf, count, incoming):
     del names["/JavaScript"]
 
 
-def _navigation(data: bytes, *, discard_scripts=0) -> tuple[str, list[dict]]:
+def _navigation(data: bytes, *, discard_scripts=0, discard_links=()) -> tuple[str, list[dict]]:
     """Compare retained roots together, with page and logical positions stable across saves."""
     with qpdf_engine.open(
         io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
@@ -579,6 +646,8 @@ def _navigation(data: bytes, *, discard_scripts=0) -> tuple[str, list[dict]]:
         items = _bookmarks(pdf, positions, anchors)
         if discard_scripts:
             _discard_script(pdf, discard_scripts, walk_references(pdf))
+        if discard_links:
+            _discard_links(pdf, discard_links)
         roots = {key: pdf.Root[key] for key in NAVIGATION_KEYS if key in pdf.Root}
         for index, page in enumerate(pdf.pages):
             # Page anchors stop the walk at page references. Compare article
@@ -712,7 +781,8 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             if operation.mode == "static"
             else 0
         )
-        original_digest, before_items = _navigation(data, discard_scripts=scripts)
+        discards = link_click_discards(data) if operation.mode == "static" else []
+        original_digest, before_items = _navigation(data, discard_links=discards)
         record["navigation"], after_items = _navigation(answer.data)
         if record["navigation"] != original_digest:
             raise VerificationError("the navigation of the copy differs from the input's")
@@ -737,12 +807,29 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
     navigation = {
         key: count for key, count in before["triggers"].items() if key[1] in ("GoTo", "URI")
     }
+    # The discarded click actions are the retained links' own URI triggers
+    # the copy gives up (#612); every other navigation trigger survives.
+    for _page, _slot, _link, _action in discards:
+        entry = ("annotation", "URI")
+        if navigation.get(entry, 0) < 1:
+            raise VerificationError("a discarded link click action is not the input's")
+        navigation[entry] -= 1
+        if not navigation[entry]:
+            del navigation[entry]
     if after["triggers"] != navigation:
         raise VerificationError("a navigation trigger changed or another trigger remains")
     check_no_field_records(answer.data)
     if structure_ids(data) != structure_ids(answer.data):
         raise VerificationError("a structure identifier changed its logical position or role")
     loss = answer.static_loss
+    if loss.discarded_link_actions != len(discards):
+        raise VerificationError(
+            "the loss receipt does not agree with the file on discarded link actions"
+        )
+    with qpdf_engine.open(
+        io.BytesIO(answer.data), inherit_page_attributes=False, attempt_recovery=False
+    ) as raw_copy:
+        assert_no_discarded_survivor(raw_copy)
     if loss is None:
         raise VerificationError("a static copy without its loss receipt")
     # Match the inventory independently of the raw control walk. A field
@@ -787,6 +874,7 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
         "unlinked_widgets": loss.unlinked_widgets,
         "field_actions": len(loss.field_actions),
         "retained_links": loss.retained_links,
+        "discarded_link_actions": loss.discarded_link_actions,
         "retained_bookmarks": loss.retained_bookmarks,
         "discarded_bookmarks": loss.discarded_bookmarks,
         "discarded_widget_lists": loss.discarded_widget_lists,
@@ -2588,6 +2676,12 @@ def aggregate(receipt: dict) -> None:
             f"{mode} | {stats[mode]} eligible successes | refusals {dict(sorted(refusals.items()))}"
         )
     _coverage(receipt)
+    discarded = sum(
+        entry["modes"]["static"].get("loss", {}).get("discarded_link_actions", 0)
+        for entry in receipt["inputs"].values()
+        if entry["modes"]["static"]["outcome"] == "success"
+    )
+    print(f"static discarded link click actions | {discarded}")
     print(
         "default and strict: identical on every input"
         if receipt["default strict identical"]

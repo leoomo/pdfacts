@@ -2172,6 +2172,7 @@ class StaticLoss:
     unlinked_widgets: int
     field_actions: tuple[RemovedFieldAction, ...]
     retained_links: int = 0
+    discarded_link_actions: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
@@ -2210,6 +2211,9 @@ What a static snapshot removes and which navigation it preserves.
 - `field_actions`: Triggers on separate fields in input object order,
   then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
 - `retained_links`: Number of links left on the pages, including web links.
+- `discarded_link_actions`: Click actions of retained links the copy
+  discards (#612): scheme-less stored addresses whose removal keeps the
+  link annotation inert. The copy can no longer click them.
 - `retained_bookmarks`: Number of entries in the surviving outline tree.
 - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
 - `cmyk_hairlines`: Input checkboxes with generated hairlines on

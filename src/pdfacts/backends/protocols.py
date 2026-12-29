@@ -314,6 +314,9 @@ class StaticNavigation(NamedTuple):
     bookmarks: int
     # Specification and stream in this read's object space, never filenames.
     embedded: tuple[tuple[int, int], tuple[int, int]] | None = None
+    # Click actions of retained links the copy discards (#612). Each binding
+    # names the retained link annotation and the removed URI action.
+    discarded_link_actions: tuple[NavigationAction, ...] = ()
 
 
 MAX_EMPTY_EXTENSIONS = 16
@@ -334,6 +337,7 @@ class StaticEvidence:
     resets: tuple[WidgetReset, ...] = field(default=(), repr=False)
     document_script: tuple[tuple[int, int], tuple[int, int]] | None = None
     screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
+    discarded_link_actions: int = 0
     # Retained encodings and their fonts by graph position and incoming edge count.
     encoding_uses: tuple[tuple[int, int], ...] = ()
     overprint: tuple[AppearanceBinding, ...] = ()

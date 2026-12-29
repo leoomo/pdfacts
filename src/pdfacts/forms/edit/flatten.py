@@ -245,6 +245,9 @@ class StaticLoss:
     - `field_actions`: Triggers on separate fields in input object order,
       then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
     - `retained_links`: Number of links left on the pages, including web links.
+    - `discarded_link_actions`: Click actions of retained links the copy
+      discards (#612): scheme-less stored addresses whose removal keeps the
+      link annotation inert. The copy can no longer click them.
     - `retained_bookmarks`: Number of entries in the surviving outline tree.
     - `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
     - `cmyk_hairlines`: Input checkboxes with generated hairlines on
@@ -291,6 +294,7 @@ class StaticLoss:
     unlinked_widgets: int
     field_actions: tuple[RemovedFieldAction, ...]
     retained_links: int = 0
+    discarded_link_actions: int = 0
     retained_bookmarks: int = 0
     discarded_bookmarks: int = 0
     normalized_markers: tuple[AnnotationRef, ...] = ()
@@ -1003,7 +1007,9 @@ def _action_receipts(
         raise FlattenFailedError(detail="unverified static embedded file inventory")
     failure = "unverified static copy actions"
     retained = set(navigation.bindings)
+    discarded = set(navigation.discarded_link_actions)
     actions = {(row.action, row.kind) for row in retained}
+    actions.update((row.action, row.kind) for row in discarded)
     actions.update((ref, b"GoTo") for ref in navigation.detached)
     actions.update((ref, b"JavaScript") for ref in definitions)
     clicks = {(v.page, v.annotation, v.owner): v.steps for v in visibility}
@@ -1029,6 +1035,7 @@ def _action_receipts(
         or len(active.triggers)
         != len(removed)
         + len(retained)
+        + len(discarded)
         + len(clicks)
         + len(resets)
         + int(document_script is not None)
@@ -1139,6 +1146,9 @@ def _action_receipts(
                 action.written_in,
                 action.kind,
             )
+            if binding in discarded:
+                discarded.remove(binding)
+                continue
             if binding not in retained:
                 raise FlattenFailedError(detail=failure)
             retained.remove(binding)
@@ -1169,6 +1179,7 @@ def _action_receipts(
         or document_script is not None
         or len(sequences) != len(active.sequences)
         or retained
+        or discarded
         or len(found) != len(removed)
         or found != set(removed)
     ):
@@ -1299,6 +1310,7 @@ def _static_receipts(
             retained_strikeouts=int(written.retained is not None),
             retained_embedded_files=int(evidence.navigation.embedded is not None),
             retained_links=evidence.navigation.links,
+            discarded_link_actions=len(evidence.navigation.discarded_link_actions),
             retained_bookmarks=evidence.navigation.bookmarks,
             discarded_bookmarks=len(evidence.navigation.detached),
             discarded_widget_lists=evidence.discarded_widget_lists,
