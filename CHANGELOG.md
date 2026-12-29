@@ -8,6 +8,9 @@ may break callers.
 
 ### Added
 
+- Static form copies retain the PDF process set on a verified empty text
+  appearance in an RGB ICC transparency group (#609).
+
 - Static form copies preserve verified row and column spans on tagged
   data cells without adding a header scope (#607).
 

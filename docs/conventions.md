@@ -3382,6 +3382,22 @@ ordinary calls unchanged.
   Artwork still requires the colour and graphics-state checks. A button
   highlight mode never selects a pressed drawing for the copy.
 
+### Process sets on empty ICC text appearances
+
+On the post-1.0 branch (#609), a static copy can also keep an empty
+text marker on a verified RGB ICC transparency page when the direct
+resources contain only a direct `/ProcSet [/PDF]`. Require a direct
+`/AP` with only `/N` referencing one exclusively owned, typed Form.
+Check the text owner, empty values and defaults throughout the ancestry
+and the blank decoration rules for the placement. Keep the existing
+screen-only restrictions.
+
+Require the entire program to be `/Tx BMC EMC` with allowed whitespace.
+Check the direct stored length up to 4,096 bytes and complete decoding
+within 256 bytes. Preserve the call, Form and process set and verify
+them again on reopen. No other declaration or painted content qualifies
+under this rule. The original empty-resource case keeps its own checks.
+
 ### Reading positions in static form copies
 
 In the post-1.0 draft (#399), keep the position of each verified

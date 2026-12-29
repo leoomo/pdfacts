@@ -8375,6 +8375,16 @@ class _FlatContent:
             elif self.static and isinstance(resources, pikepdf.Dictionary) and not len(resources):
                 _group_check(not _group_dict(resources, written.get(b"/Resources"), self.raw))
                 marker = True
+            elif (
+                self.static
+                and isinstance(appearance, tuple)
+                and written.get(b"/Resources") == {b"/ProcSet": [b"/PDF"]}
+            ):
+                # Reuse the exclusive marker proof on input and on reopen.
+                # Its complete program cannot paint or invoke a child Form.
+                self.marker_stream(stream, saved=True, form_type=True)
+                self.markers.add(stream.objgen)
+                return 1
             else:
                 paint = self._paint(resources, written, appearance)
             _group_keys(stream, written, allowed)
@@ -8519,10 +8529,10 @@ class _FlatContent:
                 "unaccounted saved space font references",
             )
 
-    def marker_stream(self, stream, *, saved, overlapping=False):
+    def marker_stream(self, stream, *, saved, form_type=False):
         """One exclusive, bounded marker. Its unused resources survive intact."""
         failure = "unverified static text marker"
-        written = self._text_envelope(stream, saved, form_type=overlapping, failure=failure)
+        written = self._text_envelope(stream, saved, form_type=form_type, failure=failure)
         resources = written.get(b"/Resources")
         _static_check(
             isinstance(resources, dict)
@@ -8603,7 +8613,7 @@ class _FlatContent:
                 "unverified overlapping text markers",
             )
             self.blank_text(annot, placement.owner, marker_slot=slot)
-            self.marker_stream(stream, saved=True, overlapping=True)
+            self.marker_stream(stream, saved=True, form_type=True)
             return stream, False
         if self.static and b"/Subtype" not in self.raw.dict_at(stream.objgen):
             # A marker is still a placement. Never omit its logical position
@@ -8647,13 +8657,16 @@ class _FlatContent:
                 (ft == pikepdf.Name.Tx or ft == pikepdf.Name.Ch and flags & (1 << 17))
                 and self._single_normal(annot, stream)
             )
-        if grouped_screen:
-            # Check this widget even if its Form also has a printable use.
+        icc_marker = (
+            isinstance(profile, tuple) and stream.objgen in self.markers and bool(stream.Resources)
+        )
+        if grouped_screen or icc_marker:
+            # Check this widget even if a shared marker was already parsed.
             _static_check(
                 self.static and self._single_normal(annot, stream),
-                "ambiguous grouped screen marker",
+                "ambiguous grouped screen marker" if grouped_screen else "ambiguous ICC marker",
             )
-            self.blank_text(annot, placement.owner, marker_slot=slot, grouped_screen=True)
+            self.blank_text(annot, placement.owner, marker_slot=slot, grouped_screen=grouped_screen)
         elif self.static and (
             "/DR" in annot or profile == b"/DeviceRGB" and stream.objgen in self.markers
         ):
