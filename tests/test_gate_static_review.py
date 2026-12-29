@@ -140,3 +140,107 @@ def test_pre_render_failure_never_shows_document_data(tmp_path, monkeypatch, cap
     monkeypatch.setattr(gate, "classify" if unexpected else "verify_success", fail)
     out = check(paths, capsys, 2 if unexpected else 1)
     assert "StaticLoss" not in out
+
+
+@pytest.mark.parametrize("create", [False, True])
+@pytest.mark.parametrize(
+    ("old", "new", "hint"),
+    [
+        (b"/F 4", b"/F 2", "hidden widget"),
+        (b"/F 4", b"/F 132", "locked widget"),
+        (b"/F 4", b"/F 516", "locked widget"),
+        (
+            b"/FT /Tx /T (one) /V (value-sentinel)",
+            b"/FT /Btn /Ff 65536 /T (private-sentinel)",
+            "pushbutton",
+        ),
+        (
+            b"/FT /Tx /T (one) /V (value-sentinel)",
+            b"/FT /Sig /T (private-sentinel)",
+            "signature field",
+        ),
+        (b"/FT /Tx", b"/FT /Sig", "field tree or value"),
+        (b"10 10 30 30", b"43 10 62 30", "stacking order"),
+    ],
+)
+def test_first_refusal_never_retries_or_reveals_input(
+    tmp_path, monkeypatch, capsys, old, new, hint, create
+):
+    drawing = form(False)
+    assert old in drawing[5]
+    drawing[5] = drawing[5].replace(old, new)
+    original = build(drawing, 1)
+    source = tmp_path / "private-sentinel"
+    source.write_bytes(original)
+    target = tmp_path / "private-result"
+    if not create:
+        target.write_bytes(b"untouched")
+    run = gate.run_mode
+    modes = []
+
+    def record(data, mode):
+        modes.append(mode)
+        return run(data, mode)
+
+    monkeypatch.setattr(gate, "run_mode", record)
+    monkeypatch.setattr(gate, "render", never_render)
+    monkeypatch.setattr(review, "_publish", never_render)
+    assert review.main((["--create"] if create else []) + [str(source), str(target)]) == 2
+    assert modes == ["static"]
+    out, err = capsys.readouterr()
+    assert not err and "writer refused" in out and hint in out
+    assert not any(
+        token in out
+        for token in (
+            "private",
+            "sentinel",
+            "input field",
+            "annotation",
+            "verified static copy",
+            "StaticLoss",
+        )
+    )
+    assert source.read_bytes() == original
+    assert not target.exists() if create else target.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize(
+    ("reason", "hint"),
+    [
+        ("no verified normal appearance", "saved appearance"),
+        ("unverified static navigation", "navigation"),
+        ("unclaimed structure parent entry at parent key 123456", "reading order"),
+        ("unsupported static field events", "interactive"),
+        ("a full rewrite cannot preserve a signature", "signature"),
+        ("more than 4096 xref entries in static copy", "resource limit"),
+        ("unsupported pushbutton field private-sentinel", None),
+        ("unclaimed structure parent entry at parent key 123456 private-sentinel", None),
+        ("private-sentinel\nverified static copy", None),
+    ],
+)
+def test_only_fixed_refusal_guidance_is_printed(reason, hint, capsys, monkeypatch):
+    def refusal(*args):
+        return {
+            "outcome": "refused",
+            "class": reason,
+            "detail": "https://private-sentinel.invalid/",
+        }
+
+    monkeypatch.setattr(gate, "run_mode", refusal)
+    assert review.review(build(form(), 1), b"private-sentinel") == 2
+    out, err = capsys.readouterr()
+    assert not err and "private" not in out and "123456" not in out
+    if hint:
+        assert hint in out
+    else:
+        assert out == "static writer refused the original or could not make a copy\n"
+
+
+def test_unexpected_error_is_not_a_known_refusal(capsys, monkeypatch):
+    def unexpected(*args):
+        return {"outcome": "unexpected", "class": "hidden widget", "detail": "private-sentinel"}
+
+    monkeypatch.setattr(gate, "run_mode", unexpected)
+    assert review.review(build(form(), 1), b"private-sentinel") == 2
+    out, err = capsys.readouterr()
+    assert not err and out == "static writer refused the original or could not make a copy\n"

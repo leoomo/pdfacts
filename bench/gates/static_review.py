@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -46,6 +47,36 @@ def _publish(destination: Path, data: bytes) -> None:
         os.link(staged.name, destination)
 
 
+def _refusal_hint(reason: str) -> str | None:
+    """Explain the first obstacle without printing any part of the engine message."""
+    match reason:
+        case "unsupported signature field":
+            return "The form has a signature field. Keep the original for verification."
+        case "a full rewrite cannot preserve a signature":
+            return "A rewrite could affect a signature. Keep the original for verification."
+        case "locked widget" | "content-locked widget":
+            return "The form has a locked widget. Ask the author for a print-ready export."
+        case "hidden widget":
+            return "The form has a hidden widget. Ask the author to check visibility."
+        case "unsupported pushbutton field":
+            return "A pushbutton cannot be flattened. Ask the author for a print-ready export."
+        case "unverifiable field tree or value":
+            return "The field tree or value could not be verified. Check the source form."
+        case "no verified normal appearance" | "unverifiable selected normal appearance":
+            return "Check the saved appearance of the affected control in the source form."
+        case "overlapping annotations have ambiguous layering":
+            return "Overlapping items have uncertain stacking order. Check the page layout."
+        case "unverified static navigation":
+            return "Check the document navigation, including links, bookmarks and indexes."
+        case "unsupported static field events":
+            return "An interactive field event is unsupported. Request a print-ready export."
+        case "more than 4096 xref entries in static copy" | "excessive static object graph":
+            return "The form exceeds a resource limit. Request a simpler export."
+    if re.fullmatch(r"unclaimed structure parent entry at parent key [0-9]+", reason):
+        return "Check the reading order. A structure entry has no verified owner."
+    return None
+
+
 def review(data: bytes, saved: bytes | None = None, *, create: Path | None = None) -> int:
     if (saved is None) == (create is None):
         raise ValueError("supply either a saved copy or a new destination")
@@ -56,6 +87,8 @@ def review(data: bytes, saved: bytes | None = None, *, create: Path | None = Non
     record = gate.run_mode(data, "static")
     if record["outcome"] != "success":
         print("static writer refused the original or could not make a copy")
+        if record["outcome"] == "refused" and (hint := _refusal_hint(record["class"])):
+            print(hint)
         return 2
     if record["verifications"]:
         print("copy verification failed before rendering")

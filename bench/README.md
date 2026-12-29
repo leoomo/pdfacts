@@ -400,7 +400,13 @@ original, writes a receipt or affects the fixed corpus.
   displayed counts as diagnostic. In particular, text edges can exceed the
   one-level RGB limit even with unchanged text drawing commands.
 - Exit 2 means the check or file operation could not finish. The original must
-  support static flattening. Each regular file must fit in 64 MiB and
+  support static flattening. For common writer refusals the command adds
+  a fixed hint about the first obstacle, such as a locked control or
+  ambiguous stacking order. Other problems may remain. An unsupported
+  signature field alone does not establish that the form is signed.
+  Unknown reasons keep the generic message. Neither command prints the
+  writer's error detail, retries another mode or renders a refused input.
+  Each regular file must fit in 64 MiB and
   each page must fit in 16 million pixels at 3x. These local review limits
   do not apply to the corpus gate.
 
