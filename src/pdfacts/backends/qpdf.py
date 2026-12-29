@@ -1318,7 +1318,6 @@ class QpdfDocument:
                     tags is not None and tags.unlinked,
                     snapshot.nav.evidence,
                     discarded_widget_lists=len(snapshot.ownership.detached_lists),
-                    discarded_link_actions=len(snapshot.nav.evidence.discarded_link_actions),
                     discarded_widget_dates=snapshot.ownership.dates,
                     visibility=tuple(interactions.visibility),
                     resets=tuple(interactions.resets),
@@ -3286,6 +3285,10 @@ class _FlatGraph(_FormResources):
             self._bytes(b"Click", str(tuple(click)).encode("ascii"))
         if evidence.document_script is not None:
             self._bytes(b"DocumentScript", str(evidence.document_script).encode("ascii"))
+        # A retained and a discarded URI may have the same kind. Bind
+        # each removal to the precise input edge even if totals agree.
+        for binding in evidence.navigation.discarded_link_actions:
+            self._bytes(b"DiscardedURI", str(tuple(binding)).encode("ascii"))
         for reset in evidence.resets:
             self._bytes(b"Reset", str(reset[:4]).encode("ascii"))
             for name, owner in reset.exclusions:
@@ -3605,9 +3608,8 @@ class _StaticNavigation:
 
     def __init__(self, pdf, graph, saved, tags):
         self.pages = graph.positions
-        self.graph = graph
-        self.source = pdf
         root = pdf.Root
+        self.has_uri_base = "/URI" in _static_keys(root)
         self.catalog = root.objgen
         self.saved = saved
         self.destinations = set()
@@ -3695,6 +3697,8 @@ class _StaticNavigation:
                 # A Link without either entry remains an inert annotation.
                 if _static_keys(obj) & {"/A", "/Dest"}:
                     self._target(obj, ActionPlace.ANNOTATION, index, slot)
+        for binding in self.discarded:
+            graph.replacements[binding.owner] = ("/A", None)
         if tags is not None and "/IDTree" in tags.tree:
             self._structure_ids(pdf)
         self.evidence = StaticNavigation(
@@ -3940,6 +3944,7 @@ class _StaticNavigation:
         )
         kind = _name_or_none(action.get("/S"))
         keys = _static_keys(action)
+        discard = False
         if kind == b"GoTo":
             _nav_check(keys <= {"/Type", "/S", "/D"} and "/D" in action)
         else:
@@ -3951,45 +3956,34 @@ class _StaticNavigation:
                 and isinstance(action.get("/URI"), pikepdf.String)
                 and not action.URI.is_indirect
             )
-            location = "copy" if self.saved else "input"
-            if _web_address(bytes(action.URI)):
-                pass
-            elif (
-                not self.saved
-                and place == ActionPlace.ANNOTATION
-                and keys == {"/S", "/URI"}
-                and action.is_indirect
-                and "/URI" not in self.source.Root
-                and 0 < len(bytes(action.URI)) <= 4096
-                and b":" not in bytes(action.URI)
-            ):
+            address = bytes(action.URI)
+            if not _web_address(address):
+                location = "copy" if self.saved else "input"
+                _nav_check(
+                    not self.saved
+                    and not self.has_uri_base
+                    and keys == {"/S", "/URI"}
+                    and 0 < len(address) <= 4096
+                    and b":" not in address,
+                    f"link address at {location} page {page}, annotation {slot}",
+                )
                 # The maintainer-approved static-only discard (#612): one
                 # exclusive indirect URI action whose stored address has no
                 # scheme. The bytes are never decoded, resolved or visited.
                 # The link annotation stays; only the click action goes.
-                binding = NavigationAction(place, obj.objgen, page, slot, ref, kind)
-                self.discarded.append(binding)
-                self.owners.add(obj.objgen)
-                self.actions[ref] = kind
-                self.graph.replacements[obj.objgen] = ("/A", None)
-                # The one incoming edge this copy removes must be the only
-                # route to the action object: a dormant alias elsewhere would
-                # keep the discarded click reachable in the copy.
-                self.expected[ref] = 1
-                return
-            else:
-                _nav_check(
-                    False,
-                    f"link address at {location} page {page}, annotation {slot}",
-                )
+                discard = True
         if place != ActionPlace.DOCUMENT:
             self.owners.add(obj.objgen)
         self.actions[ref] = kind
+        # The one incoming edge a discarded click removes must be the only
+        # route to the action object: a dormant alias elsewhere would keep
+        # the removed click reachable in the copy.
         self.expected[ref] = 1
         if detached:
             self.detached.add(ref)
         else:
-            self.bindings.append(NavigationAction(place, obj.objgen, page, slot, ref, kind))
+            bindings = self.discarded if discard else self.bindings
+            bindings.append(NavigationAction(place, obj.objgen, page, slot, ref, kind))
 
     def _destination(self, dest, written, *, named=True):
         if named and isinstance(dest, pikepdf.String):

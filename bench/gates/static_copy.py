@@ -164,29 +164,82 @@ def logical_elements(tree):
                 pending.append((child, (*path, slot)))
 
 
-def walk_references(pdf) -> Counter:
-    """Collect incoming object identities, including from unreachable definitions.
-
-    Inspect each active object and the trailer as roots. Descend only into
-    direct values. A stream contributes its dictionary, never its payload.
-    """
-    referenced = Counter()
-    for root in chain((pdf.trailer,), pdf.objects):
-        pending = [root]
-        while pending:
-            obj = pending.pop()
-            if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
-                items = obj.values()
-            elif isinstance(obj, qpdf_engine.Array):
-                items = obj
+def _edges(root):
+    """Indirect children, including through direct containers. Never read a payload."""
+    pending = [root]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, (qpdf_engine.Dictionary, qpdf_engine.Stream)):
+            items = obj.values()
+        elif isinstance(obj, qpdf_engine.Array):
+            items = obj
+        else:
+            continue
+        for child in items:
+            if getattr(child, "is_indirect", False):
+                yield child
             else:
+                pending.append(child)
+
+
+def walk_references(pdf) -> Counter:
+    """Collect incoming object identities, including from unreachable definitions."""
+    return Counter(
+        child.objgen for root in chain((pdf.trailer,), pdf.objects) for child in _edges(root)
+    )
+
+
+def link_click_discards(pdf):
+    """Derive the only removable page clicks from the untouched file graph.
+
+    A retained Link can be reached from both a page and an OBJR. Require
+    a single occurrence on a page and exactly one edge to its action across
+    all active definitions, including those outside the catalog.
+    """
+    if any(key == "/URI" for key, _ in pdf.Root.items()):
+        return []
+    links = []
+    for page in pdf.pages:
+        for annot in page.obj.get("/Annots", ()):
+            if annot.get("/Subtype") != qpdf_engine.Name.Link or "/A" not in annot:
                 continue
-            for child in items:
-                if getattr(child, "is_indirect", False):
-                    referenced[child.objgen] += 1
-                else:
-                    pending.append(child)
-    return referenced
+            action = annot.A
+            if (
+                not isinstance(action, qpdf_engine.Dictionary)
+                or action.get("/S") != qpdf_engine.Name.URI
+                or not isinstance(action.get("/URI"), qpdf_engine.String)
+            ):
+                continue
+            address = bytes(action.URI)
+            if b":" in address:
+                continue
+            _require(
+                annot.is_indirect
+                and action.is_indirect
+                and not {key for key, _ in annot.items()} & {"/Dest", "/AA"}
+                and {key for key, _ in action.items()} == {"/S", "/URI"}
+                and not action.S.is_indirect
+                and not action.URI.is_indirect
+                and 0 < len(address) <= 4096,
+                "unverified scheme-less link",
+            )
+            links.append(annot)
+    if links:
+        incoming = walk_references(pdf)
+        _require(
+            len({a.objgen for a in links}) == len(links)
+            and all(incoming[a.A.objgen] == 1 for a in links),
+            "shared scheme-less link action",
+        )
+    return links
+
+
+def project_link_clicks(pdf):
+    """Remove only proved clicks in a private source view for graph comparison."""
+    links = link_click_discards(pdf)
+    for annot in links:
+        del annot["/A"]
+    return len(links)
 
 
 def _parents(tree):
@@ -1115,6 +1168,15 @@ def _verify_placements(data, answer):
         source_rows, source_containers = _parents(src.Root.get("/StructTreeRoot"))
         saved_rows, saved_containers = _parents(dst.Root.get("/StructTreeRoot"))
         _require(len(saved_rows) <= 2048, "excessive saved parent tree")
+        if answer.static_loss is not None:
+            # A logical OBJR reaches the same annotation as the page.
+            # Compare the complete retained graph on both paths, including
+            # any /A on other links and every paragraph attribute.
+            count = answer.static_loss.discarded_link_actions
+            _require(
+                type(count) is int and count == project_link_clicks(src),
+                "wrong discarded link count",
+            )
         marks = _placement_marks(src, dst, source_rows, saved_rows)
         layer = _screen_layer(src, dst, answer.static_loss) if answer.static_loss else None
         holes, slots, original, metadata, artifacts, conflicts = _page_marks(
