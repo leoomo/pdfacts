@@ -20,6 +20,7 @@ import static_acceptance as gate  # noqa: E402
 
 from synthetic.builder import build  # noqa: E402
 from test_flatten_static import form  # noqa: E402
+from test_flatten_tagged import tagged  # noqa: E402
 
 ACTION = b"<< /S /JavaScript /JS (opaque-sentinel) >>"
 # A scheme-less address: direct bytes, no colon, any byte values allowed.
@@ -57,8 +58,8 @@ def test_a_scheme_less_link_stays_and_loses_its_click():
     assert result == snapshot(data) and data == build(link_form(), 1)
     loss = result.static_loss
     assert loss.discarded_link_actions == 1
-    # The existing count of all page links is retained: one web link on
-    # widget two's page and the now inert link here.
+    # The existing count of all page links is retained: the form's one
+    # link stays on the page, now without a click target.
     assert loss.retained_links == 1
     # The form's own widget JavaScript triggers are removed as ever; the
     # link contributes none.
@@ -170,6 +171,73 @@ def test_a_catalog_base_is_refused():
     o[1] = o[1].replace(b"/Pages", b"/URI << /Base (https://x.invalid/) >> /Pages")
     with pytest.raises(p.FlattenFailedError):
         snapshot(build(o, 1))
+
+
+def test_an_explicit_null_catalog_base_is_refused_at_the_navigation():
+    """A null value hides the key from a plain membership test; the base
+    check must still refuse the discard at the navigation check."""
+    o = link_form()
+    o[1] = o[1].replace(b"/Pages", b"/URI null /Pages")
+    with pytest.raises(p.FlattenFailedError, match="link address"):
+        snapshot(build(o, 1))
+
+
+def mixed_links():
+    o = link_form()
+    o[3] = o[3].replace(b"/Annots [5 0 R 18 0 R 6 0 R]", b"/Annots [5 0 R 18 0 R 6 0 R 20 0 R]")
+    o[20] = LINK + b" /A 21 0 R >>"
+    o[21] = b"<< /S /URI /URI (https://example.invalid/kept) >>"
+    return o
+
+
+def test_a_retained_click_alongside_the_removed_one():
+    """One scheme-less link and one web link: the removal is bound to its
+    precise edge while the web address survives untouched."""
+    data = build(mixed_links(), 1)
+    result = snapshot(data)
+    loss = result.static_loss
+    assert loss.retained_links == 2 and loss.discarded_link_actions == 1
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+        inert, kept = copy.pages[0].obj.get("/Annots", [])[:2]
+        assert bytes(kept.A.URI) == b"https://example.invalid/kept"
+        assert "/A" not in inert
+        assert not copy.get_warnings()
+    gate.verify_placements(data, result)
+
+
+def test_a_tagged_link_keeps_its_objr_and_loses_only_the_click():
+    """A retained link claimed by a structure OBJR loses just its click
+    action; the logical owner, the sibling link and the count stay."""
+    o = tagged()
+    o[13] = o[13].replace(b"/Rect", b"/A 61 0 R /Rect")
+    o[61] = b"<< /S /URI /URI (private-click\\200) >>"
+    data = build(o, 1)
+    result = snapshot(data)
+    loss = result.static_loss
+    assert loss.retained_links == 2 and loss.discarded_link_actions == 1
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+        tree = copy.Root.StructTreeRoot
+        link = copy.pages[0].obj.Annots[0]
+        assert link.Subtype == q.Name.Link and "/A" not in link
+        assert link.StructParent == 9 and bytes(link.Contents) == b"First"
+        assert tree.K.K[3].K.Obj.objgen == link.objgen
+        assert bytes(copy.pages[0].obj.Annots[1].Contents) == b"Second"
+        assert not copy.get_warnings()
+    gate.verify_placements(data, result)
+    with q.open(io.BytesIO(result.data), attempt_recovery=False) as raw:
+        gate.assert_no_discarded_survivor(raw)
+    assert b"private-click" not in result.data
+
+
+def test_the_gate_refuses_a_near_miss_instead_of_skipping_it():
+    """A scheme-less action that misses the profile is a refusal on the
+    gate's own read, never a silent skip."""
+    o = link_form()
+    o[19] = b"<< /S /URI /IsMap false /URI (" + ADDRESS + b") >>"
+    data = build(o, 1)
+    with q.open(io.BytesIO(data), attempt_recovery=False) as pdf:
+        with pytest.raises(gate.VerificationError, match="unverified scheme-less link"):
+            gate.link_click_discards(pdf)
 
 
 def test_a_tampered_action_survives_check():

@@ -3375,16 +3375,17 @@ ordinary calls unchanged.
   exclusive indirect URI action with exactly `/S` and `/URI`, naming a
   direct, nonempty address of at most 4,096 bytes that contains no colon,
   whatever the byte values. No catalog base, alternative destination,
-  additional action, chain or sharing is permitted, and the catalog must
-  declare no URI base. Exclusivity covers the complete graph: the action
-  object must have exactly one incoming edge, the link's own `/A`, so a
-  dormant alias anywhere in the file keeps the refusal. The bytes are
-  never decoded to infer a protocol, resolved or visited. The annotation
-  stays with every visible and structural attribute; only the `/A` entry
-  goes, so the link becomes inert like one without a target. Count each
-  removal once in `StaticLoss.discarded_link_actions` beside
-  `retained_links`, never above it, and verify the count against the
-  file. Other unsupported addresses and actions remain refusals.
+  additional action, chain or sharing is permitted — the catalog base
+  condition covers an explicit null entry too. Exclusivity covers the
+  complete graph: the action object must have exactly one incoming edge,
+  the link's own `/A`, so a dormant alias anywhere in the file keeps the
+  refusal. The bytes are never decoded to infer a protocol, resolved or
+  visited. The annotation stays with every visible and structural
+  attribute; only the `/A` entry goes, so the link becomes inert like one
+  without a target. Count each removal once in
+  `StaticLoss.discarded_link_actions` beside `retained_links`, never
+  above it, and verify the count against the file. Other unsupported
+  addresses and actions remain refusals.
 - Keep the existing printable ASCII addresses. For a non-ASCII address
   (#473, approved 2026-12-28), require a canonical UTF-8 host in NFC.
   Use dot-separated labels of 1 to 63 characters. Allow Latin uppercase

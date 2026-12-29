@@ -10,6 +10,7 @@ import pdfacts as p
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build
 from test_flatten_static_blank import snapshot
+from test_flatten_static_link_clicks import mixed_links
 from test_gate_static_acceptance import end_to_end, gate, sha
 from test_static_closed_parents import isolated
 from test_static_detached_layout import packed
@@ -117,8 +118,8 @@ def test_joint_disclosure_matches_reopened_copy(tmp_path, capsys, click):
     assert report["loss"]["discarded_link_actions"] == int(click)
 
 
-def test_swapped_click_receipts_cannot_pass_on_counts(monkeypatch):
-
+@pytest.mark.parametrize("make_form", [mixed_links, joint])
+def test_swapped_click_receipts_cannot_pass_on_counts(monkeypatch, make_form):
     write = QpdfDocument.write_flattened
 
     def change(*args):
@@ -132,7 +133,7 @@ def test_swapped_click_receipts_cannot_pass_on_counts(monkeypatch):
 
     monkeypatch.setattr(QpdfDocument, "write_flattened", change)
     with pytest.raises(p.FlattenFailedError):
-        snapshot(build(joint(), 1))
+        snapshot(build(make_form(), 1))
 
 
 @pytest.mark.parametrize(
