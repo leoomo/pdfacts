@@ -627,9 +627,10 @@ with pdfacts.open(result.data) as copy:
     preview = copy.pages[0].render(scale=2)
 ```
 
-Before distributing a saved static copy, you can [compare it with the
-original](https://github.com/leoomo/pdfacts/blob/bench/static-review/bench/README.md#review-one-static-copy) from a development
-checkout. This optional check compares display and print at four scales.
+From a development checkout you can [create a verified static copy or
+check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-create/bench/README.md#review-one-static-copy).
+The command compares display and print at four scales. With `--create` it
+writes a new file only after verification and never replaces an existing file.
 A successful write alone does not establish visual agreement.
 
 The counts cover terminal fields, widgets, verified blanks, alternate

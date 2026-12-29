@@ -353,7 +353,22 @@ users of libjpeg-turbo in that process.
 
 ### Review one static copy
 
-From the same locked development checkout that made the copy, run
+To create a separate PDF after all checks pass, choose a new filename in a
+trusted local directory and run
+
+```bash
+uv run --locked python bench/gates/static_review.py --create original.pdf static.pdf
+```
+
+The command stages the checked bytes in the destination directory, flushes
+and reads them back, then publishes the complete file with a hard link.
+Use a filesystem that supports hard links. An existing file or link at the
+destination prevents publication, even if it appeared during review. Keep
+the directory private. An interrupted process can leave a temporary file
+containing the document.
+
+To check an existing copy without writing anything, use the same locked
+development checkout that made it and omit `--create`.
 
 ```bash
 uv run --locked python bench/gates/static_review.py original.pdf static.pdf
@@ -361,27 +376,27 @@ uv run --locked python bench/gates/static_review.py original.pdf static.pdf
 
 Use trusted local files. Supply the exact input to `FlattenForms(mode="static")`
 first. If you filled the form before flattening, supply that saved, filled
-version. The second file must match the writer's output byte for byte.
-Even a later save that only changes metadata will fail this check. Neither
-PDF is modified. The command keeps its measurements in memory and has no
-output file, manifest, coverage score or effect on the fixed corpus.
+version. Read-only review requires a byte match with the current writer's
+output. Even a later save that only changes metadata will fail this check.
+The reviewer never opens the supplied copy in a PDF reader.
 
-The command repeats the static write and checks the reopened result,
-geometry, retained artwork, navigation and losses. It never opens the
-supplied copy in a PDF reader. After a byte match it uses the verified
-writer result and the same inert controls, blank checks, public rendering
-check and [regional comparisons](#the-form-snapshot-acceptance-gate) as
-the corpus gate. It runs display and print at 1, 1.5, 2 and 3 times the
-page size. No script runs and no link is followed.
+Both commands run the static writer in memory and check the reopened
+result, geometry, retained artwork, navigation and losses. They use the
+same inert controls, blank checks, public rendering check and
+[regional comparisons](#the-form-snapshot-acceptance-gate) as the corpus
+gate. They run display and print at 1, 1.5, 2 and 3 times the page size.
+No script runs and no link is followed. Neither command modifies the
+original, writes a receipt or affects the fixed corpus.
 
-- Exit 0 means the copy matched and all checks passed. Review the printed
-  loss counts and the original operation's detailed receipts. Check hidden
-  review information before sharing and proof overprint and screen-only
-  layers on the intended print path.
+- Exit 0 means the copy was created or matched and all checks passed.
+  Review the printed loss counts. For individual widget details, use the
+  [writer's receipts](../README.md#flattening-forms-development-branch-after-10). Check hidden review information before
+  sharing and proof overprint and screen-only layers on the intended print
+  path.
 - Exit 1 means a mismatch, a failed check or missing evidence. Treat any
   displayed counts as diagnostic. In particular, text edges can exceed the
   one-level RGB limit even with unchanged text drawing commands.
-- Exit 2 means the check could not run to completion. The original must
+- Exit 2 means the check or file operation could not finish. The original must
   support static flattening. Each regular file must fit in 64 MiB and
   each page must fit in 16 million pixels at 3x. These local review limits
   do not apply to the corpus gate.
