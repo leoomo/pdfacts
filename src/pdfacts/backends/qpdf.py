@@ -5554,7 +5554,7 @@ class _StaticCopy:
             _static_check(
                 self.storage.role(ref) == "element", "unverified static structure attribute"
             )
-            self._attributes(obj.get("/A"))
+            self._attributes(obj.get("/A"), element=obj, written=written[b"/A"])
         _static_check(
             not written.keys()
             & {
@@ -5670,7 +5670,51 @@ class _StaticCopy:
                 return False
         return True
 
-    def _attributes(self, attributes):
+    def _data_cell(self, cell):
+        # The logical walk has checked child membership and every /P backlink.
+        # Neither the structure root nor a remapped role can supply a table role.
+        roles = self.tags.tree.get("/RoleMap", {})
+
+        def matches(node, *names):
+            return (
+                node.objgen in self.tags.elements
+                and node.S in names
+                and not node.S.is_indirect
+                and str(node.S) not in roles
+            )
+
+        name = pikepdf.Name
+        if not matches(cell, name.TD) or not matches(cell.P, name.TR):
+            return False
+        parent = cell.P.P
+        if matches(parent, name.THead, name.TBody, name.TFoot):
+            parent = parent.P
+        return matches(parent, name.Table)
+
+    def _table_attribute(self, attr, keys, element, written):
+        if keys == {"/O", "/Summary"}:
+            return isinstance(attr.get("/Summary"), pikepdf.String)
+        if not keys <= {"/O", "/Scope", "/RowSpan", "/ColSpan"}:
+            return False
+        if not all(0 < (_integer(attr.get(k, 1)) or 0) <= 4096 for k in ("/RowSpan", "/ColSpan")):
+            return False
+        if "/Scope" in keys:
+            return attr.get("/Scope") in (pikepdf.Name.Row, pikepdf.Name.Column, pikepdf.Name.Both)
+        # Only a single direct dictionary may omit the header scope. Inspect
+        # the tokens too, since an indirect number resolves to a Python int.
+        return (
+            len(keys) > 1
+            and isinstance(written, dict)
+            and written.get(b"/O") == b"/Table"
+            and all(
+                isinstance(token, _RawNumber) and token.length <= 10
+                for key, token in written.items()
+                if key != b"/O"
+            )
+            and self._data_cell(element)
+        )
+
+    def _attributes(self, attributes, *, element=None, written=None):
         # Structure attributes use /A as well, but have no action semantics.
         if isinstance(attributes, pikepdf.Array):
             _static_check(0 < len(attributes) <= 16 and not attributes.is_indirect)
@@ -5685,14 +5729,7 @@ class _StaticCopy:
                 attr.get("/O") == pikepdf.Name.Layout
                 and self._layout(attr, keys)
                 or attr.get("/O") == pikepdf.Name.Table
-                and keys == {"/O", "/Summary"}
-                and isinstance(attr.get("/Summary"), pikepdf.String)
-                or attr.get("/O") == pikepdf.Name.Table
-                and keys <= {"/O", "/Scope", "/RowSpan", "/ColSpan"}
-                and attr.get("/Scope") in (pikepdf.Name.Row, pikepdf.Name.Column, pikepdf.Name.Both)
-                and all(
-                    0 < (_integer(attr.get(k, 1)) or 0) <= 4096 for k in ("/RowSpan", "/ColSpan")
-                ),
+                and self._table_attribute(attr, keys, element, written),
                 "unverified static structure attribute",
             )
 

@@ -3316,6 +3316,21 @@ bounded sequence of saves. Only static copies use these rules.
   contains the current snapshot and does not preserve revision history.
   Keep the original for that history. A failure returns no copy.
 
+### Data cell spans in static copies
+
+On the post-1.0 branch (#607), a logical table data cell can retain
+a single direct `/A` dictionary with a literal `/O /Table` and one or
+both of `/RowSpan` and `/ColSpan`. Require direct integers from 1 through
+4,096 with at most ten bytes per token. No other entries are allowed
+in this form of the dictionary.
+
+Verify the `TD` element under a `TR` in a `Table`. One intervening
+`THead`, `TBody` or `TFoot` between row and table is allowed. Each role
+must be direct and unmapped. Verify logical children and backlinks,
+then compare the structure and original spans again after reopening.
+Do not infer a header scope, fill in missing dimensions or repair a
+table. Existing scoped and summary attributes keep their own checks.
+
 ### Navigation and marked content in static copies
 
 The post-1.0 draft (#393) extends the [static field and page

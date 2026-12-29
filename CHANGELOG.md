@@ -8,6 +8,9 @@ may break callers.
 
 ### Added
 
+- Static form copies preserve verified row and column spans on tagged
+  data cells without adding a header scope (#607).
+
 - Static form copies can draw missing Off outlines on verified DeviceCMYK
   transparency pages (#593). `StaticLoss.cmyk_hairlines` lists the input
   positions that need line width and separation checks before printing.
