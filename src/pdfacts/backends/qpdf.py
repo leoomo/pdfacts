@@ -4679,7 +4679,7 @@ class _StaticStorage:
 
     def __init__(self, pdf, data, compressed, tags, page_refs, table):
         self.pdf = pdf
-        self.raw = _RawObjects(pdf, data, compressed)
+        self.raw = _RawObjects(pdf, data, compressed, table=table)
         self.tags = tags
         self.roles = None
         # A spaced colourant is provisional until a checked resource consumes
@@ -16388,9 +16388,10 @@ class _RawObjects:
     """Raw unparsed dictionaries of the objects of a `written_as` walk.
 
     Lives for one clean walk view (shared by a session's walks on that clean
-    view, else one top-level walk): holds the file's bytes, the xref table of
-    that view on first need, the parsed raw dict of each object read (at most
-    4096) and one object stream's decompressed bytes at a time. Nothing
+    view, else one top-level walk). Static storage supplies the table it
+    already read from this view for the original bytes. Other readers get
+    the table on first need. This reader also holds the file's bytes, up to
+    4096 raw values and one object stream's decompressed bytes at a time. Nothing
     is kept on QpdfDocument and QPDF's resolved objects are never unparse()'d
     to learn what the file wrote.
     """
@@ -16405,11 +16406,18 @@ class _RawObjects:
         "_objstm_prechecked",
     )
 
-    def __init__(self, view: pikepdf.Pdf, data: bytes, compressed: frozenset[int]) -> None:
+    def __init__(
+        self,
+        view: pikepdf.Pdf,
+        data: bytes,
+        compressed: frozenset[int],
+        *,
+        table: Mapping[tuple[int, int], pikepdf.XrefEntry] | None = None,
+    ) -> None:
         self.view = view
         self.data = data
         self.compressed = compressed
-        self._table: dict | None = None
+        self._table = table
         self._dicts: dict[tuple[int, int], dict] = {}
         # (object stream number, decompressed bytes, /First, numbers, offsets)
         self._objstm: tuple[int, bytes, int, list[int], list[int]] | None = None
