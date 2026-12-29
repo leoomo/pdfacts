@@ -214,6 +214,10 @@ saving, which makes it the hardest of the planned write features. A one-page
 note that shows how it can be added by adding modules only is written in M5b:
 [docs/design/form-filling.md](design/form-filling.md).
 
+The post-1.0 [static flattening audit](design/static-flattening.md)
+traces a form copy through planning, writing, reopening and offline
+verification. It identifies which checks share a reader.
+
 ## Saving
 
 Not built yet; this is the rule a write feature that needs it will follow. A
