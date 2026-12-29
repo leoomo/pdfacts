@@ -102,8 +102,15 @@ def _visual_hint(visual: dict) -> str | None:
 
 def _warnings(totals: dict) -> Iterator[str]:
     loss = totals["loss"]
-    if totals["actions"]["focus"]:
-        yield "A focus script was removed. Check the saved view before sharing."
+    actions = totals["actions"]
+    if actions["scripts"] or loss["field_actions"] or loss["discarded_document_scripts"]:
+        focus = "A focus script was removed. " if actions["focus"] else ""
+        yield focus + "Scripts did not run. Check the saved view against the intended values."
+    if loss["unlinked_widgets"]:
+        yield (
+            "The original has widgets outside the reading order. "
+            "Check the copy with the intended assistive reader."
+        )
     if loss["retained_embedded_files"]:
         yield "Recipients can access attachments. Check them separately before sharing."
     if loss["discarded_parent_entries"]:

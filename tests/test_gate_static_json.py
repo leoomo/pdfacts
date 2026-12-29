@@ -9,10 +9,14 @@ import pdfacts as p
 from synthetic.builder import build
 from synthetic.encryption import encrypt
 from test_flatten_static import form
-from test_gate_static_review import gate, never_render, pair, review
+from test_gate_static_review import check, gate, never_render, pair, review
 from test_static_logical_artifacts import encode
+from test_static_marked import linked
+from test_static_pipeline import nested
+from test_static_reset_interactions import controls
 from test_static_rgb_text import saved
 from test_static_tagged_colour import combined
+from test_static_visibility import click
 
 
 def invoke(capsys, paths, status, *, create=False):
@@ -56,6 +60,7 @@ def test_create_and_verify_match_except_for_publication(tmp_path, capsys):
     assert result["loss"]["logical_artifacts"] == result["loss"]["cmyk_hairlines"] == 1
     assert result["actions"] == dict(scripts=1, focus=1, hide=0, steps=0, reset=0, exclusions=0)
     assert len(result["warnings"]) == 3
+    assert sum("Scripts did not run" in w for w in result["warnings"]) == 1
     for term in ("focus script", "Readers may skip", "separations"):
         assert any(term in warning for warning in result["warnings"])
     assert [(row["view"], row["scale"]) for row in result["regions"]] == [
@@ -191,3 +196,55 @@ def test_invalid_disclosure_prevents_publication(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(gate, "run_mode", invalid)
     assert invoke(capsys, (source, target), 2, create=True)["reason"] == "internal_error"
     assert not target.exists()
+
+
+def unlinked_form(scripts):
+    o = nested()
+    o[5] = o[5].replace(b"/AA << /K 10 0 R >>", b"")
+    if not scripts:
+        o[12] = o[12].replace(b"/AA << /K 10 0 R /F 11 0 R >>", b"")
+        del o[10], o[11]
+    return o
+
+
+def reset_with_optional_script(script):
+    o = controls()
+    o[6] = o[6].replace(b"/AA << /F 12 0 R >>", b"")
+    del o[12]
+    if not script:
+        o[21] = o[21].replace(b"/JavaScript 50 0 R", b"")
+        del o[50], o[51]
+    return o
+
+
+@pytest.mark.parametrize(
+    "drawing,widgets,fields,documents,unlinked",
+    [
+        (form(False), 0, 0, 0, 0),
+        (click(form(False)), 0, 0, 0, 0),
+        (form(), 3, 0, 0, 0),
+        (linked(), 1, 2, 0, 0),
+        (nested(), 1, 2, 0, 3),
+        (unlinked_form(False), 0, 0, 0, 3),
+        (unlinked_form(True), 0, 2, 0, 3),
+        (reset_with_optional_script(False), 0, 0, 0, 0),
+        (reset_with_optional_script(True), 0, 0, 1, 0),
+    ],
+)
+def test_saved_view_and_reading_order_warnings(
+    tmp_path, capsys, drawing, widgets, fields, documents, unlinked
+):
+    paths = pair(tmp_path, build(drawing, 1))
+    result = invoke(capsys, paths, 0)
+    assert result["actions"]["scripts"] == widgets
+    assert result["loss"]["field_actions"] == fields
+    assert result["loss"]["discarded_document_scripts"] == documents
+    assert result["loss"]["unlinked_widgets"] == unlinked
+    warnings = result["warnings"]
+    assert sum("Scripts did not run" in w for w in warnings) == bool(widgets or fields or documents)
+    assert sum("widgets outside the reading order" in w for w in warnings) == bool(unlinked)
+    assert not any("focus script" in w for w in warnings)
+    text = check(paths, capsys, 0)
+    assert all(text.splitlines().count(w) == 1 for w in warnings)
+    assert text.count("Scripts did not run") == bool(widgets or fields or documents)
+    assert text.count("widgets outside the reading order") == bool(unlinked)

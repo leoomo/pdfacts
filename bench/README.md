@@ -393,6 +393,12 @@ original, writes a receipt file or affects the fixed corpus.
   [writer's receipts](../README.md#flattening-forms-development-branch-after-10).
   Check hidden review information and retained attachments before sharing.
   The command counts attachments without opening or assessing their contents.
+  When widget, field or document scripts were removed, the command warns
+  once to check the saved appearance against the intended values. The same
+  warning identifies a removed focus script. A reset or visibility action
+  alone does not trigger a script warning. A nonzero `unlinked_widgets`
+  count means the original had widgets outside its logical reading order.
+  Check whether assistive software can read their content in the copy.
   A nonzero `logical_artifacts` count warns that readers may skip text
   even though the structure tree gives it a reading position.
   A nonzero `detached_layout_paragraphs` count warns that readers may
