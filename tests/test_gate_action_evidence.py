@@ -8,6 +8,7 @@ from synthetic.builder import build
 from test_flatten_static import form
 from test_gate_static_acceptance import gate
 from test_static_navigation import navigation
+from test_static_pipeline import nested
 from test_static_text_events import shared_events
 
 
@@ -126,154 +127,75 @@ def test_an_action_tree_without_a_trigger_stays_detached():
     assert record["chained"]
 
 
-def _hide_page_and_unbound_actions(content, drop_written_in=()):
-    """Simulate the shared reader omitting page events and definitions.
-
-    The library and the gate read the same active content; the audit's
-    blind spot was a reader whose omission removes both the trigger and
-    the action it names. Indices shift to keep every reference valid."""
+def _tampered_apply(monkeypatch, tamper):
+    """The audit's harness: both returned answers carry the injection, the
+    library has already verified the honest bytes, and the shared reader
+    omits the injected entries. No structural patch fakes the library."""
     from dataclasses import replace
 
-    if not isinstance(content.actions, tuple):
-        return content
-    drop = {t.action for t in content.triggers if t.place == "page" and t.event == b"O"}
-    drop |= {i for i, action in enumerate(content.actions) if action.written_in in drop_written_in}
-    if not drop:
-        return content
-    keep = [i for i in range(len(content.actions)) if i not in drop]
-    remap = {old: new for new, old in enumerate(keep)}
-    return replace(
-        content,
-        actions=tuple(content.actions[i] for i in keep),
-        triggers=tuple(
-            replace(t, action=remap[t.action]) for t in content.triggers if t.action not in drop
-        ),
-        sequences=tuple(tuple(remap[i] for i in seq if i not in drop) for seq in content.sequences),
-    )
-
-
-def _resave(data, tamper=None):
-    """One deterministic resave of the copy, with an optional page edit.
-
-    The tamper returns where it hung the injected definition, so the
-    reader simulation can hide exactly the objects the saved file gives
-    them (saving renumbers)."""
     import pikepdf as q
 
-    with q.open(io.BytesIO(data), attempt_recovery=False) as copy:
-        find = tamper(copy) if tamper is not None else None
-        out = io.BytesIO()
-        copy.save(
-            out,
-            object_stream_mode=q.ObjectStreamMode.disable,
-            deterministic_id=True,
-            fix_metadata_version=False,
-            compress_streams=False,
-            stream_decode_level=q.StreamDecodeLevel.none,
-        )
-    if find is None:
-        return out.getvalue(), ()
-    with q.open(io.BytesIO(out.getvalue()), attempt_recovery=False) as saved:
-        return out.getvalue(), tuple(find(saved))
+    from pdfacts.edit.session import EditSession
+
+    apply = EditSession.apply
+
+    def changed_apply(self):
+        result = apply(self)
+        with q.open(io.BytesIO(result.data), attempt_recovery=False) as copy:
+            tamper(copy)
+            out = io.BytesIO()
+            copy.save(
+                out,
+                object_stream_mode=q.ObjectStreamMode.disable,
+                deterministic_id=True,
+                fix_metadata_version=False,
+                compress_streams=False,
+                stream_decode_level=q.StreamDecodeLevel.none,
+            )
+        return replace(result, data=out.getvalue())
+
+    monkeypatch.setattr(EditSession, "apply", changed_apply)
 
 
-def _injected(monkeypatch, page_tamper, injected=()):
-    """Run the writer with a byte injection the library cannot see.
-
-    The audit's premise: the writer returned a copy it believed clean, the
-    shared reader omitted the injected entry, and the library's own checks
-    passed. The structural reopen is answered with the honest navigation,
-    so the gate's structural stage faces the tampered bytes alone."""
+def _hidden_page_events(monkeypatch, drop_actions):
+    """The shared reader omits every page open/close event, and — in the
+    audit's last row — the action each one names; indices shift to stay
+    valid."""
     from dataclasses import replace
 
     from pdfacts.backends.qpdf import QpdfDocument
 
-    data = build(form(), 1)
-    write = QpdfDocument.write_flattened
-    captured = {}
-
-    def probe_write(*args):
-        result = write(*args)
-        captured["written"] = result
-        return result
-
-    monkeypatch.setattr(QpdfDocument, "write_flattened", probe_write)
-    probe = gate.pdfacts.EditSession(data).add(gate.pdfacts.FlattenForms(mode="static")).apply()
-    with gate.pdfacts.open(probe.data) as doc, doc._access() as access:
-        honest_navigation = access.verify_flattened(
-            tuple((p.ref.object_number, p.ref.generation) for p in doc.pages),
-            captured["written"],
-        )
-
     active = QpdfDocument.active_content
-
-    state = {"injected": (), "tampered": None}
-
-    def changed_reopen(self, pages, written):
-        return honest_navigation
-
-    def changed_write(*args):
-        answer = write(*args)
-        saved, injected = _resave(answer.data, page_tamper)
-        state["injected"] = injected
-        state["tampered"] = saved
-        return replace(answer, data=saved)
 
     def changed_reader(self):
         content = active(self)
-        # Only the copy the writer returned carries the injection; the
-        # input's own read stays exactly as the reader saw it.
-        if getattr(self, "_data", None) != state["tampered"]:
-            return content
         if not isinstance(content.actions, tuple):
             return content
-        # The reader omits the page event and every definition the saved
-        # file gave the injection, keeping every index valid.
-        drop = {t.action for t in content.triggers if t.place == "page" and t.event == b"O"}
-        drop |= {
-            i for i, action in enumerate(content.actions) if action.written_in in state["injected"]
-        }
+        drop = {t.action for t in content.triggers if t.place == "page"}
+        drop = drop if drop_actions else set()
+        triggers = tuple(t for t in content.triggers if t.place != "page")
         if not drop:
-            return content
+            return replace(content, triggers=triggers)
         keep = [i for i in range(len(content.actions)) if i not in drop]
         remap = {old: new for new, old in enumerate(keep)}
-        # Sequences that only named dropped actions disappear; the surviving
-        # actions' /Next indexes shift with them.
-        kept_sequences = [
-            (old, tuple(remap[i] for i in seq if i not in drop))
-            for old, seq in enumerate(content.sequences)
-        ]
-        kept_sequences = [(old, seq) for old, seq in kept_sequences if seq]
-        seq_remap = {old: new for new, (old, _seq) in enumerate(kept_sequences)}
+        sequences = [tuple(remap[i] for i in seq if i not in drop) for seq in content.sequences]
         return replace(
             content,
-            actions=tuple(
-                replace(a, next=seq_remap[a.next])
-                if a.next is not None and a.next in seq_remap
-                else a
-                for a in (content.actions[i] for i in keep)
-            ),
+            actions=tuple(content.actions[i] for i in keep),
             triggers=tuple(
-                replace(t, action=remap[t.action]) for t in content.triggers if t.action not in drop
+                replace(t, action=remap[t.action]) for t in triggers if t.action not in drop
             ),
-            sequences=tuple(seq for _old, seq in kept_sequences),
+            sequences=tuple(seq for seq in sequences if seq),
         )
 
-    monkeypatch.setattr(QpdfDocument, "write_flattened", changed_write)
     monkeypatch.setattr(QpdfDocument, "active_content", changed_reader)
-    monkeypatch.setattr(QpdfDocument, "verify_flattened", changed_reopen)
-    return data
 
 
-def test_a_simultaneous_page_script_omission_fails_before_rendering(monkeypatch):
-    """The audit reproduced this on the audit branch: a page open script
-    injected into both returned copies, with its trigger and its action
-    hidden from the shared reader, passed every structural check and was
-    caught only by the inert rendering control. The raw scan rejects the
-    copy inside verify_success, before any rendering control is built."""
+@pytest.fixture
+def page_script():
     import pikepdf as q
 
-    def page_script(copy):
+    def tamper(copy):
         copy.pages[0].obj["/AA"] = copy.make_indirect(
             q.Dictionary(
                 {
@@ -284,138 +206,172 @@ def test_a_simultaneous_page_script_omission_fails_before_rendering(monkeypatch)
             )
         )
 
-    data = _injected(monkeypatch, page_script)
+    return tamper
+
+
+def test_the_simultaneous_omission_is_refused_before_rendering(monkeypatch, page_script):
+    """The audit's reproduction: a page open script in both returned
+    answers, with its trigger and its action missing from the shared
+    reader, passed every structural check. The raw scan rejects the copy
+    inside verify_success, before any rendering control is built."""
+    data = build(form(), 1)
     record = gate.run_mode(data, "static")
-    # The write succeeded twice; the rejection is structural and names the
-    # entry. No rendering control ran to find it. The scan stops at its
-    # first finding: the injected entry is both an /AA and a script.
+    assert record["outcome"] == "success" and record["verifications"] == []
+    _tampered_apply(monkeypatch, page_script)
+    _hidden_page_events(monkeypatch, drop_actions=True)
+    record = gate.run_mode(data, "static")
     assert record["outcome"] == "success"
-    assert record["verifications"] == [pytest.approx(record["verifications"][0])]
+    assert len(record["verifications"]) == 1
     assert record["verifications"][0] in (
         "the static copy holds an additional-action entry",
         "the static copy holds JavaScript",
     )
 
 
-def test_an_unmodified_reader_refuses_the_injected_script(monkeypatch):
-    """Control: the same injection under the unmodified reader is refused
-    while the writer runs, so the new scan never replaces that path."""
-    from dataclasses import replace
+@pytest.mark.parametrize(
+    ("omission", "drop_actions"),
+    [
+        ("reader intact", False),
+        ("page triggers hidden", False),
+        ("trigger and action hidden", True),
+    ],
+)
+def test_the_omission_ladder_matches_the_audit(monkeypatch, page_script, omission, drop_actions):
+    """The three audit rows: the unmodified reader refuses while the
+    writer runs, hiding only the trigger leaves the action unbound, and
+    hiding both lets the scan speak."""
+    data = build(form(), 1)
+    _tampered_apply(monkeypatch, page_script)
+    if omission != "reader intact":
+        _hidden_page_events(monkeypatch, drop_actions=drop_actions)
+        record = gate.run_mode(data, "static")
+        if omission == "page triggers hidden":
+            assert record["verifications"] == ["the copy holds an action no trigger reaches"]
+        else:
+            assert len(record["verifications"]) == 1
+            assert record["verifications"][0].startswith("the static copy holds")
+    else:
+        record = gate.run_mode(data, "static")
+        assert record["verifications"] == ["the static copy holds JavaScript"]
 
+
+def test_verified_roles_and_an_unchanged_resave_pass_the_scan():
+    """The verified roles pass with zero verifications, and a resave of
+    the copy passes the raw scan with the same action count."""
     import pikepdf as q
 
-    from pdfacts.backends.qpdf import QpdfDocument
-
-    def page_script(copy):
-        copy.pages[0].obj["/AA"] = copy.make_indirect(
-            q.Dictionary(
-                {
-                    "/O": copy.make_indirect(
-                        q.Dictionary({"/S": q.Name.JavaScript, "/JS": q.String("opaque-sentinel")})
-                    )
-                }
-            )
-        )
-
-    write = QpdfDocument.write_flattened
-
-    def changed_write(*args):
-        answer = write(*args)
-        saved, _ = _resave(answer.data, page_script)
-        return replace(answer, data=saved)
-
-    monkeypatch.setattr(QpdfDocument, "write_flattened", changed_write)
-    record = gate.run_mode(build(form(), 1), "static")
-    assert record["outcome"] == "refused"
-    assert "unaccounted field or action" in record["detail"]
-
-
-def test_a_detached_definition_hidden_from_the_reader_is_refused(monkeypatch):
-    """A detached action definition outside the reachable page graph, with
-    the reader omitting it, is caught by the raw scan."""
-    import pikepdf as q
-
-    def dormant(copy):
-        page = copy.pages[0].obj
-        jump = copy.make_indirect(
-            q.Dictionary({"/S": q.Name.GoTo, "/D": q.Array([page, q.Name.Fit])})
-        )
-        page["/Meta"] = jump
-        return lambda saved: [saved.pages[0].obj["/Meta"].objgen]
-
-    data = _injected(monkeypatch, dormant)
-    record = gate.run_mode(data, "static")
-    assert record["outcome"] == "success"
-    assert record["verifications"] == ["the static copy holds a detached action"]
-
-
-def test_a_page_level_next_is_not_a_bookmark_sibling(monkeypatch):
-    """A chain of two detached jumps, with the reader omitting both, is
-    refused by the raw scan before any rendering control is built."""
-    import pikepdf as q
-
-    def chain(copy):
-        page = copy.pages[0].obj
-        jump = copy.make_indirect(
-            q.Dictionary({"/S": q.Name.GoTo, "/D": q.Array([page, q.Name.Fit])})
-        )
-        follower = copy.make_indirect(
-            q.Dictionary({"/S": q.Name.GoTo, "/D": q.Array([page, q.Name.Fit])})
-        )
-        jump["/Next"] = follower
-        page["/Meta"] = jump
-        return lambda saved: [
-            saved.pages[0].obj["/Meta"].objgen,
-            saved.pages[0].obj["/Meta"]["/Next"].objgen,
-        ]
-
-    data = _injected(monkeypatch, chain)
-    record = gate.run_mode(data, "static")
-    assert record["verifications"] == ["the static copy holds a detached action"]
-
-
-def test_an_action_chain_edge_is_not_a_bookmark_sibling(monkeypatch):
-    """A /Next edge on an action dictionary is a chain, never a bookmark
-    sibling; the scan names it before the definition it points to."""
-    import pikepdf as q
-
-    def chain(copy):
-        page = copy.pages[0].obj
-        follower = copy.make_indirect(
-            q.Dictionary({"/S": q.Name.GoTo, "/D": q.Array([page, q.Name.Fit])})
-        )
-        head = q.Dictionary(
-            {"/Next": follower, "/S": q.Name.GoTo, "/D": q.Array([page, q.Name.Fit])}
-        )
-        page["/Meta"] = copy.make_indirect(head)
-        return lambda saved: [
-            saved.pages[0].obj["/Meta"].objgen,
-            saved.pages[0].obj["/Meta"]["/Next"].objgen,
-        ]
-
-    data = _injected(monkeypatch, chain)
-    record = gate.run_mode(data, "static")
-    # The scan stops at its first finding: the chain head is both a
-    # detached definition and the /Next edge the roles do not name.
-    assert len(record["verifications"]) == 1
-    assert record["verifications"][0] in (
-        "the static copy holds a detached action",
-        "the static copy holds an unexpected /Next",
-    )
-
-
-def test_an_unchanged_resave_and_verified_roles_still_pass():
-    """Controls: an honest copy, its unchanged resave, a retained opening
-    view and structure attribute dictionaries all pass the scan."""
     from test_flatten_tagged import tagged
     from test_static_appearances import linked_pair
     from test_static_navigation import navigation
 
-    for maker in (form, navigation, tagged, linked_pair):
+    for maker in (form, navigation, nested, tagged, linked_pair):
         record = gate.run_mode(build(maker(), 1), "static")
         assert record["outcome"] == "success", (maker, record["verifications"])
         assert record["verifications"] == []
-        resaved, _ = _resave(record["_data"])
-        with gate.qpdf_engine.open(io.BytesIO(resaved), attempt_recovery=False) as raw:
-            count = gate.verify_copy_actions(raw)
+        with q.open(io.BytesIO(record["_data"]), attempt_recovery=False) as copy:
+            count = gate.verify_copy_actions(copy)
         assert count == gate.action_inventory(record["_data"])["actions"]
+
+
+@pytest.mark.parametrize(
+    ("label", "extra", "page_annots"),
+    [
+        ("direct entry control", {4: b"<< /AA << >> >>"}, False),
+        ("indirect array child", {4: b"[<< /AA << >> >>]"}, False),
+        ("direct array child", {4: b"<< /Extra [<< /AA << >> >>] >>"}, False),
+        (
+            "unowned role shape",
+            {4: b"<< /S /GoTo /D [3 0 R /Fit] /P 3 0 R >>"},
+            False,
+        ),
+        (
+            "link shape outside pages",
+            {4: b"<< /Subtype /Link /A 5 0 R >>", 5: b"<< /S /GoTo /D [3 0 R /Fit] >>"},
+            False,
+        ),
+        ("typed unrecognized action", {4: b"<< /Type /Action /S /Trans >>"}, False),
+        (
+            "extra owner of a jump",
+            {
+                4: b"<< /Subtype /Link /A 5 0 R /Rect [0 0 10 10] >>",
+                5: b"<< /S /GoTo /D [3 0 R /Fit] >>",
+                6: b"<< /Alias 5 0 R >>",
+            },
+            True,
+        ),
+        (
+            "alias through a nested container",
+            {
+                4: b"<< /Subtype /Link /A 5 0 R /Rect [0 0 10 10] >>",
+                5: b"<< /S /GoTo /D [3 0 R /Fit] >>",
+                6: b"<< /Deep [<< /X 5 0 R >>] >>",
+            },
+            True,
+        ),
+    ],
+)
+def test_the_scan_refuses_unowned_definitions(label, extra, page_annots):
+    """Byte-built definitions the roles do not own: additional actions in
+    direct entries, arrays and nested containers; a detached jump with a
+    parent shape; a link shape off the pages; a typed transition; and an
+    action a second key or container also names."""
+    annots = b"/Annots [4 0 R] " if page_annots else b""
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            3: b"<< /Type /Page /Parent 2 0 R " + annots + b"/Resources << >>"
+            b" /MediaBox [0 0 100 100] >>",
+            **extra,
+        },
+        1,
+    )
+    with gate.qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as copy:
+        with pytest.raises(gate.VerificationError):
+            gate.verify_copy_actions(copy)
+        assert not copy.get_warnings()
+
+
+def test_the_scan_decodes_nothing_and_accepts_null_like_values():
+    """A string that spells null is a string, a name is a name, and a
+    stream is never read: the scan accepts all three and adds no QPDF
+    warning."""
+    from synthetic.builder import stream
+
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /Extra (null) /Other /null >>",
+            2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            3: b"<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 100 100] >>",
+            4: stream(b"ab", b"/Filter /FlateDecode"),
+        },
+        1,
+    )
+    with gate.qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as copy:
+        assert gate.verify_copy_actions(copy) == 0
+        assert not copy.get_warnings()
+
+
+def test_a_page_listed_link_control_passes_with_its_single_action():
+    """The smallest honest copy with a retained jump: the link is listed
+    on one page and its action has one incoming edge."""
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            3: b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /Resources << >>"
+            b" /MediaBox [0 0 100 100] >>",
+            4: b"<< /Subtype /Link /A 5 0 R /Rect [0 0 10 10] >>",
+            5: b"<< /S /GoTo /D [3 0 R /Fit] >>",
+        },
+        1,
+    )
+    with gate.qpdf_engine.open(
+        io.BytesIO(data), inherit_page_attributes=False, attempt_recovery=False
+    ) as copy:
+        assert gate.verify_copy_actions(copy) == 1
+        assert not copy.get_warnings()
