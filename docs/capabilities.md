@@ -761,78 +761,81 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-29 the post-1.0 development branch at `1dc0c96e` (#598)
+On 2026-12-29 the post-1.0 development branch at `57019402` (#619)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
 widgets. The other 42 comprise 14 encrypted files and 28 without
 fields. Constructed tests and modified inputs contribute no successes.
 
-| Call | At #389 | At #588 | At #598 | Share of 62 at #598 |
+| Call | At #389 | At #598 | At #619 | Share of 62 at #619 |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 20 | 20 | 20 | 32.3% |
 | Explicit strict | 20 | 20 | 20 | 32.3% |
 | Compatible | 21 | 21 | 21 | 33.9% |
-| Static | 4 | 48 | 49 | 79.0% |
-| At least one call | 24 | 49 | 50 | 80.6% |
+| Static | 4 | 49 | 50 | 80.6% |
+| At least one call | 24 | 50 | 51 | 82.3% |
 
 Default, strict and compatible kept every output hash and refusal
 detail from #389. Static kept all four earlier output hashes.
-Of the 50 distinct successes, 19 worked in every mode, 29 only in
+Of the 51 distinct successes, 19 worked in every mode, 30 only in
 static, one in all modes except static and one in compatible and static.
-Compared with #588, all 109 successful calls kept their output hashes.
-One more original passed in static mode. On its single page, the
-writer removed a private focus event, drew seven missing Off outlines
-on a DeviceCMYK transparency group and preserved a conflict in the
-reading order. The copy retained its attachment, link
-and six bookmarks. All eight display and print comparisons were exact.
+The 110 successful calls before integration kept their output hashes.
+
+One more eight-page original passed in static mode. The copy kept all
+six listed link annotations and their reading positions. Three lost
+their click actions because the stored addresses lacked a scheme.
+The writer neither inferred a destination nor visited one. Address
+text may still be visible. Two independent parent index entries were
+removed with two empty title records and one unlisted link. One
+paragraph kept its layout outside the reading order. An assistive
+reader may skip it.
 
 The [single-copy review](../bench/README.md#review-one-static-copy)
-also verified the new result in a separate run.
-It warned about the lost focus behaviour, the reading conflict,
-the retained attachment and the need to check print separations.
+independently reproduced the 50 static outputs. Their page counts,
+loss counts and comparisons in both views agreed with the batch run.
 
 Each mode makes a different commitment about artwork and interaction.
 A caller must choose which losses it accepts.
 
 ### Display and print
 
-All 110 successful calls repeated deterministically and reopened with
+All 111 successful calls repeated deterministically and reopened with
 the original page geometry and no remaining form or widgets. The gate
-compared 50 pairs of inert controls and checked the public RGB renderer
-on 69 distinct outputs. The ordinary modes retain one known discrepancy
+compared 51 pairs of inert controls and checked the public RGB renderer
+on 70 distinct outputs. The ordinary modes retain one known discrepancy
 in saved artwork. Its eight observations cover four scales and two views
 of one input, with a peak channel change of 84.
 
-The 49 static copies contain 196 pages. Display and PDFium print
+The 50 static copies contain 204 pages. Display and PDFium print
 comparisons gave the same totals below, counted once per view.
 The largest static change was one RGB channel level out of 255.
 
 | Scale | Pixels per view | Changed in saved artwork | Changed in generated outlines | Changed in blank or shared regions | Changed outside widgets |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 98,367,416 | 63 | 0 | 0 | 0 |
-| 1.5 | 221,090,562 | 1,692 | 0 | 0 | 0 |
-| 2 | 393,131,323 | 1,765 | 24 | 0 | 0 |
-| 3 | 884,301,838 | 4,273 | 289 | 0 | 0 |
+| 1 | 102,382,072 | 73 | 0 | 0 | 0 |
+| 1.5 | 230,113,434 | 1,705 | 0 | 0 | 0 |
+| 2 | 409,176,475 | 1,765 | 24 | 0 | 0 |
+| 3 | 920,393,326 | 4,413 | 289 | 0 | 0 |
 
-Hiding the 739 verified omissions in 20 separate input controls changed
+Hiding the 917 verified omissions in 21 separate input controls changed
 no pixels in either view. Four screen-only placements use a layer that
 a printer or viewer may ignore. These measurements cover the pinned
 renderer. Check the intended print path before distribution.
 
 ### What the static receipts recorded
 
-The copies removed 3,983 terminal fields and 4,481 widgets. They
-retained 56 links and 307 bookmarks. A total of 837 widgets had no
+The copies removed 4,194 terminal fields and 4,716 widgets. They
+retained 62 links and 327 bookmarks. A total of 837 widgets had no
 logical position on tagged pages. The copies preserve that limitation.
 
 - The writer generated 170 checkbox outlines and added a Form subtype
-  to eight nonpainting markers and one drawing of a single space.
+  to nine nonpainting markers and one drawing of a single space.
   Four overlapping markers retained separate drawing calls. A saved
   appearance can differ from a stored value. The gate checks the saved
   drawing.
-- The copies lost 3,490 live alternate names, 38 separate field
-  triggers and 444 widget script triggers, including one focus event.
+- The copies lost 3,701 live alternate names, 38 separate field
+  triggers and 519 widget script triggers, including one focus event.
   Eleven click bindings lost 34 hide or show instructions. Twelve
   reset clicks with a total of 512 field exclusions and one document
   script were removed. The saved view can differ from a view after
@@ -856,7 +859,7 @@ logical position on tagged pages. The copies preserve that limitation.
 
 ### Limits on this corpus
 
-Static mode refused 13 eligible originals. The first reason reported
+Static mode refused 12 eligible originals. The first reason reported
 for each falls into one of these groups.
 
 | First static refusal | Originals |
@@ -869,9 +872,8 @@ for each falls into one of these groups.
 | No matching normal checkbox appearance | 1 |
 | Hidden widget | 1 |
 | Locked widget | 1 |
-| Unclaimed structure parent entry | 1 |
 
-All four calls refused 12 eligible originals. Nine distinct inputs
+All four calls refused 11 eligible originals. Nine distinct inputs
 meet independent exclusion conditions under the current rules. Three
 have usage rights signatures, two have empty signature fields, two
 exceed object or cross-reference limits, one has locked widgets and
@@ -881,14 +883,13 @@ signature dictionaries with contents and byte ranges. This inventory
 does not validate the signatures. Two of those forms also contain XFA.
 The first refusal can occur earlier in planning.
 
-Even if all three other inputs passed, the ceiling under those exclusions
+Even if both remaining inputs passed, the ceiling under those exclusions
 would be 53/62 (85.5%). Reaching 90% would require at least 56. This
 bound applies to this corpus and these protections.
 
-Two of the three have screen-only buttons with visible lettering.
-The third has ambiguous links and unclaimed structure entries.
-Each still needs a verified solution. The actual success rate may
-stay below this upper bound.
+Both remaining originals have screen-only buttons with visible
+lettering. The diagnostic controls below show why preserving those
+drawings has yet to meet the display limit.
 
 One original passed the three ordinary calls but static mode refused
 its web capture index. Its ordinary copies also account for the eight
