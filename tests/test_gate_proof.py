@@ -58,6 +58,7 @@ def marked():
         retained_strikeouts=0,
         retained_embedded_files=0,
         discarded_document_scripts=0,
+        discarded_link_actions=0,
         screen_only_widgets=[],
         normalized_spaces=[],
         overprint_widgets=[],

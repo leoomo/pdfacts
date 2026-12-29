@@ -782,7 +782,9 @@ def verify_success(data: bytes, operation: pdfacts.FlattenForms, answer, record:
             else 0
         )
         discards = link_click_discards(data) if operation.mode == "static" else []
-        original_digest, before_items = _navigation(data, discard_links=discards)
+        original_digest, before_items = _navigation(
+            data, discard_scripts=scripts, discard_links=discards
+        )
         record["navigation"], after_items = _navigation(answer.data)
         if record["navigation"] != original_digest:
             raise VerificationError("the navigation of the copy differs from the input's")
