@@ -168,6 +168,11 @@ class Widget(Annotation):
     - `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
       None where they are absent.
     - `border`: The `/BS`. None where it has neither a width nor a style.
+    - `kid_index`: The widget's zero-based place in the `/Kids` of its
+      terminal field. None where the widget is its own terminal field (a
+      merged field and widget). Unknown wherever `field` is unknown, with
+      the same reason, and where the link between the widget and its field
+      does not hold ("Fields and widgets").
 
     Where the engines disagree on the widget, every fact but its place in
     /Annots is unknown, `engines-disagree`, also one the file does not have.
@@ -178,6 +183,7 @@ class Widget(Annotation):
     states: tuple[Name, ...] | None | Unknown
     state: Name | None | Unknown
     export_value: str | None | Unknown
+    kid_index: int | None | Unknown
     border_colour: DeviceColour | None | Unknown
     background_colour: DeviceColour | None | Unknown
     border: BorderStyle | None | Unknown
@@ -198,6 +204,10 @@ class Widget(Annotation):
                 raise TypeError(
                     f"state must be a Name, None or Unknown, not {type(value).__name__}"
                 )
+        if not (self.kid_index is None or isinstance(self.kid_index, (int, Unknown))):
+            raise TypeError(
+                f"kid_index must be an int, None or Unknown, not {type(self.kid_index).__name__}"
+            )
         if not isinstance(self.states, (tuple, Unknown)) and self.states is not None:
             raise TypeError(
                 f"states must be a tuple, None or Unknown, not {type(self.states).__name__}"
