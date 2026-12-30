@@ -4,7 +4,30 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
-## After 1.0 (development branch only)
+## 0.4.0 (2026-12-30)
+
+Fill an AcroForm with `Fill` or make a separate, verified page copy with
+`FlattenForms`. Use a new edit session to flatten a filled copy. The
+default mode is strict. Static mode can drop interactions and retain
+private information such as attachments. Check the returned disclosures
+and review the copy before distributing it.
+
+### Upgrading from 0.3.0
+
+**Breaking changes.** Read facts again from the PDF instead of loading
+pickles from another version. Update the following calls and names.
+
+- Pass `rules=` by keyword to `glyphs()`, `words()` and `lines()`.
+  Call `scripts(document, max_script_bytes=N)`.
+- Replace `Colour` with `PixelFormat`, `Bitmap.colour` with
+  `Bitmap.pixel_format`, and the `colour=` rendering keyword with
+  `pixel_format=`. Use `Glyph.quad` in place of `Glyph.box`.
+- Use `Document.trailer_size` and `Inspection.trailer_size` in place of
+  `Document.object_count` and `Inspection.size`. The index attributes on
+  `ActionTrigger`, `Action`, `EmbeddedFile` and `PageContents` now end
+  in `_index`. See the detailed renames under Changed.
+- Replace `engine_info().as_dict()` with `dataclasses.asdict(engine_info())`.
+  Remove the test argument `_clock` where supplied.
 
 ### Added
 
@@ -343,28 +366,6 @@ may break callers.
   identifiers on elements whose widget references become marked page
   content. The index must match the live reading order exactly (#450).
 
-### Fixed
-
-- Static copies can retain a paragraph spanning pages when a marked
-  content reference names its own page. Check each child against that
-  page's content and parent array. Widget references and the default,
-  strict and compatible modes retain their previous rules (#500).
-
-- Static flattening identifies a refused primary widget action by its
-  input page and annotation slot, even when the action definition comes
-  first in storage. Structure attributes retain their own checks. No
-  additional actions are supported or executed (#494).
-
-- Static copies check retained catalog entries, document information
-  and remaining page entries on every reopen (#487). This includes
-  article threads and their page references even when the form has
-  no private declarations. The existing graph limits apply to these
-  entries too. Default, strict and compatible are unchanged.
-
-## Unreleased
-
-### Added
-
 - `Limits.max_content_bytes_per_page` (`int | None = None`, #213): bounds the
   decoded bytes of a page's content streams and of the forms, tiling
   patterns, soft mask groups, Type 3 glyph procedures and normal appearances
@@ -459,6 +460,9 @@ may break callers.
 
 ### Changed
 
+- Form verification reuses resolved dictionary entries and avoids
+  unnecessary lookups of missing keys (#639, #641, #643, #645).
+  Every reopened copy still goes through the same checks.
 - When a page's text demonstrably uses an embedded TrueType program under
   a contradictory font subtype, `TextRules.V1` gives `Unknown` with reason
   `unreadable` for its glyphs, words and lines, and `Page.render()` raises
@@ -572,7 +576,7 @@ may break callers.
   like any other index outside the pages, no longer `ValueError`. `AnnotationRef`
   accepts a subclass of `str` as `kind`, and `FieldRef` a subclass of `tuple` or
   `int` in `path`; each keeps the plain value (#287).
-- `appearances()` (still unreleased above, #192): absent, failed and value are
+- `appearances()` (new in this release, #192): absent, failed and value are
   distinct in every step of its reading. Clean `null` or missing or dangling
   entries are absent; a failed reading gives `unreadable` and never a known
   `ref` (`ref`, `bbox` and `matrix` are None on failed rows). Where QPDF gives
@@ -684,6 +688,22 @@ may break callers.
   interrupt a render in progress.
 
 ### Fixed
+
+- Static copies can retain a paragraph spanning pages when a marked
+  content reference names its own page. Check each child against that
+  page's content and parent array. Widget references and the default,
+  strict and compatible modes retain their previous rules (#500).
+
+- Static flattening identifies a refused primary widget action by its
+  input page and annotation slot, even when the action definition comes
+  first in storage. Structure attributes retain their own checks. No
+  additional actions are supported or executed (#494).
+
+- Static copies check retained catalog entries, document information
+  and remaining page entries on every reopen (#487). This includes
+  article threads and their page references even when the form has
+  no private declarations. The existing graph limits apply to these
+  entries too. Default, strict and compatible are unchanged.
 
 - `paths()` now gives whole-page `Unknown` with reason `unreadable` when
   the operand scan finds that PDFium reads an operator inside what QPDF

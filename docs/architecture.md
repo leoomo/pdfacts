@@ -80,7 +80,7 @@ src/pdfacts/
   edit/         session
 ```
 
-On the post-1.0 development branch, `edit/session.py` dispatches form
+In 0.4.0, `edit/session.py` dispatches form
 operations to `forms/edit/`. That package plans changes and verifies the
 reopened copy. The QPDF adapter owns the mutable PDF objects and uses
 `static_xref` to check save history. FeatureAccess reads caller-supplied
@@ -218,13 +218,11 @@ A milestone builds only the parts of the skeleton that its own features call.
 | content-stream interpretation for text, on QPDF's tokens: the walk of the content in `backends/qpdf.py`, the text state in `backends/content_text.py`, the fonts in `backends/fonts.py` with Adobe's data in `backends/adobe_fonts.py` | M4b | `glyphs()` with `TextRules.V2` (F2); `words()` and `lines()` with it (F3) |
 | edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet, as nothing calls it (AGENTS.md, "Build what is called") |
 
-Form filling is the feature the skeleton is measured against. It needs
-appearance generation, font embedding and, for signed files, incremental
-saving, which makes it the hardest of the planned write features. A one-page
-note that shows how it can be added by adding modules only is written in M5b:
-[docs/design/form-filling.md](design/form-filling.md).
+Version 0.4.0 includes form filling and flattening. They write a separate
+copy and refuse signed inputs. The [M5b design note](design/form-filling.md)
+records the original proposal.
 
-The post-1.0 [static flattening audit](design/static-flattening.md)
+The [static flattening audit](design/static-flattening.md)
 traces a form copy through planning, writing, reopening and offline
 verification. It identifies which checks share a reader.
 
@@ -241,7 +239,7 @@ ask.
 | Feature | Reading | Writing | Relies on |
 | --- | --- | --- | --- |
 | Annotations | widgets in M2, common properties of the others in M5b, subtype details later | add, change, remove, build appearance | references, edit session, writer protocol |
-| Form filling and flattening | M2 | set value, build appearance, embed fonts | same |
+| Form filling and flattening | M2 | set value, build appearance, embed fonts in 0.4.0 | references, edit session, QPDF |
 | Merge, split, rotate pages | M1 | page operations | edit session |
 | Outlines, links, attachments, metadata | new reader packages | new operations | object backend |
 | Redaction, watermarks | content-stream interpretation, which exists for text | content-stream rewriting | a protocol of its own in `backends/` |

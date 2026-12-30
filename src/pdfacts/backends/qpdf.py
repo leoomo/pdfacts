@@ -1534,7 +1534,7 @@ class QpdfDocument:
                     _static_check(form.objgen in syntax.outlines, "changed overprint binding")
             if any(
                 isinstance(obj, pikepdf.Dictionary)
-                and (obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
+                and (_looked_up(obj, "/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
                 for obj in pdf.objects
             ):
                 raise EngineFailure(FailureKind.FORMAT, "retained field or widget dictionary")
@@ -3023,9 +3023,9 @@ def _check_form_write(
             if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
                 if (
                     "/ByteRange" in obj
-                    or _subtype_is(obj.get("/Type"), b"Sig")
-                    or _subtype_is(obj.get("/Type"), b"DocTimeStamp")
-                    or _subtype_is(obj.get("/FT"), b"Sig")
+                    or _subtype_is(kind := _looked_up(obj, "/Type"), b"Sig")
+                    or _subtype_is(kind, b"DocTimeStamp")
+                    or _subtype_is(_looked_up(obj, "/FT"), b"Sig")
                 ):
                     raise EngineFailure(FailureKind.FORMAT, signed)
                 if local_view and (reason := _opening_obstacle(obj)):
@@ -3424,7 +3424,7 @@ class _FlatGraph(_FormResources):
             self.digest.update(b"P" + self.positions[obj.objgen].to_bytes(4))
             return
         if isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary)) and (
-            obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj or "/OC" in obj
+            _looked_up(obj, "/Subtype") == pikepdf.Name.Widget or "/FT" in obj or "/OC" in obj
         ):
             raise EngineFailure(
                 FailureKind.FORMAT, "widget, field or optional content in preserved resources"
@@ -3854,7 +3854,7 @@ class _StaticNavigation:
         for obj in pdf.objects:
             if not isinstance(obj, pikepdf.Dictionary) or obj.objgen in live:
                 continue
-            parent = obj.get("/Parent")
+            parent = _looked_up(obj, "/Parent")
             if isinstance(parent, pikepdf.Dictionary) and (
                 parent.objgen == top or parent.objgen in live
             ):
@@ -4021,7 +4021,7 @@ class _StaticNavigation:
         _nav_check(isinstance(dest, pikepdf.Array))
         _destination_array(dest, written, self.pages)
 
-    def dictionary(self, written, obj):
+    def dictionary(self, written, obj, entries):
         ref = obj.objgen
         if b"/EmbeddedFiles" in written or b"/EF" in written:
             _nav_check(self.embedded is not None)
@@ -4040,9 +4040,9 @@ class _StaticNavigation:
         if self.embedded is not None:
             if ref == self.catalog:
                 _nav_check(_strict_ref_pair(written.get(b"/Names")) == self.embedded.tree)
-            if obj.get("/Type") == pikepdf.Name.Filespec:
+            if entries.get(b"/Type") == pikepdf.Name.Filespec:
                 _nav_check(ref == self.embedded.specification)
-            if obj.get("/Type") == pikepdf.Name.EmbeddedFile:
+            if entries.get(b"/Type") == pikepdf.Name.EmbeddedFile:
                 _nav_check(ref == self.embedded.stream)
             _nav_check(b"/RF" not in written)
         if b"/IDTree" in written:
@@ -4278,7 +4278,7 @@ class _StaticInteractions:
                 RemovedTrigger(page, index, ref, name[1:], _strict_ref_pair(value))
             )
 
-    def dictionary(self, walk, written, obj):
+    def dictionary(self, walk, written, obj, entries):
         if written.get(b"/S") == b"/ResetForm":
             self._reset(walk, written, obj)
             return
@@ -4287,9 +4287,9 @@ class _StaticInteractions:
             return
         if (
             b"/JS" in written
-            or _subtype_is(obj.get("/Type"), b"Action")
-            or _name_or_none(obj.get("/S")) in _ACTION_KINDS
-            or isinstance(obj.get("/S"), pikepdf.String)
+            or _subtype_is(entries.get(b"/Type"), b"Action")
+            or _name_or_none(entries.get(b"/S")) in _ACTION_KINDS
+            or isinstance(entries.get(b"/S"), pikepdf.String)
         ):
             _static_check(
                 not walk.saved
@@ -4480,7 +4480,7 @@ class _StaticOwnership:
                     "unsupported static widget action "
                     f"(/A entry at input page {page}, annotation {index})",
                 )
-        kids = node.get("/Kids")
+        kids = _looked_up(node, "/Kids")
         _static_check(kids is None or isinstance(kids, pikepdf.Array))
         if kids is not None:
             self.exclusive(kids)
@@ -5577,13 +5577,15 @@ class _StaticCopy:
             if depth == 0:
                 self.ownership.array(original, obj)
         elif entries is not None:
-            self._dictionary(original, obj)
+            # Use the values from this visit for resolved checks. The written
+            # tokens still distinguish references from literal names.
+            self._dictionary(original, obj, entries)
             for key, part in original.items():
                 self._visit(part, entries[key], depth + 1)
 
-    def _dictionary(self, written, obj):
+    def _dictionary(self, written, obj, entries):
         ref = obj.objgen
-        catalog = ref == self.pdf.Root.objgen
+        catalog = ref == self.nav.catalog
         if self.tags is not None:
             if self.tags.closed and (
                 ref in self.tags.closed.annotations or ref in self.tags.closed.actions
@@ -5665,7 +5667,7 @@ class _StaticCopy:
                 layout = self.tags.tree.ClassMap[str(obj.C)]
                 self._attributes(layout)
                 self.tags.check_single_span(written, obj, layout)
-        navigation_action = self.nav.dictionary(written, obj)
+        navigation_action = self.nav.dictionary(written, obj, entries)
         if b"/A" in written and ref not in self.nav.owners and ref not in self.ownership.widgets:
             _static_check(
                 self.storage.role(ref) == "element", "unverified static structure attribute"
@@ -5708,13 +5710,13 @@ class _StaticCopy:
             and (b"/Outlines" not in written or catalog and "/Outlines" in obj),
             "unsupported interaction or structure in static copy",
         )
-        if _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
+        if _name_or_none(entries.get(b"/Type")) in (b"ObjStm", b"XRef"):
             _static_check(ref in self.storage.infrastructure, "unverified static container")
         if self.screen_pages:
             _static_check(
                 b"/OC" not in written
                 and (
-                    obj.get("/Type") not in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    entries.get(b"/Type") not in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                     or self.saved
                     and ref == self.layer.objgen
                 ),
@@ -5732,7 +5734,7 @@ class _StaticCopy:
             self.encodings.bindings(written.get(b"/DR"))
         if b"/Annots" in written:
             _static_check(
-                ref in self.page_refs and isinstance(obj.get("/Annots"), pikepdf.Array),
+                ref in self.page_refs and isinstance(entries.get(b"/Annots"), pikepdf.Array),
                 "unaccounted annotation list in static copy",
             )
         if ref in self.ownership.fields:
@@ -5742,11 +5744,11 @@ class _StaticCopy:
         else:
             _static_check(
                 not written.keys() & {b"/AA", b"/FT"}
-                and not _subtype_is(obj.get("/Subtype"), b"Widget"),
+                and not _subtype_is(entries.get(b"/Subtype"), b"Widget"),
                 "unaccounted field or action in static copy",
             )
         if not navigation_action:
-            self.interactions.dictionary(self, written, obj)
+            self.interactions.dictionary(self, written, obj, entries)
 
     @staticmethod
     def _layout(attr, keys):
@@ -6077,7 +6079,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
         if local_view and static is None and "/A" in node:
             raise EngineFailure(FailureKind.FORMAT, _FIELD_ACTION)
         seen.add(node.objgen)
-        above = node.get("/Parent")
+        above = _looked_up(node, "/Parent")
         if above is not None and not isinstance(above, pikepdf.Dictionary):
             raise EngineFailure(FailureKind.FORMAT, "invalid field parent")
         if (above.objgen if above is not None else None) != parent:
@@ -6086,7 +6088,7 @@ def _flat_tree(pdf, pages: tuple[FlatPage, ...], *, local_view: bool, static=Non
             static.register(node, parent)
         members = by_owner.pop(node.objgen, None)
         wanted = set(members) if members is not None else None
-        kids = node.get("/Kids")
+        kids = _looked_up(node, "/Kids")
         if kids is None:
             if wanted != {node.objgen} or node.get("/Subtype") != pikepdf.Name.Widget:
                 raise EngineFailure(FailureKind.FORMAT, "field without its page widget")
@@ -6316,11 +6318,11 @@ class _StructureStrike:
                 )
             _strike_check(
                 not original.keys() & {b"/AA", b"/JS", b"/JavaScript", b"/OpenAction"}
-                and not _subtype_is(obj.get("/Type"), b"Action")
-                and not isinstance(obj.get("/S"), pikepdf.String)
-                and _name_or_none(obj.get("/S")) not in _ACTION_KINDS
+                and not _subtype_is(entries.get(b"/Type"), b"Action")
+                and not isinstance(entries.get(b"/S"), pikepdf.String)
+                and _name_or_none(entries.get(b"/S")) not in _ACTION_KINDS
             )
-            if _subtype_is(obj.get("/Subtype"), b"Widget"):
+            if _subtype_is(entries.get(b"/Subtype"), b"Widget"):
                 _strike_check(obj.objgen in self.annotation_keys)
             for key, part in original.items():
                 value = entries[key]
@@ -7192,7 +7194,7 @@ class _FlatTags:
                     kid.is_indirect
                     and kid.objgen not in self.seen
                     and isinstance(kid.S, pikepdf.Name)
-                    and kid.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem
+                    and ("/Type" not in kid or kid.get("/Type") == pikepdf.Name.StructElem)
                     and isinstance(parent, pikepdf.Dictionary)
                     and parent.objgen == elem.objgen,
                     "ambiguous structure parent or repeated element",
@@ -7210,7 +7212,7 @@ class _FlatTags:
                 self._content_item(elem, kid, len(kids), slot)
 
     def _content_item(self, elem, kid, count, slot):
-        page = elem.get("/Pg")
+        page = _looked_up(elem, "/Pg")
         if isinstance(kid, pikepdf.Dictionary) and "/Pg" in kid:
             _tag_check(
                 isinstance(kid.Pg, pikepdf.Dictionary)
@@ -9260,7 +9262,7 @@ class _FlatContent:
                     not isinstance(props, pikepdf.Dictionary)
                     or "/OC" in props
                     or not screen
-                    and props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    and _looked_up(props, "/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
                 if self.tags is not None and "/MCID" in props:
@@ -10421,7 +10423,9 @@ def _encryption_dictionary(obj: object) -> bool:
     algorithm. A signature dictionary also names a handler in /Filter and may
     have /V; it has /ByteRange and /Contents, which encryption never has.
     """
-    if not isinstance(obj, pikepdf.Dictionary) or not isinstance(obj.get("/Filter"), pikepdf.Name):
+    if not isinstance(obj, pikepdf.Dictionary) or not isinstance(
+        _looked_up(obj, "/Filter"), pikepdf.Name
+    ):
         return False
     if "/ByteRange" in obj or "/Contents" in obj:
         return False
@@ -11307,8 +11311,8 @@ def _field_entry(dictionary: pikepdf.Dictionary, kept: _Kept) -> FieldEntry:
         object_number=objgen[0] if objgen else None,
         generation=objgen[1] if objgen else None,
         entries=MappingProxyType(entries),
-        kids=isinstance(dictionary.get("/Kids"), pikepdf.Array),
-        subtype_widget=dictionary.get("/Subtype") == pikepdf.Name("/Widget"),
+        kids=isinstance(_looked_up(dictionary, "/Kids"), pikepdf.Array),
+        subtype_widget=_looked_up(dictionary, "/Subtype") == pikepdf.Name("/Widget"),
     )
     if dictionary.is_indirect:
         kept.fields[dictionary.objgen] = entry
@@ -11343,10 +11347,10 @@ def _kids(array: pikepdf.Array) -> Kids:
 
 def _parent_kids(dictionary: pikepdf.Dictionary, kept: _Kept) -> Kids | None:
     """The /Kids of the widget's own /Parent; the array is read once per document."""
-    parent = dictionary.get("/Parent")
+    parent = _looked_up(dictionary, "/Parent")
     if not (isinstance(parent, pikepdf.Dictionary) and parent.is_indirect):
         return None
-    kids_value = parent.get("/Kids")
+    kids_value = _looked_up(parent, "/Kids")
     if not isinstance(kids_value, pikepdf.Array):
         return None
     if kids_value.is_indirect:
@@ -11363,7 +11367,7 @@ def _parent_kids(dictionary: pikepdf.Dictionary, kept: _Kept) -> Kids | None:
 def _taken(source: pikepdf.Dictionary, names, kept: _Kept) -> dict[bytes, Written]:
     taken = {}
     for pdf_key, bytes_key in names:
-        value = source.get(pdf_key)
+        value = _looked_up(source, pdf_key)
         if value is not None:
             taken[bytes_key] = _written(value, 0, kept)
     return taken
@@ -11401,25 +11405,25 @@ def _widget_entry(
     """One widget of a page, its own entries and the chain of dictionaries above it."""
     entries: dict[bytes, Written] = {}
     for key in _WIDGET_KEYS:
-        value = dictionary.get(key)
+        value = _looked_up(dictionary, key)
         if value is not None:
             entries[key.encode("ascii")[1:]] = _written(value, 0, kept)
-    mk = dictionary.get("/MK")
+    mk = _looked_up(dictionary, "/MK")
     mk_invalid = mk is not None and not isinstance(mk, pikepdf.Dictionary)
     if not mk_invalid and mk is not None:
         entries.update(_sub_entries(mk, _MK_KEYS, kept.mk, kept))
-    bs = dictionary.get("/BS")
+    bs = _looked_up(dictionary, "/BS")
     bs_invalid = bs is not None and not isinstance(bs, pikepdf.Dictionary)
     if not bs_invalid and bs is not None:
         entries.update(_sub_entries(bs, _BS_KEYS, kept.bs, kept))
-    ap = dictionary.get("/AP")
+    ap = _looked_up(dictionary, "/AP")
     states: StateKeys | None = None
     states_invalid = False
     if ap is not None:
         if not isinstance(ap, pikepdf.Dictionary):
             states_invalid = True
         else:
-            n = ap.get("/N")
+            n = _looked_up(ap, "/N")
             if isinstance(n, pikepdf.Dictionary):
                 states = _states(n, ap, kept)
             elif n is not None and not isinstance(n, pikepdf.Stream):
@@ -11429,7 +11433,7 @@ def _widget_entry(
     current = dictionary
     chain_loops = chain_cut = parent_invalid = False
     while True:
-        parent = current.get("/Parent")
+        parent = _looked_up(current, "/Parent")
         if parent is None:
             break
         if not isinstance(parent, pikepdf.Dictionary):
@@ -11520,7 +11524,7 @@ def _tree_entry(
 
 def _parent_matches(entry: pikepdf.Dictionary, parent: int | None, walk: _TreeWalk) -> bool:
     """Whether the node's /Parent is the dictionary of the node it was reached through."""
-    named = entry.get("/Parent")
+    named = _looked_up(entry, "/Parent")
     if parent is None:
         return named is None
     if not (isinstance(named, pikepdf.Dictionary) and named.is_indirect):
@@ -15197,7 +15201,7 @@ def _quiet_annotation(item: object, page_only: bool, kept: _Kept) -> QuietAnnota
     """The values of annotation_quiet; _UNREAD where the entry is no dictionary."""
     if not isinstance(item, pikepdf.Dictionary):
         return _UNREAD
-    page = item.get("/P")
+    page = _looked_up(item, "/P")
     if page is not None:
         named = isinstance(page, pikepdf.Dictionary) and page.is_indirect
         page = page.objgen if named else _ANNOT_P_DETAIL
@@ -15205,7 +15209,7 @@ def _quiet_annotation(item: object, page_only: bool, kept: _Kept) -> QuietAnnota
         return None, None, None, page
 
     def written(owner: pikepdf.Object, key: str) -> Written | None:
-        value = owner.get(key)
+        value = _looked_up(owner, key)
         return None if value is None else _written(value, 0, kept)
 
     appearance = _selected_appearance(item)
@@ -18338,13 +18342,17 @@ def _entry_plan_step(view: pikepdf.Pdf, holder: _Holder, subtypes: dict) -> tupl
     return ("entry", (entry, heard)), heard
 
 
-def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
-    pk = _ap_parent_path(view, holder)
-    value = None
-    if pk is not None:
-        parent, key = pk
+def _ap_entry(view: pikepdf.Pdf, holder: _Holder) -> object:
+    pair = _ap_parent_path(view, holder)
+    if pair is not None:
+        parent, key = pair
         if isinstance(parent, (pikepdf.Dictionary, pikepdf.Stream)) and isinstance(key, str):
-            value = parent.get(key)
+            return _looked_up(parent, key)
+    return None
+
+
+def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
+    value = _ap_entry(view, holder)
     if value is None:
         return ("absent", None)
     if isinstance(value, pikepdf.Stream) or not isinstance(value, pikepdf.Dictionary):
@@ -18353,12 +18361,7 @@ def _ap_ref_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
 
 
 def _ap_kind_step(view: pikepdf.Pdf, holder: _Holder) -> tuple:
-    pk = _ap_parent_path(view, holder)
-    value = None
-    if pk is not None:
-        parent, key = pk
-        if isinstance(parent, (pikepdf.Dictionary, pikepdf.Stream)) and isinstance(key, str):
-            value = parent.get(key)
+    value = _ap_entry(view, holder)
     if value is None:
         return ("absent", None)
     if isinstance(value, pikepdf.Stream):
@@ -18839,11 +18842,11 @@ def _stream_under_bound(
     with another the bound could not be held. Bytes after the end of the Flate
     data are passed over, as the engines do, unless the caller needs
     proof that the entire stream is a single compressed member."""
-    if stream.get("/F") is not None:
+    if _looked_up(stream, "/F") is not None:
         return None, "not-read", _STREAM_ELSEWHERE
-    flate = filters.flate_alone(stream.get("/Filter"))
+    flate = filters.flate_alone(_looked_up(stream, "/Filter"))
     if flate is not None:
-        parameters = stream.get("/DecodeParms")
+        parameters = _looked_up(stream, "/DecodeParms")
         if isinstance(parameters, pikepdf.Array) and len(parameters) == 1:
             parameters = parameters[0]
         plain = parameters is None or (
@@ -19166,7 +19169,7 @@ def _embedded_streams(embedded: pikepdf.Object) -> tuple[tuple[int, int], ...]:
 
 def _following(item: pikepdf.Object, at: _At, key: str) -> list[tuple[pikepdf.Object, _At]]:
     """The dictionary, or stream, the key of `item` names, if any."""
-    value = item.get(key)
+    value = _looked_up(item, key)
     return [(value, _at(value, at, key))] if _dict_of(value) is not None else []
 
 
@@ -19302,7 +19305,7 @@ class _ActionWalk:
             self._kinds.append(_read_once(action.get("/S"), self._read_kinds, _action_kind))
             self._written.append(where[0])
             self.dictionaries.append(action)
-            value = action.get("/Next")
+            value = _looked_up(action, "/Next")
             if _dict_of(value) is None and not isinstance(value, pikepdf.Array):
                 self._next.append(None)
                 continue
@@ -19361,7 +19364,7 @@ class _ActionWalk:
             return
         additional_at = _at(additional, owner_at, "/AA")
         for key in events:
-            value = additional.get(key)
+            value = _looked_up(additional, key)
             self._trigger(place, owner_at, where, key[1:].encode(), value, additional_at, key)
 
     def _unread(
@@ -19370,7 +19373,7 @@ class _ActionWalk:
         """The dictionaries of the array the owner's key names, if that array
         is not in `read`, the arrays read as the same kind of list: one that
         several dictionaries name is read once, with the first."""
-        array = owner.get(key)
+        array = _looked_up(owner, key)
         if not isinstance(array, pikepdf.Array):
             return []
         array_at = _at(array, owner_at, key)

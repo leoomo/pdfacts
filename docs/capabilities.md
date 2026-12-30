@@ -31,26 +31,26 @@ on. Three states are used throughout:
 | Appearance streams of annotations under a byte bound (`appearances()`) | proven | `tests/test_appearance_streams.py`, `tests/test_backend_qpdf_appearances.py`; constructed files, no corpus run recorded (#192) |
 | Scripts under a byte bound (`scripts()`) | proven | `tests/test_inspection_actions.py`; on the corpus, compared with what pikepdf reads for the same actions in the 160 forms and general files that open: 754 scripts, 13 `/Fields`, 13 `/Flags`, all equal (PR #232, one platform, not a three-platform gate); `bench/gates/damage.py` calls it on files made from 51 corpus files |
 | The edit session (`EditSession`) | proven | `tests/test_edit_session.py`, `tests/test_gate_m5b.py`; on the corpus, the session's equivalence with `decrypt()` and `recover()` in 104 of 104 files (the M5b gate, below) |
-| Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`, development branch after 1.0) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
-| Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`, development branch after 1.0) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
-| Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`, development branch after 1.0) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
-| Opt-in TrueType subsets (`FILL_TEXT`, development branch after 1.0) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
-| Plain multiline AcroForm text and wrapping (`FILL_TEXT`, development branch after 1.0) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
-| Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`, development branch after 1.0) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
-| Combo boxes and single- or multi-select lists (`FILL_CHOICES`, development branch after 1.0) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
-| Whole-form flattening (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
-| Retaining tagged widget associations (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
-| Flattening blank text fields (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
-| Drawing a missing unchecked checkbox (`FLATTEN_FORMS`, development branch after 1.0) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
-| Retaining a structure-only strikeout (`FLATTEN_FORMS`, development branch after 1.0) | proven for the [compatible strikeout case](conventions.md#structure-only-strikeout) | `tests/test_flatten_strikeout.py` and the [strikeout checks](#structure-only-strikeout-checks) below |
-| Static copies with separate fields and unlinked widgets (`FLATTEN_FORMS`, development branch after 1.0) | proven within the [static plan rules](conventions.md#static-field-and-page-plans) | `tests/test_static_pipeline.py` and the [static plan checks](#static-plan-checks) below |
-| Static navigation and linked widgets (development branch after 1.0) | within the [navigation rules](conventions.md#navigation-and-marked-content-in-static-copies) | `tests/test_static_navigation.py` and the [navigation checks](#static-navigation-checks) below |
-| Form copy coverage (development branch after 1.0) | measured on the fixed set of eligible inputs | [Mode overlap, display and print, receipts and limits](#form-copy-coverage-on-the-fixed-corpus) |
+| Checking and clearing AcroForm checkboxes (`FILL_CHECKBOXES`) | proven | `tests/test_fill_checkboxes.py` and the [checkbox round trips](#checkbox-round-trips) below |
+| Setting, replacing and clearing single-line AcroForm text (`FILL_TEXT`) | proven within the [text filling rules](conventions.md#filling-text) | `tests/test_fill_text.py` and the [text round trips](#text-round-trips) below |
+| Explicit standard faces and caller-supplied static TrueType programs (`FILL_TEXT`) | proven within the [font selection rules](conventions.md#choosing-a-font), TrueType requires the `fonts` extra | `tests/test_fill_fonts.py` and the [font selection checks](#font-selection-checks) below |
+| Opt-in TrueType subsets (`FILL_TEXT`) | proven within the [subsetting rules](conventions.md#subsetting-a-font) with the `fonts` extra | `tests/test_fill_font_subsets.py` and the [subset comparison](#subset-comparison) below |
+| Plain multiline AcroForm text and wrapping (`FILL_TEXT`) | proven within the [multiline rules](conventions.md#filling-multiline-text) | `tests/test_fill_multiline.py` and the [multiline checks](#multiline-checks) below |
+| Selecting, switching and clearing AcroForm radio buttons (`FILL_RADIO`) | proven within the [radio rules](conventions.md#filling-radio-buttons) | `tests/test_fill_radio.py` and the [radio round trips](#radio-round-trips) below |
+| Combo boxes and single- or multi-select lists (`FILL_CHOICES`) | proven within the [choice rules](conventions.md#filling-combo-boxes-and-lists) | `tests/test_fill_choices.py` and the [choice round trips](#choice-round-trips) below |
+| Whole-form flattening (`FLATTEN_FORMS`) | proven within the [flattening rules](conventions.md#flattening-forms) | `tests/test_flatten_forms.py` and the [flattening checks](#flattening-checks) below |
+| Retaining tagged widget associations (`FLATTEN_FORMS`) | proven within the [tagged form rules](conventions.md#flattening-tagged-forms) | `tests/test_flatten_tagged.py` and the [tagged form checks](#tagged-form-checks) below |
+| Flattening blank text fields (`FLATTEN_FORMS`) | proven on constructed inputs within the [blank field rules](conventions.md#flattening-blank-text-fields) | `tests/test_flatten_blank.py` and the [blank field checks](#blank-field-checks) below |
+| Drawing a missing unchecked checkbox (`FLATTEN_FORMS`) | proven on constructed inputs within [compatible flattening](conventions.md#compatible-flattening) | `tests/test_flatten_compatible.py` and the [compatible flattening checks](#compatible-flattening-checks) below |
+| Retaining a structure-only strikeout (`FLATTEN_FORMS`) | proven for the [compatible strikeout case](conventions.md#structure-only-strikeout) | `tests/test_flatten_strikeout.py` and the [strikeout checks](#structure-only-strikeout-checks) below |
+| Static copies with separate fields and unlinked widgets (`FLATTEN_FORMS`) | proven within the [static plan rules](conventions.md#static-field-and-page-plans) | `tests/test_static_pipeline.py` and the [static plan checks](#static-plan-checks) below |
+| Static navigation and linked widgets | within the [navigation rules](conventions.md#navigation-and-marked-content-in-static-copies) | `tests/test_static_navigation.py` and the [navigation checks](#static-navigation-checks) below |
+| Form copy coverage | measured on the fixed set of eligible inputs | [Mode overlap, display and print, receipts and limits](#form-copy-coverage-on-the-fixed-corpus) |
 | Everything else | planned | [ROADMAP.md](../ROADMAP.md) |
 
 ## Checkbox round trips
 
-On the development branch after 1.0 (#348), QPDF can set a checkbox's
+In 0.4.0 (#348), QPDF can set a checkbox's
 `/V` and each widget's `/AS` without regenerating the appearances. The
 constructed tests cover shared fields, inherited flags, object renumbering,
 escaped delimiters and names in UTF-8 and Latin-1. With PDFium's form
@@ -78,7 +78,7 @@ describe the requests tried. They do not classify every field in a file.
 
 ## Text round trips
 
-On the development branch after 1.0 (#350), pdfacts builds a normal
+In 0.4.0 (#350), pdfacts builds a normal
 appearance for each text widget. QPDF saves it together with the field
 value and any checkbox changes. The implementation uses standard Latin
 fonts with known metrics. It does not embed fonts, ask a viewer to
@@ -553,7 +553,7 @@ input and ordinary output, all inside painted widgets. The largest
 channel difference was 84. Public RGB `Page.render()` matched PDFium
 with forms and annotations disabled on every copy.
 
-**Explicit Off and compatibility sections (#374, after 1.0)**
+**Explicit Off and compatibility sections (#374)**
 
 The constructed two-page case checks distinct coloured Off streams,
 repeated declarations on children in reverse page order, inherited
@@ -575,7 +575,7 @@ copy. All differences were inside painted widgets, with a maximum
 channel change of one. Public RGB `Page.render()` agreed exactly with
 PDFium with forms and annotations disabled.
 
-**First refusal details (#375, after 1.0)**
+**First refusal details (#375)**
 
 Constructed tests check the original annotation index, explicit Off
 versus uncertain or unreadable artwork, additional actions, script
@@ -600,7 +600,7 @@ differed by 359, 1,387, 1,461 and 3,324 RGB pixels respectively, all
 inside painted widgets. The largest channel difference was 84.
 Public RGB rendering matched PDFium with forms and annotations disabled.
 
-**Page group and profile preservation (#378, after 1.0)**
+**Page group and profile preservation (#378)**
 
 Constructed tests check placement over existing artwork, colour and
 graphics state scope, shared Forms under different profiles, a direct
@@ -628,7 +628,7 @@ All differences were inside painted widgets. The largest channel
 difference was one. Public RGB rendering matched PDFium with forms
 and annotations disabled throughout.
 
-**Pressed checkbox diagnostics (#379, after 1.0)**
+**Pressed checkbox diagnostics (#379)**
 
 Constructed inputs distinguish a blue normal Off drawing, a yellow
 pressed Off drawing and the cyan page underneath. An apparently blank
@@ -667,7 +667,7 @@ individual difference.
 
 ## Compatible flattening checks
 
-On the development branch after 1.0 (#382), constructed tests cover
+In 0.4.0 (#382), constructed tests cover
 both modes, ordered references to input widgets, reversed child order
 across tagged pages, existing and generated drawings together, an
 absent field value, explicit decoration and malformed declarations.
@@ -722,7 +722,7 @@ annotations disabled at every scale.
 
 ## Structure-only strikeout checks
 
-On the development branch after 1.0 (#384), constructed tagged forms
+In 0.4.0 (#384), constructed tagged forms
 exercise direct and branching number trees, compressed objects,
 an existing marked span, the reciprocal popup, unrelated page links
 and saved drawing bytes. Tests also cover hidden entries, actions,
@@ -761,7 +761,7 @@ pixels on any page at any of the four scales.
 
 ## Form copy coverage on the fixed corpus
 
-On 2026-12-29 the post-1.0 development branch at `57019402` (#619)
+On 2026-12-29 the development branch at `57019402` (#619)
 passed the [offline snapshot gate](../bench/README.md#the-form-snapshot-acceptance-gate)
 on macOS arm64. All four calls ran on each of the 104 original files.
 The denominator stays at 62 unencrypted originals with fields and
@@ -900,7 +900,7 @@ those differences. It contributes no static success.
 ### What to check before distribution
 
 Keep the original and save the copy separately. The
-[flattening example](../README.md#flattening-forms-development-branch-after-10)
+[flattening example](../README.md#flattening-forms)
 shows how to read the result. Positions in the receipt refer to the
 original file. Use `--create` to write a verified copy to a new path.
 Omit that flag to check an existing copy without writing.
@@ -990,7 +990,7 @@ Neither experiment contributes to the corpus totals.
 
 ## Static form copy checks
 
-On the development branch after 1.0 (#386), byte-built forms exercise
+In 0.4.0 (#386), byte-built forms exercise
 filled and empty fields, reversed field and page order, checkbox siblings
 and deterministic per-trigger receipts. Tests cover ambiguous ownership,
 unsupported events, hidden references, chained actions, inconsistent
@@ -1036,7 +1036,7 @@ a script.
 
 ## Blank text in static copies
 
-On the development branch after 1.0 (#388), constructed examples cover
+In 0.4.0 (#388), constructed examples cover
 blank and painted neighbours, all-blank pages, direct alternate names,
 nonempty values and defaults, action ownership, decoded limits, changed
 saves and membership in ordinary and split cross-reference streams.
@@ -1088,7 +1088,7 @@ They include packed objects, malformed links, altered saves and an
 independent action walk that disagrees with the plan. The README
 example also runs on a separate field with two children.
 
-The development branch after 1.0 (#390) was compared with #389 on
+The implementation of #390 was compared with #389 on
 104 originals verified against the manifest. Default and explicit
 strict each kept all 20 successful output hashes and 84 refusal
 details. Compatible kept 21 hashes and 83 refusal details. Static
@@ -2218,6 +2218,47 @@ the 14 encrypted files were decrypted by the session to the bytes
 the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
+
+## Release 0.4.0 preflight
+
+On 2026-12-30 we tested the library at `7894f76e` (#646), still
+labelled `0.4.0.dev0`, on macOS arm64, Linux arm64 and Linux x86_64.
+The release pull request for #647 records the separate checks of the
+versioned commit. The engine pins did not change.
+
+### Real documents
+
+- The three platforms agreed file by file on the 104 forms for m1,
+  m2, m3, m4a, m4b, m5a and m5b. This includes the widget and path
+  measurements. The general gate reported no findings on 67 documents
+  and all compared results agreed. It excludes time and memory use
+  from the comparison.
+- All three platforms reproduced the [form copy results](#form-copy-coverage-on-the-fixed-corpus)
+  on the 104 originals. The 111 successful calls had identical output
+  hashes across platforms. The 305 refusals had identical details.
+  The loss reports, receipts and visual measurements also agreed.
+  Default and strict each accepted 20 of the 62 eligible files,
+  compatible 21, static 50 and at least one mode 51.
+- At 1, 1.5, 2 and 3 times scale, the 204 pages of the static copies
+  had no pixel differences outside widgets in either display or print
+  comparisons. Inside widgets the largest change was one channel level
+  out of 255. The known saved artwork difference in the ordinary modes
+  remained. These measurements do not certify physical print separations.
+- In five rounds on the quiet host the median time per file was
+  0.0458 s for the reference, 0.0604 s for V2 and 0.0915 s for V1.
+  V2 passed the limit of 1.5 with a ratio of medians of 1.318.
+  On 38 of the 104 files the individual ratio exceeded 1.5.
+
+### Constructed damage
+
+Each platform completed both seed 1 runs of 600 damaged variants
+from 126 sources, with 295 opened and no faults. The strict default
+comparison **failed** (exit 1). The generated files and answers agreed
+for all 126 sources, the pixels for 124. The two damaged JPEG groups
+still render differently across processors. In the separate
+`--jpeg-scalar` run all three measures agreed for all 126 sources.
+Every per-source row in each mode matched the corresponding platform
+and mode in #347. Both comparisons used exact digests.
 
 ## Release 0.3.0: the gates again
 

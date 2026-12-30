@@ -390,7 +390,7 @@ original, writes a receipt file or affects the fixed corpus.
 
 - Exit 0 means the copy was created or matched and all checks passed.
   Review the printed loss counts. For individual widget details, use the
-  [writer's receipts](../README.md#flattening-forms-development-branch-after-10).
+  [writer's receipts](../README.md#flattening-forms).
   Check hidden review information and retained attachments before sharing.
   The command counts attachments without opening or assessing their contents.
   When widget, field or document scripts were removed, the command warns
