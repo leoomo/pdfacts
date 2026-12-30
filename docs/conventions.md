@@ -1501,6 +1501,34 @@ an object one of them needs, or no view is left, these four are `unreadable` for
 that widget, and its other values stay. Where the check of the widget fails,
 they are unknown as its other values are.
 
+A widget also carries `covered_by`, the zero-based places in the page's
+`/Annots` of the annotations after it that may paint over it: the place of
+each one whose rectangle intersects the widget's with positive area, that is
+not Hidden and not NoView, and whose `/AP` selects a normal appearance. The
+paint order this reads is the measured one: PDFium paints the normal
+appearance of an annotation into its `/Rect`, and the annotations in
+`/Annots` order, after the page's content; widgets are painted there too,
+each in the place its annotation holds. The order was measured with
+PDFium's form rendering initialised, which is what draws widgets; pdfacts'
+own render draws none of them. The fact says which annotations
+stand after the widget in that order over its rectangle — never that the
+paint is opaque or that anything is hidden. The empty tuple means no later
+annotation may paint over it. An entry of `/Annots` that is no dictionary
+paints nothing and does not count. The fact is unknown with reason
+`invalid` where the widget's own rectangle or that of an annotation
+involved is not readable, or where an annotation involved is a dictionary
+that names no `/Subtype` as a name, for whether such an entry paints is not
+decidable from the file, `unreadable` where the NoZoom or the NoRotate flag
+stands on the widget or on an annotation involved, for what a viewer paints
+then depends on its scale and rotation, or where the normal appearance of
+an annotation involved is not decided, as where its `/AS` names no state of
+its `/N`: such an annotation could still paint, and only one that overlaps
+with positive area, that is not Hidden and not NoView, makes the fact
+unknown. It is `engines-disagree` where the engines disagree on the widget
+or on a widget annotation at or after its place — only a widget can be one
+the engines disagree on, for the other annotations come from QPDF alone —
+for such an annotation could hold another rectangle.
+
 The terminal field of a widget is its own dictionary when it has `/T` or no
 `/Parent`, else its `/Parent`. A widget also carries `kid_index`, its
 zero-based place in the `/Kids` of that terminal field, as the field tree

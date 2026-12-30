@@ -377,10 +377,18 @@ def read_document(reading: Reading, label: str, data: bytes, limits: pdfacts.Lim
     call("close", document.close)
 
 
+_CLOCK_LOCK = threading.Lock()
+
+
 def opened_at(data: bytes, limits: pdfacts.Limits, now: list[float]) -> pdfacts.Document:
     """open(), its deadline reading the clock now[0]. The document keeps the
-    clock it was opened with; pdfacts has no argument for it (#272)."""
-    with unittest.mock.patch("pdfacts.core.document._now", lambda: now[0]):
+    clock it was opened with; pdfacts has no argument for it (#272).
+
+    The patch of `_now` is one global name, and the runs read in threads:
+    without the lock, two patches save and restore over each other and the
+    last one leaves the fake clock behind for every later open in the
+    process (found by the covered_by deadline test, #657)."""
+    with _CLOCK_LOCK, unittest.mock.patch("pdfacts.core.document._now", lambda: now[0]):
         return pdfacts.open(data, limits=limits)
 
 

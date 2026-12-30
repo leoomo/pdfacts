@@ -168,6 +168,18 @@ class Widget(Annotation):
     - `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
       None where they are absent.
     - `border`: The `/BS`. None where it has neither a width nor a style.
+    - `covered_by`: The zero-based places in the page's `/Annots` of the
+      annotations after this widget that may paint over it: they intersect
+      the widget's rectangle with positive area, they are not Hidden and
+      not NoView, and they have a normal appearance. Unknown where a
+      rectangle or flag involved is unknown, where the normal appearance
+      of an annotation involved is not decided, where an annotation
+      involved has the NoZoom or NoRotate flag, where an annotation
+      involved is a dictionary that names no `/Subtype` as a name (an
+      entry of `/Annots` that is no dictionary paints nothing and does not
+      count), or where the engines disagree on this widget or on a widget
+      annotation after it — only a widget can be one the engines disagree
+      on, for the other annotations come from QPDF alone.
     - `kid_index`: The widget's zero-based place in the `/Kids` of its
       terminal field. None where the widget is its own terminal field (a
       merged field and widget). Unknown wherever `field` is unknown, with
@@ -183,6 +195,7 @@ class Widget(Annotation):
     states: tuple[Name, ...] | None | Unknown
     state: Name | None | Unknown
     export_value: str | None | Unknown
+    covered_by: tuple[int, ...] | Unknown
     kid_index: int | None | Unknown
     border_colour: DeviceColour | None | Unknown
     background_colour: DeviceColour | None | Unknown
@@ -204,6 +217,20 @@ class Widget(Annotation):
                 raise TypeError(
                     f"state must be a Name, None or Unknown, not {type(value).__name__}"
                 )
+        if not isinstance(self.covered_by, Unknown):
+            if type(self.covered_by) is not tuple:
+                raise TypeError(
+                    f"covered_by must be a tuple or Unknown, not {type(self.covered_by).__name__}"
+                )
+            previous = None
+            for place in self.covered_by:
+                if type(place) is not int:
+                    raise TypeError(f"covered_by holds places, not {type(place).__name__}")
+                if place < 0:
+                    raise ValueError("covered_by holds places from 0, not below 0")
+                if previous is not None and place <= previous:
+                    raise ValueError("covered_by is in ascending order of places, no two equal")
+                previous = place
         if self.kid_index is not None and not isinstance(self.kid_index, Unknown):
             if type(self.kid_index) is not int:
                 raise TypeError(

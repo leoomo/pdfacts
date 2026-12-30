@@ -72,6 +72,7 @@ def widget(**changes) -> Widget:
         state=decode_name(b"A"),
         export_value=None,
         kid_index=None,
+        covered_by=(),
         border_colour=None,
         background_colour=DeviceColour((0.5,)),
         border=BorderStyle(1.0, decode_name(b"S")),
