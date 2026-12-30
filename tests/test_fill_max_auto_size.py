@@ -175,13 +175,15 @@ def test_a_fit_just_below_a_thousandth_stays_byte_identical(x1, written):
     lands a hair below a whole thousandth (16.005696 / 1.344 * 1000 is
     11908.999999999998): the size is the floor of it, exactly as the
     default rule has always written, and the fill is not refused."""
-    data = _write(_file(rect=("[10 8 %s 32]" % x1).encode()), "W")
+    data = _write(_file(rect=(f"[10 8 {x1} 32]").encode()), "W")
     assert _tfs(_single(data)) == [written]
 
 
 @pytest.mark.parametrize("ceiling", [8.12, 4.02, 8.03])
 def test_an_exact_thousandth_ceiling_for_a_combo(ceiling):
-    data = _write(build(_choice_form(da=b"/Body 0 Tf"), 1), ITEMS[0], ref=REF, max_auto_size=ceiling)
+    data = _write(
+        build(_choice_form(da=b"/Body 0 Tf"), 1), ITEMS[0], ref=REF, max_auto_size=ceiling
+    )
     assert _tfs(_label_row(data)) == [str(ceiling).encode()]
 
 
