@@ -66,6 +66,8 @@ src/pdfacts/
   backends/     protocols    what the engines are asked, one protocol per capability
                 pdfium       PDFium, through pypdfium2
                 qpdf         QPDF, through pikepdf; the walk of a content stream
+                static_xref  cross-reference rows and save history for static copies
+                truetype     caller-supplied fonts and optional subsetting
                 content_text the text state of a content stream
                 fonts        widths and code maps, with Adobe's data in adobe_fonts
                 closing      closes what the documents of the engines hold
@@ -73,9 +75,17 @@ src/pdfacts/
   graphics/     paths, images, reader
   annotation/   model, reader, appearances
   forms/        model, reader
+                edit/        fill planning, text, choices and flattening
   inspection/   report, active_content, scripts
   edit/         session
 ```
+
+On the post-1.0 development branch, `edit/session.py` dispatches form
+operations to `forms/edit/`. That package plans changes and verifies the
+reopened copy. The QPDF adapter owns the mutable PDF objects and uses
+`static_xref` to check save history. FeatureAccess reads caller-supplied
+fonts through `truetype`, which also checks the saved font for the adapter.
+Neither helper imports a PDF engine.
 
 ## Rules that keep new features additive
 

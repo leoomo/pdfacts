@@ -1827,14 +1827,15 @@ The session entries below describe the release operations. On the
 development branch after 1.0, `add()` also accepts `Fill` and
 `FlattenForms`. Opening, reading and limit errors still apply.
 
-- Use one session for [checkboxes](#filling-checkboxes), [text](#filling-text),
-  [radio groups](#filling-radio-buttons) and [choices](#filling-combo-boxes-and-lists).
-  Combining a fill with `Rewrite` or `Decrypt` raises `FillFailedError` on
-  `apply()`.
 - Use a separate session on the saved bytes for
-  [flattening](#flattening-forms). If a session contains `FlattenForms`,
-  mixing modes or adding any other kind of operation raises
-  `FlattenFailedError` on `apply()`. Repeating the same mode counts once.
+  [flattening](#flattening-forms). `apply()` checks for `FlattenForms`
+  first, regardless of operation order. Mixing flattening modes or
+  including any other kind of operation raises `FlattenFailedError`.
+  Repeating the same mode counts once.
+- A session can fill [checkboxes](#filling-checkboxes), [text](#filling-text),
+  [radio groups](#filling-radio-buttons) and [choices](#filling-combo-boxes-and-lists)
+  together. In a session without `FlattenForms`, combining a fill with
+  `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
 What each entry raises (measured, 2026-10-06):
 

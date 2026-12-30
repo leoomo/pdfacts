@@ -3,6 +3,7 @@
 import io
 import re
 from dataclasses import replace
+from itertools import permutations
 
 import pikepdf as q
 import pypdfium2 as renderer
@@ -90,6 +91,17 @@ def test_standalone_immutable_and_deterministic():
         for one, two in ((operation, other), (other, operation)):
             with pytest.raises(p.FlattenFailedError):
                 p.EditSession(data).add(one).add(two).apply()
+
+
+def test_flattening_conflict_takes_precedence_over_a_fill_conflict():
+    data = build(_objects(), 1)
+    for other in (p.Rewrite(), p.Decrypt()):
+        for operations in permutations((p.Fill(TEXT, "test"), other, p.FlattenForms())):
+            session = p.EditSession(data)
+            for operation in operations:
+                session.add(operation)
+            with pytest.raises(p.FlattenFailedError, match="requires its own session"):
+                session.apply()
 
 
 def test_transformed_appearance_shared_resources_page_graphics_and_annotations():
