@@ -1803,7 +1803,8 @@ and are readable under the same names.
 | `RecoveryFailedError` | `PdfactsError` | `detail` | recovery did not produce a usable file |
 | `NotEncryptedError` | `PdfactsError` | - | `decrypt()` was given a file both engines read as not encrypted |
 | `DecryptionFailedError` | `PdfactsError` | `detail` | `decrypt()` refused the file, or its result failed a check |
-| `FillFailedError` | `PdfactsError` | `detail` | a checkbox fill is unsupported or failed verification (development branch after 1.0) |
+| `FillFailedError` | `PdfactsError` | `detail` | a field fill is refused or fails verification (development branch after 1.0) |
+| `FlattenFailedError` | `PdfactsError` | `detail` | form flattening is refused or fails verification (development branch after 1.0) |
 | `UnsupportedError` | `PdfactsError` | `capability` | a feature was asked for that this version does not have; every capability of this version is available, so it does not occur |
 | `ClosedError` | `PdfactsError` | - | a document or page was used after it was closed |
 | `ConfigurationError` | `PdfactsError` | - | the runtime was configured with another font policy than the one it started with; there is one policy, so it does not occur |
@@ -1822,10 +1823,18 @@ logger, such as one about a page tree it repairs, is not an error and not
 among a document's warnings; Python's logging prints it to standard error
 where nothing else handles it.
 
-The session entries below describe the release operations. On the development
-branch after 1.0, `add()` also accepts `Fill`. The errors and rules for a
-session containing it are given under "Filling checkboxes". The recovery and
-decryption rules apply to sessions without a `Fill`.
+The session entries below describe the release operations. On the
+development branch after 1.0, `add()` also accepts `Fill` and
+`FlattenForms`. Opening, reading and limit errors still apply.
+
+- Use one session for [checkboxes](#filling-checkboxes), [text](#filling-text),
+  [radio groups](#filling-radio-buttons) and [choices](#filling-combo-boxes-and-lists).
+  Combining a fill with `Rewrite` or `Decrypt` raises `FillFailedError` on
+  `apply()`.
+- Use a separate session on the saved bytes for
+  [flattening](#flattening-forms). If a session contains `FlattenForms`,
+  mixing modes or adding any other kind of operation raises
+  `FlattenFailedError` on `apply()`. Repeating the same mode counts once.
 
 What each entry raises (measured, 2026-10-06):
 
