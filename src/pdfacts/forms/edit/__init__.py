@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import numbers
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -71,7 +72,7 @@ class Fill:
     value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...]
     font: str | bytes | None = field(default=None, kw_only=True, repr=False)
     subset: bool = field(default=False, kw_only=True)
-    max_auto_size: float | None = field(default=None, kw_only=True, repr=False)
+    max_auto_size: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
@@ -92,7 +93,7 @@ class Fill:
             if isinstance(self.value, (bool, Name)):
                 raise TypeError("max_auto_size applies to text and choice labels")
             if isinstance(self.max_auto_size, bool) or not isinstance(
-                self.max_auto_size, (int, float)
+                self.max_auto_size, numbers.Real
             ):
                 raise TypeError("max_auto_size must be a real number or None")
             ceiling = float(self.max_auto_size)
@@ -100,7 +101,9 @@ class Fill:
                 raise ValueError(
                     "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
                 )
-            object.__setattr__(self, "max_auto_size", ceiling)
+            # The stored ceiling is the one every path uses: rounded down to
+            # thousandths here, exactly as the fitted sizes are.
+            object.__setattr__(self, "max_auto_size", math.floor(ceiling * 1000) / 1000)
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
