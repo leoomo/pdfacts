@@ -209,7 +209,7 @@ class Widget(Annotation):
         if not isinstance(self.covered_by, Unknown):
             if type(self.covered_by) is not tuple:
                 raise TypeError(
-                    f"covered_by must be a tuple, None or Unknown, not {type(self.covered_by).__name__}"
+                    f"covered_by must be a tuple or Unknown, not {type(self.covered_by).__name__}"
                 )
             previous = None
             for place in self.covered_by:

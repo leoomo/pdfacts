@@ -233,6 +233,9 @@ def _widget(
         states=_states(entry),
         state=_state(values.get(b"AS")),
         export_value=export_value,
+        # A placeholder: widgets() replaces it with the computed fact before
+        # the tuple is returned, through _covered_by.
+        covered_by=(),
         border_colour=_colour(entry, b"MK/BC"),
         background_colour=_colour(entry, b"MK/BG"),
         border=_border(entry),
@@ -271,7 +274,7 @@ def _covered_by(widgets, access, page_index, annotations, disagreed):
     # on, so each widget reads its own fact once.
     trouble = False
     suffix = [False] * count_len(widgets, annotations)
-    for position in sorted(known, reverse=True):
+    for position in reversed(range(len(suffix))):
         suffix[position] = trouble
         if position in disagreed:
             trouble = True
@@ -299,7 +302,7 @@ def _covered_by(widgets, access, page_index, annotations, disagreed):
                 )
             )
             continue
-        if suffix[position] if position < len(suffix) else False:
+        if suffix[position]:
             out.append(
                 replace(
                     widget_,
@@ -313,14 +316,42 @@ def _covered_by(widgets, access, page_index, annotations, disagreed):
             continue
         covers = []
         for later in range(position + 1, count_len(widgets, annotations)):
-            rect, flags, appearance = known.get(
-                later, paints.get(later, (None, None, False))
-            )
+            rect, flags, appearance = known.get(later, paints.get(later, (None, None, False)))
+            if flags is None or rect is None:
+                # An entry of /Annots that names no /Subtype is neither a
+                # widget nor an annotation of a listed kind: whether it
+                # paints is not decidable from the file.
+                out.append(
+                    replace(
+                        widget_,
+                        covered_by=Unknown(
+                            _INVALID,
+                            f"the annotation at place {later} names no /Subtype",
+                        ),
+                    )
+                )
+                break
             if isinstance(flags, Unknown):
-                out.append(replace(widget_, covered_by=flags))
+                out.append(
+                    replace(
+                        widget_,
+                        covered_by=Unknown(
+                            flags.reason,
+                            f"the flags of the annotation at place {later} are not readable",
+                        ),
+                    )
+                )
                 break
             if isinstance(rect, Unknown):
-                out.append(replace(widget_, covered_by=rect))
+                out.append(
+                    replace(
+                        widget_,
+                        covered_by=Unknown(
+                            rect.reason,
+                            f"the rectangle of the annotation at place {later} is not readable",
+                        ),
+                    )
+                )
                 break
             if flags & (_NO_ZOOM | _NO_ROTATE):
                 out.append(
@@ -344,9 +375,7 @@ def _covered_by(widgets, access, page_index, annotations, disagreed):
 
 
 def count_len(widgets, annotations):
-    return max(
-        [len(annotations.entries)] + [w.ref.annotation_index + 1 for w in widgets]
-    )
+    return max([len(annotations.entries)] + [w.ref.annotation_index + 1 for w in widgets])
 
 
 def _overlaps(own: Rect, other: Rect | Unknown) -> bool:

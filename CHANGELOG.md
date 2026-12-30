@@ -6,6 +6,18 @@ may break callers.
 
 ## Unreleased
 
+### Added
+
+- `Widget.covered_by`: the zero-based places in the page's `/Annots` of the
+  annotations after the widget that may paint over it — each one whose
+  rectangle intersects the widget's with positive area, that is not Hidden
+  and not NoView, and that has a normal appearance. It is a geometric fact:
+  it says "may cover", never that the paint is opaque or anything is hidden.
+  Unknown where a rectangle involved is not readable, where the NoZoom or
+  the NoRotate flag stands on the widget or on an annotation involved, or
+  where the engines disagree on the widget or on an annotation at or after
+  its place (#654).
+
 ### Fixed
 
 - `Glyph.quad`, and the word and line boxes derived from it, keep the

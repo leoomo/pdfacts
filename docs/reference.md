@@ -631,6 +631,7 @@ class Widget:
     states: tuple[Name, ...] | None | Unknown
     state: Name | None | Unknown
     export_value: str | None | Unknown
+    covered_by: tuple[int, ...] | Unknown
     border_colour: DeviceColour | None | Unknown
     background_colour: DeviceColour | None | Unknown
     border: BorderStyle | None | Unknown
@@ -648,6 +649,13 @@ One widget of a page: an annotation that belongs to a field.
 - `border_colour`, `background_colour`: The `/BC` and the `/BG` of the `/MK`.
   None where they are absent.
 - `border`: The `/BS`. None where it has neither a width nor a style.
+- `covered_by`: The zero-based places in the page's `/Annots` of the
+  annotations after this widget that may paint over it: they intersect
+  the widget's rectangle with positive area, they are not Hidden and
+  not NoView, and they have a normal appearance. Unknown where a
+  rectangle or flag involved is unknown, where an annotation involved
+  has the NoZoom or NoRotate flag, or where the engines disagree on
+  this widget or on an annotation after it.
 
 Where the engines disagree on the widget, every fact but its place in
 /Annots is unknown, `engines-disagree`, also one the file does not have.
