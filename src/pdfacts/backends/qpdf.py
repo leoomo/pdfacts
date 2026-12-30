@@ -4021,7 +4021,7 @@ class _StaticNavigation:
         _nav_check(isinstance(dest, pikepdf.Array))
         _destination_array(dest, written, self.pages)
 
-    def dictionary(self, written, obj):
+    def dictionary(self, written, obj, entries):
         ref = obj.objgen
         if b"/EmbeddedFiles" in written or b"/EF" in written:
             _nav_check(self.embedded is not None)
@@ -4040,9 +4040,9 @@ class _StaticNavigation:
         if self.embedded is not None:
             if ref == self.catalog:
                 _nav_check(_strict_ref_pair(written.get(b"/Names")) == self.embedded.tree)
-            if obj.get("/Type") == pikepdf.Name.Filespec:
+            if entries.get(b"/Type") == pikepdf.Name.Filespec:
                 _nav_check(ref == self.embedded.specification)
-            if obj.get("/Type") == pikepdf.Name.EmbeddedFile:
+            if entries.get(b"/Type") == pikepdf.Name.EmbeddedFile:
                 _nav_check(ref == self.embedded.stream)
             _nav_check(b"/RF" not in written)
         if b"/IDTree" in written:
@@ -4278,7 +4278,7 @@ class _StaticInteractions:
                 RemovedTrigger(page, index, ref, name[1:], _strict_ref_pair(value))
             )
 
-    def dictionary(self, walk, written, obj):
+    def dictionary(self, walk, written, obj, entries):
         if written.get(b"/S") == b"/ResetForm":
             self._reset(walk, written, obj)
             return
@@ -4287,9 +4287,9 @@ class _StaticInteractions:
             return
         if (
             b"/JS" in written
-            or _subtype_is(obj.get("/Type"), b"Action")
-            or _name_or_none(obj.get("/S")) in _ACTION_KINDS
-            or isinstance(obj.get("/S"), pikepdf.String)
+            or _subtype_is(entries.get(b"/Type"), b"Action")
+            or _name_or_none(entries.get(b"/S")) in _ACTION_KINDS
+            or isinstance(entries.get(b"/S"), pikepdf.String)
         ):
             _static_check(
                 not walk.saved
@@ -5577,13 +5577,15 @@ class _StaticCopy:
             if depth == 0:
                 self.ownership.array(original, obj)
         elif entries is not None:
-            self._dictionary(original, obj)
+            # Use the values from this visit for resolved checks. The written
+            # tokens still distinguish references from literal names.
+            self._dictionary(original, obj, entries)
             for key, part in original.items():
                 self._visit(part, entries[key], depth + 1)
 
-    def _dictionary(self, written, obj):
+    def _dictionary(self, written, obj, entries):
         ref = obj.objgen
-        catalog = ref == self.pdf.Root.objgen
+        catalog = ref == self.nav.catalog
         if self.tags is not None:
             if self.tags.closed and (
                 ref in self.tags.closed.annotations or ref in self.tags.closed.actions
@@ -5665,7 +5667,7 @@ class _StaticCopy:
                 layout = self.tags.tree.ClassMap[str(obj.C)]
                 self._attributes(layout)
                 self.tags.check_single_span(written, obj, layout)
-        navigation_action = self.nav.dictionary(written, obj)
+        navigation_action = self.nav.dictionary(written, obj, entries)
         if b"/A" in written and ref not in self.nav.owners and ref not in self.ownership.widgets:
             _static_check(
                 self.storage.role(ref) == "element", "unverified static structure attribute"
@@ -5708,13 +5710,13 @@ class _StaticCopy:
             and (b"/Outlines" not in written or catalog and "/Outlines" in obj),
             "unsupported interaction or structure in static copy",
         )
-        if _name_or_none(obj.get("/Type")) in (b"ObjStm", b"XRef"):
+        if _name_or_none(entries.get(b"/Type")) in (b"ObjStm", b"XRef"):
             _static_check(ref in self.storage.infrastructure, "unverified static container")
         if self.screen_pages:
             _static_check(
                 b"/OC" not in written
                 and (
-                    obj.get("/Type") not in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    entries.get(b"/Type") not in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                     or self.saved
                     and ref == self.layer.objgen
                 ),
@@ -5732,7 +5734,7 @@ class _StaticCopy:
             self.encodings.bindings(written.get(b"/DR"))
         if b"/Annots" in written:
             _static_check(
-                ref in self.page_refs and isinstance(obj.get("/Annots"), pikepdf.Array),
+                ref in self.page_refs and isinstance(entries.get(b"/Annots"), pikepdf.Array),
                 "unaccounted annotation list in static copy",
             )
         if ref in self.ownership.fields:
@@ -5742,11 +5744,11 @@ class _StaticCopy:
         else:
             _static_check(
                 not written.keys() & {b"/AA", b"/FT"}
-                and not _subtype_is(obj.get("/Subtype"), b"Widget"),
+                and not _subtype_is(entries.get(b"/Subtype"), b"Widget"),
                 "unaccounted field or action in static copy",
             )
         if not navigation_action:
-            self.interactions.dictionary(self, written, obj)
+            self.interactions.dictionary(self, written, obj, entries)
 
     @staticmethod
     def _layout(attr, keys):
