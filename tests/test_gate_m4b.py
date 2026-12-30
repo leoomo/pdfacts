@@ -521,8 +521,8 @@ def test_22_the_wrapper_is_removed_after_the_block_also_when_it_raises():
 def test_23_the_wrapper_scales_the_size_by_the_span_where_it_is_below_one_and_above_0(monkeypatch):
     calls = []
 
-    def recorded(origin, along, size, advance, code):
-        calls.append((origin, along, size, advance, code))
+    def recorded(origin, along, across, size, advance, code):
+        calls.append((origin, along, across, size, advance, code))
         return "the original's result"
 
     monkeypatch.setattr(glyphs_module, "_content_box", recorded)
@@ -543,12 +543,14 @@ def test_23_the_wrapper_scales_the_size_by_the_span_where_it_is_below_one_and_ab
     ]
     with m4b.descriptor_heights():
         for each, _ in cases:
-            assert glyphs_module._content_box("origin", "along", 10.0, 7.0, each) == (
+            assert glyphs_module._content_box("origin", "along", "across", 10.0, 7.0, each) == (
                 "the original's result"
             )
-    assert [call[2] for call in calls] == pytest.approx([size for _, size in cases])
-    assert all(call[:2] == ("origin", "along") and call[3] == 7.0 for call in calls)
-    assert [call[4] for call in calls] == [each for each, _ in cases]
+    assert [call[3] for call in calls] == pytest.approx([size for _, size in cases])
+    assert all(call[:2] == ("origin", "along") and call[4] == 7.0 for call in calls) and all(
+        call[2] == "across" for call in calls
+    )
+    assert [call[5] for call in calls] == [each for each, _ in cases]
 
 
 def blank(**changes) -> dict:

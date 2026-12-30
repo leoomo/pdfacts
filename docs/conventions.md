@@ -57,9 +57,9 @@ be read, the value is unknown, not 1.
 
 | Box | Definition |
 | --- | --- |
-| advance box | along the writing direction, the extent of PDFium's loose box: as a rule from the origin, or from the ink where it begins before, to the end of the advance, or of the ink where it reaches further; for some glyphs, mostly hyphens in fonts the file embeds, the ink alone. Across, from the font's descent to its ascent at the glyph's size |
+| advance box | along the writing direction, the extent of PDFium's loose box: as a rule from the origin, or from the ink where it begins before, to the end of the advance, or of the ink where it reaches further; for some glyphs, mostly hyphens in fonts the file embeds, the ink alone. Across, from the font's descent to its ascent at the glyph's size, on the sides the glyph matrix's signed transverse axis names |
 | ink box | tight bounds of the glyph outline |
-| advance box of `TextRules.V2` | along the writing direction, from the origin to the advance the font's width gives; across, from the font's descent to its ascent at the glyph's size, both scaled to span one size where they span less ("Glyphs, words and lines") |
+| advance box of `TextRules.V2` | along the writing direction, from the origin to the advance the font's width gives; across, from the font's descent to its ascent at the glyph's size, on the sides the glyph matrix's signed transverse axis names, both scaled to span one size where they span less ("Glyphs, words and lines") |
 
 Height from the font's ascent and descent placed the top edge within 0.5 pt of
 the reference for 98.6% of glyphs. The engine's own loose box reached 89.7%.
@@ -187,7 +187,7 @@ its values:
 | text | the characters as PDFium maps the codes, U+0002 for a hyphen at the end of a line; unknown where PDFium finds no character for a code, or gives half of a surrogate pair alone |
 | direction | of the glyph matrix, PDFium's matrix scaled by the font size: the angle of its x axis, a font size below 0 turning it half round |
 | size | the font size across the baseline: the glyph matrix's area over its length along the baseline, so that horizontal scaling and shear leave it as it is |
-| quad | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes |
+| quad | the advance box ("Glyph boxes"), a quadrilateral: the start of the baseline at the descent, its end at the descent, its end at the ascent, its start at the ascent; of several characters, the extent of all their loose boxes. Across, the ascent and the descent lie on the sides the glyph matrix's handedness names: a matrix of negative area, as a mirror in x or y or a reflecting form `/Matrix` gives, turns the transverse axis round, so a mirror and a half turn of the same advance keep their ascents on opposite sides of the baseline |
 | upright | whether the baseline runs left to right as the page is shown, its rotation applied, within one degree |
 | render mode | 0 to 7 as `Tr` sets it; 3 and 7 paint nothing. Invisible text is given like any other |
 | fill alpha, stroke alpha | unknown, `not-read`: the first rule set does not read the alphas |
