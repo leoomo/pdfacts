@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -55,6 +56,12 @@ class Fill:
     - `subset`: True embeds only the glyphs needed from supplied TrueType
       bytes across this session, including their components. Use only if
       the licence permits subsetting. False keeps full-program embedding.
+    - `max_auto_size`: For text and the labels of combo boxes and lists, a
+      ceiling for the automatic fit that replaces the default 12 units
+      where the effective size is 0, from 4 through 12. None keeps the
+      default. The field's /DA keeps size 0: only the new appearance
+      stream carries the fitted size, and a positive declared size is used
+      as declared. Requests for one field must agree on it.
 
     The session sets the field and all its widgets together. Re-read the
     written file for its references. A full rewrite can renumber objects.
@@ -64,6 +71,7 @@ class Fill:
     value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...]
     font: str | bytes | None = field(default=None, kw_only=True, repr=False)
     subset: bool = field(default=False, kw_only=True)
+    max_auto_size: float | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field_ref, FieldRef):
@@ -80,6 +88,19 @@ class Fill:
             raise TypeError("subset must be a bool")
         if self.subset and not isinstance(self.font, bytes):
             raise TypeError("subset=True requires TrueType font bytes")
+        if self.max_auto_size is not None:
+            if isinstance(self.value, (bool, Name)):
+                raise TypeError("max_auto_size applies to text and choice labels")
+            if isinstance(self.max_auto_size, bool) or not isinstance(
+                self.max_auto_size, (int, float)
+            ):
+                raise TypeError("max_auto_size must be a real number or None")
+            ceiling = float(self.max_auto_size)
+            if not math.isfinite(ceiling) or not 4 <= ceiling <= 12:
+                raise ValueError(
+                    "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
+                )
+            object.__setattr__(self, "max_auto_size", ceiling)
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:
@@ -102,12 +123,16 @@ def _requests(operations: tuple[Fill, ...]) -> dict[FieldRef, Fill]:
             and isinstance(op.value, (tuple, ChoiceOption))
             and previous.font == op.font
             and previous.subset == op.subset
+            and previous.max_auto_size == op.max_auto_size
         ):
             left = previous.value if isinstance(previous.value, tuple) else (previous.value,)
             right = op.value if isinstance(op.value, tuple) else (op.value,)
             if len(left) == len(right) <= 4096 and Counter(left) == Counter(right):
                 continue
-        raise FillFailedError(detail="conflicting values, fonts or subset modes for one field")
+        raise FillFailedError(
+            detail="conflicting values, fonts, subset modes"
+            " or automatic-size ceilings for one field"
+        )
     return requested
 
 
@@ -470,6 +495,7 @@ def _plan(
                         multiline=multiline,
                         written=written,
                         choice=choices.get(i),
+                        ceiling=requests[i].max_auto_size or 12,
                     )
                     remaining -= len(stream.data)
                     if remaining < 0:

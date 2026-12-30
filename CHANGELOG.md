@@ -18,6 +18,12 @@ may break callers.
 
 ### Added
 
+- `Fill` takes a keyword-only `max_auto_size`: a caller-supplied ceiling
+  for the automatic text fit, from 4 through 12, that replaces the default
+  12 units wherever a size is fitted — single-line text, multiline text
+  and the labels of combo boxes and lists. The rounding and the 4-unit
+  floor apply to it as to 12; explicit sizes are used as declared and the
+  field's `/DA` keeps size 0 (#655).
 - `Widget.kid_index` is the widget's zero-based place in the `/Kids` of its
   terminal field (#653). `None` where the widget is its own terminal field;
   unknown where the widget's field is unknown, or where the link between the

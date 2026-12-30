@@ -313,7 +313,12 @@ def _wrap(ends: list[int | None], offsets: list[int], room: int) -> list[tuple[i
 
 
 def _multiline_span(
-    value: str, style: TextStyle, width: float, height: float, border: float
+    value: str,
+    style: TextStyle,
+    width: float,
+    height: float,
+    border: float,
+    ceiling: float = 12,
 ) -> bytes:
     printable = value.replace("\r", "").replace("\n", "")
     codes, widths, bottom, top, overhang = _encoded(printable, style)
@@ -342,12 +347,12 @@ def _multiline_span(
             return None
         return lines
 
-    size = style.size or 12
+    size = style.size or ceiling
     lines = layout(size)
     if not style.size and lines is None:
         # Larger type can only reduce the available width in ems and
         # increase the required height. At most 13 more linear probes.
-        lo, hi = 4000, 11999
+        lo, hi = 4000, round(ceiling * 1000) - 1
         while lo <= hi:
             mid = (lo + hi) // 2
             trial = layout(mid / 1000)
@@ -378,7 +383,13 @@ def _multiline_span(
 
 
 def _span(
-    value: str, style: TextStyle, width: float, height: float, border: float, multiline: bool
+    value: str,
+    style: TextStyle,
+    width: float,
+    height: float,
+    border: float,
+    multiline: bool,
+    ceiling: float = 12,
 ) -> bytes:
     if style.embedded is None and (
         style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats")
@@ -389,7 +400,7 @@ def _span(
     if len(value) > 4096 or (style.max_length is not None and len(value) > style.max_length):
         raise FillFailedError(detail="text exceeds /MaxLen or the 4096-character limit")
     if multiline:
-        return _multiline_span(value, style, width, height, border)
+        return _multiline_span(value, style, width, height, border, ceiling)
     codes, widths, bottom, top, overhang = _encoded(value, style)
     advance = sum(widths)
     # The entire font box includes the accents above the ascender. Leave
@@ -400,7 +411,7 @@ def _span(
         (width - 2 * border - 0.1) / (advance / 1000 + 2 * padding),
         (height - 2 * border - 0.1) / line,
     )
-    size = style.size or math.floor(min(12, available) * 1000) / 1000
+    size = style.size or math.floor(min(ceiling, available) * 1000) / 1000
     if size > available or size < 4:
         raise FillFailedError(detail="the text does not fit the widget")
     inset = border + padding * size
@@ -420,7 +431,12 @@ def _span(
 
 
 def _list_span(
-    choice: Selection, style: TextStyle, width: float, height: float, border: float
+    choice: Selection,
+    style: TextStyle,
+    width: float,
+    height: float,
+    border: float,
+    ceiling: float = 12,
 ) -> bytes:
     """Whole rows, top down. The selection must fit one common viewport."""
     labels = choice.labels
@@ -441,7 +457,7 @@ def _list_span(
         (width - 2 * border - 0.1) / (max(advances) + 2 * padding),
         inner / (pitch * (last - first + 1)),
     )
-    size = style.size or math.floor(min(12, available) * 1000) / 1000
+    size = style.size or math.floor(min(ceiling, available) * 1000) / 1000
     if size < 4 or size > available:
         raise FillFailedError(detail="the list labels or selection do not fit the widget")
     step = pitch * size
@@ -477,6 +493,7 @@ def appearance(
     multiline: bool,
     written: bool,
     choice: Selection | None = None,
+    ceiling: float = 12,
 ) -> TextStream:
     """Build from the input. On reopen return the actual selected stream."""
     assert isinstance(widget.rect, Rect) and isinstance(widget.annotation_flags, int)
@@ -539,11 +556,11 @@ def appearance(
                 raise FillFailedError(detail="text appearance does not fit the widget")
             width, height = row.bbox.width, row.bbox.height
     if choice is not None and choice.labels is not None:
-        data = before + _list_span(choice, style, width, height, border)
+        data = before + _list_span(choice, style, width, height, border, ceiling)
     else:
         # Leave space for a viewer's dropdown control at the right edge.
         room = width if choice is None else width - min(18, height)
-        data = before + _span(value, style, room, height, border, multiline)
+        data = before + _span(value, style, room, height, border, multiline, ceiling)
     if len(data) > 65536:
         raise FillFailedError(detail="text appearance exceeds 64 KiB")
     return TextStream(width, height, data, stroke)
