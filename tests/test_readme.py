@@ -11,7 +11,7 @@ README = (ROOT / "README.md").read_text(encoding="utf-8")
 PROSE = re.sub(r"^```.*?^```$", "", README, flags=re.DOTALL | re.MULTILINE)
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")
-OWN = "https://github.com/leoomo/pdfacts/blob/main/"
+OWN = "https://github.com/leoomo/pdfacts/blob/"
 
 
 def test_every_link_is_absolute_or_an_anchor():
@@ -27,7 +27,11 @@ def test_every_address_of_the_repository_stands_in_a_link_and_exists():
     assert linked
     assert len(linked) == PROSE.count(OWN)
     for target in linked:
-        name, _, anchor = target.removeprefix(OWN).partition("#")
+        # A development snapshot must still resolve after its topic branches
+        # disappear. Check its document and heading against the checkout.
+        revision, _, path = target.removeprefix(OWN).partition("/")
+        assert revision == "main" or re.fullmatch(r"[a-f0-9]{40}", revision), target
+        name, _, anchor = path.partition("#")
         assert (ROOT / name).is_file(), target
         if anchor:
             assert anchor in anchors((ROOT / name).read_text(encoding="utf-8")), target

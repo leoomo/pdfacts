@@ -102,6 +102,14 @@ def test_strict_keyword_only_and_private():
     assert "private" not in str(error.value) and "private" not in repr(error.value)
 
 
+def test_valid_truetype_without_optional_dependency(monkeypatch):
+    program = _font()
+    monkeypatch.setitem(sys.modules, "fontTools.ttLib", None)
+    with pytest.raises(p.FillFailedError) as error:
+        _apply(_input(), "张三A1", program)
+    assert error.value.detail == "install pdfacts[fonts] for TrueType filling"
+
+
 def test_latin_override_keeps_defaults_and_needs_no_fonttools(monkeypatch):
     monkeypatch.setitem(sys.modules, "fontTools.ttLib", None)
     data = _input(extra=b"/Q 2", da=b"/Body 10 Tf 0.5 g")

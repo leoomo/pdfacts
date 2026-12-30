@@ -452,13 +452,13 @@ identity. A reference from another file could select the wrong field.
 
 `FillFailedError` explains an unsupported or unverifiable change, including
 mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
-See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-checkboxes),
-[Filling text](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-text),
-[Choosing a font](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#choosing-a-font),
-[Subsetting a font](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#subsetting-a-font),
-[Filling multiline text](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-multiline-text),
-[Filling radio buttons](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-radio-buttons)
-and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/forms/fill-choices/docs/conventions.md#filling-combo-boxes-and-lists)
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#choosing-a-font),
+[Subsetting a font](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#subsetting-a-font),
+[Filling multiline text](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-multiline-text),
+[Filling radio buttons](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-radio-buttons)
+and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-combo-boxes-and-lists)
 for the accepted forms. `Page.render()` omits widgets. Use a form viewer
 to see them.
 
@@ -474,7 +474,7 @@ intend to share.
 | `compatible` | Allow a replacement frame for a supported unchecked box with missing artwork. Inspect each generated frame. |
 | `static` | Keep the opening appearance and accept the reported loss of form behaviour and metadata. Check the receipt, display and print preview. |
 
-The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/docs/static-embedded-evidence/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
+The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
 shows which modes succeeded and how the copies compared on screen and
 in print. Choose a mode explicitly before retrying a refused form.
 A `FlattenFailedError` leaves you with the original and no partial copy.
@@ -516,12 +516,12 @@ and removes the fields and widgets from the copy. Every widget must
 be visible and printable. A hidden widget, an unsigned signature
 field or a missing appearance can block the whole operation.
 `FlattenFailedError` explains a refusal.
-See [Flattening forms](https://github.com/leoomo/pdfacts/blob/forms/flatten/docs/conventions.md#flattening-forms)
+See [Flattening forms](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-forms)
 for the supported subset. The copy may still contain links, other
 annotations and private data. Flattening provides no redaction, protection
 against edits or PDF/A guarantee.
 
-The same example works for [supported tagged forms](https://github.com/leoomo/pdfacts/blob/forms/flatten-tagged/docs/conventions.md#flattening-tagged-forms).
+The same example works for [supported tagged forms](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-tagged-forms).
 For example, a visitor field between a heading and a link keeps its
 place in the reading order. Its existing Form tag points to the painted
 page content in the copy. A widget without a matching structure entry
@@ -531,13 +531,13 @@ and PDF/UA conformance is not assessed.
 An untagged form may also have an unused notes field. If its value
 and default are empty and all its widgets lack artwork and decoration,
 the same example can leave the underlying page visible there. See
-[Flattening blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-blank/docs/conventions.md#flattening-blank-text-fields)
+[Flattening blank text fields](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-blank-text-fields)
 for the exact checks. A damaged appearance or a checkbox missing its
 `Off` stream blocks strict flattening. Even an unchecked box can show
 an outline.
 
 If you accept a newly drawn outline for a missing normal `Off` state,
-choose [compatible flattening](https://github.com/leoomo/pdfacts/blob/forms/flatten-compatible/docs/conventions.md#compatible-flattening)
+choose [compatible flattening](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#compatible-flattening)
 explicitly. For example, on a saved form in `data` with an unchecked box:
 
 ```python
@@ -558,12 +558,12 @@ still apply to the entire form. Omit the mode or use `mode="strict"`
 to require saved artwork.
 
 On a tagged form, compatible and static modes can also keep a
-[structure-only strikeout](https://github.com/leoomo/pdfacts/blob/forms/flatten-structure-strikeout/docs/conventions.md#structure-only-strikeout)
+[structure-only strikeout](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#structure-only-strikeout)
 and its closed popup. They stay outside the page annotation lists. The
 copy retains their metadata and drawing even though you cannot see them
 in a page preview. Flattening does not sanitize a file.
 
-For a [static copy](https://github.com/leoomo/pdfacts/blob/forms/static-pipeline/docs/conventions.md#static-field-and-page-plans)
+For a [static copy](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#static-field-and-page-plans)
 of a supported form, you can explicitly discard text-field
 keystroke, format and validation actions, blank widget focus scripts,
 verified visibility or reset
@@ -637,7 +637,7 @@ with pdfacts.open(result.data) as copy:
 ```
 
 From a development checkout you can [create a verified static copy or
-check an existing one](https://github.com/leoomo/pdfacts/blob/bench/static-review-regions/bench/README.md#review-one-static-copy).
+check an existing one](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/bench/README.md#review-one-static-copy).
 The command compares display and print at four scales. With `--create` it
 writes a new file only after verification and never replaces an existing file.
 Add `--json` to either command for structured counts and warnings on success
@@ -762,7 +762,7 @@ It tells you nothing about whether the original value would pass.
 The painted text may differ from the stored value or the display
 after a viewer runs a formatter.
 
-The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/forms/flatten-static-blank/docs/conventions.md#blank-text-in-static-copies)
+The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#blank-text-in-static-copies)
 on supported packed forms. If a plain text widget has no artwork,
 no decoration and no text or default to paint, the page beneath stays
 visible. Its removed actions still appear in the receipt. An ambiguous
