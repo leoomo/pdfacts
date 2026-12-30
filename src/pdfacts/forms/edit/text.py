@@ -411,7 +411,9 @@ def _span(
         (width - 2 * border - 0.1) / (advance / 1000 + 2 * padding),
         (height - 2 * border - 0.1) / line,
     )
-    size = style.size or math.floor(min(ceiling, available) * 1000) / 1000
+    # The round keeps an exact thousandth from landing one thousandth
+    # low on the binary floats, as at the stored ceiling (8.12).
+    size = style.size or math.floor(round(min(ceiling, available) * 1000, 6)) / 1000
     if size > available or size < 4:
         raise FillFailedError(detail="the text does not fit the widget")
     inset = border + padding * size
@@ -457,7 +459,9 @@ def _list_span(
         (width - 2 * border - 0.1) / (max(advances) + 2 * padding),
         inner / (pitch * (last - first + 1)),
     )
-    size = style.size or math.floor(min(ceiling, available) * 1000) / 1000
+    # The round keeps an exact thousandth from landing one thousandth
+    # low on the binary floats, as at the stored ceiling (8.12).
+    size = style.size or math.floor(round(min(ceiling, available) * 1000, 6)) / 1000
     if size < 4 or size > available:
         raise FillFailedError(detail="the list labels or selection do not fit the widget")
     step = pitch * size

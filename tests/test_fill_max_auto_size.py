@@ -148,6 +148,46 @@ def _label_row(data):
     return row.data
 
 
+@pytest.mark.parametrize(
+    ("ceiling", "written"),
+    [(8.12, b"8.12"), (4.02, b"4.02"), (8.03, b"8.03")],
+)
+@pytest.mark.parametrize("multiline", [False, True])
+def test_an_exact_thousandth_ceiling_stays_exact(multiline, ceiling, written):
+    """8.12, 4.02 and 8.03 are exact thousandths that binary floats hold a
+    hair off (8.12 * 1000 is 8120.000...01): the stored ceiling is the
+    exact thousandth, and both writers write it. The 80 by 40 multiline
+    box fits the ceiling, so it is the ceiling that is written."""
+    if multiline:
+        data = _write(_multiline_form(80, 40, size=0), "1234567890", max_auto_size=ceiling)
+        assert _tfs(_commands(data)) == [written]
+    else:
+        data = _write(_file(), "WWWWWW", max_auto_size=ceiling)
+        assert _tfs(_single(data)) == [written]
+
+
+def test_a_ceiling_beyond_a_float_raises_value_error():
+    """A huge int or Fraction is a real number a float cannot hold: the
+    issue asks for ValueError, not OverflowError."""
+    with pytest.raises(
+        ValueError, match="max_auto_size is a ceiling for the automatic fit, from 4 through 12"
+    ):
+        p.Fill(REF_, "WW", max_auto_size=10**400)
+    with pytest.raises(
+        ValueError, match="max_auto_size is a ceiling for the automatic fit, from 4 through 12"
+    ):
+        p.Fill(REF_, "WW", max_auto_size=Fraction(10, 3) ** 400)
+
+
+def test_ceilings_are_compared_after_the_rounding():
+    """8.1234 and 8.1239 both store 8.123: the requests agree and the
+    session applies."""
+    data = _file()
+    p.EditSession(data).add(p.Fill(REF_, "WW", max_auto_size=8.1234)).add(
+        p.Fill(REF_, "WW", max_auto_size=8.1239)
+    ).apply()
+
+
 def test_a_fractional_ceiling_is_rounded_down_single_line():
     """The single-line writer floors min(ceiling, available) itself."""
     data = _write(_file(), "WWWWWW", max_auto_size=11.5555)

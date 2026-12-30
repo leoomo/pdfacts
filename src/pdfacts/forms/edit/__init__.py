@@ -60,9 +60,11 @@ class Fill:
     - `max_auto_size`: For text and the labels of combo boxes and lists, a
       ceiling for the automatic fit that replaces the default 12 units
       where the effective size is 0, from 4 through 12. None keeps the
-      default. The field's /DA keeps size 0: only the new appearance
-      stream carries the fitted size, and a positive declared size is used
-      as declared. Requests for one field must agree on it.
+      default. The stored ceiling is rounded down to thousandths, and the
+      field's /DA keeps size 0: only the new appearance stream carries the
+      fitted size, and a positive declared size is used as declared.
+      Requests for one field must agree on it, compared after the
+      rounding.
 
     The session sets the field and all its widgets together. Re-read the
     written file for its references. A full rewrite can renumber objects.
@@ -96,14 +98,21 @@ class Fill:
                 self.max_auto_size, numbers.Real
             ):
                 raise TypeError("max_auto_size must be a real number or None")
-            ceiling = float(self.max_auto_size)
+            try:
+                ceiling = float(self.max_auto_size)
+            except OverflowError:
+                raise ValueError(
+                    "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
+                ) from None
             if not math.isfinite(ceiling) or not 4 <= ceiling <= 12:
                 raise ValueError(
                     "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
                 )
             # The stored ceiling is the one every path uses: rounded down to
-            # thousandths here, exactly as the fitted sizes are.
-            object.__setattr__(self, "max_auto_size", math.floor(ceiling * 1000) / 1000)
+            # thousandths here, exactly as the fitted sizes are. The round
+            # before the floor keeps an exact thousandth from landing one
+            # thousandth low on the binary floats (8.12 is 8120.000...01).
+            object.__setattr__(self, "max_auto_size", math.floor(round(ceiling * 1000, 6)) / 1000)
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:

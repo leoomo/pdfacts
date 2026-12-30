@@ -2040,9 +2040,11 @@ Set one AcroForm button, plain text field, combo box or list in an EditSession.
 - `max_auto_size`: For text and the labels of combo boxes and lists, a
   ceiling for the automatic fit that replaces the default 12 units
   where the effective size is 0, from 4 through 12. None keeps the
-  default. The field's /DA keeps size 0: only the new appearance
-  stream carries the fitted size, and a positive declared size is used
-  as declared. Requests for one field must agree on it.
+  default. The stored ceiling is rounded down to thousandths, and the
+  field's /DA keeps size 0: only the new appearance stream carries the
+  fitted size, and a positive declared size is used as declared.
+  Requests for one field must agree on it, compared after the
+  rounding.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
