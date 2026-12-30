@@ -1803,8 +1803,8 @@ and are readable under the same names.
 | `RecoveryFailedError` | `PdfactsError` | `detail` | recovery did not produce a usable file |
 | `NotEncryptedError` | `PdfactsError` | - | `decrypt()` was given a file both engines read as not encrypted |
 | `DecryptionFailedError` | `PdfactsError` | `detail` | `decrypt()` refused the file, or its result failed a check |
-| `FillFailedError` | `PdfactsError` | `detail` | a field fill is refused or fails verification (development branch after 1.0) |
-| `FlattenFailedError` | `PdfactsError` | `detail` | form flattening is refused or fails verification (development branch after 1.0) |
+| `FillFailedError` | `PdfactsError` | `detail` | a field fill is refused or fails verification |
+| `FlattenFailedError` | `PdfactsError` | `detail` | form flattening is refused or fails verification |
 | `UnsupportedError` | `PdfactsError` | `capability` | a feature was asked for that this version does not have; every capability of this version is available, so it does not occur |
 | `ClosedError` | `PdfactsError` | - | a document or page was used after it was closed |
 | `ConfigurationError` | `PdfactsError` | - | the runtime was configured with another font policy than the one it started with; there is one policy, so it does not occur |
@@ -1823,8 +1823,7 @@ logger, such as one about a page tree it repairs, is not an error and not
 among a document's warnings; Python's logging prints it to standard error
 where nothing else handles it.
 
-The session entries below describe the release operations. On the
-development branch after 1.0, `add()` also accepts `Fill` and
+In 0.4.0, `add()` also accepts `Fill` and
 `FlattenForms`. Opening, reading and limit errors still apply.
 
 - Use a separate session on the saved bytes for
@@ -2059,7 +2058,7 @@ operation added later counts from then on.
 
 ### Filling checkboxes
 
-On the development branch after 1.0 (#348), a session of one or more
+In 0.4.0 (#348), a session of one or more
 `Fill(field_ref, value)` operations checks (`True`) or clears (`False`)
 AcroForm checkboxes. Construction requires a `FieldRef` and an actual
 `bool`, otherwise it raises `TypeError`. Take the reference from `fields()`
@@ -2117,7 +2116,7 @@ cannot be checked within it, the fill fails. No page is rendered.
 
 ### Filling text
 
-On the development branch after 1.0 (#350), `Fill` also accepts an actual
+In 0.4.0 (#350), `Fill` also accepts an actual
 `str`. It sets or replaces plain text in a single-line AcroForm field.
 `""` writes an empty string. A string on a checkbox or a boolean on a
 text field fails at `apply()`. Other value types raise `TypeError` on
@@ -2177,7 +2176,7 @@ Any refusal, including failure to verify one widget, fails the session.
 
 ### Choosing a font
 
-On the development branch after 1.0 (#352), the keyword-only argument
+In 0.4.0 (#352), the keyword-only argument
 `Fill(ref, text, font=...)` selects the face for the new normal
 appearances. Omitting it or supplying `None` keeps the rules under
 "Filling text". A boolean value with a font, or a font other than an
@@ -2242,7 +2241,7 @@ scope, deadline and verification rules above still apply.
 
 ### Subsetting a font
 
-On the development branch after 1.0 (#354), the keyword-only argument
+In 0.4.0 (#354), the keyword-only argument
 `subset=False` keeps the behaviour under "Choosing a font".
 `Fill(ref, text, font=program, subset=True)` requests a TrueType subset
 for this session. A non-boolean `subset` or `True` without font bytes
@@ -2281,7 +2280,7 @@ can save space. A subset need not make every file smaller.
 
 ### Filling multiline text
 
-On the development branch after 1.0 (#356), `Fill(ref, text)` also
+In 0.4.0 (#356), `Fill(ref, text)` also
 supports plain multiline AcroForm text. "Filling text" above describes
 the single-line case, which still refuses explicit line breaks and
 overflow. The field decides which case applies. No argument changes
@@ -2333,7 +2332,7 @@ including the position and codes of every displayed line.
 
 ### Filling radio buttons
 
-On the development branch after 1.0 (#358), `Fill(field_ref, value)`
+In 0.4.0 (#358), `Fill(field_ref, value)`
 also accepts a `Name`. Use the terminal radio field's reference and an
 appearance state from one of its widgets' `states`. Selection compares
 the name's exact bytes, including any bytes that share a text decoding
@@ -2378,7 +2377,7 @@ checkbox values. Font options apply only to text.
 
 ### Filling combo boxes and lists
 
-On the development branch after 1.0 (#359), `Fill(ref, option)` accepts
+In 0.4.0 (#359), `Fill(ref, option)` accepts
 a `ChoiceOption` from the target field's `options`. Both its export and
 its display text must match. A tuple selects the given options, with
 more than one allowed only on a MultiSelect list. The empty tuple
@@ -2438,7 +2437,7 @@ for text also apply to choice labels.
 
 ### Flattening forms
 
-On the development branch after 1.0 (#362), `FlattenForms()` makes
+In 0.4.0 (#362), `FlattenForms()` makes
 a separate copy of the complete AcroForm with its selected normal
 appearances painted into the pages. Use a fresh `EditSession` on the
 saved bytes. Repeating the operation in the same session counts once.
@@ -2536,7 +2535,7 @@ remove unrelated interactive features or establish PDF/A conformance.
 
 ### Flattening tagged forms
 
-The development branch after 1.0 adds a supported case to the tagged
+Version 0.4.0 adds a supported case to the tagged
 document exclusion in [Flattening forms](#flattening-forms) (#364).
 Use the same `FlattenForms()` operation. The visibility, signature,
 action, appearance, layering and verification rules above still apply.
@@ -2605,7 +2604,7 @@ on each read, including the added calls on the second read.
 
 ### Flattening blank text fields
 
-The development branch after 1.0 adds one exception to the normal
+Version 0.4.0 adds one exception to the normal
 appearance requirement in [Flattening forms](#flattening-forms) (#365).
 An untagged form can contain a plain empty text field with no artwork
 on **any** of its widgets. Removing these widgets adds no drawing or
@@ -2649,7 +2648,7 @@ no selected stream. A real selected `Off` stream is painted as before.
 
 ### Disabled soft masks in form flattening
 
-On the development branch after 1.0, #368 extends the disabled-mask
+In 0.4.0, #368 extends the disabled-mask
 exception in [Flattening tagged forms](#flattening-tagged-forms) to
 untagged forms. This supersedes only the untagged exclusion of an
 explicitly disabled mask. It applies to graphics states called by
@@ -2667,7 +2666,7 @@ previous size limits. No state is removed or rewritten by this check.
 
 ### Local opening views in form flattening
 
-On the development branch after 1.0, #369 supersedes only the catalog
+In 0.4.0, #369 supersedes only the catalog
 action dictionary exclusion in [Flattening forms](#flattening-forms).
 An `/OpenAction` dictionary can request a single explicit destination
 in this PDF. The writer preserves it without executing it. Previously
@@ -2707,7 +2706,7 @@ interactive features.
 
 ### Overlapping blank text widgets
 
-On the development branch after 1.0, #370 supersedes the overlap
+In 0.4.0, #370 supersedes the overlap
 prohibition in [Flattening forms](#flattening-forms) only for a pair
 of text widgets that both pass the complete
 [blank field checks](#flattening-blank-text-fields) in an untagged
@@ -2729,7 +2728,7 @@ painted widgets keep their relative annotation order.
 
 ### Explicitly off checkboxes and page shading
 
-On the development branch after 1.0, #374 adds three independent
+In 0.4.0, #374 adds three independent
 exceptions to [Flattening forms](#flattening-forms).
 
 - Checkboxes with different on names require a separate field that
@@ -2763,7 +2762,7 @@ checks apply to all three cases.
 
 ### Locating a flattening refusal
 
-On the development branch after 1.0, #375 adds context to
+In 0.4.0, #375 adds context to
 `FlattenFailedError.detail` without changing which forms can be
 flattened. The message describes the first failed check in processing
 order. It is for people and its wording may change. It does not list
@@ -2799,7 +2798,7 @@ Review diagnostics before sharing them.
 
 ### Page groups with matching RGB artwork
 
-On the development branch after 1.0, #378 makes a narrow exception
+In 0.4.0, #378 makes a narrow exception
 to the transparency group exclusion in [Flattening forms](#flattening-forms).
 It applies to a page with widgets. The page keeps its own group and
 original content. The new placements follow that content after the
@@ -2836,7 +2835,7 @@ and shared references. All other restrictions and budgets still apply.
 
 ### A pressed Off stream and a missing normal state
 
-On the development branch after 1.0, #379 adds a note to the
+In 0.4.0, #379 adds a note to the
 [missing normal state diagnostic](#locating-a-flattening-refusal).
 When an explicitly off checkbox has no matching normal state, a
 readable `/AP /D /Off` stream on that widget cannot supply it. The
@@ -2857,7 +2856,7 @@ border.
 
 ### Compatible flattening
 
-On the development branch after 1.0, #382 makes one opt-in exception
+In 0.4.0, #382 makes one opt-in exception
 to the saved artwork requirement in [Flattening forms](#flattening-forms)
 and the [pressed Off rule](#a-pressed-off-stream-and-a-missing-normal-state).
 `FlattenForms()` and `FlattenForms(mode="strict")` keep those rules.
@@ -2927,7 +2926,7 @@ to the checked edit result. Input facts and QPDF warnings stay unchanged.
 
 ### Structure-only strikeout
 
-On the development branch after 1.0, #384 adds a second case for
+In 0.4.0, #384 adds a second case for
 `FlattenForms(mode="compatible")`. It qualifies only the requirement in
 [Flattening tagged forms](#flattening-tagged-forms) that every annotation
 key belong to a page annotation. The default and explicit strict calls
@@ -2987,7 +2986,7 @@ page display does not show. Flattening does not sanitize or redact it.
 
 ### Static form copies
 
-On the development branch after 1.0 (#386), `FlattenForms(mode="static")`
+In 0.4.0 (#386), `FlattenForms(mode="static")`
 is a separate choice for a snapshot of saved normal appearances. It
 supersedes the field action refusal only for the bindings below. It is
 never a fallback. The default, explicit strict and compatible modes keep
@@ -3054,7 +3053,7 @@ sharing. It is independent of warnings and `generated_appearances`.
 
 ### Blank text in static copies
 
-The separate development branch after 1.0 (#388) extends
+The blank text extension (#388) extends
 [Static form copies](#static-form-copies) in two places. Static mode
 can omit a proven blank text widget's drawing, and a form with such
 a widget can use the packed representation below. All other #386
@@ -3115,7 +3114,7 @@ existing rules.
 
 ### Static field and page plans
 
-On the development branch after 1.0 (#390), the following rules extend
+In 0.4.0 (#390), the following rules extend
 [static form copies](#static-form-copies) and [blank text in static
 copies](#blank-text-in-static-copies). They supersede only the draft
 restrictions on field shape and flags, exclusive action targets, absent
@@ -3208,7 +3207,7 @@ A retained opening view has no removal entry.
 
 ### Screen-only text in static copies
 
-On the post-1.0 branch (#475, approved 2026-12-28), static mode can
+In 0.4.0 (#475, approved 2026-12-28), static mode can
 preserve a visible text widget that does not print. Its flags must be
 absent or integer zero. Require a verified, saved normal Form on a
 page without a transparency group, in PDF 1.5 through 1.7 or 2.0
@@ -3233,7 +3232,7 @@ Retain all other overlays and check the control graph before rendering.
 
 ### Explicitly colorless text and grouped screen markers
 
-On the post-1.0 branch (#502, approved 2026-12-28), only static
+In 0.4.0 (#502, approved 2026-12-28), only static
 copies have these two exceptions to [blank text](#blank-text-in-static-copies)
 and [screen-only text](#screen-only-text-in-static-copies).
 
@@ -3272,7 +3271,7 @@ and [screen-only text](#screen-only-text-in-static-copies).
 
 ### Terminal names in static copies
 
-The post-1.0 draft (#468) extends the printable-name requirement for
+The change (#468) extends the printable-name requirement for
 static copies only, including forms with verified blank widgets. A
 decoded terminal component may contain one control from U+0001 through
 U+0017, after at least one character. Ancestors must be printable.
@@ -3291,7 +3290,7 @@ comparison. The default, strict and compatible calls are unchanged.
 
 ### Revisions in static copies
 
-The post-1.0 development branch (#392) extends the packed input rules
+The change (#392) extends the packed input rules
 of [Blank text in static copies](#blank-text-in-static-copies) to a
 bounded sequence of saves. Only static copies use these rules.
 
@@ -3328,7 +3327,7 @@ bounded sequence of saves. Only static copies use these rules.
 
 ### Isolated parent index records in static copies
 
-On the post-1.0 branch (#611), account for the page, annotation and
+In 0.4.0 (#611), account for the page, annotation and
 logical owners before dropping any unclaimed parent index entries.
 Check written and resolved references, direct numeric keys and ranges,
 and exclusive ownership through the number tree. Count incoming edges
@@ -3354,7 +3353,7 @@ Ordinary modes and the separate structure-only strikeout rule are unchanged.
 
 ### Data cell spans in static copies
 
-On the post-1.0 branch (#607), a logical table data cell can retain
+In 0.4.0 (#607), a logical table data cell can retain
 a single direct `/A` dictionary with a literal `/O /Table` and one or
 both of `/RowSpan` and `/ColSpan`. Require direct integers from 1 through
 4,096 with at most ten bytes per token. No other entries are allowed
@@ -3369,7 +3368,7 @@ table. Existing scoped and summary attributes keep their own checks.
 
 ### Navigation and marked content in static copies
 
-The post-1.0 draft (#393) extends the [static field and page
+The change (#393) extends the [static field and page
 plans](#static-field-and-page-plans) to retained links, outlines
 and linked widgets. It leaves the opening view rules and the three
 ordinary calls unchanged.
@@ -3436,7 +3435,7 @@ ordinary calls unchanged.
 
 ### Process sets on empty ICC text appearances
 
-On the post-1.0 branch (#609), a static copy can also keep an empty
+In 0.4.0 (#609), a static copy can also keep an empty
 text marker on a verified RGB ICC transparency page when the direct
 resources contain only a direct `/ProcSet [/PDF]`. Require a direct
 `/AP` with only `/N` referencing one exclusively owned, typed Form.
@@ -3452,7 +3451,7 @@ under this rule. The original empty-resource case keeps its own checks.
 
 ### Reading positions in static form copies
 
-In the post-1.0 draft (#399), keep the position of each verified
+In 0.4.0 (#399), keep the position of each verified
 widget in its Form structure element. Page order determines the new
 marked content IDs. The original slot in the logical children determines
 where each reference belongs, including when several widgets share
@@ -3479,7 +3478,7 @@ Default, strict and compatible calls keep their existing rules.
 
 ### Text editing resources in static copies
 
-A static snapshot (#400, post-1.0 draft) can remove local editing
+A static snapshot (#400) can remove local editing
 resources (`/DR`) with an empty text widget. These defaults disappear
 with the field. Its saved appearance, if any, keeps its own resources.
 Do not promote editing resources to the page, substitute a font or
@@ -3506,7 +3505,7 @@ if the document still uses it elsewhere.
 
 ### Static copies on DeviceRGB group pages
 
-In the post-1.0 draft (#402), static mode also accepts a page
+In 0.4.0 (#402), static mode also accepts a page
 transparency group with the explicit name `/DeviceRGB`. Check the
 written and resolved entries. Isolation and knockout must be absent
 or false. Keep the original group and page content. Exclude device
@@ -3551,7 +3550,7 @@ existing ICC and ordinary mode rules remain unchanged.
 
 ### Static appearance selection
 
-On the development branch after 1.0 (#396), static snapshots can add a
+In 0.4.0 (#396), static snapshots can add a
 missing Form subtype to an empty text marker on a page without a
 transparency group. A separate [single-space case](#intersecting-markers-and-saved-spaces-in-static-copies)
 also requires an ungrouped page. Default, strict and compatible calls keep their existing rules.
@@ -3660,7 +3659,7 @@ Both default to empty. Ordinary modes retain their existing restrictions.
 
 ### Detached widget lists in static copies
 
-On the post-1.0 development branch (#405), a static copy can omit
+In 0.4.0 (#405), a static copy can omit
 one unreferenced duplicate of a verified page's widget list. Count
 each such array once in `StaticLoss.discarded_widget_lists` and
 count the actual fields, widgets and triggers as before. Other
@@ -3683,7 +3682,7 @@ flattening modes keep their rules.
 
 ### Stored Off appearances in static copies
 
-On the post-1.0 development branch (#408), a static copy uses
+In 0.4.0 (#408), a static copy uses
 the widget's actual normal Off drawing under two further conditions.
 
 - A top-level checkbox field with distinct On names across its
@@ -3710,7 +3709,7 @@ compatible copies keep their previous rules.
 
 ### Saved checkbox overprint in static copies
 
-On the post-1.0 branch (#566, approved 2026-12-28), static mode
+In 0.4.0 (#566, approved 2026-12-28), static mode
 has one exception to the overprint exclusion for grouped artwork.
 It applies only to a checkbox explicitly selecting its normal Off
 stream. Check the written and resolved state map, two distinct streams,
@@ -3752,7 +3751,7 @@ separations or physical press output.
 
 ### Checkbox hairlines in static copies
 
-On the post-1.0 branch (#482, approved 2026-12-28), static mode can
+In 0.4.0 (#482, approved 2026-12-28), static mode can
 draw a missing normal Off outline only under the following conditions.
 Saved normal artwork always wins. The default and strict modes still
 require it. Compatible mode keeps its [inset frame](#compatible-flattening).
@@ -3799,7 +3798,7 @@ require it. Compatible mode keeps its [inset frame](#compatible-flattening).
 
 ### Hairlines on DeviceCMYK pages
 
-The post-1.0 exception (#593, approved 2026-12-29) applies only to
+The exception (#593, approved 2026-12-29) applies only to
 static copies. Keep every checkbox check above. Require at least one
 generated hairline on the page. Other widgets on the page may only be
 verified blank omissions. Never use a saved placement in this group.
@@ -3828,7 +3827,7 @@ verified blank omissions. Never use a saved placement in this group.
 
 ### Unused text declarations in static copies
 
-On the post-1.0 branch (#504, approved 2026-12-28), an unused text
+In 0.4.0 (#504, approved 2026-12-28), an unused text
 field can still point to a live, empty text widget. Check the current
 object inventory even after multiple saves. Never reconstruct a former
 form or infer an earlier value.
@@ -3863,7 +3862,7 @@ Default, strict and compatible copies keep their existing rules.
 
 ### Detached text in static copies
 
-On the post-1.0 branch (#411), a page parent array can point to
+In 0.4.0 (#411), a page parent array can point to
 a separate text subtree outside the logical reading order. Preserve
 each slot, its page, the stored child order and the absence of a link
 to the document's reading order. Do not attach, move or create text.
@@ -3886,7 +3885,7 @@ and compatible copies remain unchanged.
 
 ### Paragraph layout outside the reading order in static copies
 
-On the post-1.0 branch (#613), a detached paragraph checked as above
+In 0.4.0 (#613), a detached paragraph checked as above
 may carry one layout dictionary. Require a literal, unmapped `/P`
 role without a class or page of its own. Its single `/K` reference
 must lead to an indirect, unmapped `/Span` with an explicit page,
@@ -3911,7 +3910,7 @@ reading order before distributing the copy.
 
 ### One-step role mappings for detached paragraph layout
 
-On the post-1.0 branch, #616 extends only the literal paragraph role
+In 0.4.0, #616 extends only the literal paragraph role
 requirement in #613. The one-step mapping in #411 can also identify
 a paragraph with layout. Its direct custom `/S` name must match a key
 in the structure root's indirect `/RoleMap` exactly. The value must be
@@ -3935,7 +3934,7 @@ position. Assistive readers may skip these paragraphs.
 ### Detached page artifacts in static copies
 
 A page can mark painted content as an artifact while its parent array
-identifies an element outside the reading order (#510, post-1.0).
+identifies an element outside the reading order (#510).
 Preserve the painted content, index and existing role map together.
 This leaves the original tagging inconsistency in the copy. Never add
 the artifact to the reading order or treat it as an empty text slot.
@@ -3953,7 +3952,7 @@ detached text and figures, and the other flattening modes are unchanged.
 
 ### Numbered artifacts at null parent positions
 
-On the post-1.0 branch (#535, approved 2026-12-28), static copies can
+In 0.4.0 (#535, approved 2026-12-28), static copies can
 also preserve an existing numbered page artifact with no owner. Require
 the same direct property dictionary and literal role mapping as above.
 The ID must occur once on that page, at an explicit null within the
@@ -3970,7 +3969,7 @@ nulls and artifacts with existing owners do not contribute to this count.
 
 ### Artifact text in the reading order
 
-On the post-1.0 branch (#592, approved 2026-12-29), only static copies
+In 0.4.0 (#592, approved 2026-12-29), only static copies
 can preserve this existing conflict. A page marks text as an artifact
 while a live Part includes the same ID in the reading order. Keep both
 declarations. Readers may skip the text. Report one per such sequence in
@@ -4001,7 +4000,7 @@ detached owners and widget placements retain their separate checks.
 
 ### Isolated text positions in static copies
 
-On the post-1.0 branch (#471, approved 2026-12-28), a page parent
+In 0.4.0 (#471, approved 2026-12-28), a page parent
 array can reserve a position for an isolated text span with no physical
 mark. Preserve this existing structure defect and report the count in
 `StaticLoss.isolated_text_slots`, zero when absent.
@@ -4023,7 +4022,7 @@ Other flattening modes keep their existing rules.
 
 ### Text editing events in static copies
 
-On the post-1.0 development branch, #413 extends the event and storage
+In 0.4.0, #413 extends the event and storage
 rules of [static form copies](#static-form-copies) and
 [static field and page plans](#static-field-and-page-plans). Only
 explicit static mode discards these events.
@@ -4055,7 +4054,7 @@ explicit static mode discards these events.
 
 ### Focus events on blank text widgets (#591)
 
-In the post-1.0 draft, static copies may remove a private focus
+In 0.4.0, static copies may remove a private focus
 script from a printable merged text widget. The maintainer approved
 this extension on 2026-12-29. A focus event is an annotation trigger.
 
@@ -4076,7 +4075,7 @@ this extension on 2026-12-29. A focus event is an annotation trigger.
 
 ### Primary widget visibility actions in static copies (#520)
 
-On the post-1.0 development branch, the maintainer approved one
+The maintainer approved one
 exception to the restrictions on primary widget actions and action
 chains. Only explicit static mode can discard the following click.
 Keep the opening view. Never run or simulate an instruction, match a
@@ -4147,7 +4146,7 @@ Refuse action chains and combinations with Hide instructions here.
 
 ### Passive name indexes and bookmark presentation in static copies
 
-On the post-1.0 development branch (#409), the following rules extend
+In 0.4.0 (#409), the following rules extend
 [static navigation](#navigation-and-marked-content-in-static-copies).
 Default, strict and compatible calls keep their existing behaviour.
 
@@ -4262,7 +4261,7 @@ apply independently.
 
 ### One identity for a split initial table
 
-On the post-1.0 development branch, #416 extends
+In 0.4.0, #416 extends
 [Revisions in static copies](#revisions-in-static-copies) only for the
 lower rows of the first save. The primary cross-reference stream can
 supply both `/Root` and `/Info` when the other stream omits **both**.
@@ -4326,7 +4325,7 @@ in the current structure and the saved copy.
 
 ### Empty private form declarations in static copies (#421)
 
-On the post-1.0 development branch, static mode can discard up to 16
+In 0.4.0, static mode can discard up to 16
 empty private dictionaries from the active `/AcroForm`. This extends
 only the form-level declarations allowed in a static copy. The same
 verified inventory applies to saved artwork, blank text widgets and
@@ -4414,7 +4413,7 @@ and compatible copies keep their previous checks.
 
 ### Equal encoding tables in static copies (#534)
 
-In the post-1.0 draft, keep the existing checks for identical references.
+In 0.4.0, keep the existing checks for identical references.
 Only two comparisons may also accept distinct indirect encodings.
 
 - For a text widget's editing defaults (#400), a Type 1 font may point
@@ -4448,7 +4447,7 @@ strict and compatible copies keep their previous rules.
 
 ### Private reset defaults in static copies (#447)
 
-On the post-1.0 branch a terminal text or choice field can own a
+In 0.4.0, a terminal text or choice field can own a
 nonempty indirect string as its reset default (`/DV`). The terminal
 must also declare a nonempty direct string as its current value
 (`/V`). Nonempty here means at least one byte. Check the original
@@ -4469,7 +4468,7 @@ their existing rules.
 
 ### Structure identifiers in static copies (#450)
 
-On the post-1.0 branch a static copy can retain an identifier index
+In 0.4.0, a static copy can retain an identifier index
 on the catalog's live structure root. Require a single exclusively
 owned indirect `/IDTree` leaf containing only a direct `/Names` array.
 Apply the [passive index](#passive-name-indexes-and-bookmark-presentation-in-static-copies)

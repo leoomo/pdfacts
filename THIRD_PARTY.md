@@ -81,7 +81,7 @@ Every other version in this table is **only the lock of this repository**
 | lxml | 6.1.3 | uv.lock only (pikepdf requires `lxml>=4.8`; wheel `License` field `BSD-3-Clause`) | BSD-3-Clause, with the exceptions in `LICENSES.txt` (below) | dependency of pikepdf |
 | packaging | 26.3 | uv.lock only (pikepdf requires `packaging`) | Apache-2.0 OR BSD-2-Clause (`License-Expression`, dual choice) | dependency of pikepdf |
 
-## Optional TrueType support on the development branch
+## Optional TrueType support
 
 The `fonts` extra and development tests pin `fonttools==4.69.1` (#352).
 The macOS arm64 wheel metadata and `fonttools-4.69.1.dist-info/licenses/LICENSE`

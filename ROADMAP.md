@@ -333,8 +333,15 @@ items then still open.
   categories, merged 2026-12-24, #194, #249)
 - Windows and musl are either verified or stated as unsupported (stated unsupported 2026-10-11, #156)
 
+## Form editing before 1.0
+
+The maintainer approved shipping form filling and flattening in 0.4.0
+on 2026-12-30 (#647). The [form checks](docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
+record the supported forms and their limits. The switch in M6 still
+determines when 1.0 ships.
+
 ## After 1.0
 
-Writing annotations, filling and flattening forms, page operations, outlines,
+Writing annotations, page operations, outlines,
 links, attachments, metadata, redaction. The structure for these is described
 in [docs/architecture.md](docs/architecture.md).
