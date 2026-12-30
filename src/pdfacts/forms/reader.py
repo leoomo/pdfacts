@@ -212,7 +212,7 @@ def _widget(
     `quiet` holds the values read apart, or why they are unreadable; `made` is
     that of annotation_reader._quiet_facts.
     """
-    field, export_value = _field_of(entry, nodes)
+    field, export_value, kid_index = _field_of(entry, nodes)
     values = entry.entries
     contents, colour, appearance, written_page = annotation_reader._quiet_facts(quiet, made)
     return Widget(
@@ -233,14 +233,16 @@ def _widget(
         states=_states(entry),
         state=_state(values.get(b"AS")),
         export_value=export_value,
+        kid_index=kid_index,
         border_colour=_colour(entry, b"MK/BC"),
         background_colour=_colour(entry, b"MK/BG"),
         border=_border(entry),
     )
 
 
-def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, object]:
-    """D5: the widget's field and its export value."""
+def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, object, object]:
+    """D5: the widget's field, its export value, and its place in the /Kids
+    of its terminal field."""
     chain = entry.chain
     terminal = 0 if (b"T" in chain[0].entries or len(chain) == 1) else 1
     field_chain = chain[terminal:]
@@ -248,21 +250,21 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
     # The field as a whole, unknown in order.
     if entry.chain_loops or entry.parent_invalid:
         unknown = _invalid("the /Parent chain of the widget is not usable")
-        return unknown, unknown
+        return unknown, unknown, unknown
     if entry.chain_cut:
         unknown = _unreadable("the field chain is longer than 33 dictionaries")
-        return unknown, unknown
+        return unknown, unknown, unknown
     head = field_chain[0]
     node_index = None
     if head.object_number is not None:
         node_index = nodes.by_object.get((head.object_number, head.generation))
     if node_index is not None and nodes.tree.nodes[node_index].kids is None:
         unknown = _unreadable("the field tree is deeper than 32 levels here")
-        return unknown, unknown
+        return unknown, unknown, unknown
     # The link.
     if not _link_holds(entry, terminal, nodes, node_index):
         unknown = _invalid("the /Parent of the widget does not list it")
-        return unknown, unknown
+        return unknown, unknown, unknown
 
     ref = _field_ref(head, nodes, node_index)
     facts = _field_facts(field_chain)
@@ -290,7 +292,48 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
         options=facts["options"],
         in_form=_in_form(nodes, node_index, head),
     )
-    return field, _export_value(entry, terminal, field_chain, facts, nodes, node_index)
+    kid_index: int | None | Unknown
+    if terminal == 0:
+        # The widget is its own terminal field: no /Kids place of its own.
+        kid_index = None
+    elif field_chain[0].object_number is None or node_index is None:
+        # The terminal field is not a node of the field tree. The link check
+        # already proved that the parent's /Kids lists this widget exactly
+        # once and that every entry of that array is a widget, so the place
+        # among the widget entries is the place in /Kids.
+        kids = entry.parent_kids
+        positions = (
+            kids.widget_positions.get(
+                (entry.annotation.object_number, entry.annotation.generation), ()
+            )
+            if kids is not None
+            else ()
+        )
+        kid_index = (
+            positions[0]
+            if len(positions) == 1
+            else _invalid("the widget is not one kid of one field here")
+        )
+    else:
+        # The field is a node of the tree: the widget's own place is the
+        # tree's, and it must be one kid of this one field. Claimed twice,
+        # or the /Parent not matching the /Kids, leaves no place.
+        widget_node = (
+            nodes.by_object.get((entry.annotation.object_number, entry.annotation.generation))
+            if entry.annotation.object_number is not None
+            else None
+        )
+        node = nodes.tree.nodes[node_index]
+        if (
+            widget_node is None
+            or node.reached_twice
+            or not node.parent_matches
+            or nodes.invalid[node_index]
+        ):
+            kid_index = _invalid("the widget is not one kid of one field here")
+        else:
+            kid_index = nodes.places[widget_node]
+    return field, _export_value(entry, terminal, field_chain, facts, nodes, node_index), kid_index
 
 
 def _link_holds(
@@ -837,6 +880,7 @@ def _disagreed(annotation_index: int, page_index: int, detail: str) -> Widget:
         states=unknown,
         state=unknown,
         export_value=unknown,
+        kid_index=unknown,
         border_colour=unknown,
         background_colour=unknown,
         border=unknown,
