@@ -204,10 +204,14 @@ class Widget(Annotation):
                 raise TypeError(
                     f"state must be a Name, None or Unknown, not {type(value).__name__}"
                 )
-        if not (self.kid_index is None or isinstance(self.kid_index, (int, Unknown))):
-            raise TypeError(
-                f"kid_index must be an int, None or Unknown, not {type(self.kid_index).__name__}"
-            )
+        if self.kid_index is not None and not isinstance(self.kid_index, Unknown):
+            if type(self.kid_index) is not int:
+                raise TypeError(
+                    f"kid_index must be an int, None or Unknown,"
+                    f" not {type(self.kid_index).__name__}"
+                )
+            if self.kid_index < 0:
+                raise ValueError("kid_index is a zero-based place, not below 0")
         if not isinstance(self.states, (tuple, Unknown)) and self.states is not None:
             raise TypeError(
                 f"states must be a tuple, None or Unknown, not {type(self.states).__name__}"

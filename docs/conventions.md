@@ -1508,11 +1508,13 @@ holds it. It is `None` where the widget is its own terminal field (a merged
 field and widget), and unknown where the widget's `field` is unknown, with
 the same reason, and where the link does not hold as this section defines
 it: a widget claimed by more than one field, or whose own place in `/Kids`
-is not one place, has no such index. The index comes from the place in
-`/Kids` alone, never from the position on the page, the order of `/Annots`,
-the spelling of a state name or the export value. Inheritance of `/FT`, `/Ff`, `/V`, `/DV` and
-`/Opt` (for buttons) starts at the terminal field; `/Opt` of a choice field
-is not inherited. A widget's field is unknown as a whole when its `/Parent`
+is not one place, has no such index. There `field` may stay known with
+unknown facts, as an invalid tree node gives. The index comes from the
+place in `/Kids` alone, never from the position on the page, the order of
+`/Annots`, the spelling of a state name or the export value. Inheritance
+of `/FT`, `/Ff`, `/V`, `/DV` and `/Opt` (for buttons) starts at the terminal
+field; `/Opt` of a choice field is not inherited. A widget's field is unknown
+as a whole when its `/Parent`
 chain loops or holds something that is not a dictionary, when the chain is
 longer than 33 dictionaries, when the terminal field's node in the field tree
 was not followed (the tree is deeper than 32 levels there), or when the link

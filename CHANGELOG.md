@@ -16,8 +16,6 @@ may break callers.
   and the font's ascent and descent. Text of positive area, sheared or
   turned, reads as it did, and a singular matrix still gives `Unknown`.
 
-## Unreleased
-
 ### Added
 
 - `Widget.kid_index` is the widget's zero-based place in the `/Kids` of its

@@ -180,3 +180,109 @@ def test_a_radio_group_across_two_pages_gives_indices_across_both():
         page1 = by_number(p.widgets(document, 1))
     assert page0[6].kid_index == 0 and page0[6].export_value == "A"
     assert page1[7].kid_index == 1 and page1[7].export_value == "B"
+
+
+def _no_acroform_file():
+    """The widget and its field, and /AcroForm absent."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+            b" /Annots [6 0 R 7 0 R] >>",
+            6: widget(b"/Parent 8 0 R /AS /Off"),
+            7: widget(b"/Parent 8 0 R /AS /B"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(A) (B)] /Kids [6 0 R 7 0 R] >>",
+        },
+        1,
+    )
+
+
+def _empty_fields_file():
+    """A field for each widget, and /Fields empty."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+            b" /Annots [6 0 R 7 0 R] >>",
+            6: widget(b"/Parent 8 0 R /AS /Off"),
+            7: widget(b"/Parent 8 0 R /AS /B"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(A) (B)] /Kids [6 0 R 7 0 R] >>",
+        },
+        1,
+    )
+
+
+def _no_fields_file():
+    """A field for each widget, and /AcroForm without /Fields."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+            b" /Annots [6 0 R 7 0 R] >>",
+            6: widget(b"/Parent 8 0 R /AS /Off"),
+            7: widget(b"/Parent 8 0 R /AS /B"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(A) (B)] /Kids [6 0 R 7 0 R] >>",
+        },
+        1,
+    )
+
+
+def _fields_not_an_array_file():
+    """A field for each widget, and /Fields written as a reference to a
+    dictionary."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields 5 0 R >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+            b" /Annots [6 0 R 7 0 R] >>",
+            5: b"<< /T (x) >>",
+            6: widget(b"/Parent 8 0 R /AS /Off"),
+            7: widget(b"/Parent 8 0 R /AS /B"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(A) (B)] /Kids [6 0 R 7 0 R] >>",
+        },
+        1,
+    )
+
+
+def _field_not_listed_file():
+    """The field 8 is not in /Fields; another field's /Kids names widget 6."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
+            b" /Annots [6 0 R 7 0 R] >>",
+            6: widget(b"/Parent 8 0 R /AS /Off"),
+            7: widget(b"/Parent 8 0 R /AS /B"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(A) (B)] /Kids [6 0 R 7 0 R] >>",
+            9: b"<< /T (r) /FT /Tx /Kids [7 0 R] >>",
+        },
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    "file_builder",
+    [
+        _no_acroform_file,
+        _empty_fields_file,
+        _no_fields_file,
+        _fields_not_an_array_file,
+        _field_not_listed_file,
+    ],
+)
+def test_a_field_outside_the_field_tree_keeps_its_kid_index(file_builder):
+    """Where /AcroForm does not reach the widget's field, the field is
+    still the widget's field, and the kid_index is the place in the /Kids
+    the link check verified: one entry, every entry a widget."""
+    widgets = widgets_of(file_builder())
+    assert len(widgets) == 2
+    ordered = sorted(widgets, key=lambda w: w.kid_index)
+    assert [w.kid_index for w in ordered] == [0, 1]
+    assert [w.export_value for w in ordered] == ["A", "B"]
+    for widget_ in widgets:
+        assert isinstance(widget_.field, p.Field)

@@ -296,14 +296,40 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
     if terminal == 0:
         # The widget is its own terminal field: no /Kids place of its own.
         kid_index = None
+    elif field_chain[0].object_number is None or node_index is None:
+        # The terminal field is not a node of the field tree. The link check
+        # already proved that the parent's /Kids lists this widget exactly
+        # once and that every entry of that array is a widget, so the place
+        # among the widget entries is the place in /Kids.
+        kids = entry.parent_kids
+        positions = (
+            kids.widget_positions.get(
+                (entry.annotation.object_number, entry.annotation.generation), ()
+            )
+            if kids is not None
+            else ()
+        )
+        kid_index = (
+            positions[0]
+            if len(positions) == 1
+            else _invalid("the widget is not one kid of one field here")
+        )
     else:
+        # The field is a node of the tree: the widget's own place is the
+        # tree's, and it must be one kid of this one field. Claimed twice,
+        # or the /Parent not matching the /Kids, leaves no place.
         widget_node = (
             nodes.by_object.get((entry.annotation.object_number, entry.annotation.generation))
             if entry.annotation.object_number is not None
             else None
         )
-        node = nodes.tree.nodes[widget_node]
-        if node.reached_twice or not node.parent_matches:
+        node = nodes.tree.nodes[node_index]
+        if (
+            widget_node is None
+            or node.reached_twice
+            or not node.parent_matches
+            or nodes.invalid[node_index]
+        ):
             kid_index = _invalid("the widget is not one kid of one field here")
         else:
             kid_index = nodes.places[widget_node]
