@@ -162,10 +162,66 @@ def test_readers_avoid_get_on_frequently_absent_keys(monkeypatch):
         misses.clear()
         assert len(pdfacts.fields(document)) == 1
         assert not {"/TU", "/Ff", "/V", "/DV", "/Opt"}.intersection(misses)
-        # _field_entry still checks for children when it records the field.
-        assert misses.count("/Kids") <= 1
+        assert not {"/Kids", "/Parent", "/Subtype"}.intersection(misses)
 
         misses.clear()
         (annotation,) = pdfacts.annotations(document, 0)
         assert annotation.annotation_flags == 0
         assert not {"/F", "/Contents", "/C", "/AP"}.intersection(misses)
+
+
+def test_sparse_widget_and_stream_probes_do_not_fetch_absent_values(monkeypatch):
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]"
+                b" /Resources << >> /Annots [4 0 R] >>"
+            ),
+            4: b"<< /Subtype /Widget /FT /Tx /T (t) /Rect [1 2 3 4] /AP 5 0 R >>",
+            5: b"<< /N 6 0 R >>",
+            6: stream(b"q Q", b"/Subtype /Form /BBox [0 0 2 2]"),
+        },
+        1,
+    )
+    get = pikepdf.Object.get
+    misses = []
+
+    def counted(obj, key, *args, **kwargs):
+        if key not in obj:
+            misses.append(key)
+        return get(obj, key, *args, **kwargs)
+
+    with qpdf._Input(data) as source, pikepdf.open(source) as pdf:
+        widget = pdf.get_object((4, 0))
+        art = pdf.get_object((6, 0))
+        kept = qpdf._Kept()
+        monkeypatch.setattr(pikepdf.Object, "get", counted)
+        assert not qpdf._encryption_dictionary(widget)
+        entry = qpdf._widget_entry(widget, qpdf._annotation_entry(0, widget), kept)
+        assert entry.chain[0].subtype_widget and not entry.chain[0].kids
+        assert entry.parent_kids is None and entry.states is None
+        contents, colour, appearance, page = qpdf._quiet_annotation(widget, False, kept)
+        assert contents is colour is page is None
+        assert appearance.object_number == 6 and appearance.matrix is None
+        assert qpdf._ap_kind_step(pdf, ((5, 0), ("/R",))) == ("absent", None)
+        assert qpdf._stream_under_bound(art, 3, qpdf._Filters()) == (b"q Q", None, None)
+        assert not pdf.get_warnings()
+        assert not misses
+
+
+@pytest.mark.parametrize("filter_value", [b"/Standard", b"4 0 R"])
+def test_resolved_handler_name_is_still_checked(filter_value):
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [] /Count 0 >>",
+            3: b"<< /Filt#65r " + filter_value + b" /V 4 >>",
+            4: b"/Standard",
+        },
+        1,
+    )
+    with qpdf._Input(data) as source, pikepdf.open(source) as pdf:
+        assert qpdf._encryption_dictionary(pdf.get_object((3, 0)))
+        assert qpdf._lost_encryption(pdf)

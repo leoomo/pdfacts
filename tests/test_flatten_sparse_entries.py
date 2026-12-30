@@ -23,23 +23,31 @@ def test_sparse_walks_do_not_fetch_missing_entries(monkeypatch, packed):
         "_FlatContent.check": "/Type",
         "QpdfDocument.verify_flattened": "/Subtype",
     }
+    reached = set()
     missing = Counter()
-    get = q.Object.get
+    contains = q.Object.__contains__
 
-    def trace(obj, key, *args):
-        value = get(obj, key, *args)
-        if key in ("/Type", "/Parent", "/Pg", "/Subtype") and key not in obj:
-            caller = sys._getframe(1).f_code.co_qualname
-            if caller == "_present_value":
-                caller = sys._getframe(2).f_code.co_qualname
-            scope = caller.split(".<locals>")[0]
-            if scopes.get(scope) == key:
-                missing[scope] += 1
-        return value
+    def traced(read):
+        def trace(obj, key, *args):
+            value = read(obj, key, *args)
+            if isinstance(key, str) and key in scopes.values() and not contains(obj, key):
+                caller = sys._getframe(1).f_code.co_qualname
+                if caller == "_looked_up":
+                    caller = sys._getframe(2).f_code.co_qualname
+                scope = caller.split(".<locals>")[0]
+                if scopes.get(scope) == key:
+                    reached.add(scope)
+                    if read is not contains:
+                        missing[scope] += 1
+            return value
 
-    monkeypatch.setattr(q.Object, "get", trace)
+        return trace
+
+    monkeypatch.setattr(q.Object, "get", traced(q.Object.get))
+    monkeypatch.setattr(q.Object, "__contains__", traced(contains))
     loss = snapshot(encode(headings(), packed)).static_loss
     assert loss.retained_bookmarks == 2 and loss.unlinked_widgets == 0
+    assert reached == scopes.keys()
     assert not missing
 
 

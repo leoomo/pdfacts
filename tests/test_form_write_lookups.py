@@ -19,18 +19,21 @@ def document(packed, entry, *, in_stream):
 
 @pytest.mark.parametrize("packed", [False, True])
 def test_no_missing_type_fetches_in_write_scans(monkeypatch, packed):
-    get = q.Object.get
     missing = Counter()
     found = Counter()
 
-    def count(obj, key, *args):
-        value = get(obj, key, *args)
-        if key in ("/Type", "/FT", "/Subtype"):
-            (missing if value is None else found)[key] += 1
-        return value
+    def counted(read):
+        def count(obj, key, *args):
+            value = read(obj, key, *args)
+            if key in ("/Type", "/FT", "/Subtype"):
+                (missing if value is None else found)[key] += 1
+            return value
+
+        return count
 
     with document(packed, b"/Type null /Subtype null /FT null", in_stream=False) as pdf:
-        monkeypatch.setattr(q.Object, "get", count)
+        monkeypatch.setattr(q.Object, "get", counted(q.Object.get))
+        monkeypatch.setattr(q.Object, "__getitem__", counted(q.Object.__getitem__))
         qpdf._check_form_write(pdf)
         graph = qpdf._FlatGraph([], [])
         graph.add(pdf.get_object((11, 0)))
