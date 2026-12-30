@@ -172,9 +172,14 @@ class Widget(Annotation):
       annotations after this widget that may paint over it: they intersect
       the widget's rectangle with positive area, they are not Hidden and
       not NoView, and they have a normal appearance. Unknown where a
-      rectangle or flag involved is unknown, where an annotation involved
-      has the NoZoom or NoRotate flag, or where the engines disagree on
-      this widget or on an annotation after it.
+      rectangle or flag involved is unknown, where the normal appearance
+      of an annotation involved is not decided, where an annotation
+      involved has the NoZoom or NoRotate flag, where an annotation
+      involved is a dictionary that names no `/Subtype` as a name (an
+      entry of `/Annots` that is no dictionary paints nothing and does not
+      count), or where the engines disagree on this widget or on a widget
+      annotation after it — only a widget can be one the engines disagree
+      on, for the other annotations come from QPDF alone.
     - `kid_index`: The widget's zero-based place in the `/Kids` of its
       terminal field. None where the widget is its own terminal field (a
       merged field and widget). Unknown wherever `field` is unknown, with
@@ -221,6 +226,8 @@ class Widget(Annotation):
             for place in self.covered_by:
                 if type(place) is not int:
                     raise TypeError(f"covered_by holds places, not {type(place).__name__}")
+                if place < 0:
+                    raise ValueError("covered_by holds places from 0, not below 0")
                 if previous is not None and place <= previous:
                     raise ValueError("covered_by is in ascending order of places, no two equal")
                 previous = place

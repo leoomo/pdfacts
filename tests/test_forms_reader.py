@@ -16,7 +16,7 @@ from pdfacts.backends.protocols import FieldEntry, FieldNode, FieldTree
 from pdfacts.backends.qpdf import QpdfDocument
 from pdfacts.core.strings import decode_name
 from pdfacts.forms import reader
-from pdfacts.forms.model import ChoiceOption, DeviceColour, FieldType
+from pdfacts.forms.model import ChoiceOption, DeviceColour, FieldType, Widget
 from synthetic.builder import build
 
 N = decode_name
@@ -70,20 +70,25 @@ def widgets_of(data: bytes):
     document = QpdfDocument.open(data, None)
     try:
         nodes = reader._nodes(document.field_tree())
+        # The plain facts of _widget, built into a Widget with an empty
+        # covered_by: these tests read the other facts only.
         return [
-            reader._widget(
-                entry,
-                0,
-                nodes,
-                document.annotation_quiet(
+            Widget(
+                **reader._widget(
+                    entry,
                     0,
-                    entry.annotation.index,
-                    (entry.annotation.object_number, entry.annotation.generation)
-                    if entry.annotation.object_number is not None
-                    else None,
-                    page_only=False,
+                    nodes,
+                    document.annotation_quiet(
+                        0,
+                        entry.annotation.index,
+                        (entry.annotation.object_number, entry.annotation.generation)
+                        if entry.annotation.object_number is not None
+                        else None,
+                        page_only=False,
+                    ),
+                    {},
                 ),
-                {},
+                covered_by=(),
             )
             for entry in document.annotations(0).widgets
         ]

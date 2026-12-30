@@ -81,11 +81,15 @@ def test_the_first_widget_lists_the_later_one_that_covers_it():
     """The pair of the issue: the earlier widget lists the later covering
     annotation; the later one lists nothing."""
     widgets, _ = widgets_of(pair_file())
+    assert widgets[0].ref.object_number == 20
+    assert widgets[1].ref.object_number == 60
     assert widgets[0].covered_by == (1,)
     assert widgets[1].covered_by == ()
     # Reversing the /Annots order empties that list and fills the other
     # widget's list.
     widgets, _ = widgets_of(pair_file(annots=b"/Annots [60 0 R 20 0 R]"))
+    assert widgets[0].ref.object_number == 60
+    assert widgets[1].ref.object_number == 20
     assert widgets[0].covered_by == (1,)
     assert widgets[1].covered_by == ()
 
@@ -197,6 +201,63 @@ def test_an_annotation_of_no_named_kind_gives_unknown():
         assert "place 2" in widgets[place].covered_by.detail
 
 
+def test_an_appearance_of_no_decided_state_gives_unknown():
+    """The later square's /AS is a number, which names no state of its /N:
+    which stream it draws is not decided, so it may paint. Where it
+    overlaps, the fact is unknown; where it does not, it does not matter."""
+    objects = _objects()
+    objects[80] = (
+        b"<< /Type /Annot /Subtype /Square /P 4 0 R /Rect [0 0 20 20] /F 4"
+        b" /AS 5 /AP << /N << /X 81 0 R >> >> >>"
+    )
+    objects[81] = stream(b"1 g 0 0 20 20 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+    objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 80 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    assert isinstance(widgets[0].covered_by, Unknown)
+    assert widgets[0].covered_by.reason == UnknownReason.UNREADABLE
+    assert "place 2" in widgets[0].covered_by.detail
+    # The square does not reach the note: the note's fact stays.
+    assert widgets[1].covered_by == ()
+
+
+def test_a_later_widget_of_no_decided_appearance_gives_unknown():
+    """The covering widget's /AS is a number too: the same unknown, for the
+    widget it stands after and for the note between them."""
+    objects = _objects()
+    objects[1] = objects[1].replace(b"/Fields [20 0 R 30 0 R]", b"/Fields [20 0 R 30 0 R 60 0 R]")
+    objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 60 0 R]")
+    objects[60] = (
+        b"<< /Type /Annot /Subtype /Widget /P 4 0 R /T (cover) /FT /Btn /V /Off"
+        b" /Rect [0 0 80 40] /F 4 /AS 5 /AP << /N << /X 62 0 R >> >> >>"
+    )
+    objects[62] = stream(WHITE, BOX)
+    widgets, _ = widgets_of(build(objects, 1))
+    for place in (0, 1):
+        assert isinstance(widgets[place].covered_by, Unknown)
+        assert widgets[place].covered_by.reason == UnknownReason.UNREADABLE
+        assert "place 2" in widgets[place].covered_by.detail
+
+
+def test_a_short_deadline_stops_the_scan():
+    """Six thousand widgets that all overlap: the scan polls the deadline
+    for each widget, so a short one raises LimitExceededError instead of
+    returning late. The measured sizes: opening the page takes about 0.02
+    seconds, the scan several seconds."""
+    listing = b" ".join(b"%d 0 R" % n for n in range(20, 6020))
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] /Resources << >>"
+        b" /Annots [" + listing + b"] >>",
+    }
+    for n in range(20, 6020):
+        objects[n] = b"<< /Type /Annot /Subtype /Widget /Rect [0 0 80 40] /F 4 >>"
+    data = build(objects, 1)
+    with pytest.raises(p.LimitExceededError):
+        with p.open(data, limits=p.Limits(deadline_seconds=0.5)) as document:
+            p.widgets(document, 0)
+
+
 def test_the_engines_disagreeing_on_an_annotation_involved_gives_unknown(monkeypatch):
     """PDFium reads the covering widget's flags one higher: the fact is
     unknown for the check box it stands after, and for itself."""
@@ -248,3 +309,13 @@ def test_the_render_shows_the_listed_annotation_hides_the_change():
     on_reversed = _pixels(p.EditSession(reversed_data).add(p.Fill(ref, True)).apply().data)
     off_reversed = _pixels(reversed_data)
     assert on_reversed != off_reversed
+
+
+def test_the_render_shows_a_disjoint_coverer_hides_nothing():
+    """A coverer off the box lists for nobody, and the fill stays visible."""
+    data = pair_file(cover_rect=b"[50 0 70 40]")
+    widgets, _ = widgets_of(data)
+    assert widgets[0].covered_by == ()
+    off = _pixels(data)
+    on = _pixels(p.EditSession(data).add(p.Fill(_ref(), True)).apply().data)
+    assert on != off
