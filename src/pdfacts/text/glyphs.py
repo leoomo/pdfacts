@@ -228,16 +228,18 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
         origin = finite_point(*first.origin)
     else:
         origin = _BEYOND
-    direction, size, along = _frame(first)
+    direction, size, along, across = _frame(first)
     box: Quad | Unknown
     if isinstance(origin, Unknown) or isinstance(along, Unknown):
         box = origin if isinstance(origin, Unknown) else along
+    elif isinstance(across, Unknown):
+        box = across
     elif any(c.loose_box is None for c in cluster):
         box = Unknown(_UNREADABLE, "PDFium gives no box")
     elif first.ascent is None or first.descent is None:
         box = Unknown(_UNREADABLE, "PDFium gives no ascent or descent of the font")
     else:
-        box = _box(origin, along, size, cluster, first.ascent, first.descent)
+        box = _box(origin, along, across, size, cluster, first.ascent, first.descent)
     upright: bool | Unknown = direction
     if not isinstance(direction, Unknown):
         shown = (direction - rotation) % 360
@@ -270,38 +272,49 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
 
 def _frame(
     character: TextCharacter,
-) -> tuple[float | Unknown, float | Unknown, tuple[float, float] | Unknown]:
-    """The direction in degrees, the size across the baseline, and the unit
-    vector along the baseline, of the glyph matrix: PDFium's matrix scaled by
-    the font size."""
+) -> tuple[
+    float | Unknown, float | Unknown, tuple[float, float] | Unknown, tuple[float, float] | Unknown
+]:
+    """The direction in degrees, the size across the baseline, the unit
+    vector along the baseline, and the signed unit vector across it, of the
+    glyph matrix: PDFium's matrix scaled by the font size. Across is the
+    image of text space's ascent, turned the way a font size below 0 turns
+    the baseline, so a mirror and a turn of the same advance keep their
+    ascents on opposite sides."""
     if character.matrix is None or character.font_size is None:
         why = Unknown(_UNREADABLE, "PDFium gives no matrix or no font size")
-        return why, why, why
+        return why, why, why, why
     a, b, c, d = character.matrix[:4]
     sign = 1.0 if character.font_size > 0 else -1.0
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
     if not (math.isfinite(length) and math.isfinite(area) and math.isfinite(character.font_size)):
-        return _BEYOND, _BEYOND, _BEYOND
+        return _BEYOND, _BEYOND, _BEYOND, _BEYOND
     size = abs(character.font_size) * area / length if length else 0.0
     if size == 0:
-        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, _NO_EXTENT
     if not math.isfinite(size):
-        return _BEYOND, _BEYOND, _BEYOND
+        return _BEYOND, _BEYOND, _BEYOND, _BEYOND
     unit = (sign * a / length, sign * b / length)
-    return degrees_of(*unit), size, unit
+    # The signed transverse axis: the perpendicular of the baseline, turned
+    # round where the matrix's area is negative, for the ascent lies on the
+    # side the handedness of the matrix names.
+    transverse = (-unit[1], unit[0]) if a * d - b * c >= 0 else (unit[1], -unit[0])
+    return degrees_of(*unit), size, unit, transverse
 
 
 def _box(
     origin: Point,
     along: tuple[float, float],
+    across: tuple[float, float],
     size: float | Unknown,
     cluster: list[TextCharacter],
     ascent: float,
     descent: float,
 ) -> Quad | Unknown:
     """The advance box: along the baseline, the extent of PDFium's loose
-    boxes; across, the descent and the ascent of the font at the glyph's size."""
+    boxes; across, the descent and the ascent of the font at the glyph's
+    size, on the sides the signed transverse axis names."""
     assert not isinstance(size, Unknown)
     ux, uy = along
     corners = [
@@ -313,7 +326,7 @@ def _box(
     projected = [(x - origin.x) * ux + (y - origin.y) * uy for x, y in corners]
     start, end = min(projected), max(projected)
     low, high = descent * size, ascent * size
-    vx, vy = -uy, ux
+    vx, vy = across
     places = [
         (origin.x + u * ux + v * vx, origin.y + u * uy + v * vy)
         for u, v in ((start, low), (end, low), (end, high), (start, high))
@@ -366,14 +379,14 @@ def content_glyphs_of(page_index: int, rotation: int, codes: Sequence[ContentGly
         else:
             text = code.text or _NO_TEXT
         origin = finite_point(e, f) if math.isfinite(e) and math.isfinite(f) else _BEYOND
-        direction, size, upright, along, length = turn
+        direction, size, upright, along, length, across = turn
         box: Quad | Unknown
         if isinstance(size, Unknown):
             box = size
         elif isinstance(origin, Unknown):
             box = origin
         else:
-            box = _content_box(origin, along, size, code.width * length, code)
+            box = _content_box(origin, along, across, size, code.width * length, code)
         render_mode, fill_alpha, stroke_alpha = paint
         glyphs.append(
             _make_glyph(
@@ -457,28 +470,40 @@ def _make_ref(page_index: int, index: int, rules: TextRules) -> GlyphRef:
 _NOT_UTF_16 = Unknown(_INVALID, "the font's ToUnicode maps the code to bytes that are not UTF-16BE")
 _NO_TEXT = Unknown(_UNREADABLE, "the font maps the code to no text")
 
-type _Turn = tuple[float | Unknown, float | Unknown, bool | Unknown, tuple[float, float], float]
+type _Turn = tuple[
+    float | Unknown,
+    float | Unknown,
+    bool | Unknown,
+    tuple[float, float],
+    float,
+    tuple[float, float],
+]
 
 
 def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
     """What a glyph's matrix but for its translation says: the direction, the size
-    and whether the glyph is upright; the unit vector along the baseline, and the
-    length there of one unit of text space."""
+    and whether the glyph is upright; the unit vector along the baseline, the
+    length there of one unit of text space, and the signed unit vector across
+    it, the image of text space's ascent."""
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
     if not (math.isfinite(length) and math.isfinite(area)):
-        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, _BEYOND
     # Two numbers above 0 can have a quotient that is 0, or infinite, to a float.
     size = area / length if length else 0.0
     if size == 0:
-        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0, _NO_EXTENT
     if not math.isfinite(size):
-        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, _BEYOND
     ux, uy = a / length, b / length
     direction = degrees_of(ux, uy)
     shown = (direction - rotation) % 360
     upright = min(shown, 360 - shown) <= UPRIGHT_DEGREES
-    return direction, size, upright, (ux, uy), length
+    # The signed transverse axis: the perpendicular of the baseline, turned
+    # round where the matrix's area is negative, for the ascent lies on the
+    # side the handedness of the matrix names.
+    transverse = (-uy, ux) if a * d - b * c >= 0 else (uy, -ux)
+    return direction, size, upright, (ux, uy), length, transverse
 
 
 def _paint(
@@ -512,12 +537,17 @@ def _glyph_alpha(
 
 
 def _content_box(
-    origin: Point, along: tuple[float, float], size: float, advance: float, code: ContentGlyph
+    origin: Point,
+    along: tuple[float, float],
+    across: tuple[float, float],
+    size: float,
+    advance: float,
+    code: ContentGlyph,
 ) -> Quad | Unknown:
     """From the origin to the advance along the baseline; across, from the
     descent to the ascent at the glyph's size, both scaled so that they span
-    one em where they span less. Unknown where the font's heights are
-    invalid."""
+    one em where they span less, on the sides the signed transverse axis
+    names. Unknown where the font's heights are invalid."""
     if code.heights_invalid is not None:
         return Unknown(_INVALID, code.heights_invalid)
     if code.ascent is None or code.descent is None:
@@ -530,7 +560,7 @@ def _content_box(
     start, end = (0.0, advance) if advance >= 0 else (advance, 0.0)
     ux, uy = along
     x, y = origin.x, origin.y
-    if ux == 1.0 and uy == 0.0:
+    if ux == 1.0 and uy == 0.0 and across == (0.0, 1.0):
         # Horizontal text has just two distinct coordinates on each axis.
         left, right, bottom, top = x + start, x + end, y + low, y + high
         if not all(map(math.isfinite, (left, right, bottom, top))):
@@ -541,7 +571,7 @@ def _content_box(
             finite_point(right, top),
             finite_point(left, top),
         )
-    vx, vy = -uy, ux
+    vx, vy = across
     # The corners, from the origin along the baseline and then across it.
     x0, y0, x1, y1 = x + start * ux, y + start * uy, x + end * ux, y + end * uy
     xs = (x0 + low * vx, x1 + low * vx, x1 + high * vx, x0 + high * vx)

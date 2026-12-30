@@ -285,12 +285,12 @@ def descriptor_heights() -> Iterator[None]:
     unknown, or span one or more, it is called as it is."""
     original = glyphs_module._content_box
 
-    def box(origin, along, size, advance, code):
+    def box(origin, along, across, size, advance, code):
         if code.heights_invalid is None and code.ascent is not None and code.descent is not None:
             span = code.ascent - code.descent
             if 0 < span < 1:
-                return original(origin, along, size * span, advance, code)
-        return original(origin, along, size, advance, code)
+                return original(origin, along, across, size * span, advance, code)
+        return original(origin, along, across, size, advance, code)
 
     glyphs_module._content_box = box
     try:

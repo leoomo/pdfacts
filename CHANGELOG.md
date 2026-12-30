@@ -4,6 +4,18 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+### Fixed
+
+- `Glyph.quad`, and the word and line boxes derived from it, keep the
+  orientation of reflected text (#651). Under a matrix of negative area —
+  a mirror in x or y, or a reflecting form `/Matrix` — the ascent lay on
+  the side of the baseline that upright text's ascent takes; the corners
+  now follow from the origin, the advance, the signed transverse axis,
+  and the font's ascent and descent. Text of positive area, sheared or
+  turned, reads as it did, and a singular matrix still gives `Unknown`.
+
 ## 0.4.0 (2026-12-30)
 
 Fill an AcroForm with `Fill` or make a separate, verified page copy with
