@@ -1534,7 +1534,7 @@ class QpdfDocument:
                     _static_check(form.objgen in syntax.outlines, "changed overprint binding")
             if any(
                 isinstance(obj, pikepdf.Dictionary)
-                and (obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
+                and (_present_value(obj, "/Subtype") == pikepdf.Name.Widget or "/FT" in obj)
                 for obj in pdf.objects
             ):
                 raise EngineFailure(FailureKind.FORMAT, "retained field or widget dictionary")
@@ -3862,7 +3862,7 @@ class _StaticNavigation:
         for obj in pdf.objects:
             if not isinstance(obj, pikepdf.Dictionary) or obj.objgen in live:
                 continue
-            parent = obj.get("/Parent")
+            parent = _present_value(obj, "/Parent")
             if isinstance(parent, pikepdf.Dictionary) and (
                 parent.objgen == top or parent.objgen in live
             ):
@@ -7202,7 +7202,7 @@ class _FlatTags:
                     kid.is_indirect
                     and kid.objgen not in self.seen
                     and isinstance(kid.S, pikepdf.Name)
-                    and kid.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem
+                    and ("/Type" not in kid or kid.get("/Type") == pikepdf.Name.StructElem)
                     and isinstance(parent, pikepdf.Dictionary)
                     and parent.objgen == elem.objgen,
                     "ambiguous structure parent or repeated element",
@@ -7220,7 +7220,7 @@ class _FlatTags:
                 self._content_item(elem, kid, len(kids), slot)
 
     def _content_item(self, elem, kid, count, slot):
-        page = elem.get("/Pg")
+        page = _present_value(elem, "/Pg")
         if isinstance(kid, pikepdf.Dictionary) and "/Pg" in kid:
             _tag_check(
                 isinstance(kid.Pg, pikepdf.Dictionary)
@@ -9270,7 +9270,7 @@ class _FlatContent:
                     not isinstance(props, pikepdf.Dictionary)
                     or "/OC" in props
                     or not screen
-                    and props.get("/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
+                    and _present_value(props, "/Type") in (pikepdf.Name.OCG, pikepdf.Name.OCMD)
                 ):
                     raise EngineFailure(FailureKind.FORMAT, "unsupported marked content")
                 if self.tags is not None and "/MCID" in props:
