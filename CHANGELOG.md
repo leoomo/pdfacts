@@ -8,6 +8,11 @@ may break callers.
 
 ### Added
 
+- `Widget.kid_index` is the widget's zero-based place in the `/Kids` of its
+  terminal field (#653). `None` where the widget is its own terminal field;
+  unknown where the widget's field is unknown, or where the link between the
+  widget and its field does not hold. The index comes from the place in
+  `/Kids` alone.
 - `Widget.covered_by`: the zero-based places in the page's `/Annots` of the
   annotations after the widget that may paint over it — each one whose
   rectangle intersects the widget's with positive area, that is not Hidden

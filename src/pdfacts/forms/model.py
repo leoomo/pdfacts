@@ -175,6 +175,11 @@ class Widget(Annotation):
       rectangle or flag involved is unknown, where an annotation involved
       has the NoZoom or NoRotate flag, or where the engines disagree on
       this widget or on an annotation after it.
+    - `kid_index`: The widget's zero-based place in the `/Kids` of its
+      terminal field. None where the widget is its own terminal field (a
+      merged field and widget). Unknown wherever `field` is unknown, with
+      the same reason, and where the link between the widget and its field
+      does not hold ("Fields and widgets").
 
     Where the engines disagree on the widget, every fact but its place in
     /Annots is unknown, `engines-disagree`, also one the file does not have.
@@ -186,6 +191,7 @@ class Widget(Annotation):
     state: Name | None | Unknown
     export_value: str | None | Unknown
     covered_by: tuple[int, ...] | Unknown
+    kid_index: int | None | Unknown
     border_colour: DeviceColour | None | Unknown
     background_colour: DeviceColour | None | Unknown
     border: BorderStyle | None | Unknown
@@ -218,6 +224,14 @@ class Widget(Annotation):
                 if previous is not None and place <= previous:
                     raise ValueError("covered_by is in ascending order of places, no two equal")
                 previous = place
+        if self.kid_index is not None and not isinstance(self.kid_index, Unknown):
+            if type(self.kid_index) is not int:
+                raise TypeError(
+                    f"kid_index must be an int, None or Unknown,"
+                    f" not {type(self.kid_index).__name__}"
+                )
+            if self.kid_index < 0:
+                raise ValueError("kid_index is a zero-based place, not below 0")
         if not isinstance(self.states, (tuple, Unknown)) and self.states is not None:
             raise TypeError(
                 f"states must be a tuple, None or Unknown, not {type(self.states).__name__}"
