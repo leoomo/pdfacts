@@ -232,8 +232,6 @@ def _glyph(page_index: int, index: int, rotation: int, cluster: list[TextCharact
     box: Quad | Unknown
     if isinstance(origin, Unknown) or isinstance(along, Unknown):
         box = origin if isinstance(origin, Unknown) else along
-    elif isinstance(across, Unknown):
-        box = across
     elif any(c.loose_box is None for c in cluster):
         box = Unknown(_UNREADABLE, "PDFium gives no box")
     elif first.ascent is None or first.descent is None:
@@ -488,13 +486,13 @@ def _turn(a: float, b: float, c: float, d: float, rotation: int) -> _Turn:
     length = math.hypot(a, b)
     area = abs(a * d - b * c)
     if not (math.isfinite(length) and math.isfinite(area)):
-        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, _BEYOND
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, (0.0, 0.0)
     # Two numbers above 0 can have a quotient that is 0, or infinite, to a float.
     size = area / length if length else 0.0
     if size == 0:
-        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0, _NO_EXTENT
+        return _NO_EXTENT, _NO_EXTENT, _NO_EXTENT, (0.0, 0.0), 0.0, (0.0, 0.0)
     if not math.isfinite(size):
-        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, _BEYOND
+        return _BEYOND, _BEYOND, _BEYOND, (0.0, 0.0), 0.0, (0.0, 0.0)
     ux, uy = a / length, b / length
     direction = degrees_of(ux, uy)
     shown = (direction - rotation) % 360

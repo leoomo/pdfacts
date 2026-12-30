@@ -12,7 +12,7 @@ import pytest
 import pdfacts
 import synthetic.builder as builder
 from pdfacts.backends.protocols import TextCharacter
-from pdfacts.core.values import Unknown
+from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.text.glyphs import glyphs_of
 from synthetic.cases import _text_file
 
@@ -138,11 +138,27 @@ def test_v1_a_rotated_page_keeps_the_quad():
     )
 
 
+@pytest.mark.parametrize("rules", ["v1", "v2", "v3"])
+def test_a_rotated_page_keeps_the_reflected_quad_in_user_space(rules):
+    """On a page turned by 90, the reflected quad stays where user space
+    puts it: the rotation turns how the page is shown, not the corners."""
+    content = b"BT /F1 10 Tf 1 0 0 -1 100 200 Tm (AB) Tj ET"
+    with pdfacts.open(_text_file(content, b"/Rotate 90")) as document:
+        glyphs = pdfacts.glyphs(document, 0, rules=rules)
+    assert not isinstance(glyphs, Unknown)
+    assert points(glyphs[0].quad) == pytest.approx(
+        [(100.0, 202.0), (110.0, 202.0), (110.0, 192.0), (100.0, 192.0)]
+    )
+
+
 def test_v1_a_singular_matrix_gives_unknown():
     (glyph,) = glyphs_of(
         0, 0, [character((1.0, 0.0, 0.0, 0.0), loose_box=(100.0, 198.0, 110.0, 208.0))]
     )
     assert isinstance(glyph.quad, Unknown)
+    # A singular matrix has no extent: the quad is unknown, not a guess.
+    assert glyph.quad.reason == UnknownReason.UNREADABLE
+    assert glyph.quad.detail == "the glyph matrix has no extent"
 
 
 @pytest.mark.parametrize("rules", ["v2", "v3"])
@@ -187,12 +203,16 @@ def test_v2_and_v3_reflected_quads_come_from_the_construction(rules, label, cont
     assert points(first.quad) == pytest.approx(list(corners))
 
 
-def test_v2_the_word_and_line_boxes_inherit_the_orientation():
-    """The word's box holds the reflected quads of its glyphs."""
+@pytest.mark.parametrize("rules", ["v1", "v2", "v3"])
+def test_the_word_and_line_boxes_inherit_the_orientation(rules):
+    """The word's box holds the reflected quads of its glyphs, under every
+    rule set that gives quads. With V1 the word takes both glyphs; with V2
+    and V3 the white space between them joins the line, so the line's box
+    reaches 120 where V1's stops at 110."""
     content = b"BT /F1 10 Tf 1 0 0 -1 100 200 Tm (AB) Tj ET"
     with pdfacts.open(_text_file(content, b"")) as document:
-        words = pdfacts.words(document, 0, rules="v2")
-        lines = pdfacts.lines(document, 0, rules="v2")
+        words = pdfacts.words(document, 0, rules=rules)
+        lines = pdfacts.lines(document, 0, rules=rules)
     assert (words[0].box.x0, words[0].box.y0, words[0].box.x1, words[0].box.y1) == pytest.approx(
         (100.0, 192.0, 120.0, 202.0)
     )
@@ -224,19 +244,25 @@ def test_v2_a_reflected_form_gives_the_composed_matrix():
         9: LIGATURE_MAP,
     }
     with pdfacts.open(builder.build(objects, 1)) as document:
-        glyphs = pdfacts.glyphs(document, 0, rules="v2")
-    assert not isinstance(glyphs, Unknown)
-    assert glyphs[0].text == "fi"
-    assert points(glyphs[0].quad) == pytest.approx(
-        [(100.0, 202.0), (110.0, 202.0), (110.0, 192.0), (100.0, 192.0)]
-    )
+        for rules in ("v1", "v2", "v3"):
+            glyphs = pdfacts.glyphs(document, 0, rules=rules)
+            assert not isinstance(glyphs, Unknown)
+            assert glyphs[0].text == "fi"
+            assert points(glyphs[0].quad) == pytest.approx(
+                [(100.0, 202.0), (110.0, 202.0), (110.0, 192.0), (100.0, 192.0)]
+            )
 
 
 def test_v2_a_singular_matrix_gives_unknown():
     content = b"BT /F1 10 Tf 1 0 0 0 100 200 Tm (AB) Tj ET"
     with pdfacts.open(_text_file(content, b"")) as document:
         glyphs = pdfacts.glyphs(document, 0, rules="v2")
-    assert all(isinstance(glyph.quad, Unknown) for glyph in glyphs)
+    assert all(
+        isinstance(glyph.quad, Unknown)
+        and glyph.quad.reason == UnknownReason.UNREADABLE
+        and glyph.quad.detail == "the glyph matrix has no extent"
+        for glyph in glyphs
+    )
 
 
 def test_v2_a_rotated_page_keeps_the_quad():
