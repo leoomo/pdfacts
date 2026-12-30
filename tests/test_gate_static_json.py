@@ -248,3 +248,27 @@ def test_saved_view_and_reading_order_warnings(
     assert all(text.splitlines().count(w) == 1 for w in warnings)
     assert text.count("Scripts did not run") == bool(widgets or fields or documents)
     assert text.count("widgets outside the reading order") == bool(unlinked)
+
+
+@pytest.mark.parametrize(
+    ("replacement", "reason", "group"),
+    [
+        (b"5 1 R", "unknown-encryption", "encrypted"),
+        (b"5 0 R 42", "unknown-fields", "no-fields"),
+    ],
+)
+def test_unknown_is_not_a_definite_diagnosis(
+    tmp_path, capsys, monkeypatch, replacement, reason, group
+):
+    drawing = form(False)
+    drawing[1] = drawing[1].replace(b"5 0 R", replacement)
+    data = build(drawing, 1)
+    source, copy = tmp_path / "private-original", tmp_path / "private-copy"
+    source.write_bytes(data)
+    monkeypatch.setattr(gate, "run_mode", never_render)
+    monkeypatch.setattr(gate, "render", never_render)
+    assert invoke(capsys, (source, copy), 2, create=True)["reason"] == reason
+    assert not copy.exists()
+    copy.write_bytes(b"private-sentinel")
+    assert check((source, copy), capsys, 2).strip() == f"cannot review original ({reason})"
+    assert gate.corpus_group(data) == group

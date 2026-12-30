@@ -409,7 +409,9 @@ original, writes a receipt file or affects the fixed corpus.
   displayed counts as diagnostic. In particular, text edges can exceed the
   one-level RGB limit even with unchanged text drawing commands.
 - Exit 2 means the check or file operation could not finish. The original must
-  support static flattening. For common writer refusals the command adds
+  support static flattening. When the readers cannot verify encryption or
+  the field list, the command reports `unknown-encryption` or `unknown-fields`
+  and stops before calling the writer. For common writer refusals it adds
   a fixed hint about the first obstacle, such as a locked control or
   ambiguous stacking order. Other problems may remain. An unsupported
   signature field alone does not establish that the form is signed.
@@ -473,9 +475,11 @@ uv run --locked python bench/gates/static_acceptance.py --commit "$(git rev-pars
 
 It verifies all 104 manifest files against their SHA-256 — missing, changed
 or duplicated inputs are refused — classifies them with the library into the
-pinned 62 unencrypted files with fields and widgets, 28 without fields and 14
-encrypted, and refuses a classification that differs from the pinned
-baseline, a dirty working tree, or a commit that is not the checked-out head
+pinned groups of 62 eligible files with fields and widgets, 28 in
+`no-fields` and 14 in `encrypted`. For continuity the latter two groups
+include unverifiable field lists and unverifiable encryption respectively.
+The gate refuses a classification that differs from the pinned baseline,
+a dirty working tree, or a commit that is not the checked-out head
 (`#397`). It then runs the default, the explicit strict, the compatible and
 the static flattening on every input, and records each result by input hash,
 refusal class, output hash, action and loss receipts, counts and the union of
@@ -483,7 +487,9 @@ inputs that complete in at least one mode. Every copy is written again and
 compared for determinism, reopened, and checked for page count, geometry, an
 empty form and widget inventory, its retained non-widget annotations, the
 surviving navigation digest with pages keyed by position, and — for a static
-copy — its `StaticLoss` against independent counts. These include fields,
+copy — its `StaticLoss` against independent counts. If verification fails,
+the gate records the writer outcome and the failure, skips all visual work
+for that copy and withholds acceptance. The counts include fields,
 widgets, blanks, tooltips, unlinked widgets, discarded widget lists,
 retained links and attachments, and live and discarded bookmarks.
 Count labels only on members of the field tree and page widgets,

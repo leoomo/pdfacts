@@ -115,7 +115,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("The manifest or corpus could not be verified.", file=sys.stderr)
         return 2
     try:
-        if Counter(map(gate.classify, inputs.values())) != Counter(gate.PINNED):
+        if Counter(map(gate.corpus_group, inputs.values())) != Counter(gate.PINNED):
             raise gate.VerificationError("unexpected input groups")
         evidence = collect(inputs)
         if gate.git_state() != expected:

@@ -155,7 +155,7 @@ def review(
     if (saved is None) == (create is None):
         raise ValueError("supply either a saved copy or a new destination")
     group = gate.classify(data)
-    if group in ("encrypted", "no-fields"):
+    if group in ("encrypted", "no-fields", "unknown-encryption", "unknown-fields"):
         return _failure(as_json, 2, group, f"cannot review original ({group})")
     if group != "eligible":
         raise gate.VerificationError("unknown input classification")

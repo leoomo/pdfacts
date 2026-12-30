@@ -9,6 +9,7 @@ from synthetic import cases
 from synthetic.builder import build
 from synthetic.encryption import encrypt
 from test_flatten_forms import _objects
+from test_flatten_static import form
 from test_gate_static_acceptance import end_to_end, gate, pinned, sha
 from test_static_hairline import mixed
 from test_static_reset_interactions import controls
@@ -30,6 +31,10 @@ def test_replay_public_proofs(tmp_path, monkeypatch, capsys):
         "private-pages": cases.three_pages().data,
         "private-encrypted": encrypt(build(_objects(), 1), user="reader", owner="owner"),
     }
+    for name, replacement in (("unknown-encryption", b"5 1 R"), ("unknown-fields", b"5 0 R 42")):
+        drawing = form(False)
+        drawing[1] = drawing[1].replace(b"5 0 R", replacement)
+        files[name] = build(drawing, 1)
     folder = pinned(monkeypatch, tmp_path, files)
     out = tmp_path / "capture"
     monkeypatch.setattr(gate, "git_state", lambda: (HEAD, False))

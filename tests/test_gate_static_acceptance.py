@@ -58,7 +58,7 @@ def pinned(monkeypatch, tmp_path: Path, files: dict[str, bytes]) -> Path:
     monkeypatch.setattr(gate, "MANIFEST_FILES", len(files))
     counts = {group: 0 for group in gate.GROUPS}
     for data in files.values():
-        counts[gate.classify(data)] += 1
+        counts[gate.corpus_group(data)] += 1
     monkeypatch.setattr(gate, "PINNED", counts)
     return folder
 
@@ -1315,3 +1315,51 @@ def test_new_static_success_is_allowed_against_previous_outcomes(tmp_path, monke
     path.write_text(json.dumps({"inputs": {sha(data): previous}}))
     status, report = end_to_end(tmp_path, monkeypatch, {"a": data}, extra=["--previous", str(path)])
     assert status == 2 and report["problems"]
+
+
+@pytest.mark.parametrize("stage", ["action scan", "loss receipt"])
+def test_failed_copy_verification_stops_before_controls(tmp_path, monkeypatch, stage):
+    drawing = action_form(False)
+    drawing[5] = drawing[5].replace(b"/F 4", b"/F 0")
+    data = build(drawing, 1)  # Only the static writer succeeds.
+
+    def refuse_scan(*args):
+        raise gate.VerificationError("synthetic scan refusal")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unverified copies must not reach control construction or rendering")
+
+    if stage == "action scan":
+        monkeypatch.setattr(gate, "verify_copy_actions", refuse_scan)
+        error = "synthetic scan refusal"
+    else:
+        monkeypatch.setattr(gate, "empty_extensions", lambda data: 1)
+        error = "the loss receipt does not agree with the file on discarded_empty_extensions"
+    monkeypatch.setattr(gate, "inert_control", unexpected)
+    monkeypatch.setattr(gate, "render", unexpected)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"a": data})
+    assert status == 1 and not receipt["full acceptance"]
+    record = receipt["inputs"][sha(data)]["modes"]["static"]
+    assert record["outcome"] == "success" and record["verifications"] == [error]
+    assert receipt["failures"] == [f"static {sha(data)}: {error}"]
+    assert not receipt["gaps"] and not receipt["visuals"] and "visual" not in record
+
+
+def test_unverified_mode_cannot_borrow_a_verified_visual(tmp_path, monkeypatch):
+    data = build(_objects(), 1)
+    run = gate.run_mode
+
+    def reject_one(original, mode):
+        record = run(original, mode)
+        if mode == "strict":
+            record["verifications"].append("synthetic refusal")
+        return record
+
+    monkeypatch.setattr(gate, "run_mode", reject_one)
+    status, receipt = end_to_end(tmp_path, monkeypatch, {"a": data})
+    assert status == 1 and not receipt["full acceptance"]
+    modes = receipt["inputs"][sha(data)]["modes"]
+    assert modes["default"]["output"] == modes["strict"]["output"]
+    assert modes["default"]["visual"] in receipt["visuals"]
+    assert "visual" not in modes["strict"] and "integrity" not in modes["strict"]
+    assert receipt["failures"] == [f"strict {sha(data)}: synthetic refusal"]

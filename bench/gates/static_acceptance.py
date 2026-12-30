@@ -161,13 +161,7 @@ def load_inputs(corpus: Path) -> dict[str, bytes]:
 
 
 def classify(data: bytes) -> str:
-    """`encrypted`, `no-fields` or `eligible`, from the library's own reading.
-
-    A file that asks for a password, or that the inspection finds encrypted —
-    an owner password with an empty user one opens as usual — is encrypted;
-    one without verifiable fields has no fields; one with fields and widgets
-    is eligible. Anything else cannot be classified and refuses the run.
-    """
+    """Keep unknown facts distinct from positive encryption or an empty field list."""
     try:
         document = pdfacts.open(data)
     except pdfacts.PasswordRequiredError:
@@ -175,10 +169,14 @@ def classify(data: bytes) -> str:
     with document:
         report = pdfacts.inspect(document)
         encrypted = report.encryption
-        if isinstance(encrypted, pdfacts.Unknown) or encrypted is not None:
+        if isinstance(encrypted, pdfacts.Unknown):
+            return "unknown-encryption"
+        if encrypted is not None:
             return "encrypted"
         fields = pdfacts.fields(document)
-        if isinstance(fields, pdfacts.Unknown) or not fields:
+        if isinstance(fields, pdfacts.Unknown):
+            return "unknown-fields"
+        if not fields:
             return "no-fields"
         widgets = 0
         for index in range(document.page_count):
@@ -187,6 +185,16 @@ def classify(data: bytes) -> str:
                 return "unclassified"
             widgets += len(facts)
     return "eligible" if widgets else "unclassified"
+
+
+def corpus_group(data: bytes) -> str:
+    """Preserve the pinned cohort boundaries without using them as diagnoses."""
+    group = classify(data)
+    if group == "unknown-encryption":
+        return "encrypted"
+    if group == "unknown-fields":
+        return "no-fields"
+    return group
 
 
 def _click_inventory(content):
@@ -2365,7 +2373,8 @@ def verify_visuals(
     """Verify one input's mode results, sharing only complete control comparisons."""
     failures = receipt["failures"]
     for mode, record in records.items():
-        if record["outcome"] != "success":
+        # A writer success can still have failed the action scan or receipt checks.
+        if record["outcome"] != "success" or record["verifications"]:
             continue
         sizes = record.get("_sizes", ())
         if not sizes or len(sizes) != record.get("pages"):
@@ -2780,7 +2789,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # pinned baseline where one is given. Refused before anything runs.
     classified = {}
     for key, data in inputs.items():
-        group = classify(data)
+        group = corpus_group(data)
         if group == "unclassified":
             problems.append("an input has fields but no widgets and cannot be classified")
         classified[key] = group
