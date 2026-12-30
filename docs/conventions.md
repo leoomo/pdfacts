@@ -1803,6 +1803,8 @@ and are readable under the same names.
 | `RecoveryFailedError` | `PdfactsError` | `detail` | recovery did not produce a usable file |
 | `NotEncryptedError` | `PdfactsError` | - | `decrypt()` was given a file both engines read as not encrypted |
 | `DecryptionFailedError` | `PdfactsError` | `detail` | `decrypt()` refused the file, or its result failed a check |
+| `FillFailedError` | `PdfactsError` | `detail` | a field fill is refused or fails verification (development branch after 1.0) |
+| `FlattenFailedError` | `PdfactsError` | `detail` | form flattening is refused or fails verification (development branch after 1.0) |
 | `UnsupportedError` | `PdfactsError` | `capability` | a feature was asked for that this version does not have; every capability of this version is available, so it does not occur |
 | `ClosedError` | `PdfactsError` | - | a document or page was used after it was closed |
 | `ConfigurationError` | `PdfactsError` | - | the runtime was configured with another font policy than the one it started with; there is one policy, so it does not occur |
@@ -1820,6 +1822,20 @@ pypdfium2, is raised as `EngineError`. A message QPDF writes to pikepdf's
 logger, such as one about a page tree it repairs, is not an error and not
 among a document's warnings; Python's logging prints it to standard error
 where nothing else handles it.
+
+The session entries below describe the release operations. On the
+development branch after 1.0, `add()` also accepts `Fill` and
+`FlattenForms`. Opening, reading and limit errors still apply.
+
+- Use a separate session on the saved bytes for
+  [flattening](#flattening-forms). `apply()` checks for `FlattenForms`
+  first, regardless of operation order. Mixing flattening modes or
+  including any other kind of operation raises `FlattenFailedError`.
+  Repeating the same mode counts once.
+- A session can fill [checkboxes](#filling-checkboxes), [text](#filling-text),
+  [radio groups](#filling-radio-buttons) and [choices](#filling-combo-boxes-and-lists)
+  together. In a session without `FlattenForms`, combining a fill with
+  `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
 What each entry raises (measured, 2026-10-06):
 
@@ -2040,6 +2056,2438 @@ bytes again, except where the result is encrypted.
 other limits hold as in recover() and decrypt(), for a rebuilt file as for any
 input. `apply()` leaves the session as it was: it can be applied again, and an
 operation added later counts from then on.
+
+### Filling checkboxes
+
+On the development branch after 1.0 (#348), a session of one or more
+`Fill(field_ref, value)` operations checks (`True`) or clears (`False`)
+AcroForm checkboxes. Construction requires a `FieldRef` and an actual
+`bool`, otherwise it raises `TypeError`. Take the reference from `fields()`
+on the exact input. An object number and generation identify a terminal
+field only within that file. A reference cannot detect reuse with another
+file that happens to have a field at the same address.
+
+Identical requests collapse to one. Conflicting requests for one field
+fail in either order. Combining `Fill` with `Rewrite` or `Decrypt` fails
+explicitly. Recovery can change the targets and decryption has its own
+verification contract. A failed session returns no bytes. The session
+retains its operations and the original input.
+
+- The field needs an indirect reference, a unique, nonempty qualified
+  name and a known writable checkbox type under the usual inheritance
+  rules. Every widget must link to the field tree. The target's widgets
+  must be indirect and occur once each on the pages, either merged with
+  the field or exactly its `/Kids`. Separate widgets cannot carry their
+  own `/FT`, `/Ff`, `/V`, `/T` or `/Kids`. They need a rectangle with area
+  and known flags without ReadOnly or Locked. A written `/P` must agree
+  with the page.
+- Each target widget needs exactly two distinct normal appearance streams
+  of subtype `/Form` in its `/AP /N` states dictionary, with usable bounding
+  boxes and matrices. One state is `Off`. The other must have the same
+  nonempty name on all the field's widgets, at most 85 bytes so that the
+  widget reader compares it with PDFium. Existing field and widget states,
+  where present, must agree and name one of the two states.
+- QPDF writes the selected name's exact bytes to the terminal field's
+  `/V` and every widget's `/AS`. The default `/DV`, unrelated fields and
+  appearance streams are left alone. There is no appearance generation,
+  flattening, script execution or calculation of dependent fields.
+- The save is a deterministic full rewrite. Encrypted files, XFA,
+  `/NeedAppearances`, signature fields, nonzero `/SigFlags`, catalog
+  `/Perms`, signature dictionaries and `/ByteRange` entries are refused.
+  This checks for indicators in the current file. It does not validate
+  signatures or examine superseded revisions.
+- The result reopens without a password. Both reads require usable object
+  identity, page count, trailer size and no document or writer warnings.
+  Fields are paired in tree order and widgets by page and position in
+  `/Annots`. Object numbers can change. The checks compare the fields,
+  page geometry, widget links, rectangles, flags, states and export values,
+  and the target pairs' decoded bytes, boxes and matrices. Each written
+  widget must select the expected stream by its reference in the new file.
+  This verifies the selection. Only a viewer that draws widgets can show
+  what the existing appearances look like.
+
+`apply()` raises `FillFailedError` on a refused change, a writer failure or
+failed verification. The errors of opening the input and reading the form,
+including password, engine and limit errors, still apply. `max_bytes`
+holds the input. One deadline covers planning, writing and verification.
+Page, object, pre-load and annotation count limits apply on both reads.
+On each page holding a target, `appearances()` has an 8 MiB decoded data
+budget shared across that page's appearances. If either target state
+cannot be checked within it, the fill fails. No page is rendered.
+
+### Filling text
+
+On the development branch after 1.0 (#350), `Fill` also accepts an actual
+`str`. It sets or replaces plain text in a single-line AcroForm field.
+`""` writes an empty string. A string on a checkbox or a boolean on a
+text field fails at `apply()`. Other value types raise `TypeError` on
+construction. Text and checkboxes can share a session in either order.
+The same reference, conflict, link, signature, encryption, XFA, warning,
+limit and full-rewrite checks as for checkboxes apply to the whole batch.
+Any refusal, including failure to verify one widget, fails the session.
+
+- A text target needs a unique writable terminal field of type `/Tx`.
+  The only supported field flags are Required, NoExport, DoNotSpellCheck
+  and DoNotScroll, in any combination including none. Required concerns
+  submission. It does not prevent clearing a value. Multiline, password,
+  file selection, comb and rich text are outside this operation. The
+  writer runs no scripts and submits nothing.
+- The nearest `/DA`, `/Q` and `/MaxLen` on the field or its ancestors
+  apply, with at most 128 levels including the terminal field. The form
+  supplies any remaining `/DA` and `/Q` defaults. Alignment defaults to
+  left. A separate widget cannot override these settings. The default
+  appearance, at most 1024 bytes, selects one font and size with `Tf`,
+  optionally with a device grey, RGB or CMYK fill colour. The default
+  colour is black. The font name must resolve in the form's `/DR /Font`.
+- The font must be a standard Latin Type 1 face from the Helvetica,
+  Times or Courier families without an embedded program or custom widths.
+  Each new appearance has a private WinAnsi instance of that same face.
+  This leaves shared fonts and their encodings intact. Each character
+  needs an exact Windows-1252 code, a WinAnsi glyph whose Adobe name
+  maps back to that character and a known width for the selected face.
+  Controls, line breaks and unrepresentable characters fail. There is
+  no substitution, wrapping or truncation. A positive integer `/MaxLen`,
+  when present, and a ceiling of 4096 characters both apply.
+- Each widget needs a visible, unrotated rectangle with positive sides
+  at most 100,000 units long. The writer uses the declared size or, for
+  size zero, fits a size up to 12 units rounded down to thousandths.
+  Nonempty text must fit at 4 units or larger. The fit reserves space
+  for a solid border, side bearings, glyph advances and the full height
+  of the standard font box including accents. The line is centred
+  vertically. `/Q` selects left (0), centre (1) or right (2).
+- With no existing normal appearance the writer can paint a simple
+  `/MK` background and solid border. Otherwise it accepts a single Form
+  stream with a zero-origin box and absent or identity matrix. It keeps
+  simple device-colour path decoration and replaces a final `/Tx BMC`
+  through `EMC` span of plain text, or adds one if only decoration
+  exists. A decorated box must match the rectangle within 0.1 unit on
+  each axis. Unmarked existing text, other drawing inside the span,
+  state dictionaries, rollover and down appearances, rotations and
+  unsupported syntax fail. Each old and new text stream is limited to
+  64 KiB, with up to 8 MiB of new streams per page in addition to the
+  existing read checks on both files.
+- The terminal `/V` is a UTF-16BE string with a byte order mark. The
+  default `/DV` is untouched. Each widget gets a fresh `/AP /N` Form
+  stream. The saved file must reopen with the requested field values
+  and matching widget links. The verifier checks the terminal entry,
+  resolved defaults, selected stream reference, box, matrix, decoded
+  commands and font resources against the plan. Clearing leaves no
+  text-showing operator. This checks the saved appearance structurally.
+  No viewer regeneration or rendering is part of the operation.
+
+### Choosing a font
+
+On the development branch after 1.0 (#352), the keyword-only argument
+`Fill(ref, text, font=...)` selects the face for the new normal
+appearances. Omitting it or supplying `None` keeps the rules under
+"Filling text". A boolean value with a font, or a font other than an
+actual `str`, `bytes` or `None`, raises `TypeError` on construction.
+Requests for the same field must agree on both the value and the
+choice of font. Unsupported choices fail the whole session with
+`FillFailedError` on application.
+
+The override still needs a supported default appearance for its size
+and colour. It replaces only the face, so the original name need not
+resolve to a usable font. The writer leaves the original `/DA`, shared
+`/DR`, defaults and other fields alone. The override is local to this
+edit. Specify it again when replacing or clearing the value. The field
+and widget checks, inherited alignment and length, fit, single-line
+scope, deadline and verification rules above still apply.
+
+- A name selects one of the twelve standard Latin faces by exact PDF
+  base name without a slash. Examples include `Helvetica`, `Times-Roman`
+  and `Courier-Bold`. The usual WinAnsi and Adobe glyph checks apply.
+  No font is fetched or looked up by host name.
+- Bytes require the optional `fonts` extra. Supply a trusted, complete
+  static TrueType program with monochrome `glyf` outlines. The caller
+  is responsible for permission to embed and distribute it. The writer
+  checks the program checksum and the OS/2 embedding flags. It accepts
+  installable or editable embedding, including the no-subsetting bit
+  (`fsType` 0, 8, 256 or 264). It embeds the full original bytes. This
+  can increase the output size substantially. A clear does not embed a
+  program for the cleared widget. A font collection, variable, colour
+  or CFF font, unavailable metrics or unsupported map fails the fill.
+- Supported input with a supplied program is printable ASCII, U+00A1
+  through U+00FF except the soft hyphen, U+3400 through U+4DBF and
+  U+4E00 through U+9FFF, plus `，。、！？：（）《》`. Every character needs
+  its own Unicode mapping to a nonzero glyph ID, a positive horizontal
+  advance and a usable outline except for space. The writer uses the
+  actual horizontal metrics, ink overhang and font box, with advances
+  rounded to thousandths of an em. It does no shaping, kerning,
+  bidirectional layout, normalization or fallback.
+- At most 16 MiB per program and 32 MiB of distinct programs per batch
+  are accepted, with at most 4096 distinct characters per program.
+  Character maps use formats 0, 4, 6 or 12, at most 32 encoding records,
+  65,536 groups per format 12 map and 262,144 codes across distinct
+  subtables. Compound expansion permits eight levels, 64 components and
+  65,536 outline points per glyph. The checks bound supported inputs.
+  They do not validate arbitrary fonts for safe use by another viewer.
+- A batch shares one Type 0 font per distinct program across its
+  nonempty targets. `Identity-H` codes are one-based CIDs assigned in
+  Unicode order. The CIDFontType2 descendant carries explicit widths,
+  a CID-to-glyph map and a descriptor with the full `/FontFile2`. A
+  `/ToUnicode` map records every code. A prior unfiltered font stream
+  with identical bytes can be reused across edits even when its old
+  maps differ. Reading candidate programs is limited to 32 MiB.
+  Reopening checks the actual dictionaries, links, widths, maps,
+  program bytes and selected commands. Object numbers may change.
+- An explicit choice also accepts a narrow additional border layout.
+  It uses a single named three-component ICC stroke and an opaque
+  graphics state, followed by a translated rectangular path along
+  the box edges. The stroke width counts towards the fit. Commands
+  and resources are preserved, with the graphics settings and decoded
+  profile checked again on reopen. Each profile is limited to 64 KiB
+  stored and decoded, with at most 128 distinct profiles per read.
+  The writer does not convert the profile to a device colour.
+
+### Subsetting a font
+
+On the development branch after 1.0 (#354), the keyword-only argument
+`subset=False` keeps the behaviour under "Choosing a font".
+`Fill(ref, text, font=program, subset=True)` requests a TrueType subset
+for this session. A non-boolean `subset` or `True` without font bytes
+raises `TypeError` on construction. The same font, character, layout,
+fit, deadline and verification checks apply to the original input.
+
+- Supply the complete, trusted program with the `fonts` extra installed.
+  The caller must have permission to subset, embed and distribute it
+  and meet any notice requirements. Only `fsType` 0 or 8 is accepted,
+  even on a clear. The no-subsetting bit rules out this mode. A failed
+  subset request raises `FillFailedError` without falling back to the
+  whole program or another face.
+- Requests using identical bytes in one session must agree on the mode,
+  including clears and repeated requests for a field. A conflict fails
+  the whole session. Nonempty fields share one subset per source program,
+  covering their combined characters, all required components and glyph
+  zero. A clear adds no glyphs and embeds no program for that widget.
+  The 16 MiB per program and 32 MiB per batch limits apply separately
+  to the input programs and the resulting programs.
+- The PostScript name gains six uppercase letters and a plus sign.
+  The original name must fit in 56 characters for a nonempty subset.
+  The tag derives from the input program and sorted characters, skipping
+  tags already present in the file or assigned earlier in field order.
+  The Type 0 font, descendant, descriptor and embedded PostScript name
+  agree. The writer preserves the original font dates and global bounds.
+- Placement and widths use the original metrics. CIDs stay in Unicode
+  order. The writer reopens the subset to check its checksum, rights,
+  names, character coverage, glyph count, outlines and horizontal metrics,
+  and takes the new glyph IDs from it. Reopening the PDF checks the actual
+  program bytes, dictionaries, links, widths, CID-to-glyph map,
+  `/ToUnicode` and widget commands.
+
+Use the original bytes again in a later session. A new subset leaves
+earlier resources in use by other fields intact. Editing fields together
+can save space. A subset need not make every file smaller.
+
+### Filling multiline text
+
+On the development branch after 1.0 (#356), `Fill(ref, text)` also
+supports plain multiline AcroForm text. "Filling text" above describes
+the single-line case, which still refuses explicit line breaks and
+overflow. The field decides which case applies. No argument changes
+the field type or its flags.
+
+- Use the nearest `/Ff` on the terminal `/Tx` field or its ancestors.
+  Bit 13 (4096) selects multiline layout. The other supported flags
+  are the same as for single-line text. Read-only, password, file
+  selection, comb, rich text and unknown flags still fail.
+- The terminal `/V` keeps the exact input. CR, LF and CRLF each start
+  one new display line. Keep leading, consecutive and trailing empty
+  lines, and every space. Count the original characters towards
+  `/MaxLen` and the 4096-character limit, so CRLF counts as two.
+  Other controls, including tabs, are unsupported. An empty string
+  clears the field. A value consisting only of line endings still
+  needs room for all its blank lines.
+- A soft wrap changes only the widget appearance. Pack each line
+  from the start, using glyph advances. Treat each space, Han character
+  and supported East Asian punctuation mark as a separate unit. Group
+  each remaining run, including Latin letters, digits and ordinary
+  punctuation, into one unit. Move a unit that does not fit to a new
+  line. Split a run wider than an empty line at the last character that
+  fits, repeating as necessary. Spaces can occupy a line of their own.
+  There is no hyphenation or language-specific punctuation handling.
+- Each widget uses its own box and the existing colour and decoration
+  rules. Reserve the declared border and allow for a wider painted
+  stroke in the retained decoration. Keep the single-line horizontal
+  padding and fit allowance. Align each line separately with `/Q`.
+  The first font box starts 0.05 units below the inside top edge.
+  Reserve the full font box for every line, with baseline spacing of
+  the greater of its height and 1.2 em. Leave at least 0.05 units at
+  the bottom.
+- Keep a positive declared size. For size zero, choose the largest
+  fitting size from 4 through 12 units in steps of 0.001, independently
+  per widget. A nonempty value fails below 4 units. A glyph too wide
+  for one line or any line beyond the available height fails the entire
+  session. The writer never clips, truncates or relies on scrolling.
+- "Choosing a font" and "Subsetting a font" also apply here. Line
+  endings consume no character codes and require no glyphs. A widget
+  containing only line endings neither shows text nor embeds a program.
+  Other widgets share a supplied program across single-line and multiline
+  fields in the same batch, including when subsetting.
+
+The existing limits, signature and permission checks, atomic save and
+verification apply. The session checks the deadline between multiline
+widgets. Reopening checks the original value including line endings,
+widget links, defaults, font resources and exact appearance commands
+including the position and codes of every displayed line.
+
+### Filling radio buttons
+
+On the development branch after 1.0 (#358), `Fill(field_ref, value)`
+also accepts a `Name`. Use the terminal radio field's reference and an
+appearance state from one of its widgets' `states`. Selection compares
+the name's exact bytes, including any bytes that share a text decoding
+with another name. Strings remain text values and booleans remain
+checkbox values. Font options apply only to text.
+
+- A writable `/Btn` field needs the effective Radio flag. It may also
+  have Required, NoExport and NoToggleToOff. Other flags, including
+  RadiosInUnison, fail the session. Required concerns submission.
+  NoToggleToOff forbids an explicit `Off` request, even on a fresh form.
+  Selecting the current option again keeps it selected.
+- The field and all its widgets must meet the checkbox rules for identity,
+  ownership, permissions, placement and normal appearance pairs. A group
+  can have a single widget. Invisible, Hidden or NoView widgets fail.
+  Separate widgets cannot carry `/Opt` or `/DV`. Each widget needs `Off`
+  and one on name of 1 to 85 bytes. On names must be distinct across
+  the group. A normal stream's `/Resources`, if present, must be a
+  dictionary.
+- An effective `/Opt` must hold one string per widget in `/Kids` order.
+  Export strings may repeat. Neither these strings nor the position of
+  a widget identifies the state to select. A present `/V` or `/DV` must
+  name an option or `Off`. Each `/AS` must already select the corresponding
+  appearance for `/V`. An absent `/V` is allowed only with every `/AS`
+  explicitly `Off`.
+- QPDF sets the terminal `/V` and the chosen widget's `/AS` to the
+  requested on name. Every other widget gets `/AS /Off`, including on
+  other pages. Clearing writes `/Off` to the field and all its widgets.
+  The writer uses each widget's reference even when page order differs
+  from `/Kids` order. It retains the existing appearances.
+- A session can mix radio, checkbox and text fills. The same conflict,
+  document, limit, warning and full-rewrite checks apply to the entire
+  session. The checkbox verification also applies to radio groups, with
+  each widget checked against its own expected state. On reopen the
+  writer checks the terminal entry, child order, export bytes, defaults,
+  flags and inherited values. It compares the targeted widgets' `/AP`,
+  `/MK` and `/BS` dictionaries, including shared resources and stored
+  streams, independently of object numbers. This additional check on
+  each read allows 8 MiB of keys, scalar values and stored stream data,
+  65,536 visits and nesting through depth 32 across the batch. External
+  streams or exceeding these bounds fail the session. The existing
+  per-page decoded appearance limit still applies.
+
+### Filling combo boxes and lists
+
+On the development branch after 1.0 (#359), `Fill(ref, option)` accepts
+a `ChoiceOption` from the target field's `options`. Both its export and
+its display text must match. A tuple selects the given options, with
+more than one allowed only on a MultiSelect list. The empty tuple
+clears either kind of choice field. Strings still fill text fields,
+booleans checkboxes and names radio groups. The font and subset options
+for text also apply to choice labels.
+
+- Use a writable `/Ch` field. Combo selects a non-editable dropdown,
+  otherwise the field is a list. Required, NoExport and CommitOnSelChange
+  are supported. Required concerns submission. No action runs. ReadOnly,
+  Edit, Sort, MultiSelect on a combo box and all other flags fail.
+  The checkbox rules for identity, ownership, permissions and placement
+  apply. The text widget rules for visibility, style, decoration and
+  appearance streams apply as well. A choice field with `/MaxLen` fails.
+- The terminal `/Opt` must hold 1 to 4,096 strings or pairs of strings.
+  Count both exports and labels towards 65,536 decoded characters.
+  Duplicate exports, duplicate labels, empty strings, U+0000 and U+FFFD
+  fail. Each displayed label must have visible text. The field's present
+  value and default must name known exports in option order, without
+  repetition. Only multi-select lists can have arrays of values. A
+  present `/I` must match the value's zero-based indices in increasing
+  order. A present `/TI` must index a list row. Neither ancestor fields
+  nor separate widgets may provide `/Opt`, `/I` or `/TI`. Separate widgets
+  cannot supply a default either.
+- A repeated pick within one tuple fails. Requests for the same set of
+  options with the same font settings collapse to one in either order.
+  QPDF writes the original export bytes to the
+  terminal `/V`, a string for one pick and an array for several, in
+  option order. It writes the matching `/I` array. Clearing removes both
+  entries, so `field.value` becomes None. Clearing fails if an ancestor
+  would supply a stale `/V`. Defaults stay in place.
+- The normal appearance of a combo box shows its selected label on
+  one line with room on the right for the dropdown control. Clearing
+  removes the text. A list shows whole rows starting at `/TI`, with white
+  text on blue for selected rows and the declared colour otherwise.
+  The top index is the smallest that keeps all picks visible together
+  in every widget. Clearing resets it to zero and leaves the labels
+  visible. Only the writer's marked list highlights may be replaced
+  inside a variable-text span. Other artwork follows the text rules.
+- Use the single-line font and fit rules for the selected combo label
+  or all list labels together, including off-screen options. Each field
+  permits 4,096 label characters in that set, without line breaks.
+  An automatic list size must fit the widest label and the span from
+  first to last pick. If any widget cannot fit the selection, the session
+  fails. The same font bytes may serve text, combo and list fields in one
+  batch, with one shared character map. Only label characters contribute
+  to the map for a choice field.
+- All fills share the existing conflict, document, deadline, warning,
+  appearance budget and full-rewrite checks. Reopening verifies the
+  terminal entries, positions in `/Kids`, original option and default
+  bytes, flags and inherited values. Checking these declarations on each
+  read has the same 8 MiB, 65,536 visit and depth 32 bounds as the radio
+  resource check, counted separately for all choice fields in the batch.
+  The text appearance checks compare the saved normal stream, including
+  the actual label and highlight commands, and its font resources against
+  the plan. Any failure discards the entire result.
+
+### Flattening forms
+
+On the development branch after 1.0 (#362), `FlattenForms()` makes
+a separate copy of the complete AcroForm with its selected normal
+appearances painted into the pages. Use a fresh `EditSession` on the
+saved bytes. Repeating the operation in the same session counts once.
+Combining it with `Rewrite`, `Decrypt` or `Fill` fails in either order.
+The session keeps the original interactive file. A file without
+verifiable terminal fields is refused.
+
+**What can be flattened**
+
+- Text, combo boxes, lists, checkboxes and radio groups need known
+  types, flags and readable values. Password and file-selection text
+  fields are excluded. Each terminal field and widget must be indirect.
+  A widget must occur once in page `/Annots` and agree with any written
+  `/P`. It must be the field itself or one of its exact `/Kids`. Every
+  terminal field needs at least one widget. Parent links must agree,
+  even across pages and when the page and child orders differ.
+- Only widgets with Print set and at most ReadOnly in addition are
+  supported (`/F` 4 or 68). Ordinary page marks appear on screen and
+  on paper. Hidden, Invisible, NoView, ToggleNoView, nonprinting,
+  locked, NoZoom and NoRotate widgets therefore fail the whole operation.
+  Rectangles on a widget page must be known. A widget may not overlap
+  another widget or a retained annotation. Widget rotations, actions,
+  optional content and widget opacity or blend overrides are unsupported.
+- Text and choice widgets need one normal Form stream without states.
+  Buttons need `Off` and one on name of 1 to 85 bytes. Checkboxes use
+  the same on name across widgets and radio buttons distinct ones.
+  Each explicit `/AS` must select the state required by `/V`. An absent
+  value permits only off widgets. The selected stream must agree with
+  the appearance reader. The copy shows the saved artwork. There is no
+  regeneration, check of the spelling painted by a text stream against
+  its field value, or reproduction of hover, focus and pressed states.
+- The full-rewrite restrictions under [Filling checkboxes](#filling-checkboxes)
+  also apply, including encryption, XFA, signature indicators and
+  `/NeedAppearances`. Tagged documents, optional content configurations,
+  calculation order, field and page additional actions, catalog action
+  dictionaries and document JavaScript name trees are excluded.
+
+**Placement and verification**
+
+On each widget page the writer makes private copies of the effective
+resources dictionary and its XObject dictionary. It assigns fresh
+names to the selected Form streams in page annotation order. A save
+of the graphics state precedes the existing content streams. A new
+stream ends any current path and restores that state before making
+each new call in a separate saved state. This isolates existing
+transforms, clipping and colours. The original streams stay in order.
+
+For each call, transform the four corners of the appearance `/BBox`
+by its `/Matrix` (identity if absent). Scale and translate the enclosing
+rectangle to the widget `/Rect` in default user space. The Form applies
+its own matrix once. The existing crop, page rotation and unit still
+apply to the whole page. The matrix must be invertible. All three
+rectangles require sides of at least 0.001 units and coordinates within
+±1,000,000. Placement scales range from 0.000001 to 1,000,000, with
+translations within ±1,000,000.
+
+Content checks require balanced graphics, text and marked content
+scopes and locally resolved resource calls. The writer also checks
+retained annotation appearances on the same page so a new name cannot
+activate a previously missing XObject. Unsupported cases include
+inline images, pattern paints, optional content spans, transparency
+groups, graphics state soft masks or fonts, default colour space
+substitutions, Type 3 font selections and uncertain stream or resource
+bindings. Text must have a local font selection before it is shown.
+
+QPDF removes the widget entries and catalog `/AcroForm` in one
+deterministic full rewrite. Other annotations stay in order. The
+result must reopen without fields or widgets and agree on page count
+and geometry. The writer compares a fingerprint of the planned page
+entries with one read independently from the saved copy. This covers
+the placement commands, original contents, effective resources,
+selected artwork and nested streams, and retained annotations. Shared
+objects are numbered by first visit and page references by page index
+so file object numbers may change. Both reads and the writer must be
+free of warnings.
+
+**Limits and failures**
+
+The input byte limit, common deadline, limits on both reads and
+8 MiB per-page appearance budget follow the checkbox rules. A widget
+page permits 1,024 annotations in total and 4,096 content streams.
+The additional syntax check handles unfiltered and simple Flate
+content only, up to 8 MiB decoded per stream and per joined page,
+32 MiB across the document. Its budget is 250,000 operators and
+retained appearance visits combined, 64 open scopes and 16 levels
+of nested Forms. Field traversal permits 32 child levels. The page
+fingerprint on each side permits 262,144 visits, depth 32 and 64 MiB
+of keys, scalar data and stored stream bytes.
+
+`FlattenFailedError` reports an unsupported operation, writer error
+or failed verification. Ordinary opening, reading and limit errors
+still apply. No partial result is returned. The operation does no
+rasterization. It does not sanitize the file, prevent future edits,
+remove unrelated interactive features or establish PDF/A conformance.
+
+### Flattening tagged forms
+
+The development branch after 1.0 adds a supported case to the tagged
+document exclusion in [Flattening forms](#flattening-forms) (#364).
+Use the same `FlattenForms()` operation. The visibility, signature,
+action, appearance, layering and verification rules above still apply.
+In this tagged case an explicit `/SMask /None` turns masking off.
+An actual soft mask, another key with the same four-byte prefix,
+a graphics state font or a graphics state with more than 64 entries
+is refused. Untagged documents keep the previous checks.
+
+- The catalog must declare `/Marked true` in `/MarkInfo` without
+  `/Suspects true`. The structure root and elements must be indirect.
+  Elements occur once in the logical tree and their `/P` links must
+  agree with that tree. The role map cannot redefine `/Form`.
+- The parent number tree may use sorted `/Nums` or nested `/Kids`
+  with exact, disjoint, ordered `/Limits`. Keys and marked content
+  identifiers (MCIDs) are nonnegative integers below 2³¹. A written
+  `/ParentTreeNextKey` must exceed all keys. Every page needs a distinct
+  `/StructParents` key for an existing array. Every other key must
+  belong to one annotation on a page.
+- Each non-null array slot must point to the exact structure element
+  that names that page and MCID, by integer child or page `/MCR`.
+  The ID must occur once in the page content, in a `BDC` with direct
+  properties or a named property list. The check runs in both
+  directions, including on pages without widgets. IDs in nested artwork,
+  stream-specific references and conflicting page declarations fail.
+  In static mode only (#500), a page `/MCR` with exactly `/Type`,
+  `/Pg` and `/MCID` can name a different page from its element.
+  Its explicit page applies to that item alone, as specified by
+  [ISO 32000-1:2008, Table 324](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=569).
+  Both pages must belong to the document. Integer children and page
+  references without `/Pg` still use the element's page. Verify each
+  mark against its own page content and exact parent array slot.
+  Preserve both page declarations and the original child order.
+  This exception never applies to object references.
+- An annotation with a `/StructParent` must have a single matching
+  `/OBJR` in the element identified by that key. The page on the object
+  reference or its containing element must agree with the annotation's
+  actual page. For each widget that reference must be the sole child of
+  a standard `/Form` element without a namespace override. The reference
+  may contain only `/Type`, `/Obj` and `/Pg`. An unlinked widget in a
+  tagged document is refused because it has no verified logical position.
+
+In page annotation order, append the widget's existing Form element
+to the page parent array. Its new index is the MCID. Existing entries,
+including empty slots, stay in place. Enclose that widget's painting
+commands in `/Form << /MCID … >> BDC` and `EMC`. Replace the original
+object reference at its logical position with an `/MCR` naming the
+page and new ID. Keep the single-child or array form of `/K`. Write the
+surviving keys in one sorted `/Nums` node, omitting only the former
+widget keys. The next-key declaration stays as written.
+
+Verification reconstructs the associations from the saved tree, page
+streams and remaining annotations. The fingerprint also covers the
+catalog language and marking information, page keys, the entire
+structure tree with the planned replacements, reading order, existing
+text attributes and parent mappings. There is no generation of labels
+or check of the accuracy of the original text, and no claim of PDF/UA
+conformance.
+
+Each structural walk allows 131,072 visits combined across number tree
+nodes, their child or number array entries, pages, parent array slots,
+annotations, logical children and planned widget replacements. The
+number tree permits 16 levels below the root and the logical tree 24.
+At most 2,048 number tree keys may remain. The existing graph limits
+include the structure tree. The syntax budgets apply independently
+on each read, including the added calls on the second read.
+
+### Flattening blank text fields
+
+The development branch after 1.0 adds one exception to the normal
+appearance requirement in [Flattening forms](#flattening-forms) (#365).
+An untagged form can contain a plain empty text field with no artwork
+on **any** of its widgets. Removing these widgets adds no drawing or
+resource call for them. The original page remains visible there.
+Other fields still use their selected normal streams. All visibility,
+geometry, overlap, ownership, action, document, warning and saved
+page checks apply to the whole file.
+
+- Every terminal field in such a document must have a distinct,
+  nonempty, printable fully qualified name without U+FFFD. PDFium can
+  draw another field's value under a shared name, including when it
+  drops invalid UTF-8 bytes from a name.
+- At the field and every ancestor, each written `/FT` must be `/Tx`.
+  Each `/V` and `/DV` must be absent or a string of zero bytes, even
+  when overridden. Whitespace, a byte order mark alone and rich text
+  fail. Allowed flags are ReadOnly, Required, NoExport, Multiline,
+  DoNotSpellCheck and DoNotScroll. A written `/MaxLen` must be positive
+  and `/Q` must be 0, 1 or 2. A written `/DA`, including a form default,
+  must use the single font selection and optional device colour syntax
+  of text filling. No font lookup or text generation is needed.
+- The reader must find no normal appearance, state or state list.
+  The writer also checks the dictionaries as written against QPDF's
+  resolved keys. The widget must omit `/AP` entirely. An explicit null,
+  dangling reference, empty dictionary, unreadable stream or missing
+  state cannot establish absence. `/MK` may be an empty dictionary.
+  A border, background, caption, action or accessibility label such
+  as `/TU` blocks the exception. A tagged widget still needs real
+  artwork for its marked content reference.
+- The accepted widget keys are `/Type` (Annot), `/Subtype`, `/F`,
+  `/Rect`, `/P`, `/MK` and `/Parent`. A merged field and widget can also
+  carry the field entries above and `/T`. Separate field dictionaries
+  in the chain can carry those field entries, `/T`, `/Parent` and `/Kids`.
+  The form dictionary can contain `/Fields`, a `/DR` dictionary, `/DA`,
+  `/Q`, `/SigFlags` and `/NeedAppearances` under the existing restrictions.
+  Each distinct widget or field dictionary examined for this exception
+  costs one visit from the 250,000 syntax budget.
+
+An `/AS /Off` checkbox with only an on stream stays unsupported.
+PDFium can show an outline even when the appearance reader finds
+no selected stream. A real selected `Off` stream is painted as before.
+
+### Disabled soft masks in form flattening
+
+On the development branch after 1.0, #368 extends the disabled-mask
+exception in [Flattening tagged forms](#flattening-tagged-forms) to
+untagged forms. This supersedes only the untagged exclusion of an
+explicitly disabled mask. It applies to graphics states called by
+`gs` in checked page content and Form streams, including nested artwork.
+
+The resource path and graphics state dictionary must resolve as written.
+When `/SMask` is present the value must be the direct name `/None`,
+the state must have at most 64 entries with matching raw and resolved
+keys, and a written `/Type` must be `/ExtGState`. Both kinds of document
+refuse actual masks, null or dangling mask entries, graphics state
+fonts and other keys beginning with `/SMas` or `/Font`. PDFium dispatches
+on the first four bytes. The 64-entry restriction still applies to
+tagged states without a mask. Untagged states without a mask keep their
+previous size limits. No state is removed or rewritten by this check.
+
+### Local opening views in form flattening
+
+On the development branch after 1.0, #369 supersedes only the catalog
+action dictionary exclusion in [Flattening forms](#flattening-forms).
+An `/OpenAction` dictionary can request a single explicit destination
+in this PDF. The writer preserves it without executing it. Previously
+supported non-dictionary destinations keep their existing treatment.
+
+The dictionary must contain `/S /GoTo`, `/D` and at most the optional
+`/Type /Action`. The two names must be direct. The dictionary and
+destination array can each be direct or indirect. Their written keys
+and references must agree with the resolved objects. There is no
+`/Next`, external file, named target or other action entry, even
+one hidden by a null or missing reference. A written but unresolved
+opening action fails.
+
+The first item of the destination must reference a page in the document.
+The remaining items have exactly one of these forms.
+
+| View | Arguments after the direct view name |
+| --- | --- |
+| `/Fit` | none |
+| `/FitV` | left |
+| `/XYZ` | left, top, zoom |
+
+Each argument must be a literal null or a direct number with at most
+20 token bytes and magnitude at most 1,000,000. Zoom cannot be negative.
+References in this check permit up to ten bytes each for object and
+generation numbers. The saved dictionary is validated again and compared
+as part of the page fingerprint. The comparison uses the target's page
+index, so renumbering preserves identity and a null stays distinct from
+zero.
+
+For this exception the full-rewrite dictionary walk also refuses
+`/AA`, `/JS`, `/JavaScript` and JavaScript action types, even outside
+the form. An `/A` entry in the form or field tree is unsupported.
+Existing signature, calculation, visibility, structure, resource,
+warning and limit checks still apply. The copy may retain unrelated
+interactive features.
+
+### Overlapping blank text widgets
+
+On the development branch after 1.0, #370 supersedes the overlap
+prohibition in [Flattening forms](#flattening-forms) only for a pair
+of text widgets that both pass the complete
+[blank field checks](#flattening-blank-text-fields) in an untagged
+document. Their rectangles may intersect or coincide.
+Either widget can belong to a field with several widgets.
+
+The planner keeps every rectangle, including those awaiting the
+writer's blank text checks. Each new widget is checked against every
+earlier widget and every retained annotation. An intersection with
+a painted widget or retained annotation still fails in either order.
+An unchecked button missing a stream cannot qualify. Touching edges
+alone remain allowed.
+
+Before saving, the writer must prove both widgets blank, including
+their original dictionaries, field ancestry and group consistency.
+All syntax budgets, document restrictions and saved-copy checks apply.
+The pair adds no drawing. Existing page artwork stays underneath and
+painted widgets keep their relative annotation order.
+
+### Explicitly off checkboxes and page shading
+
+On the development branch after 1.0, #374 adds three independent
+exceptions to [Flattening forms](#flattening-forms).
+
+- Checkboxes with different on names require a separate field that
+  itself declares `/FT /Btn` and `/V /Off`. Every child must explicitly
+  select `/AS /Off`. Each normal state dictionary must bind `Off` and
+  exactly one other name to distinct, readable Form streams. The on
+  names must be distinct across the entire group. The raw check permits
+  escaped spaces in the known unused name key of an inline `/AP /N`
+  dictionary. Only the selected Off streams are placed. A missing
+  state, a default or an inherited Off value cannot supply this proof.
+  Uniform checkboxes, radio selection and interactive filling keep
+  their previous state rules.
+- A button widget may repeat its immediate field's own `/FT`, `/Ff`
+  or `/V`. The parent must declare `/FT /Btn`. Each repeated entry must
+  match in both type and value, using direct names for type and value
+  and direct integers for flags. The written child list and parent
+  links must agree with the complete group found on the pages.
+  Other ownership exclusions still apply.
+- Page content outside text objects may contain `BX /name sh EX`
+  with exactly those operators and operands. The name must resolve
+  locally to an axial shading dictionary with four coordinates,
+  DeviceRGB or a three-component ICC profile, and an RGB exponential
+  function or a stitching function with up to 64 sampled parts.
+  Checks cover the resource binding and shape. The writer preserves
+  the original content and resources without evaluating functions or
+  validating profile data. Nested, incomplete and extended sections
+  and sections in Form streams remain unsupported.
+
+The usual visibility, action, structure, work, stream and saved-copy
+checks apply to all three cases.
+
+### Locating a flattening refusal
+
+On the development branch after 1.0, #375 adds context to
+`FlattenFailedError.detail` without changing which forms can be
+flattened. The message describes the first failed check in processing
+order. It is for people and its wording may change. It does not list
+every problem in a file.
+
+Page and annotation positions start at zero. The annotation position
+counts all entries in the page's `/Annots` array, including links.
+An input position refers to the interactive file. Structure checks
+report positions in the file being checked, which can also be the
+reopened copy. MCIDs and parent keys are the actual slot numbers and
+number tree keys.
+
+- A missing normal state is identified for a checkbox only when the
+  widget explicitly selects `/Off` and the known normal states lack
+  a match. Missing or unknown state information alone cannot establish
+  this. The reader does not infer a blank appearance.
+- An `/AA` entry indicates additional actions. A script indicator
+  identifies a key or action kind. Neither observation establishes
+  execution. An unsupported opening action dictionary and an unsupported
+  destination array are distinguished where the check reaches them.
+  No action is followed or executed for diagnostics.
+- An unlinked widget can be located in the annotation array. An
+  unclaimed parent entry is identified by its key. After the logical
+  walk, a remaining page slot lacks a matching logical child and a
+  remaining annotation lacks a matching `/OBJR`. Page slots are reported
+  first, in page and MCID order, then annotations in page and array
+  order. The check assigns no missing owner.
+
+The added context uses fixed descriptions and positions already known
+to the checks. It omits field names, document text, URLs and action
+payloads. Positions can still identify parts of a particular file.
+Review diagnostics before sharing them.
+
+### Page groups with matching RGB artwork
+
+On the development branch after 1.0, #378 makes a narrow exception
+to the transparency group exclusion in [Flattening forms](#flattening-forms).
+It applies to a page with widgets. The page keeps its own group and
+original content. The new placements follow that content after the
+graphics state has been restored.
+
+- The group must specify `/S /Transparency` and an explicit
+  `/CS [/ICCBased …]`. Isolation and knockout must be absent or
+  false. The profile must be an indirect stream with integer `/N 3`,
+  without an alternate space or custom range. Its stored and decoded
+  sizes are each limited to 1 MiB. The decoded bytes count against
+  the document syntax budget. The check covers the size, signature,
+  RGB display and XYZ header, version 2 or 4 and a bounded tag table
+  with white point, RGB primaries and tone curves. It does not validate
+  the transforms, select a replacement profile or convert colours.
+- Each painted widget must use a plain Form with a single local colour
+  space referring to that **same profile object**. Matching byte content
+  in a different stream is insufficient. Every fill and stroke requires
+  an explicit selection and three components in range, tracked separately
+  through saves and restores. Only simple path artwork is supported.
+  Up to 16 local graphics states may specify normal blending, full opacity,
+  no soft mask, no alpha source or overprint, overprint mode 0 or 1 and
+  Boolean stroke adjustment. Unknown entries, device colour overrides,
+  text, images, shading and nested calls in the appearance are excluded.
+- The original page may directly invoke a Form outside a text object
+  with a matching group, empty resources and only a leading setting
+  (`TL`), `q`, an empty `BMC EMC` span and `Q`. This draws nothing.
+  It cannot be used as widget art or reached via another Form. A cached
+  check is specific to the stream's role and the page's profile.
+
+The writer checks written and resolved bindings, then rechecks the
+group and placed resources by page and placement name on reopen.
+The existing fingerprint covers the exact calls, group, profile bytes
+and shared references. All other restrictions and budgets still apply.
+
+### A pressed Off stream and a missing normal state
+
+On the development branch after 1.0, #379 adds a note to the
+[missing normal state diagnostic](#locating-a-flattening-refusal).
+When an explicitly off checkbox has no matching normal state, a
+readable `/AP /D /Off` stream on that widget cannot supply it. The
+pressed appearance is for interaction. Even an apparently blank
+rectangle on screen does not establish a safe normal appearance.
+
+The note requires a stream reference and decoded bytes from the same
+bounded appearance read on the same annotation. It says nothing about
+what the stream paints. An unreadable or over-budget stream, a rollover
+appearance, another state or a neighbouring widget cannot trigger it.
+Absence of the note does not prove that the file lacks a pressed stream.
+
+Provide a saved form with the intended normal `/AP /N /Off` artwork
+and consistent field and widget states. Flattening still refuses the
+whole form when the required normal appearance cannot be verified.
+It never uses the pressed stream as a fallback or draws a replacement
+border.
+
+### Compatible flattening
+
+On the development branch after 1.0, #382 makes one opt-in exception
+to the saved artwork requirement in [Flattening forms](#flattening-forms)
+and the [pressed Off rule](#a-pressed-off-stream-and-a-missing-normal-state).
+`FlattenForms()` and `FlattenForms(mode="strict")` keep those rules.
+`FlattenForms(mode="compatible")` may draw a missing normal Off
+state as an inset frame. Static mode has a separate
+[hairline rule](#checkbox-hairlines-in-static-copies).
+The mode is keyword-only. Identical operations collapse. Conflicting
+modes or any other operation in the same session fail in either order.
+To fill first, save the fill and start a new session on its bytes.
+
+**When generation is allowed**
+
+- An unchecked checkbox has an explicit widget `/AS /Off` and an
+  `/AP /N` dictionary with exactly one readable on Form and no Off
+  entry. An absent dictionary, a null, broken or undecodable normal
+  entry or a missing widget state cannot qualify. Existing selected
+  artwork takes precedence. The on, pressed and rollover drawings supply
+  no marks or colours for the new drawing.
+- A top-level `/FT /Btn` field either is the widget or has an exact set
+  of widget children with matching parent and page links. Only the common
+  field flags are supported. Each of `/V` and `/DV` must be absent or
+  the name `/Off`. Absence remains absence. No value is inferred. No
+  export array or inherited declarations from higher fields are allowed.
+  Names of fields on the form must be printable, distinct and nonempty.
+- Every sibling must explicitly select Off. On names must all agree or
+  be pairwise distinct, with 1 to 85 bytes each under the raw name checks.
+  Existing Off drawings in such a group stay in use. Repeated button
+  declarations on children must match the directly written field entries.
+  Both the original syntax and the resolved dictionaries are checked.
+- Generated boxes count as painted for overlap, structure and resource
+  checks. They cannot be drawn on a page with a transparency group.
+  Tagged boxes need the same verified structure links as saved artwork.
+  The existing document, action, visibility, warning, placement and
+  limit checks apply to the whole operation. All appearance rows on a
+  page requiring generation must be readable within the page budget.
+  The new check also rejects damaged pressed or rollover bindings.
+  It does not interpret their drawings. The form dictionary is limited
+  to the entries allowed for blank text. Other extensions can block
+  generation even on a form whose remaining widgets have saved artwork.
+
+**What is drawn and reported**
+
+Use an isolated vector Form with an empty resource dictionary and
+the widget's width and height in default user space. A solid rectangular
+stroke lies entirely inside the widget, inset by half its width.
+The default width is one user unit and the default colour is DeviceGray
+0.5. The centre is transparent unless a background is specified.
+A solid `/BS` can supply `/W` from 0.001 up to, but excluding, half the
+shorter side. `/MK` may supply `/BC` and `/BG` as direct device grey,
+RGB or CMYK arrays. An empty background is transparent. A string `/CA`
+caption for the on state draws nothing here. Zero rotation is supported.
+Refuse a transparent border, legacy `/Border`, dashes, icons and other
+unsupported decoration. Drawing coordinates and components use up to
+six decimal places. A viewer may show different colours, omit the
+background or draw a screen-width outline across the rectangle edge.
+
+Charge the generated bytes alongside the distinct input appearance
+streams against the 8 MiB page budget and include them in the syntax
+and resource checks. On reopen verify the named Form, its box, empty
+resources and exact drawing bytes against the original plan, as well
+as the page placements, structure and other saved entries.
+`Edited.generated_appearances` is a keyword-only tuple of indirect
+input widget `AnnotationRef` values in increasing page and annotation
+order, each once. It is empty for strict flattening, any flattening
+without generation and other operations. The receipt belongs
+to the checked edit result. Input facts and QPDF warnings stay unchanged.
+
+### Structure-only strikeout
+
+On the development branch after 1.0, #384 adds a second case for
+`FlattenForms(mode="compatible")`. It qualifies only the requirement in
+[Flattening tagged forms](#flattening-tagged-forms) that every annotation
+key belong to a page annotation. The default and explicit strict calls
+still refuse an unclaimed key.
+
+Static mode also supports this pair under the same conditions (#567).
+It checks the pair during the existing static storage walk. The entire
+active graph must satisfy the strikeout spelling rules, including unused
+states. Both visit limits apply and each object stream is charged once.
+`StaticLoss.retained_strikeouts` reports one for this pair and zero
+otherwise. The count discloses hidden review information without including
+names or annotation text in the receipt.
+
+- There may be exactly one additional parent-tree key. Its indirect
+  standard `/Annot` element must occur once in the logical tree, with a
+  matching parent and an explicit page. Its direct `/K` array holds a
+  direct `/OBJR` followed by one integer MCID. The object reference
+  contains only its type and target. The original indirect page parent
+  array at that MCID must identify the same element. The existing
+  content on that page must declare the ID exactly once.
+- The target is an indirect `/StrikeOut` with that `/StructParent`,
+  flags 4, one rectangular quadrilateral and an RGB colour. Its sole
+  normal appearance is a self-contained Form with the same box,
+  translated to the origin, and one horizontal RGB stroke. Only
+  the optional PDF procedure set is supported in its resources. The
+  annotation can have direct string author, subject, name, contents,
+  creation date and modification date entries.
+- The indirect `/Popup` has flags 28, an explicit `/Open false` and
+  a reciprocal parent link. Both objects have bounded positive
+  rectangles. Neither has a page pointer or appears in any page's
+  annotation array. No new annotation, page call or logical child
+  is made for either. Both remain reachable through their existing
+  structure links, including metadata and stored drawing bytes.
+- Verify written references and resolved objects across the active
+  cross-reference table, including objects outside the logical tree.
+  Check reference counts for the element, original page array, number
+  tree nodes, pair and appearance. Refuse extra owners, unsupported
+  entries, unlinked widgets, action dictionaries and script indicators.
+  A direct layout attribute dictionary on a structure element may
+  contain only its owner, box, placement and line height. Opening
+  actions are outside this exception.
+- Limit this extra check to 4,096 cross-reference entries. Direct
+  values may nest 32 levels. Their visits, the trailer and the
+  repeated page membership checks share the 131,072 structure visits.
+  Charge each referenced object stream once and the retained appearance
+  against the existing 32 MiB decoded budget. Each is limited to 8 MiB
+  stored and decoded, with at most 4,096 entries per object stream.
+  The simple stroke program is limited to 1,024 decoded bytes.
+  All other placement, warning, document and resource checks still apply.
+
+On reopen, reconstruct the association and repeat these checks.
+Compare the key, page and MCID, and verify the full structure
+fingerprint including logical order, shared identities and artwork
+across object renumbering. This retention adds nothing to
+`Edited.generated_appearances`. The copy retains data that ordinary
+page display does not show. Flattening does not sanitize or redact it.
+
+### Static form copies
+
+On the development branch after 1.0 (#386), `FlattenForms(mode="static")`
+is a separate choice for a snapshot of saved normal appearances. It
+supersedes the field action refusal only for the bindings below. It is
+never a fallback. The default, explicit strict and compatible modes keep
+their rules. Identical operations collapse. Different modes or combining
+flattening with another operation fail in either order. The interactive
+input stays unchanged.
+
+**What the copy shows**
+
+The original subset requires printable, visible, selected normal
+artwork even for an empty text field. For later exceptions see
+[screen-only text](#screen-only-text-in-static-copies),
+[checkbox hairlines](#checkbox-hairlines-in-static-copies) and the blank
+text rules below. The operation paints that artwork without
+evaluating scripts or formatting values.
+Painted text need not match a field value or a viewer's display after
+processing a keystroke or format event. Review the saved appearance
+before sharing it. Flattening cannot sanitize or redact a document.
+
+**Which interactions may be removed**
+
+- Only untagged forms containing uniquely named, indirect, merged text
+  fields and checkboxes are supported. Each widget must occur once in
+  the top-level field array and once on its declared or verified page.
+  The form and those arrays cannot be shared. No other annotations are
+  supported. The ordinary field flags are allowed, plus Multiline,
+  DoNotSpellCheck and DoNotScroll for text. Passwords, file selection,
+  rich text and split field trees are excluded.
+- Only a text widget's direct `/AA` dictionary can bind actions. Its
+  nonempty set of events is limited to `/K` and `/F`. Each value must
+  reference a different indirect dictionary containing `/S /JavaScript`,
+  a direct `/JS` string and optionally `/Type /Action`. The string is
+  opaque. Each action must have exactly one incoming reference from
+  that event. A matching plain definition with **zero** incoming
+  references has no trigger and can disappear in the full rewrite.
+  It adds no receipt entry. Shared definitions, chains, script streams,
+  extra events, ambiguous declarations and other actions fail the copy.
+- Check the written and resolved object graphs, including unlisted
+  objects and references from the trailer. Match the complete set of
+  action objects and the event, owner, page, position and target of each
+  binding against an independent action walk. Opening views, name trees,
+  outlines, embedded files and additional page or document actions are
+  excluded. Conservative key checks can reject unrelated uses of the
+  same names. The existing signature, encryption, XFA, visibility,
+  layering, warning, placement and resource restrictions still apply.
+- On each read require a conventional trailer and at most 4,096 active
+  cross-reference entries with no compressed objects. Allow 131,072
+  visits to written values and references, nesting at most 32 levels.
+  Existing document, appearance, content and deadline limits also apply.
+  On reopen, verify removal of the form, widgets, action objects and
+  script bindings, including detached definitions. Verify page geometry,
+  placement commands, appearance bytes and resources against the plan
+  across renumbering. Any failure discards the entire result.
+
+**Receipt**
+
+`Edited.removed_actions` is an immutable tuple, empty by default.
+Each `RemovedAction` identifies one input `widget` by `AnnotationRef`,
+its `event` (`"K"` for keystroke or `"F"` for format) and `kind`
+(`"JavaScript"`). Order is by input page and annotation, then keystroke
+before format. Nothing points to an action index in the copy. The
+receipt includes no script, URL, field name or value. Check it before
+sharing. It is independent of warnings and `generated_appearances`.
+
+### Blank text in static copies
+
+The separate development branch after 1.0 (#388) extends
+[Static form copies](#static-form-copies) in two places. Static mode
+can omit a proven blank text widget's drawing, and a form with such
+a widget can use the packed representation below. All other #386
+requirements remain. Default, strict and compatible calls keep their
+existing rules.
+
+**What disappears**
+
+- Apply the checks in [Flattening blank text fields](#flattening-blank-text-fields)
+  to the merged, indirect, uniquely named text widget and form defaults.
+  The widget must be visible and printable. Both the original syntax
+  and the resolved values must establish absence of `/AP` and `/AS`.
+  Each of `/V` and `/DV` must be absent or a direct string of zero
+  bytes. A null, dangling reference, byte order mark, whitespace, rich
+  text, border, background or other decoration fails this proof.
+  `/MK` can be an empty dictionary. Use the existing selected artwork
+  whenever present. Only the [hairline rule](#checkbox-hairlines-in-static-copies)
+  permits missing checkbox artwork in static copies.
+- A blank widget can also carry the verified `/AA` entries of #386.
+  Count each removed keystroke or format binding in input order,
+  even on an entirely blank form. Never run an action. Paint nothing
+  and add no appearance call for a blank widget. Retain the page
+  underneath, including where two independently verified blanks overlap.
+- On these forms a written `/TU` must be a direct string. It is
+  non-painted metadata. **A static copy loses the interactive tooltips
+  and field accessibility labels**, including those of painted siblings.
+  Never infer a field value from a label or put it in a diagnostic
+  or removal receipt. This is a visual snapshot, without any guarantee
+  of redaction, sanitization or preservation of form accessibility.
+
+**Packed inputs**
+
+- Require one revision, generation zero for active objects and an
+  active cross-reference stream at `startxref`. A forward `/Prev` can
+  identify one additional stream for the lower range. Require complete,
+  disjoint coverage, one contiguous range per section, at most 4,096
+  positions including free entries. Compare each decoded record with
+  the engine table, including object offsets, container numbers and
+  slot indices. Count references from each section once. The active
+  section also supplies the trailer and adds no second set of edges.
+- For each object stream, verify its direct header declarations,
+  strictly ordered offsets, exact slot boundaries and both directions
+  of membership. Every slot holds one complete value and has one
+  matching active record. Walk every written and resolved value,
+  including detached definitions. Reject extra containers, shared
+  references to the containers, unsupported filters and ambiguous
+  or stale slots.
+- Streams in this check may be unfiltered or use one direct
+  `/FlateDecode`. A cross-reference stream can also use PNG Up
+  prediction with one record per row. Limit each container to 8 MiB
+  stored and decoded. Charge each once against the 32 MiB syntax
+  budget, including the row filter bytes before undoing prediction.
+  The existing graph, declaration, document and deadline limits apply.
+  Save a conventional copy and repeat the form and action removal
+  checks on reopen. Compare the actual page contents, resources,
+  placements and geometry against the plan, including pages on which
+  no widget contributed a drawing. A failure returns no copy.
+
+### Static field and page plans
+
+On the development branch after 1.0 (#390), the following rules extend
+[static form copies](#static-form-copies) and [blank text in static
+copies](#blank-text-in-static-copies). They supersede only the draft
+restrictions on field shape and flags, exclusive action targets, absent
+links, opening views, empty outlines and packed inputs described below.
+Default, strict and compatible calls keep their rules and refusal order.
+
+**What a caller loses**
+
+Every successful static snapshot has an immutable `Edited.static_loss`.
+Other operations leave it at `None`. `StaticLoss` reports the number of
+terminal fields and widgets removed, verified blank widgets left without
+paint, direct alternate names (`/TU`) lost and widgets without logical
+links on tagged pages. Count each live declaration once, including a label
+on a parent field with multiple widgets. The form's names, values,
+defaults, options, tooltips, accessibility labels and editing behaviour
+are no longer available as form data. The copy can still contain that
+information elsewhere. Keep the original.
+
+`Edited.removed_actions` retains its input widget references and event
+order. `StaticLoss.field_actions` lists each separate terminal field's
+triggers as `RemovedFieldAction` with its input `FieldRef`, event and
+kind, in object and generation order, keystroke before format. Count
+each binding even if targets coincide. No event is inferred for a child
+from its parent. Neither receipt includes field text or action payloads.
+A retained opening view has no removal entry.
+
+**Ownership and appearance**
+
+- Join the checked page placements to the complete indirect field tree.
+  Each child occurs once with the exact parent. Require one incoming
+  field-tree edge per node, one backlink per child and one annotation
+  slot per widget. Verify every edge in the written and resolved graphs,
+  including indirect arrays. Additional paths from retained objects or
+  unlisted dictionaries fail, with the limited exception for
+  [unused text declarations](#unused-text-declarations-in-static-copies)
+  below. Separate field and annotation arrays cannot be shared.
+  Other page annotations remain outside this static subset.
+- Accept ordinary text fields, checkboxes, radio buttons, combos and lists
+  with verified selected normal appearances. Check inherited type, flags
+  and length, actual child membership and button state. Use the existing
+  placement and resource checks. A saved appearance can differ from its
+  stored value or a viewer's formatted display. Never infer text or use
+  pressed or rollover paint. A direct, unused On key with escaped spaces
+  may recur in direct appearance state dictionaries when Off is selected.
+- Apply the blank proof through every ancestor even when a nearer value
+  shadows it. A blank text widget may have a checked default appearance
+  declaration. A comb field needs a positive effective integer maximum
+  length at most 65,535 and cannot also be multiline. No nonempty value
+  or default, decoration, state, malformed appearance or mixed presence
+  within one field qualifies for omission.
+- A merged text widget, separate terminal text field or its widget may
+  own the direct keystroke and format bindings of #386. An empty direct
+  event dictionary on a separate widget is allowed only alongside the
+  parent's checked bindings. Definitions can be shared for the same
+  event only if every incoming reference is accounted for. Compare every
+  owner, event and target against the independent action walk. Reject
+  other bindings, chains, execution requests and unresolved declarations.
+
+**What the copy preserves**
+
+- A separately owned indirect catalog opening action may specify the
+  previously supported explicit local GoTo page view. Verify both ends
+  of this edge and fingerprint the destination by page position on both
+  reads. An indirect empty outline dictionary with only its type and
+  zero count may remain. No script runs and no destination is followed.
+  Nonempty outlines, name trees and general navigation remain excluded.
+- Accept tagged pages only with a verified page tree of marks and
+  **no** widget associations. Check all page parent keys, logical
+  children, physical marked content and number-tree slots in both
+  directions. Require absence of widget structure keys, object links
+  and competing Form roles. A layout attribute on a verified structure
+  element is distinct from an action. Compare printable UTF-8 role
+  names of at most 127 bytes against their indirect role map by exact
+  bytes. This exception does not apply to resource or operator names.
+  Keep the original structure, marks and order without creating a
+  position for the new paint. The result can lose accessible information
+  and makes no PDF/UA claim.
+- The packed proof of #388 also applies to fully painted forms. An
+  object stream may extend another verified active object stream at
+  an earlier byte offset, or a later one in the same save under the
+  [revision checks](#revisions-in-static-copies) below. Count exactly
+  those references. Check every slot independently, with the same
+  single-revision, size, nesting, work and decoding limits. Reject
+  unproved histories or aliases.
+- Reopen the conventional result. Reconstruct the surviving graph,
+  compare structure, page geometry, commands, streams and resources,
+  and repeat the action and form removal checks. Signature, encryption,
+  visibility, overlap, warning, budget and deadline rules still apply.
+  Any disagreement discards the whole result.
+
+### Screen-only text in static copies
+
+On the post-1.0 branch (#475, approved 2026-12-28), static mode can
+preserve a visible text widget that does not print. Its flags must be
+absent or integer zero. Require a verified, saved normal Form on a
+page without a transparency group, in PDF 1.5 through 1.7 or 2.0
+without existing optional content. Keep all other checks. Never infer
+a blank, normalize a marker or generate a drawing for this case.
+Buttons and other modes retain their visibility rules.
+
+Add one optional content group with View ON and Print OFF, base state
+ON, and separate View and Print usage applications. On each affected
+page copy the property list and require an unused `/PdfactsScreen`
+name. Wrap only the corresponding Form calls in `/OC` marked content
+inside any reading position. Other uses of the same stream keep their
+own visibility. Keep all original artwork bytes and page geometry.
+
+On reopen check the exact planned catalog, group owners, resources and
+commands. Report each original widget in `StaticLoss.screen_only_widgets`
+in page and annotation order, empty when absent. A reader ignoring layer
+print settings may print these widgets. For visual acceptance compare
+the untouched inert display overlay and a separate print control with
+Hidden added only to the independently verified screen-only slots.
+Retain all other overlays and check the control graph before rendering.
+
+### Explicitly colorless text and grouped screen markers
+
+On the post-1.0 branch (#502, approved 2026-12-28), only static
+copies have these two exceptions to [blank text](#blank-text-in-static-copies)
+and [screen-only text](#screen-only-text-in-static-copies).
+
+- A printable text widget with no `/AP` or `/AS` can carry two local
+  dictionaries that explicitly specify no color. Require exactly
+  `/BS << /S /S /W n >>` and `/MK << /BC [] /BG [] >>`, in either
+  key order. The supported widths are direct integers 1 through 4
+  with at most ten token bytes. Both arrays must be direct and empty.
+  Even `[0]` specifies paint. Missing colors, additional keys, a dash
+  pattern or a separate `/Border` cannot establish this exception.
+- Each dictionary can be direct or an indirect dictionary with
+  exactly one incoming reference, from this widget in this role.
+  Check the original keys, references, values and array contents
+  against the resolved objects, including packed definitions and
+  references from objects outside the field tree. Continue to require
+  absent or byte-empty text and defaults throughout the field ancestry.
+  Keep all other blank checks, including visibility, ownership,
+  interaction, overlap and tag checks. Omit the drawing and count
+  the widget once in `StaticLoss.blank_widgets`.
+- On an already supported RGB ICC or DeviceRGB transparency group
+  page, a screen-only text widget can keep a saved empty marker.
+  Require a direct `/AP` with just `/N` referencing the typed Form,
+  the existing grouped marker resource checks, and exactly
+  `/Tx BMC EMC` with allowed whitespace in at most 256 decoded
+  bytes. Bound the direct stored length to 4,096 bytes and require
+  complete decoding, even if a printable widget uses
+  the same stream. Check the empty text and decoration declarations
+  for this use. The colorless pair above is also allowed here.
+  No other screen artwork gains permission on a grouped page.
+- Preserve the original Form bytes, placement and any reading position.
+  Keep the View ON, Print OFF wrapper around this call only and list
+  the input widget in `StaticLoss.screen_only_widgets`. This typed
+  marker contributes neither a blank omission nor a normalized marker.
+  Verify the saved graph, including layer settings and actual calls,
+  on reopen. Default, strict and compatible behavior is unchanged.
+
+### Terminal names in static copies
+
+The post-1.0 draft (#468) extends the printable-name requirement for
+static copies only, including forms with verified blank widgets. A
+decoded terminal component may contain one control from U+0001 through
+U+0017, after at least one character. Ancestors must be printable.
+Keep rejecting NUL, U+FFFD, unknown names and duplicate full names.
+
+When any name needs this extension, require every component to contain
+a non-whitespace character. Check the original qualified name and the
+spellings obtained by dropping the control, replacing it with a space,
+or truncating at the control. Also check the trimmed spaced and truncated
+names, including outer spaces on printable names. A truncated full name
+must still contain a non-whitespace character. A spelling can repeat
+within one terminal, never across terminals. Shared widgets still refer
+to a single field. This check neither renames a field nor places its name
+in a receipt. Forms with printable names throughout keep the existing
+comparison. The default, strict and compatible calls are unchanged.
+
+### Revisions in static copies
+
+The post-1.0 development branch (#392) extends the packed input rules
+of [Blank text in static copies](#blank-text-in-static-copies) to a
+bounded sequence of saves. Only static copies use these rules.
+
+- Accept up to 16 complete revisions with cross-reference streams.
+  The first can have two disjoint sections. Each later revision names
+  the immediately preceding one. Sparse index ranges must be ordered
+  and disjoint. The combined table covers every position at every
+  revision. Free rows can point only to other free rows or zero.
+  Active generations remain zero. A replacement keeps its storage
+  kind. A free object number cannot be reused.
+- Require the same catalog reference throughout. Where file identifiers
+  exist, the permanent one stays fixed. The second can change between
+  saves. Both parts of a split section must agree. A superseded
+  document information reference must still identify ordinary metadata.
+- Every compressed slot must belong to a record from the revision
+  that introduced its container. Match the final table to QPDF in
+  both directions, including each compressed object's slot. An older
+  value needs a later replacement to cease owning its references.
+  Check superseded values for protection markers. Never follow their
+  old field or action references when planning the current copy.
+- In static copies only, an object stream can use `/Extends` to refer
+  to a verified active object stream in the same save in either byte
+  order (#470, approved 2026-12-28). A target in a different save must
+  still be earlier. Bind each stream to the save that first claims its
+  slots and verify its position within that save. Repeating a row in
+  a later section does not transfer ownership. Check every incoming
+  reference. Reject self references and cycles anywhere in the graph,
+  including disconnected components. An extension imports no slots.
+- Retain the 4,096-position bound. Charge decoded rows and superseded
+  values to the existing work budget. Keep the existing stream,
+  declaration, signature and deadline checks. The independent copy
+  contains the current snapshot and does not preserve revision history.
+  Keep the original for that history. A failure returns no copy.
+
+### Isolated parent index records in static copies
+
+On the post-1.0 branch (#611), account for the page, annotation and
+logical owners before dropping any unclaimed parent index entries.
+Check written and resolved references, direct numeric keys and ranges,
+and exclusive ownership through the number tree. Count incoming edges
+from all active definitions, including objects outside the catalog.
+Accept at most 64 such entries under the existing traversal limits.
+
+- A sparse indirect array of up to 4,096 slots may contain literal nulls
+  and distinct indirect dictionaries with just a direct role name and
+  an empty literal title. Require at least one title per array and at most
+  4,096 titles in total. Infer no role or page from these names.
+- An unmapped Link element may point through one direct object reference
+  to a private, unlisted link annotation with the matching parent key.
+  Require the verified borderless shape, no page or appearance, and one
+  exclusive HTTP or HTTPS action with no image map or successor. Never
+  visit the target. An annotation listed on a page cannot use this rule.
+
+Remove the verified records from the copy, including private annotation
+contents and actions. Report counts in `discarded_parent_entries`,
+`discarded_structure_titles` and `discarded_unlisted_links`. Keep the
+original for this metadata. Preserve surviving keys and the next-key
+declaration. Reopen the result and reject leftover disconnected records.
+Ordinary modes and the separate structure-only strikeout rule are unchanged.
+
+### Data cell spans in static copies
+
+On the post-1.0 branch (#607), a logical table data cell can retain
+a single direct `/A` dictionary with a literal `/O /Table` and one or
+both of `/RowSpan` and `/ColSpan`. Require direct integers from 1 through
+4,096 with at most ten bytes per token. No other entries are allowed
+in this form of the dictionary.
+
+Verify the `TD` element under a `TR` in a `Table`. One intervening
+`THead`, `TBody` or `TFoot` between row and table is allowed. Each role
+must be direct and unmapped. Verify logical children and backlinks,
+then compare the structure and original spans again after reopening.
+Do not infer a header scope, fill in missing dimensions or repair a
+table. Existing scoped and summary attributes keep their own checks.
+
+### Navigation and marked content in static copies
+
+The post-1.0 draft (#393) extends the [static field and page
+plans](#static-field-and-page-plans) to retained links, outlines
+and linked widgets. It leaves the opening view rules and the three
+ordinary calls unchanged.
+
+- The remaining page annotations must be indirect links with known
+  owners and no additional events. Keep an existing link without a
+  target inert. Permit one destination or one separately owned action.
+  Keep a web action only on a link, with a direct HTTP or HTTPS address
+  of at most 4,096 bytes and no image map. Never fetch or follow it.
+  **The link can still be clicked in the copy.**
+- A retained link whose stored address has no scheme is kept without its
+  click action (#612, approved 2026-12-29). The removal is limited to one
+  exclusive indirect URI action with exactly `/S` and `/URI`, naming a
+  direct, nonempty address of at most 4,096 bytes that contains no colon,
+  whatever the byte values. No catalog base, alternative destination,
+  additional action, chain or sharing is permitted — the catalog base
+  condition covers an explicit null entry too. Exclusivity covers the
+  complete graph: the action object must have exactly one incoming edge,
+  the link's own `/A`, so a dormant alias anywhere in the file keeps the
+  refusal. The bytes are never decoded to infer a protocol, resolved or
+  visited. The annotation stays with every visible and structural
+  attribute; only the `/A` entry goes, so the link becomes inert like one
+  without a target. Count each removal once in
+  `StaticLoss.discarded_link_actions` beside `retained_links`, never
+  above it, and verify the count against the file. Other unsupported
+  addresses and actions remain refusals.
+- Keep the existing printable ASCII addresses. For a non-ASCII address
+  (#473, approved 2026-12-28), require a canonical UTF-8 host in NFC.
+  Use dot-separated labels of 1 to 63 characters. Allow Latin uppercase
+  and lowercase letters, ASCII digits and interior hyphens only.
+  Exclude credentials, ports and escapes in this authority. Require
+  printable ASCII without spaces after the host, beginning with a slash,
+  question mark or number sign if present. Preserve the string bytes
+  exactly. Readers may display the host differently.
+- For local navigation require the actual page in this document, a
+  supported view (`Fit`, `FitH`, `FitV` or `XYZ`) and literal parameters.
+  Names must be unique strings in a single sorted destination leaf.
+  Verify both directions of the outline tree, each count and the order
+  of siblings. Limit the walk to 4,096 entries and depth 24. A separate
+  obsolete subtree must point back to the same outline root without
+  any incoming edge from outside the subtree. Only local jumps are
+  permitted there. Verify that none survive.
+- Check every retained action against the independent action inventory
+  before and after the rewrite, including the new annotation positions.
+  Compare destinations by page position across renumbering. Compare the
+  actual links, names, bookmarks, opening view and viewer preferences.
+  `StaticLoss.retained_links` counts link annotations, including inert
+  ones. `retained_bookmarks` counts reachable entries, including children
+  of closed nodes. `discarded_bookmarks` counts removed obsolete entries.
+  No receipt contains a title, target or script.
+- If the widgets have logical associations, require one verified object
+  reference for each. Replace each reference with a marked placement at
+  the same logical position. A page parent array may also identify a
+  figure outside the logical order. Require a unique owner and slot,
+  matching physical figure mark, page, alternate and actual text and
+  layout attribute. Preserve the existing omission from the reading
+  order. Do not repair or infer a relationship.
+- On a page with a verified ICC transparency group a text appearance
+  with empty resources can consist solely of a `/Tx BMC EMC` marker
+  pair in at most 256 bytes. Require absent or empty values and defaults
+  throughout that field's ancestry. Preserve the stream and placement.
+  Artwork still requires the colour and graphics-state checks. A button
+  highlight mode never selects a pressed drawing for the copy.
+
+### Process sets on empty ICC text appearances
+
+On the post-1.0 branch (#609), a static copy can also keep an empty
+text marker on a verified RGB ICC transparency page when the direct
+resources contain only a direct `/ProcSet [/PDF]`. Require a direct
+`/AP` with only `/N` referencing one exclusively owned, typed Form.
+Check the text owner, empty values and defaults throughout the ancestry
+and the blank decoration rules for the placement. Keep the existing
+screen-only restrictions.
+
+Require the entire program to be `/Tx BMC EMC` with allowed whitespace.
+Check the direct stored length up to 4,096 bytes and complete decoding
+within 256 bytes. Preserve the call, Form and process set and verify
+them again on reopen. No other declaration or painted content qualifies
+under this rule. The original empty-resource case keeps its own checks.
+
+### Reading positions in static form copies
+
+In the post-1.0 draft (#399), keep the position of each verified
+widget in its Form structure element. Page order determines the new
+marked content IDs. The original slot in the logical children determines
+where each reference belongs, including when several widgets share
+a direct array of children. Preserve other children and their order.
+Each widget still needs a unique annotation slot, parent key, object
+reference and matching page. Reject partial widget linkage, non-Form
+associations, indirect arrays with multiple children to replace and
+ambiguous owners. Leave unrelated marks and the existing role map alone.
+
+A linked text widget without an appearance must pass the same blank
+proof as an unlinked one, including its ancestors. Give it an empty
+marked sequence with no paint or replacement text. Include it in
+`StaticLoss.blank_widgets`. Keep the original structure label if present.
+The form's own tooltip and alternate name still disappear. Neither the
+empty sequence nor the retained tag guarantees what a screen reader says.
+
+Layout attributes on verified elements can also retain a writing mode
+(`LrTb`, `RlTb` or `TbRl`), numeric text and end indents and baseline
+shift, nonnegative width, height or text decoration thickness, and
+a three-component text decoration colour with each component in
+[0, 1]. Keep these attributes in the saved structure. Reopen and
+check logical order, page marks, parent arrays and the stored graph.
+Default, strict and compatible calls keep their existing rules.
+
+### Text editing resources in static copies
+
+A static snapshot (#400, post-1.0 draft) can remove local editing
+resources (`/DR`) with an empty text widget. These defaults disappear
+with the field. Its saved appearance, if any, keeps its own resources.
+Do not promote editing resources to the page, substitute a font or
+generate a value. Removing a reference does not erase the resource
+if the document still uses it elsewhere.
+
+- Accept a direct dictionary of font and encoding maps with 1 to 16
+  bindings in each present map. Each entry must resolve to the checked
+  indirect object. Limit fonts to Type 1 declarations with a base name,
+  optional name and optional named encoding or a reference to an
+  encoding in that widget's map. Check that binding for each widget.
+  A separate encoding has only its type and a direct Differences array
+  of up to 512 items. Each range starts at a byte code and contains
+  at least one name, without exceeding code 255.
+- Require the same ancestor, value, event and decoration checks as
+  for a verified blank. Without an appearance the widget contributes
+  to `StaticLoss.blank_widgets`. With an appearance require a single
+  saved normal Form containing only a `/Tx BMC EMC` sequence and
+  whitespace in at most 256 decoded bytes. Keep the stream and
+  placement, including when several verified widgets use it. It is
+  neither an omitted drawing nor newly generated artwork.
+- Preserve the full object, resource, action and saved-copy checks.
+  The three ordinary calls retain their rules.
+
+### Static copies on DeviceRGB group pages
+
+In the post-1.0 draft (#402), static mode also accepts a page
+transparency group with the explicit name `/DeviceRGB`. Check the
+written and resolved entries. Isolation and knockout must be absent
+or false. Keep the original group and page content. Exclude device
+colour overrides, nested groups and generated appearances. The
+existing ICC and ordinary mode rules remain unchanged.
+
+- The original page content runs inside a graphics save and restore.
+  Require balanced scopes. Each placement starts from the restored
+  state, with initial black fill and stroke. Verify a plain saved Form
+  with empty resources or just `/ProcSet [/PDF]`. Permit opaque path
+  painting with the initial black or explicit black or white in
+  DeviceGray. Track fill and stroke through saves and restores.
+  Exclude other colour selections, blend or opacity changes, shading,
+  text, images and nested calls in the placed artwork.
+- A saved text or combo box on these pages can instead have one local
+  font and a clipped text object (#503, approved 2026-12-28). Require
+  a single normal Form with one incoming reference, identity matrix,
+  direct resources and the PDF and Text procedure sets. Check the
+  resource name against the single indirect WinAnsi TrueType font.
+  Require matching descriptor and base names, nonsymbolic flags, a
+  direct width array covering the declared range, and exclusive
+  descriptor and font program references. Check the complete decoded
+  program within both font and aggregate limits, its static monochrome
+  table directory and embedding flags. This does not certify individual
+  glyph outlines or substitute a font from editing defaults.
+- Require a rectangular clip inside the Form box within a saved
+  graphics state in a single `/Tx` sequence. A white rectangle inside
+  the box may precede the sequence. Require explicit black DeviceGray
+  text, a positive size and one or more `Td` and `Tj` pairs with origins
+  inside the clip and nonempty strings in range. Limit the decoded
+  artwork to 64 KiB and numeric tokens to 12 bytes. Keep the entire
+  stream, including any background when every code is a space. The
+  stored appearance remains authoritative. No text is regenerated.
+  Viewers can antialias page text and form text differently.
+- An empty text marker is a separate case. Require the exact nonpainting
+  sequence and the empty text and decoration checks of the preceding
+  section for each widget. Preserve the stream. Never infer blankness
+  from an unused font or a procedure set.
+- Repeat the group and artwork checks against the actual placement
+  names in the saved copy. Compare the complete group, resources and
+  content with the plan. No colour conversion or rasterization occurs.
+
+### Static appearance selection
+
+On the development branch after 1.0 (#396), static snapshots can add a
+missing Form subtype to an empty text marker on a page without a
+transparency group. A separate [single-space case](#intersecting-markers-and-saved-spaces-in-static-copies)
+also requires an ungrouped page. Default, strict and compatible calls keep their existing rules.
+
+Select the normal appearance against the verified field owner and the
+widget's position in the page annotations. A saved Form keeps its
+drawing. A [verified blank without artwork](#blank-text-in-static-copies)
+has no placement and counts towards `StaticLoss.blank_widgets`. A saved
+marker **has** a placement, even though it paints nothing. Preserve the
+same coordinates, page resources and any established reading position.
+Do not assign a position to an independently unlinked widget.
+
+For an empty marker without `/Subtype` require all the following.
+
+- Use the static text field and blank declaration checks, allowing the
+  marker binding and an independently verified structure association.
+  Check every level of the field chain. Require absent or byte-empty
+  current and default values, supported flags and no decoration. Keep
+  the checks for alternate names, triggers, visibility and geometry.
+- The widget has a direct `/AP` with just `/N`, an indirect stream with
+  exactly one incoming reference. Reject null or unresolved subtypes,
+  state selectors, aliases and alternative appearances. The stream
+  dictionary has a direct bounding box, optional direct matrix and
+  optional `/Type /XObject`. Its direct resources may contain only
+  `/ProcSet [/PDF]` and a direct font dictionary with at most 16
+  indirect Type1 or TrueType font dictionaries. The marker uses none.
+- Require a direct length of 1 to 4,096 bytes. Accept unfiltered data
+  or a single complete Flate stream without parameters. The entire
+  decoded content is at most 256 bytes and consists of `/Tx BMC EMC`
+  with only spaces, tabs, CR or LF as whitespace. Apply the existing
+  content, resource and document budgets.
+
+Bind a private copy under a fresh page resource name. Add only
+`/Subtype /Form` to the stream dictionary. Preserve the original stored
+bytes, including compression. On reopening, resolve the saved binding,
+repeat the marker and ownership checks, and compare the actual
+placement, contents, resources, structure and navigation with the plan.
+`StaticLoss.normalized_markers` is a tuple of input `AnnotationRef`
+values in page and annotation order, empty by default. These widgets
+do not count as omitted blanks or generated artwork.
+
+A missing normal Off state requires the separate
+[hairline proof](#checkbox-hairlines-in-static-copies). A pressed or
+rollover drawing cannot establish the normal outline.
+
+**Interaction with reading positions, editing resources and page groups**
+
+A linked blank keeps its empty marked sequence even though there is
+no drawing to place. A linked marker keeps a Form call in its own
+sequence. Preserve each logical slot independently, including when a
+Form element also contains other children. All widgets of one text
+field still have to agree on the presence of normal artwork.
+
+Check widget-local editing defaults independently for both cases.
+An editing font name never resolves an appearance resource, even if
+the names coincide. On a DeviceRGB or ICC transparency group page,
+the existing group rules still require a saved Form subtype. An
+otherwise eligible untyped marker on such a page stops the copy.
+
+### Intersecting markers and saved spaces in static copies
+
+On 2026-12-28 the maintainer approved these static extensions (#537).
+Use the same bounded storage walk, blank and appearance checks, shared
+resource graph, placement fit and saved-copy verification. Neither
+case generates a drawing or counts as an omitted blank. The two
+receipts below list original widgets in page and annotation order.
+Both default to empty. Ordinary modes retain their existing restrictions.
+
+- Two intersecting widgets may retain their calls if each is a printable
+  merged text widget with no parent, value, default, state or actions.
+  Require a private typed normal Form with the exact nonpainting marker
+  sequence above. Apply the same dictionary and data limits, permitting
+  a literal `/FormType 1`. Require an ungrouped page and verified blank
+  declarations without decoration. Keep checking both boxes against all
+  other annotations and any generated outline clearance. Record each
+  participating widget once in `StaticLoss.overlapping_markers`.
+- For a top-level text terminal with separate children, a direct value
+  consisting of a single ASCII space, zero field flags and no default or
+  events, a missing normal Form subtype can be supplied. Require printable
+  children on ungrouped pages with no child values, actions, decoration or
+  alternate views. Each must own a private normal stream. Check **every**
+  sibling drawing, preserving its own bytes, resources and placement.
+- Use the marker's length, filter and numeric bounds. Require an identity
+  matrix, a single local font, and a PDF procedure set optionally including
+  Text. Within one Tx marked sequence require one text object, one font
+  selection, black device gray, one bounded position and one show of exactly
+  the stored space. Allow a repeated black selection or a saved graphics
+  state with a rectangular clip inside the box. Never infer absence of ink
+  from the character. Verify the name and size in each widget declaration
+  and allow automatic size on the terminal. The selected font must be the
+  same indirect dictionary on all siblings and in the form defaults.
+- Require the existing nonsymbolic embedded TrueType descriptor, widths,
+  program size, table directory and embedding rights checks. Here the
+  unchanged program can have either the numeric signature or the legacy
+  `true` signature. Filling and grouped text keep their numeric requirement.
+  Require positive advance at code 32 and a private MacRoman encoding
+  dictionary with direct ordered differences that leave code 32 unchanged.
+  Account for the global binding, selected uses and unused references
+  in verified private markers. Refuse all other incoming edges.
+- Check removable editing resources separately. Each untyped widget
+  has a local editing map without the painting key. Keep every selected
+  resource intact and add only `/Subtype /Form`. Bind the category to the
+  saved-copy check and repeat the drawing and font checks on reopen.
+  `StaticLoss.normalized_spaces` reports the affected widgets, including
+  the loss of their editing defaults. Report no values or font names.
+
+### Detached widget lists in static copies
+
+On the post-1.0 development branch (#405), a static copy can omit
+one unreferenced duplicate of a verified page's widget list. Count
+each such array once in `StaticLoss.discarded_widget_lists` and
+count the actual fields, widgets and triggers as before. Other
+flattening modes keep their rules.
+
+- Require a separate indirect array containing only references, in
+  exactly the order of every annotation on a nonempty page containing
+  only widgets. Check the written references, including generations,
+  against the resolved objects. A live annotation, field or child
+  array cannot qualify.
+- Count all incoming references before classifying a list. Even a
+  reference from another unused object disqualifies it. Reject a
+  second duplicate for the same page. Account separately for the
+  edges from the verified duplicate. The field tree, annotation slots,
+  parent links and logical associations must still agree exactly.
+- The same checks cover active objects in conventional files,
+  object streams and supported incremental revisions. Keep the
+  existing limits and verify the saved graph without any widgets.
+  No appearance, field value or action is inferred from a duplicate.
+
+### Stored Off appearances in static copies
+
+On the post-1.0 development branch (#408), a static copy uses
+the widget's actual normal Off drawing under two further conditions.
+
+- A top-level checkbox field with distinct On names across its
+  children can have no value or default. Require no parent, value,
+  default or options on the field. Each child must explicitly
+  select Off and have exactly two distinct verified normal streams,
+  one for Off and one for its unique On name. Require exact agreement
+  on the field, its children and all selected streams. This rule
+  supplies no field value.
+- When a button explicitly selects Off, the unused name in a direct
+  normal state dictionary may contain high bytes. Require a direct
+  appearance dictionary containing only normal, down and rollover
+  maps. All present maps must be direct, with the same two names
+  and distinct stream targets within each map. Compare the unused
+  name as PDF name bytes after decoding escapes, without interpreting
+  it as text. Bound this spelling to 254 bytes after the slash and
+  the decoded name to 85 bytes. Exclude bytes below 32 and byte 127.
+  This allowance applies only to the matching unused dictionary
+  key. Other names keep their existing checks.
+
+Neither condition permits a missing normal Off stream, down or rollover
+artwork in its place, or a generated outline. Default, strict and
+compatible copies keep their previous rules.
+
+### Saved checkbox overprint in static copies
+
+On the post-1.0 branch (#566, approved 2026-12-28), static mode
+has one exception to the overprint exclusion for grouped artwork.
+It applies only to a checkbox explicitly selecting its normal Off
+stream. Check the written and resolved state map, two distinct streams,
+field and widget agreement and each placement, even on a cache hit.
+The default, strict and compatible modes keep their previous rules.
+
+- Require the existing RGB ICC transparency group proof. The Form
+  has an identity matrix and one local ICCBased colour space bound
+  to the very same indirect profile as the page group. Resolve both
+  graphics state names in the Form, even if the page reuses the names.
+  Require exactly two local states and no other resources.
+- Both states explicitly declare `/Type /ExtGState`, Normal blending,
+  no soft mask, both opacities one, alpha source false and stroke
+  adjustment true. The fill state sets `/OP` and `/op` false and
+  `/OPM 1`. The outline state sets both flags true and `/OPM 0`.
+- Accept only a short program (at most 2,048 decoded bytes) selecting
+  the local space and white `1 1 1`, applying the fill state and filling
+  a rectangle with `re f`. It then selects the same stroking space
+  and black `0 0 0`, sets width, miter limit, miter join, butt cap
+  and solid dash in order, applies the outline state and strokes
+  the identical rectangle with `re S`. Require positive dimensions,
+  a width above zero and below both dimensions, miter limit at least
+  one and a centreline strictly inside the ordered Form box. Keep
+  the original clipping of the stroke. No extra operators, scopes,
+  transforms, unused bindings or alternate artwork qualify.
+- Retain the original program, profile, flags, aliases and placement.
+  Verify their bindings again on reopen. No colours are converted.
+  `StaticLoss.overprint_widgets` lists each original widget once in
+  page and annotation order. It defaults to an empty tuple. Include
+  the same saved checkbox pattern on ungrouped pages. There the
+  receipt identifies the local three-component ICCBased declaration
+  and retained bytes without requiring a group or a new profile decode.
+  Other ungrouped artwork keeps its existing rules.
+
+This receipt covers only this pattern. An empty tuple cannot rule out
+other uses of overprint. The pinned preview can look identical after
+a flag changes. Neither display nor print preview verifies colour
+separations or physical press output.
+
+### Checkbox hairlines in static copies
+
+On the post-1.0 branch (#482, approved 2026-12-28), static mode can
+draw a missing normal Off outline only under the following conditions.
+Saved normal artwork always wins. The default and strict modes still
+require it. Compatible mode keeps its [inset frame](#compatible-flattening).
+
+- Require an unambiguous top-level checkbox with zero field flags and
+  no export array. The field can be merged with its widget or own
+  a complete group. Check the original declarations and resolved
+  objects, including packed entries, field membership, page slots and
+  any repeated child declarations. Both `/V` and `/DV` must be absent
+  or the name `/Off`. Never infer a value. Every sibling selects
+  `/AS /Off` explicitly. On names must all agree or all be distinct.
+- At each missing state require `/F 4` and direct `/AP` and `/N`
+  dictionaries with exactly one readable normal On Form. Keep the
+  existing raw name and stream checks. Match the unused name as bytes
+  (1 to 85 decoded bytes), including in any direct down or rollover
+  maps. Their keys may only be Off and that On name, with distinct
+  stream references within each map. Never use another state's ink.
+  Refuse damaged or null entries, a missing selector or any uncertainty.
+- Require no `/Border`, `/BS`, background, border color, icon or
+  rotation. An `/MK` dictionary can carry a string On caption and
+  zero rotation. Require an unrotated unit-scale page without default
+  color-space overrides. Exclude transparency groups except for the
+  [DeviceCMYK case](#hairlines-on-devicecmyk-pages). Use an ordered
+  rectangle with at most six fractional digits and both sides greater
+  than two user units. Reserve one additional user unit on each side
+  inside the visible page and against all other annotation rectangles.
+  Apply the clearance to both outlines of a neighboring pair.
+- After restoring page graphics, stroke the exact widget rectangle
+  in annotation order using isolated `q 0 w 0.666667 G x y width height re S Q`.
+  Leave the interior transparent. Keep any verified marked-content slot
+  around this command. Never create a reading position or a layer for it.
+  The width is a device hairline. Physical print thickness and the
+  appearance at arbitrary zoom depend on the device and viewer.
+- Charge the stroke to the page appearance budget and the shared
+  content and work limits. Keep all visibility, action, ownership,
+  document protection and saved-copy checks. Bind the input page,
+  annotation index and indirect identity to the exact byte interval
+  in the planned suffix. Reopen and check that interval and the entire
+  page graph. An identical drawing elsewhere cannot substitute.
+- Report each original widget once in `Edited.generated_appearances`
+  in page and annotation order, independently of `Edited.removed_actions`.
+  A generated widget counts as painted. It cannot count as a blank,
+  normalized marker, screen-only widget or text trigger owner.
+
+### Hairlines on DeviceCMYK pages
+
+The post-1.0 exception (#593, approved 2026-12-29) applies only to
+static copies. Keep every checkbox check above. Require at least one
+generated hairline on the page. Other widgets on the page may only be
+verified blank omissions. Never use a saved placement in this group.
+
+- Require a transparency group with explicit `/CS /DeviceCMYK` and
+  absent or false isolation and knockout. Require direct local resources
+  and direct colour and XObject dictionaries when present. Keep the
+  original graphics and restore the page state before adding any stroke.
+- A page colour dictionary may hold up to 64 named spaces. Each must
+  point to a singly referenced Separation array with a printable ASCII
+  colourant of 1 to 127 bytes other than `All` or `None`. Escaped spaces
+  are allowed only at the colourant position of a verified array.
+  Require a CMYK alternate and a direct type 2 tint function with
+  exponent one, unit domain, four unit ranges and two four-component
+  endpoints in those ranges. Keep all names and parameters.
+- A directly called Form with its own matching group must have a single
+  owner. Check its local Separation and the path program, including
+  explicit single-component tints, graphics saves and restores and any
+  opaque normal states with overprint off. Zero text leading may occur
+  without text painting. No nested group can reuse this permission.
+- Repeat the checks on reopen. Compare the original content, resources,
+  group and shared references along with the exact added intervals.
+  Report the affected subset of `generated_appearances` once in input
+  order in `StaticLoss.cmyk_hairlines`, empty by default. Display and
+  print preview cannot verify physical line widths or separations.
+
+### Unused text declarations in static copies
+
+On the post-1.0 branch (#504, approved 2026-12-28), an unused text
+field can still point to a live, empty text widget. Check the current
+object inventory even after multiple saves. Never reconstruct a former
+form or infer an earlier value.
+
+- Require an indirect dictionary with no incoming references anywhere
+  in the current inventory, including unused objects. Its only entries
+  are a literal `/FT /Tx`, integer `/Ff`, direct nonempty strings `/T`,
+  `/TU` and `/DA` of at most 1,024 bytes each and a direct `/Kids`
+  array containing exactly one indirect reference. Check the written
+  and resolved entries. No value, default, appearance, action or
+  extension is allowed.
+- Independently verify the child as a merged root text field and a
+  printable widget with a logical link. Require annotation flags 4,
+  matching field flags, the same direct default appearance bytes and
+  an absent or empty direct appearance characteristics dictionary.
+  Allow only the type, subtype, page, rectangle, annotation flags,
+  structure key, names and the specified style and type entries.
+  Require the complete blank proof and an empty marked sequence at
+  the original position. Nothing in the unused record can supply a
+  parent, field name, action, style or page mark.
+- Count exactly one additional incoming edge per affected widget.
+  A second declaration or a discarded page list targeting that same
+  widget fails. Verify all live memberships independently. The saved
+  inventory allows no leftover fields, including unused declarations.
+- Report `StaticLoss.discarded_field_declarations` and
+  `StaticLoss.discarded_field_alternate_names` separately. Each
+  accepted record loses one auxiliary name. Both counts default to
+  zero and exclude live fields and labels. Bind the count to the
+  planned graph and verify it on reopen. Never report name bytes.
+
+Default, strict and compatible copies keep their existing rules.
+
+### Detached text in static copies
+
+On the post-1.0 branch (#411), a page parent array can point to
+a separate text subtree outside the logical reading order. Preserve
+each slot, its page, the stored child order and the absence of a link
+to the document's reading order. Do not attach, move or create text.
+
+Follow the parent references to a separate root, then check every
+child and backlink. Require indirect elements on a single page,
+a depth of at most 24 edges and the existing structure work budget.
+Sections and paragraphs can group other elements. A leaf must be a
+paragraph or span with one or more marked content IDs. A paragraph
+requires a physical paragraph mark. A span accepts a span or paragraph
+mark. Each ID must occur exactly once in the page content and point
+back to that leaf through the same page array. An element can use a
+single role mapping or a named layout class. Preserve both bindings.
+
+Reject repeated elements, extra incoming references and branches containing
+annotation or widget references. Reject missing physical marks except for
+the isolated positions described below. Verify the structure again
+after reopening and compare it with the original plan. The detached figure check and the rules for default, strict
+and compatible copies remain unchanged.
+
+### Paragraph layout outside the reading order in static copies
+
+On the post-1.0 branch (#613), a detached paragraph checked as above
+may carry one layout dictionary. Require a literal, unmapped `/P`
+role without a class or page of its own. Its single `/K` reference
+must lead to an indirect, unmapped `/Span` with an explicit page,
+a backlink to that paragraph and one literal integer child. Match
+the span to its page parent slot and exactly one physical `/Span`
+or `/P` mark. A verified named layout class on the span may remain.
+A role mapping or class cannot supply the paragraph or its layout.
+
+Require the paragraph's `/A` to reference an indirect dictionary
+owned by that paragraph alone. Both the written and resolved entries
+must be exactly `/O /Layout`, a positive numeric `/LineHeight` and
+`/TextAlign` set to `/Start`, `/End`, `/Center` or `/Justify`. All three
+values must be direct. Reject namespace ambiguity, additional routes
+through the structure root, parent index or branch, and action entries.
+Use the same bounded storage and structure walks on both reads.
+
+Preserve the layout, reference sharing, page content, child order
+and absence from the logical tree. Never create a reading position.
+Count each such paragraph once in `StaticLoss.detached_layout_paragraphs`,
+zero when absent. Assistive readers may skip this text. Check the
+reading order before distributing the copy.
+
+### One-step role mappings for detached paragraph layout
+
+On the post-1.0 branch, #616 extends only the literal paragraph role
+requirement in #613. The one-step mapping in #411 can also identify
+a paragraph with layout. Its direct custom `/S` name must match a key
+in the structure root's indirect `/RoleMap` exactly. The value must be
+the literal name `/P`, with no further mapping. An enclosing section
+can likewise use a direct mapping to `/Sect`. Check the original name
+bytes after decoding escapes, including every space. Keep the limits
+of 254 written and 127 decoded bytes per custom name.
+
+Check the map's sole owner across all active definitions, including
+unreachable ones. Reject standard types used as custom roles, namespace
+ambiguity, indirect names or targets, and chains into or out of a
+binding on this path. Preserve the map and every element's original
+role, hierarchy and page binding. Repeat the checks on reopening.
+
+The page-bound child must still be a literal `/Span`. The layout,
+class, ownership and physical mark checks remain in force. Count
+literal and mapped paragraphs together in
+`StaticLoss.detached_layout_paragraphs`. Neither acquires a reading
+position. Assistive readers may skip these paragraphs.
+
+### Detached page artifacts in static copies
+
+A page can mark painted content as an artifact while its parent array
+identifies an element outside the reading order (#510, post-1.0).
+Preserve the painted content, index and existing role map together.
+This leaves the original tagging inconsistency in the copy. Never add
+the artifact to the reading order or treat it as an empty text slot.
+
+Require one indirect owner referenced only by its page slot. Its only
+entries must be `/S /Artifact`, the matching page reference and the
+literal integer child index. Require a one-step mapping from `/Artifact`
+to `/P` without remapping paragraph, span or section roles. The page
+must contain exactly one matching `/Artifact` sequence with a direct
+property dictionary containing only that marked content ID. A physical
+paragraph cannot substitute for the artifact. Reject any logical owner,
+named property list, second owner or additional reference for the slot.
+Verify the same bindings on reopen. The rules for logical content,
+detached text and figures, and the other flattening modes are unchanged.
+
+### Numbered artifacts at null parent positions
+
+On the post-1.0 branch (#535, approved 2026-12-28), static copies can
+also preserve an existing numbered page artifact with no owner. Require
+the same direct property dictionary and literal role mapping as above.
+The ID must occur once on that page, at an explicit null within the
+original page array. Reject shared parent index containers, unresolved
+references, other physical uses on that page and any logical claim.
+Another page may use the same number independently.
+
+Keep the drawing and null in place. Append any new widget marks after
+the full original array. Compare the page positions, parent keys and
+IDs again on reopen. Report the number of these marks in
+`StaticLoss.unowned_artifacts`, zero when absent. This preserves the
+original structure defect without creating a reading position. Unmarked
+nulls and artifacts with existing owners do not contribute to this count.
+
+### Artifact text in the reading order
+
+On the post-1.0 branch (#592, approved 2026-12-29), only static copies
+can preserve this existing conflict. A page marks text as an artifact
+while a live Part includes the same ID in the reading order. Keep both
+declarations. Readers may skip the text. Report one per such sequence in
+`StaticLoss.logical_artifacts`, zero when absent. Never include the text in
+the receipt or add a reading position for it.
+
+Require a single physical `/Artifact` sequence on that page for the ID,
+with a direct property dictionary containing only the integer `/MCID`.
+Allow only text objects, text state, positioning and showing operators in
+the sequence. Require at least one nonempty string shown with a selected
+font. Reject nested marks and other drawing operations within the sequence.
+This identifies text instructions without inferring the characters or
+their visibility.
+
+The existing page parent slot must point to a unique live `/Part` with
+an explicit matching page and a literal integer child, alone or in a
+direct `/K` array. Reject an indirect integer, a marked content reference
+in its place, a namespace declaration on the root or owner, and role
+mappings for `/Part` or `/Artifact`. Require the original parent index
+containers and the logical path to have no extra incoming references,
+including from unused objects. Each path element has one incoming
+parent edge and one backlink or parent index entry per child.
+
+Reconstruct the physical mark and ownership on reopen. Compare the page,
+parent key, ID, path from the structure root, child index and count along
+with the original content bytes and structure graph. Existing null slots,
+detached owners and widget placements retain their separate checks.
+
+### Isolated text positions in static copies
+
+On the post-1.0 branch (#471, approved 2026-12-28), a page parent
+array can reserve a position for an isolated text span with no physical
+mark. Preserve this existing structure defect and report the count in
+`StaticLoss.isolated_text_slots`, zero when absent.
+
+Require one indirect, unremapped Span outside the logical tree with
+only its explicit page, a single literal integer child matching its
+array position, a named Layout class and an optional StructElem type.
+The layout may specify a numeric line height and a standard text
+decoration. Require exactly one incoming reference from the page
+parent array. Reject an ancestor, a second owner, a widget link, text,
+alternate text or any other payload. A span with a physical mark still
+requires the usual checks and does not count as an empty position.
+
+Keep the position reserved when assigning widget marks. Never add
+page content or a reading position for the span. On reopen recheck
+the owners, layout and page content and compare all missing positions
+by page index, parent key and marked content ID as well as the count.
+Other flattening modes keep their existing rules.
+
+### Text editing events in static copies
+
+On the post-1.0 development branch, #413 extends the event and storage
+rules of [static form copies](#static-form-copies) and
+[static field and page plans](#static-field-and-page-plans). Only
+explicit static mode discards these events.
+
+- A verified text widget or separate terminal text field can carry
+  validation (`/AA` entry `/V`) as well as keystroke and format actions.
+  The event key is distinct from the field's stored value `/V`.
+  Never run the action, infer its result or draw a replacement value.
+  Keep all the checks on saved artwork and proven blanks.
+- Within each owner, report each discarded binding once, in the order
+  `K` (keystroke), `F` (format), `V` (validation). Omit absent events.
+  Keep the widget and field lists separate. Neither one reports the
+  script, the text or a validation result. The action kind remains
+  `JavaScript`.
+- In addition to a direct string, the action's `/JS` may reference
+  a private, nonempty stream. Verify the written reference, object
+  number and generation. Require a single binding to the action and
+  a single incoming reference to its stream across the entire input.
+  Require a direct length and allow only an optional single
+  `/FlateDecode`, by name or in a one-element array. Reject parameters,
+  incomplete data and bytes following the compressed member. Bound
+  both the stored and decoded sizes by 8 MiB and the remaining budget.
+  Charge the decoded bytes to the shared 32 MiB budget.
+- Check the bindings against the independent action inventory. Reject
+  calculation, action chains, aliases across event kinds, detached
+  script streams claimed by another object and unverified owners.
+  Reject a saved copy with a remaining field trigger or script action.
+  Ordinary, strict and compatible flattening keep their previous rules.
+
+### Focus events on blank text widgets (#591)
+
+In the post-1.0 draft, static copies may remove a private focus
+script from a printable merged text widget. The maintainer approved
+this extension on 2026-12-29. A focus event is an annotation trigger.
+
+- Require a verified blank omission, no saved appearance or primary
+  action, print flag 4 and a direct `/AA` dictionary. Check the
+  effective text type and all values and defaults in the parent chain.
+  No separate child widget or field can supply this binding.
+- Require a single indirect JavaScript action for `/Fo` and exactly
+  one incoming reference across the active definitions. The same
+  private payload, stream limits and chain exclusions apply as for
+  [text editing events](#text-editing-events-in-static-copies).
+  Match the annotation inventory by page, position, owner, event and
+  action identity. Never execute the action.
+- Report `Fo` once after any `K`, `F` and `V` for the widget in
+  `Edited.removed_actions`. Keep it out of the separate field list.
+  Changes that required focus are unavailable in the saved view.
+  The other flattening modes keep their rules.
+
+### Primary widget visibility actions in static copies (#520)
+
+On the post-1.0 development branch, the maintainer approved one
+exception to the restrictions on primary widget actions and action
+chains. Only explicit static mode can discard the following click.
+Keep the opening view. Never run or simulate an instruction, match a
+target to a field or change which artwork is visible because of it.
+
+- Start at the literal `/A` of a verified input widget at its page and
+  annotation index. Require a current indirect reference to a dictionary
+  with `/S /Hide` and a direct string `/T`. Treat its 1 to 4,096 bytes
+  as opaque and charge them to the shared 32 MiB budget. The only other
+  entries allowed are `/Type /Action`, a direct boolean `/H` (default
+  true) and a single `/Next` reference to another such dictionary.
+- Require one to 32 instructions. Check the original declarations,
+  resolved objects and generations, including packed definitions.
+  Every instruction must have exactly one incoming edge across the
+  whole input, including dormant definitions. Account for all Hide
+  dictionaries once. Refuse detached instructions, direct or array
+  successors, extra keys, cycles, aliases and mixed sequences. Keep
+  the existing storage, depth and work limits.
+- Check every slot, action reference, successor and boolean against
+  the independent action inventory. Bind the input evidence to the
+  saved-copy check. No discarded binding or instruction may remain.
+  Keep verified navigation and the existing rules for field events,
+  permissions, flags, saved artwork, blank omissions and generated
+  outlines. A generated checkbox may have its own click. The mixed
+  blank pair of #518 still requires widgets without events.
+- Report one `RemovedAction` per click in `Edited.removed_actions`,
+  with the input `AnnotationRef`, event `A`, kind `Hide` and an ordered
+  tuple `hide` of booleans. True means hide and false means show.
+  `hide_count` and `show_count` count instructions. No target, field
+  name or payload appears in the receipt. Keep input page and annotation
+  order, then `A`, `K`, `F`, `V` at each widget. The tuple defaults to
+  empty for text events. Separate field receipts stay unchanged.
+
+### Reset clicks and document scripts in static copies (#536)
+
+On 2026-12-28 the maintainer approved the following static-only exceptions
+for a copy of the saved view. Never execute actions, reset a value or
+predict what a document script would display. Keep the existing rules for
+field events, drawings, navigation, permissions and resource limits.
+Refuse action chains and combinations with Hide instructions here.
+
+- A merged terminal widget without `/AA` can carry a primary `/A`
+  reference to a private indirect ResetForm action. Require exactly
+  `/S /ResetForm`, integer `/Flags 1`, a direct nonempty `/Fields` array
+  of distinct direct strings and optionally `/Type /Action`. The names
+  specify **exclusions**. Bind each to one live terminal by the original
+  dot-joined component bytes and the decoded full name. Require printable
+  names with nonblank parts, no embedded separator in a component and
+  at most 4,096 bytes per name. Charge both indexes and exclusion strings
+  to the shared budget. Count every incoming reference, even unused ones.
+  With verified resets, a separate merged blank text widget without a
+  primary action may have a direct empty event dictionary.
+- Independently, the catalog's exclusive indirect `/Names` may hold
+  the passive `/AP` collection below and a single `/JavaScript` collection.
+  Apply the same leaf, key, storage and combined pair limits. Require
+  exactly one script pair pointing to an exclusive indirect action with
+  `/S /JavaScript`, a direct string `/JS` and optionally `/Type /Action`.
+  Remove only that collection from the index. Check the retained index
+  and its drawings on reopen.
+- Match the original trigger slots and definitions against the independent
+  action inventory. Verify reset flags and exclusion order, and the script
+  leaf and action identity. Refuse shared actions or surviving definitions.
+  Report each reset in input order as a `RemovedAction` with event `A`,
+  kind `ResetForm`, empty `hide` and its count in `reset_exclusions`.
+  Count a discarded document script in `StaticLoss.discarded_document_scripts`.
+  Both counts default to zero. Report no names or payloads. The saved
+  view can differ from a viewer's display after running scripts.
+
+### Passive name indexes and bookmark presentation in static copies
+
+On the post-1.0 development branch (#409), the following rules extend
+[static navigation](#navigation-and-marked-content-in-static-copies).
+Default, strict and compatible calls keep their existing behaviour.
+
+- A catalog `/Names` dictionary may contain `/Dests`, `/AP` or both.
+  Require an exclusively owned indirect dictionary and a separate,
+  exclusively owned indirect leaf for each collection. Each leaf holds
+  only a direct, nonempty `/Names` array of pairs. Limit the two leaves
+  together to 4,096 pairs. In each, require strictly increasing direct
+  string keys of 1 to 4,096 bytes, compared as bytes. Check the written
+  slots, resolved objects and incoming references. A key may occur in
+  both collections. Only `/Dests` can resolve a named jump.
+- Each appearance value must be an indirect Form stream owned solely
+  by its index slot. Verify every definition, including unused ones.
+  Require a positive-area bounding box, an invertible matrix if present,
+  direct numeric arrays, a direct length and at most one Flate filter
+  without parameters. The direct resources may contain `/ProcSet [/PDF]`
+  and up to 64 direct graphics states in a direct `/ExtGState` map.
+  Allow only the state type, normal blend, false alpha-is-shape and
+  stroke and fill alpha in [0, 1]. Apply the usual Form content,
+  resource and work checks. Limit both stored and decoded data to
+  8 MiB per stream within the shared budgets. Keep the original stream
+  bytes and resources in the catalog. Never select one of these
+  definitions as a widget drawing or place it on a page.
+- Bookmark `/C` may be a direct array of three literal numbers in
+  [0, 1]. The style `/F` may be a literal integer from 0 to 3, covering
+  italic and bold. Preserve the presence or absence of both entries.
+  Reopen and check the actual graph, including keys, stream bindings,
+  bookmark styles, titles, order and destinations by page position.
+- In addition to isolated obsolete subtrees at the outline root, a
+  live parent with children may have one unreachable old sibling list.
+  Require one head, reciprocal links through the tail, the same parent
+  and complete coverage of the old siblings. Verify each descendant
+  list, count and parent link. Apply the same depth and item bounds
+  across both walks. Every obsolete item must have its own verified
+  indirect local jump. Reject incoming edges from outside the obsolete
+  component, including references from other unused objects. Never
+  reconnect a list or repair a target. Count every omitted item once
+  in `StaticLoss.discarded_bookmarks` and verify its removal.
+
+Other name collections, unsupported attachments, script indexes, remote jumps,
+action chains and ambiguous ownership still prevent a static copy.
+Retained web links can still be clicked. No action runs during copying.
+For a verified link without a scheme (#612), only its click action is
+removed. The address may still appear in page or annotation text.
+
+### Retaining a private embedded file in a static copy (#587)
+
+A verified catalog index may keep one opaque attachment. This exception
+to the initial static exclusions applies only to the following structure.
+
+- Require an indirect catalog `/Names` dictionary with an indirect
+  `/EmbeddedFiles` leaf and optionally a separate verified `/Dests` leaf.
+  Charge the single direct key and value pair to the shared index budget.
+  Its direct string key identifies an index slot only. The value references
+  an indirect `/Type /Filespec` dictionary. Require byte-equal direct
+  `/F` and `/UF` strings, each 1 to 4,096 bytes, and a direct `/EF` with
+  just `/F` pointing to an indirect stream. No other specification keys.
+- Prove each of the four distinct objects has exactly one incoming edge
+  at its prescribed slot. Count references in the complete current graph,
+  including unreachable definitions. Check both written and resolved
+  bindings and the independent embedded file inventory on each read.
+  Extra owners, associated files, external references, additional file
+  specifications and unresolved entries prevent a copy.
+- Require direct stream entries for `/Length`, `/Filter /FlateDecode`,
+  a subtype name, `/DL` and a `/Params` dictionary. Only the optional
+  `/Type /EmbeddedFile` may accompany them. Parameters contain a nonnegative
+  integer `/Size` equal to `/DL`, a 16-byte `/CheckSum` and nonempty
+  `/CreationDate` and `/ModDate` strings of at most 4,096 bytes each.
+  These direct values are declarations only. Neither size nor checksum
+  verifies the contents.
+- Check the stored length, stream boundaries and raw bytes independently
+  on each read. Charge at most 8 MiB against the shared 32 MiB budget.
+  Compare the entire retained graph across renumbering, including names,
+  metadata and stored bytes. Never extract, decode or execute the file.
+  Rendering controls omit the name tree. The actual copy keeps it.
+
+`StaticLoss.retained_embedded_files` counts zero or one retained file.
+Recipients can access that file and its metadata. Review attachments
+separately before distribution. Flattening makes no safety claim.
+
+### Exact custom text roles in static copies (#417)
+
+A static copy can keep escaped spaces in the keys of a verified
+indirect structure role map and in a structure element's matching
+`/S` name. Compare decoded name bytes exactly, including leading,
+trailing and repeated spaces. Do not trim or normalize the label.
+Require printable UTF-8 with a non-space character, no replacement
+character and valid hex escapes. The name after the slash may use
+at most 254 written bytes and 127 decoded bytes.
+
+Each such key, even if unused, must map directly to `/P`, `/Span`,
+`/Sect`, `/H` or `/H1` through `/H6`. The target cannot itself be
+remapped. Check the associations and reading order again after saving.
+This allowance does not extend to other names or change how form
+elements are identified.
+
+### Parent declarations in static copies (#418)
+
+Count each direct alternate name (`/TU`) on a grouping field once in
+`StaticLoss.alternate_names`, just as for terminal fields and widgets.
+Do not pass a label down to each descendant. If the total exceeds the
+sum of terminal fields and widgets, the loss receipt cannot represent
+it. Refuse the copy before writing.
+
+A field without a page widget of its own may repeat the annotation
+print flag `/F 4` only when every immediate child is a verified page
+widget and has its own explicit `/F 4`. Require direct integers on both
+levels. This includes separate widgets of a terminal field and merged
+field widgets under a group. Never inherit an annotation flag. The
+checks for field flags (`/Ff`), empty values and visible artwork still
+apply independently.
+
+### One identity for a split initial table
+
+On the post-1.0 development branch, #416 extends
+[Revisions in static copies](#revisions-in-static-copies) only for the
+lower rows of the first save. The primary cross-reference stream can
+supply both `/Root` and `/Info` when the other stream omits **both**.
+The following checks apply together in that case.
+
+- The first `startxref` for a complete save names the primary stream.
+  Its direct `/Prev` points forward to the second stream within the same
+  save. That stream has no `/Prev`. The two ranges meet without a gap
+  or overlap and cover the entire initial table, including free rows.
+- Each stream indexes its own position. Compressed rows must name an
+  object stream in their own range. Neither live nor superseded values
+  may refer to either cross-reference stream. The catalog and document
+  information references must already have live rows in this save.
+- Each stream supplies a direct `/ID` array of two nonempty direct byte
+  strings. Both strings must match the corresponding bytes in the other
+  stream. A later trailer cannot supply missing entries or resolve a
+  disagreement. A later revision must still link to the preceding
+  primary stream and meet the existing history and protection checks.
+
+The usual checks on stream contents, object slots, the effective table,
+permissions, signatures, warnings and limits still apply. The opening
+rules and default, strict and compatible copies are unchanged.
+
+### Obsolete bookmarks between live siblings (#423)
+
+A static copy may omit an unreachable run whose first and last
+entries still point to live neighbours. First verify the complete
+live outline and its reciprocal links. If every obsolete sibling at
+a live parent has a previous sibling, start each run at the entry
+whose previous sibling is live. Require the same parent throughout,
+reciprocal links within the run and a final link to the current
+successor of that live sibling. The two live neighbours must still
+link directly to each other.
+
+Several separate runs may refer to the same pair of neighbours.
+Never use a discarded item as a live endpoint or infer a historical
+order between runs. Check all descendants, local actions, incoming
+references and counts under the same budgets as the live outline.
+Require complete coverage and no incoming edge from outside a run
+and its descendants. Count each omitted entry once in
+`StaticLoss.discarded_bookmarks`. Verify the surviving outline on
+reopen without reconnecting any old item.
+
+### Historical structure roles in static copies (#424)
+
+For a superseded structure element, a static copy may read a top-level
+`/S` name with spaces or non-ASCII bytes under the spelling limits of
+[exact custom text roles](#exact-custom-text-roles-in-static-copies-417).
+Require the same decoded bytes on the current element at the same
+object reference, a verified current mapping and an explicit reference
+to the same page. This applies both to ordinary objects and to slots in
+object streams, including intermediate saves.
+
+The old dictionary may contain only `/S`, `/Pg`, `/P`, `/K`, `/Type`,
+`/A` and `/C`. Require a non-null `/K`, a generation-zero parent
+reference distinct from the element and, if present, `/Type /StructElem`.
+Never follow a former parent or reuse an earlier mapping. Check the
+entire old value for protection markers. No other old slot receives
+this name allowance. Reading order and page marks still have to agree
+in the current structure and the saved copy.
+
+### Empty private form declarations in static copies (#421)
+
+On the post-1.0 development branch, static mode can discard up to 16
+empty private dictionaries from the active `/AcroForm`. This extends
+only the form-level declarations allowed in a static copy. The same
+verified inventory applies to saved artwork, blank text widgets and
+empty text markers.
+
+- A private key consists of four uppercase ASCII letters, an underscore
+  and 1 to 32 ASCII letters or digits. Compare PDF name bytes after
+  decoding escapes. Duplicate spellings of the same key fail. The name
+  conveys no authority to interpret the dictionary or infer a value.
+- The catalog must identify exactly one form. Require the complete
+  written and resolved key sets to agree, including for a direct form
+  or a form in an object stream. Each private value must be a **direct**
+  dictionary with zero entries in both views. Reject even an indirect
+  empty dictionary, a null, an unresolved reference or a dictionary
+  with a hidden null entry.
+- The ordinary declarations remain `/Fields`, `/DR`, `/DA`, `/Q`,
+  `/SigFlags` and `/NeedAppearances`. Their existing checks still apply,
+  including the checks on default appearance, alignment and resources
+  for empty text. The exception permits no new field or widget keys,
+  actions, calculation order, XFA, signatures or ambiguous bindings.
+- `StaticLoss.discarded_empty_extensions` counts each omitted dictionary
+  once per form. The count defaults to zero and never contains a name
+  or value. Empty entries can still carry application-specific meaning.
+  When the count is positive, bind it to the saved-copy check and compare
+  the remaining catalog, document information and page entries as well
+  as the planned page contents, resources, links and structure. Retain
+  the existing graph and byte limits.
+
+Default, strict and compatible copies keep their existing rules.
+
+### Bookmarks associated with logical elements (#426)
+
+In a static copy a live outline item may have a direct reference
+`/SE` to an indirect element already verified in the logical tree.
+Require an explicit `/Pg` on that element. The item must have a direct
+local `/Dest` array naming the same page. Apply the existing destination
+rules. An action, a name or an entry outside the reading order cannot
+supply this association. An obsolete bookmark cannot use it either.
+
+When such a reference exists, compare the outline after the planned
+structure, including the widget substitutions. On reopening, resolve
+the links to the actual elements in the saved structure. Comparing
+the page alone would miss a move to a different heading on that page.
+Keep the same graph budgets, counts and removal checks.
+
+### Repeated text declarations on separate widgets (#432)
+
+For a static copy, a separate widget may repeat its immediate terminal
+field's literal `/FT /Tx`, its literal integer `/Ff` or both. The field
+must itself declare `/FT /Tx`. The two flag values must agree if the
+widget repeats the flags. Neither an ancestor nor the default zero can
+supply a missing declaration. Check each sibling independently, whatever
+the order of the field and page arrays.
+
+On such a terminal field's widgets a direct `/Q 0` may state the usual
+left alignment when the field, its ancestors and the form all omit
+`/Q`. Keep the checks on values, blank text, markers, ownership and
+saved artwork. A separate widget cannot provide a text value. Default,
+strict and compatible copies keep their existing rules.
+
+### Separate blank text widgets in static copies (#518)
+
+A single separate widget may specify a direct integer `/Q 1` under the
+same alignment and type checks as `/Q 0` above. Require one child,
+no `/AP`, no border style and the full blank proof. No text is laid
+out. Count the omission in `StaticLoss.blank_widgets`.
+
+An immediate top-level `/Tx` field may also have exactly two printable
+widgets on different pages, one without an appearance and the other
+with a private normal Form of length zero. Require both to pass the
+blank text and decoration checks, without local alignment, inherited
+alignment, borders or widget events. Only the saved child may repeat
+an empty string value. Its default appearance and alternate label, if
+present, must match the parent. Keep the saved call, its position and
+its direct resources, either empty or matching its verified editing
+resource map. Require an unfiltered Form with no other views or states.
+Even whitespace in the stream falls outside this exception.
+
+Only the omitted sibling contributes to the blank count. An optional
+direct modification date on the saved child (`D:` followed by fourteen
+digits) disappears with the widget. Report its removal in
+`StaticLoss.discarded_widget_dates` without disclosing the timestamp.
+Do not infer a date or a value for the other widget. Default, strict
+and compatible copies keep their previous checks.
+
+### Equal encoding tables in static copies (#534)
+
+In the post-1.0 draft, keep the existing checks for identical references.
+Only two comparisons may also accept distinct indirect encodings.
+
+- For a text widget's editing defaults (#400), a Type 1 font may point
+  to a different encoding from the local map. Require a single local
+  binding and one distinct dictionary target across the widget's fonts
+  in this case. Never look up a missing binding in the form defaults.
+- For the saved zero-byte Form of a blank pair (#518), compare each
+  encoding under its original key with the widget's editing map. All
+  map keys and font references must still match exactly. Keep the
+  original Form, its call and its own resource bindings.
+
+For distinct objects require exactly a literal `/Type /Encoding` and a
+direct `/Differences` array of 2 to 512 items on both sides. Check each
+active definition against the written slots, including packed objects.
+Each range starts with a direct integer byte code written in at most
+ten bytes, followed by one or more direct names of 1 to 127 bytes.
+Require increasing, nonoverlapping ranges ending by code 255. Compare
+all items in order, integers by value and names by decoded bytes.
+Even unused names and the placement of range starts must agree.
+
+Account for every incoming edge to these tables and the Type 1 fonts
+that refer to them. Count direct widget and form default maps, verified
+zero-byte resources and the font maps of verified markers normalized
+under #396. Count a shared font's own encoding edge once. An unexplained
+edge, even from an unreachable definition, prevents the copy. The form
+defaults contribute only to ownership accounting. Apply the existing
+storage and work limits. Reopen and verify the retained tables, font
+bindings, sharing and reference counts across renumbering. Do not
+substitute a font, change artwork or merge equal objects. Default,
+strict and compatible copies keep their previous rules.
+
+### Private reset defaults in static copies (#447)
+
+On the post-1.0 branch a terminal text or choice field can own a
+nonempty indirect string as its reset default (`/DV`). The terminal
+must also declare a nonempty direct string as its current value
+(`/V`). Nonempty here means at least one byte. Check the original
+reference and generation against the resolved object. Require exactly
+one incoming reference across the active objects and trailer, even
+for a packed string. A second reference from an unused dictionary
+also prevents the copy.
+
+Apply this check once per terminal, including one with separate
+widgets or an inherited field type. Every widget still needs verified
+saved normal artwork. An indirect default cannot establish a blank
+field or qualify a marker without a Form subtype. It cannot supply
+a missing drawing. The current and default strings may differ. Neither
+is painted in place of saved artwork. The reset value disappears as
+form data along with the other editing declarations. The receipt
+contains neither string. Default, strict and compatible modes keep
+their existing rules.
+
+### Structure identifiers in static copies (#450)
+
+On the post-1.0 branch a static copy can retain an identifier index
+on the catalog's live structure root. Require a single exclusively
+owned indirect `/IDTree` leaf containing only a direct `/Names` array.
+Apply the [passive index](#passive-name-indexes-and-bookmark-presentation-in-static-copies)
+rules for nonempty sorted byte strings and share the 4,096-pair limit
+across the three collections. The syntax limit of 4,096 array entries
+per leaf still applies. An identifier cannot resolve a named jump.
+
+Every pair must identify a distinct indirect element in the reading
+order whose direct `/ID` string has exactly the key's bytes. Include
+every such identifier once. Count the parent slot, the index slot,
+each child backlink or parent-tree entry and every validated bookmark
+association. An extra alias, even outside the catalog, prevents a copy.
+A detached tree cannot supply the index or a target.
+
+Keep the index through widget replacement. On reopening, verify its
+ownership and targets against the planned structure after renumbering.
+No identifier bytes enter the receipt. The default, strict and compatible
+rules are unchanged.
 
 ## Decryption
 

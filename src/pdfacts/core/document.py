@@ -28,15 +28,20 @@ from pdfacts.backends.protocols import (
     AppearanceDrawing,
     AppearanceStreamRow,
     Box,
+    ButtonChange,
     ColoursUsed,
     ContentText,
     DecryptedOtherwise,
     Drawing,
+    EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
     FailureKind,
     FieldTree,
     FileStructure,
+    FlatPage,
+    Flattened,
+    FormWriter,
     OtherAnnotation,
     PageAnnotations,
     PageObject,
@@ -45,10 +50,14 @@ from pdfacts.backends.protocols import (
     PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
+    StaticNavigation,
+    TextChange,
     TextPaint,
+    TextStyle,
     WalkedPath,
 )
 from pdfacts.backends.qpdf import QpdfDocument, contradictory_font, revision_part_follows
+from pdfacts.backends.truetype import read_font
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
 from pdfacts.core.errors import (
@@ -57,6 +66,8 @@ from pdfacts.core.errors import (
     DamagedFileError,
     EmptyInputError,
     EngineError,
+    FillFailedError,
+    FlattenFailedError,
     LimitExceededError,
     LimitUncheckedError,
     NotPdfError,
@@ -280,6 +291,78 @@ class FeatureAccess:
     def lost_encryption(self) -> bool:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
+
+    def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened:
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.write_flattened(pages, mode),
+            lambda failure: FlattenFailedError(detail=failure.detail),
+        )
+
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> StaticNavigation | None:
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.verify_flattened(pages, written),
+            lambda failure: FlattenFailedError(detail=failure.detail),
+        )
+
+    def subset_tags(self) -> frozenset[str]:
+        """Subset prefixes already in use in the input."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            writer.subset_tags, lambda failure: FillFailedError(detail=failure.detail)
+        )
+
+    def embedded_font(self, program: bytes, characters: str, tag: str | None) -> EmbeddedFont:
+        """One checked program and the glyphs required across the batch."""
+        return _translated(
+            lambda: read_font(program, characters, tag),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def text_styles(
+        self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
+    ) -> tuple[TextStyle, ...]:
+        """Resolve field defaults and font resources in a private view."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.text_styles(fields, overrides),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes:
+        """Check radio group declarations and fingerprint their appearance resources."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.radio_signature(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def choice_signature(self, changes: tuple[TextChange, ...], *, written: bool) -> bytes:
+        """Check choice entries and fingerprint the original option and default bytes."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.choice_signature(changes, written=written),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes:
+        """A new file made from the input, without modifying this document."""
+        writer: FormWriter = self._qpdf_ready()
+        return _translated(
+            lambda: writer.write_fields(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
+
+    def verify_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> None:
+        """Check the written objects, using the written file's own references."""
+        writer: FormWriter = self._qpdf_ready()
+        _translated(
+            lambda: writer.verify_fields(changes),
+            lambda failure: FillFailedError(detail=failure.detail),
+        )
 
     def misread(self) -> bool:
         """Whether QPDF has warned that it mis-read an object."""

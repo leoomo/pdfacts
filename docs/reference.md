@@ -1926,10 +1926,16 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of the operations changes nothing.
 
+One or more `Fill` operations set checkboxes, radio groups, plain
+text, combo boxes and list boxes in one verified rewrite of an
+unencrypted, unsigned AcroForm. Keep other operations separate.
+Use `FlattenForms` alone in a new session on the saved bytes to
+paint the selected appearances into ordinary page content.
+
 #### EditSession.add
 
 ```python
-EditSession.add(operation: Rewrite | Decrypt) -> EditSession
+EditSession.add(operation: Rewrite | Decrypt | Fill | FlattenForms) -> EditSession
 ```
 
 One more operation; the order in which they are added changes nothing.
@@ -1946,6 +1952,18 @@ Raises what recover() raises for a `Rewrite` and what decrypt()
 raises for a `Decrypt`. A file that failed a check is not returned.
 max_bytes holds the input, and deadline_seconds counts from the start
 of apply(). The session stays as it is and can be applied again.
+
+For `Fill`, raises the errors of opening and reading the form and
+FillFailedError on a conflicting, unsupported or unverifiable change,
+including combining Fill with Rewrite or Decrypt. See
+docs/conventions.md, "Filling checkboxes", "Filling text",
+"Filling multiline text", "Filling radio buttons" and
+"Filling combo boxes and lists".
+
+For `FlattenForms`, opening, reading and limit errors still apply.
+Identical modes collapse. Raises FlattenFailedError on conflicting
+modes, a mixed session, an unsupported form or
+failed verification. See "Flattening forms" in docs/conventions.md.
 
 ### Rewrite
 
@@ -1965,6 +1983,289 @@ class Decrypt:
 
 QPDF writes the file anew without its encryption (decrypt()'s operation).
 
+### Fill
+
+```python
+class Fill:
+    field_ref: FieldRef
+    value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...]
+    _: KW_ONLY
+    font: str | bytes | None = None
+    subset: bool = False
+```
+
+Set one AcroForm button, plain text field, combo box or list in an EditSession.
+
+- `field_ref`: The indirect terminal field's reference from fields() on
+  the session's input. References are local to those exact bytes.
+- `value`: True checks a checkbox and False clears it. For a radio
+  group pass the exact Name from the chosen widget's states. The Off
+  name clears a group that allows it. Export strings are separate.
+  For a combo box or list, pass a ChoiceOption from field.options.
+  A list allowing multiple selections accepts a tuple of options.
+  An empty tuple clears a choice field. Labels are drawn and export
+  values are saved in option order.
+  A string replaces plain text. The empty string clears it. Only a field with
+  the effective Multiline flag accepts CR, LF and CRLF and wraps
+  automatically. Wrapping affects the appearance only. Unsupported
+  fonts, characters or layouts and overflow in any widget raise
+  FillFailedError on apply().
+- `font`: For text or choice labels, an explicit Latin face name such as
+  "Helvetica" or the bytes of a static TrueType font that you may embed.
+  The latter requires pdfacts[fonts]. None keeps the original font
+  rules. The choice applies to this edit's appearances only.
+- `subset`: True embeds only the glyphs needed from supplied TrueType
+  bytes across this session, including their components. Use only if
+  the licence permits subsetting. False keeps full-program embedding.
+
+The session sets the field and all its widgets together. Re-read the
+written file for its references. A full rewrite can renumber objects.
+
+### FlattenForms
+
+```python
+class FlattenForms:
+    _: KW_ONLY
+    mode: str = "strict"
+```
+
+Paint a supported AcroForm into a new PDF.
+
+- `mode`: `"strict"` (the default) uses only existing normal appearances.
+  `"compatible"` also permits drawing a missing normal Off state for
+  a verified unchecked checkbox. The outline can differ from a viewer's.
+  `"static"` uses saved artwork where present and removes
+  verified text events, visibility or reset clicks and a supported
+  document script without running them. A verified
+  local opening view, bookmarks and links can remain in the copy.
+  Web links are still clickable. No link is followed.
+
+Before sharing a static copy, inspect `Edited.static_loss`,
+`Edited.generated_appearances` and `Edited.removed_actions`.
+`Edited.static_loss` counts lost form features and
+lists field triggers, intersecting markers, drawings given a Form
+subtype and screen-only widgets. An empty marker or a verified drawing
+of a single space can gain a subtype without changing the saved bytes.
+A space remains content. Intersecting nonpainting markers keep their
+distinct calls. A plain printable checkbox explicitly set to Off with
+a missing normal Off drawing can receive a gray vector hairline
+on its boundary. Print thickness depends on the device. Each such
+input widget appears in `Edited.generated_appearances`.
+`Edited.static_loss.cmyk_hairlines` lists generated outlines on
+DeviceCMYK transparency pages. Check their line widths and colour
+separations on the intended print path.
+`Edited.static_loss.overprint_widgets` identifies saved checkbox
+outlines with verified overprint settings. Check separations before
+printing. A preview cannot establish the ink on a physical press.
+`Edited.removed_actions` lists widget triggers. A primary click can
+contain multiple hide or show instructions. The copy keeps the
+opening view without resolving their targets or applying any step.
+A removed focus script is listed as Fo. The copy cannot show changes
+that would only have appeared after the widget gained focus.
+Reset clicks report the number of fields excluded from the reset.
+No field is reset. A discarded document script is counted separately.
+Saved artwork can disagree with the field value
+or with what a viewer would show after formatting. A verified blank
+text widget without artwork leaves the page beneath it visible, even
+on supported packed inputs. Static copies lose interactive tooltips
+and field accessibility labels. Local font and encoding defaults
+for editing disappear with the widgets. The copy keeps the resources
+of the saved artwork. Alternate names never supply text.
+See "Static field and page plans" in docs/conventions.md.
+
+See "Compatible flattening" in docs/conventions.md and inspect
+`Edited.generated_appearances` for the affected input widgets.
+Compatible and static modes can retain a structure-only strikeout
+and its closed popup. They remain outside page annotation lists and
+produce no generation receipt. Static mode reports this hidden
+review information in `StaticLoss.retained_strikeouts`.
+Readers may skip text counted by `StaticLoss.logical_artifacts` even
+though the structure tree includes it in the reading order.
+Assistive readers may also skip paragraphs counted by
+`StaticLoss.detached_layout_paragraphs`. These remain outside that order.
+Check `StaticLoss.retained_embedded_files` before sharing. Recipients
+can access retained attachments. Review their contents separately.
+
+Use alone in an EditSession, after saving any fills. Every field must
+have visible widgets with verifiable artwork. They must print unless
+static mode can preserve a screen-only text widget in a vector layer.
+Readers that ignore layer print settings may print it. Strict and
+compatible modes allow a plain empty text field on an untagged form
+to have no appearance on any of its widgets. See "Flattening blank
+text fields" in docs/conventions.md.
+The result has no AcroForm or widgets. The input remains interactive.
+
+Strict and compatible modes require verified widget associations
+on tagged forms. Existing Form elements keep their logical order.
+Static mode accepts either fully linked or independently unlinked
+widgets. Each linked widget keeps its slot, even a verified blank
+that paints nothing. Unlinked widgets get no reading position.
+No mode invents accessibility text.
+See "Flattening tagged forms" in docs/conventions.md.
+This operation does not redact data, prevent editing or establish
+PDF/UA or PDF/A conformance.
+
+### RemovedAction
+
+```python
+class RemovedAction:
+    _: KW_ONLY
+    widget: AnnotationRef
+    event: str
+    kind: str
+    hide: tuple[bool, ...] = ()
+    reset_exclusions: int = 0
+```
+
+One trigger removed from a static copy. Contains no action payload.
+
+- `widget`: The indirect widget in the input, before flattening.
+- `event`: `"A"` for a primary click, `"K"` for keystroke, `"F"` for
+  format, `"V"` for validation or `"Fo"` for focus.
+- `kind`: `"Hide"` or `"ResetForm"` for a primary click, or `"JavaScript"`
+  for a text event.
+- `reset_exclusions`: Number of distinct fields excluded from a reset,
+  zero for other events. No field names are reported.
+- `hide`: In instruction order, True for hide and False for show.
+  A visibility click has 1 to 32 entries. Other actions have none. These are
+  declarations only. No target is looked up or reported.
+
+#### RemovedAction.hide_count
+
+```python
+RemovedAction.hide_count -> int
+```
+
+Number of hide instructions discarded with this trigger.
+
+#### RemovedAction.show_count
+
+```python
+RemovedAction.show_count -> int
+```
+
+Number of show instructions discarded with this trigger.
+
+### RemovedFieldAction
+
+```python
+class RemovedFieldAction:
+    _: KW_ONLY
+    field: FieldRef
+    event: str
+    kind: str
+```
+
+A trigger on a separate input field that a static copy discards.
+
+- `field`: Its indirect field owner in the original file.
+- `event`: `"K"` for keystroke, `"F"` for format or `"V"` for validation.
+- `kind`: `"JavaScript"`. No payload or field text is included.
+
+### StaticLoss
+
+```python
+class StaticLoss:
+    _: KW_ONLY
+    fields: int
+    widgets: int
+    blank_widgets: int
+    alternate_names: int
+    unlinked_widgets: int
+    field_actions: tuple[RemovedFieldAction, ...]
+    retained_links: int = 0
+    retained_bookmarks: int = 0
+    discarded_bookmarks: int = 0
+    normalized_markers: tuple[AnnotationRef, ...] = ()
+    discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
+    isolated_text_slots: int = 0
+    screen_only_widgets: tuple[AnnotationRef, ...] = ()
+    discarded_field_declarations: int = 0
+    discarded_field_alternate_names: int = 0
+    discarded_widget_dates: int = 0
+    unowned_artifacts: int = 0
+    discarded_document_scripts: int = 0
+    overlapping_markers: tuple[AnnotationRef, ...] = ()
+    normalized_spaces: tuple[AnnotationRef, ...] = ()
+    retained_strikeouts: int = 0
+    overprint_widgets: tuple[AnnotationRef, ...] = ()
+    retained_embedded_files: int = 0
+    cmyk_hairlines: tuple[AnnotationRef, ...] = ()
+    logical_artifacts: int = 0
+    detached_layout_paragraphs: int = 0
+    discarded_parent_entries: int = 0
+    discarded_structure_titles: int = 0
+    discarded_unlisted_links: int = 0
+    discarded_link_actions: int = 0
+```
+
+What a static snapshot removes and which navigation it preserves.
+
+- `fields`: Number of terminal fields, including their editable values.
+- `widgets`: Number of removed widgets.
+- `blank_widgets`: Verified empty text widgets omitted for lack of artwork.
+- `discarded_widget_dates`: Modification dates lost from saved empty siblings.
+- `alternate_names`: Lost /TU declarations in the live form, including
+  tooltips and accessibility labels.
+- `discarded_field_declarations`: Unused text declarations outside the form
+  that pointed to independently verified blank widgets.
+- `discarded_field_alternate_names`: Lost /TU labels on those declarations.
+  Each accepted unused declaration has one. Neither count includes live fields.
+- `unlinked_widgets`: Widgets on tagged pages without a logical association.
+  The copy introduces no reading position for them.
+- `field_actions`: Triggers on separate fields in input object order,
+  then keystroke, format and validation. See also `Edited.removed_actions` for widgets.
+- `retained_links`: Number of links left on the pages, including web links.
+- `retained_bookmarks`: Number of entries in the surviving outline tree.
+- `discarded_bookmarks`: Old, unreachable bookmark entries omitted on save.
+- `cmyk_hairlines`: Input checkboxes with generated hairlines on
+  DeviceCMYK transparency pages, in page and annotation order.
+  Check physical line widths and separations before printing.
+- `overprint_widgets`: Input checkboxes whose saved Off outlines use
+  the verified overprint pattern. The copy keeps the local settings
+  and ICC profile. Check colour separations before printing.
+  Other artwork can also use overprint.
+- `normalized_spaces`: Input widgets whose stored single space keeps
+  its drawing and font. The copy adds a Form subtype and drops the
+  widget's editing defaults. These are never counted as blanks.
+- `overlapping_markers`: Input text widgets with intersecting, verified
+  nonpainting Form calls. Both drawings and their placements survive.
+- `normalized_markers`: Input widgets whose nonpainting text appearance
+  received a Form subtype in the copy, in page and annotation order.
+  The placement and stored bytes survive. These are separate from
+  omitted blank drawings and generated checkbox artwork.
+- `discarded_widget_lists`: Unreferenced copies of complete page widget
+  lists omitted on save. The widgets themselves count only once.
+- `discarded_empty_extensions`: Number of direct, empty private dictionaries
+  omitted with the form, from 0 to 16. Their names are not reported.
+- `isolated_text_slots`: Preserved parent array positions for isolated
+  text spans with no page mark. The copy leaves this structure defect in place.
+- `discarded_document_scripts`: Number of document script entries removed,
+  zero or one. The saved view can differ from a viewer after scripts run.
+- `retained_embedded_files`: Zero or one opaque attachment still available
+  to recipients. Its contents have not been checked for safety.
+- `retained_strikeouts`: Zero or one structure-only strikeout. Its closed
+  popup, contents and author information can remain hidden in the copy.
+- `discarded_parent_entries`: Independent index entries removed outside
+  all pages and the logical reading order.
+- `discarded_structure_titles`: Empty title records removed with those entries.
+- `discarded_unlisted_links`: Unlisted links removed with their annotation
+  contents and private web actions. No target is visited.
+- `logical_artifacts`: Existing text sequences marked as artifacts on
+  the page and included in the reading order. Readers may skip this text.
+- `detached_layout_paragraphs`: Paragraphs with verified layout attributes
+  retained outside the logical reading order. Assistive readers may skip
+  their text. Zero does not establish that all text is accessible.
+- `unowned_artifacts`: Numbered page decorations preserved at empty
+  parent positions. The copy leaves these marks outside the reading order.
+- `screen_only_widgets`: Input text widgets placed in a view-on, print-off
+  layer, in page and annotation order. A reader that ignores the layer's
+  print settings may print this artwork.
+- `discarded_link_actions`: Retained links that lost a click action
+  because the stored address had no scheme. Page and annotation text
+  can still contain the address.
+
 ### Edited
 
 ```python
@@ -1973,6 +2274,9 @@ class Edited:
     data: bytes
     page_count: int
     warnings: tuple[str, ...]
+    generated_appearances: tuple[AnnotationRef, ...] = ()
+    removed_actions: tuple[RemovedAction, ...] = ()
+    static_loss: StaticLoss | None = None
 ```
 
 A file written by the edit session, checked against its operations.
@@ -1980,6 +2284,23 @@ A file written by the edit session, checked against its operations.
 - `data`: The written file.
 - `page_count`: Pages in the written file.
 - `warnings`: What QPDF reported while it read and wrote.
+- `generated_appearances`: Input widgets for which flattening drew
+  a new checkbox outline, in page and annotation order. Compatible
+  mode creates a frame and static mode can draw a device hairline.
+  Empty by default. A static copy can also have removed actions.
+  These references identify the original widgets, absent from the copy.
+- `removed_actions`: Triggers discarded by static flattening, in input
+  page and annotation order, then primary click, keystroke, format,
+  validation and focus. A click reports its ordered hide/show instructions
+  or the number of fields excluded from a reset.
+  Empty by default.
+  Review these before sharing the copy. Their order is independent
+  of generated artwork. They do not describe the effects of running code.
+- `static_loss`: Counts of discarded form features, triggers owned by
+  separate fields and input widgets with normalized drawings,
+  intersecting markers or screen-only artwork.
+  Present on every static copy, even without events.
+  None for all other operations.
 
 ## Limits
 
@@ -2193,6 +2514,28 @@ class DecryptionFailedError(PdfactsError):
 `decrypt()` could not write the file, or the result failed a check.
 
 - `detail`: What failed, for people.
+
+### FillFailedError
+
+```python
+class FillFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot safely fill the requested fields or verify its result.
+
+- `detail`: What prevented the fill, for people.
+
+### FlattenFailedError
+
+```python
+class FlattenFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot flatten a whole form or verify the resulting copy.
+
+- `detail`: What prevented flattening, for people.
 
 ### UnsupportedError
 
@@ -2425,6 +2768,11 @@ class Capability(StrEnum):
     DECRYPTION = "decryption"
     ANNOTATIONS = "annotations"
     FONT_POLICY_EMBEDDED_ONLY = "font-policy-embedded-only"
+    FILL_CHECKBOXES = "fill-checkboxes"
+    FILL_TEXT = "fill-text"
+    FILL_RADIO = "fill-radio"
+    FILL_CHOICES = "fill-choices"
+    FLATTEN_FORMS = "flatten-forms"
 ```
 
 Something a version of pdfacts can or cannot do; see `capabilities()`.
@@ -2441,6 +2789,23 @@ Something a version of pdfacts can or cannot do; see `capabilities()`.
 - `DECRYPTION`: `decrypt()`.
 - `ANNOTATIONS`: `annotations()`.
 - `FONT_POLICY_EMBEDDED_ONLY`: `FontPolicy.EMBEDDED_ONLY`.
+- `FILL_CHECKBOXES`: `Fill` with a boolean in an `EditSession`.
+- `FILL_TEXT`: `Fill` with single-line or multiline plain text in an
+  `EditSession`. The field's Multiline flag enables wrapping.
+  Explicit standard faces are included. Caller-supplied TrueType
+  programs, including opt-in subsets, require the optional fonts extra.
+- `FILL_RADIO`: `Fill` with a radio widget's appearance state `Name`
+  in an `EditSession`.
+- `FILL_CHOICES`: `Fill` with existing `ChoiceOption` entries for
+  combo boxes and lists, including multiple selections and clearing.
+- `FLATTEN_FORMS`: `FlattenForms` in a separate `EditSession` on a
+  supported AcroForm. Strict mode uses saved printable artwork.
+  Compatible mode can draw a missing unchecked checkbox appearance.
+  Static mode paints saved artwork and reports removed keystroke,
+  format and validation actions on supported text fields and
+  widgets. Proven blank text
+  widgets without artwork add no drawing, including on supported
+  packed forms. Static copies lose tooltips and field labels.
 
 ### configure
 

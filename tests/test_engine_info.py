@@ -42,6 +42,7 @@ def test_runtime_metadata_keeps_the_pillow_minimum_and_excludes_bench_tools():
     assert requirements is not None
     info = pdfacts.engine_info()
     assert set(requirements) == {
+        "fonttools==4.69.1; extra == 'fonts'",
         "pillow>=13.0.0",
         f"pikepdf=={info.pikepdf}",
         f"pypdfium2=={info.pypdfium2}",

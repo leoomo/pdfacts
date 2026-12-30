@@ -4,6 +4,363 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## After 1.0 (development branch only)
+
+### Added
+
+- Static form copies retain a detached paragraph's layout when its
+  custom role maps directly to the standard paragraph role (#616).
+  The existing count and warning still apply. Assistive readers may
+  skip this text.
+
+- Static form copies retain verified paragraph layout outside the
+  logical reading order (#613). `StaticLoss.detached_layout_paragraphs`
+  counts these paragraphs and defaults to zero. The review command
+  warns in text and JSON that assistive readers may skip them.
+
+- Static form copies can discard independently owned parent index records
+  outside the page and reading order. `StaticLoss` reports the numbers of
+  entries, empty titles and unlisted links removed (#611).
+
+- Static form copies retain the PDF process set on a verified empty text
+  appearance in an RGB ICC transparency group (#609).
+
+- Static form copies preserve verified row and column spans on tagged
+  data cells without adding a header scope (#607).
+
+- Static form copies can draw missing Off outlines on verified DeviceCMYK
+  transparency pages (#593). `StaticLoss.cmyk_hairlines` lists the input
+  positions that need line width and separation checks before printing.
+
+- Static form copies can preserve text marked as an artifact on the
+  page and claimed by a verified Part in the reading order (#592).
+  `StaticLoss.logical_artifacts` counts these conflicts and defaults
+  to zero. Readers may skip the text.
+
+- Static form copies report a discarded focus script on a verified
+  blank text widget as `Fo` in `Edited.removed_actions` (#591).
+  The saved view cannot reproduce changes that required focus.
+
+- Static form copies can preserve one independently indexed attachment
+  (#587). Check `StaticLoss.retained_embedded_files` before sharing.
+  Recipients can access the attachment. Its contents have not been
+  checked for safety.
+
+- Static form copies can preserve one verified structure-only strikeout
+  and its closed popup. Check `StaticLoss.retained_strikeouts` before
+  sharing. Hidden text and author details can remain in the file (#567).
+- Static copies can preserve a verified saved Off checkbox outline
+  with overprint in a matching RGB ICC page group (#566).
+  `StaticLoss.overprint_widgets` lists the original positions, including
+  matching ungrouped checkboxes. Check colour separations before printing.
+
+- Static navigation refusals identify unsupported catalog name
+  collections and locate rejected link addresses without revealing
+  names or targets (#550). Conversion decisions are unchanged.
+
+- Static copies preserve intersecting nonpainting text markers and
+  can add a missing Form subtype to a verified single-space drawing
+  without changing its font or bytes (#537). `StaticLoss.overlapping_markers`
+  and `StaticLoss.normalized_spaces` identify the affected input widgets.
+
+- Static copies can discard verified reset clicks and one document
+  script while keeping the saved view (#536). Each reset reports
+  `RemovedAction.reset_exclusions`. The script is counted separately
+  in `StaticLoss.discarded_document_scripts`. Both counts default to zero.
+
+- Static copies preserve numbered page decorations at verified empty
+  positions in the structure index. `StaticLoss.unowned_artifacts`
+  reports how many such marks remain outside the reading order (#535).
+
+- Static form copies accept separately stored encoding tables in widget
+  editing defaults and saved zero-byte Forms when every ordered entry
+  matches and all references are accounted for. The saved artwork keeps
+  its own fonts and encoding objects (#534).
+
+- Static flattening refusals distinguish pushbuttons, signature fields
+  and unknown field types by position. Flag and overlap failures locate
+  the affected annotations, including conflicts involving the clearance
+  for a generated outline (#532). Conversion decisions are unchanged.
+
+- Static form copies keep the opening view when discarding a verified
+  primary widget click made up of Hide instructions (#520). Each
+  `RemovedAction` for such a click includes ordered booleans in `hide`
+  and the counts `hide_count` and `show_count`. No target is looked up
+  or reported. Text events keep an empty tuple.
+
+- Static copies accept a verified single centered blank text widget
+  and a blank pair across pages with one saved zero-byte Form (#518).
+  The saved placement stays. Only omitted widgets count as blanks.
+  `StaticLoss.discarded_widget_dates` counts lost modification dates.
+
+- Static copies can preserve an indexed page artifact that has one
+  matching physical mark and an exclusive owner outside the reading
+  order (#510). The original role mapping and tagging inconsistency
+  remain. No logical paragraph is created.
+
+- Static copies can discard an unused text declaration pointing to a
+  verified blank widget with the same style (#504). The new zero-default
+  counts `StaticLoss.discarded_field_declarations` and
+  `StaticLoss.discarded_field_alternate_names` report the lost records
+  and labels separately from the live form.
+
+- `EditSession.add(Fill(field_ref, True))` checks an AcroForm checkbox.
+  `False` clears it. The session updates all its widgets with their existing
+  state names and verifies one full rewrite. `FillFailedError` explains an
+  unsupported or unverifiable fill. Availability is reported by
+  `Capability.FILL_CHECKBOXES` (#348).
+- `EditSession.add(Fill(field_ref, "Müller"))` sets or replaces single-line
+  AcroForm text. An empty string clears it. Text and checkbox operations
+  share one verified save. Each text widget gets a new normal appearance
+  for supported standard Latin fonts and layouts. Unsupported text fails
+  the session. See `Capability.FILL_TEXT` (#350).
+- Text fills accept a keyword-only `font` (#352). A standard Latin face
+  name overrides an unavailable font. Static TrueType bytes with the
+  optional `fonts` extra enable Chinese and mixed single-line text.
+  The save embeds the full program once per distinct font in a batch
+  and verifies the character maps, widths and program on reopen.
+  Omitting `font` keeps the previous behaviour.
+- `Fill(ref, text, font=program, subset=True)` embeds one verified
+  TrueType subset for the fields using those bytes in a session (#354).
+  This keyword-only option requires permission to subset the font.
+  The default remains full embedding. Conflicting modes for one font
+  or a failed reduction fail the session without returning a file.
+- `Fill` accepts plain AcroForm text with the effective Multiline flag
+  (#356). Each widget wraps independently, preserving the field's exact
+  value, spaces and explicit line endings. Overflow in any widget fails
+  the session. Single-line behaviour is unchanged.
+- `Fill(ref, state)` selects a radio button by the exact `Name` in its
+  widget's normal appearance states (#358). Use the `Off` name to clear
+  a group that allows it. A session can also fill checkboxes and text.
+  The save verifies every selection and reuses the existing appearance
+  streams. See `Capability.FILL_RADIO`.
+- `Fill(ref, option)` selects an existing `ChoiceOption` in a combo box
+  or list (#359). Pass a tuple to select several options on a list
+  that allows it, or `()` to clear. The session saves exports in option
+  order, draws labels and highlights selected list rows. Choice fields
+  can share fonts and a verified save with text fields. See
+  `Capability.FILL_CHOICES`.
+- `EditSession(saved).add(FlattenForms()).apply()` creates a separate
+  copy of a supported AcroForm with its visible, printable normal
+  appearances in the page content (#362). Reopening verifies the artwork,
+  placements and retained annotations. `FlattenFailedError` reports a
+  refused operation or failed verification. See `Capability.FLATTEN_FORMS`.
+- `FlattenForms()` also supports tagged AcroForms with verified widget
+  links (#364). The existing Form elements retain their positions and
+  accessibility text. They now point to marked page content in the copy.
+  The writer verifies the saved structure and parent mappings on reopen.
+- `FlattenForms()` can now preserve the page beneath a plain empty
+  text field on an untagged form when all its widgets have no appearance
+  or decoration (#365). The writer checks the original declarations
+  and inherited values. Missing button states still block the copy.
+
+- `FlattenForms()` accepts an explicitly disabled soft mask on
+  untagged forms under the bounded graphics state checks (#368).
+  Active masks and ambiguous declarations remain unsupported.
+
+- `FlattenForms()` can preserve one local opening page view specified
+  by a verified `GoTo` action (#369). It rechecks the target page,
+  view and arguments after saving without executing the action.
+
+- `FlattenForms()` permits intersecting text widgets on untagged forms
+  when both are verified blank (#370). A widget still cannot overlap
+  a painted widget or a retained annotation.
+
+- `FlattenForms()` accepts distinct checkbox on names when every
+  widget explicitly selects verified Off artwork, matching button
+  declarations repeated on widgets, and a single verified axial
+  shading call inside a page compatibility section (#374).
+
+- `FlattenFailedError.detail` gives positions and more specific reasons
+  for artwork, action and tagged structure refusals when known (#375).
+  Conversion decisions are unchanged.
+
+- `FlattenForms()` can preserve a page transparency group when the
+  selected opaque path artwork uses the page's RGB ICC profile (#378).
+  A directly invoked group may contain a verified empty marked span.
+  Blended, translucent and overprinting widget artwork remains excluded
+  on grouped pages.
+
+- For a checkbox with a missing normal Off state, `FlattenFailedError`
+  now explains when a readable pressed Off stream cannot substitute
+  for the required artwork (#379). The form remains unsupported.
+
+- `FlattenForms(mode="compatible")` can draw a missing normal Off state
+  for a verified unchecked checkbox. `Edited.generated_appearances` lists
+  the affected input widgets in order and defaults to an empty tuple.
+  `FlattenForms()` keeps the strict behaviour of `mode="strict"` (#382).
+
+- Compatible flattening can retain one verified strikeout and closed
+  popup linked only through the structure tree. Both stay off the page
+  and their data remains in the copy. Strict mode keeps its refusal
+  and the generation receipt is unchanged (#384).
+
+- `FlattenForms(mode="static")` paints saved artwork on supported
+  untagged forms and discards verified keystroke and format bindings
+  without running JavaScript (#386). `Edited.removed_actions` defaults
+  to an empty tuple. Each `RemovedAction` identifies the input widget,
+  event and kind. Strict and compatible modes keep their action refusals.
+
+- Static form copies can omit the drawing of a verified blank text
+  widget with no appearance, including in supported object streams
+  (#388). Keystroke and format removals still appear in the receipt.
+  The copy loses tooltips and field accessibility labels. Alternate
+  field names never become page text.
+
+- Static snapshots support nested fields, radio and choice appearances,
+  verified empty comb text, shared field triggers and local opening
+  views (#390). Existing page tags can remain when all widgets lack
+  logical links. `Edited.static_loss` reports lost features and separate
+  field triggers through `StaticLoss` and `RemovedFieldAction`. Widget
+  triggers still use `Edited.removed_actions`. Other modes are unchanged.
+
+- Static snapshots can place saved screen-only text artwork in a
+  view-on, print-off vector layer (#475). `StaticLoss.screen_only_widgets`
+  lists the affected input widgets. Readers that ignore layer print
+  settings may print them.
+
+- Static snapshots can omit an empty text box with no appearance
+  when a simple solid border and two explicitly empty color arrays
+  prove it has no paint (#502). On supported transparency group pages,
+  a saved empty text marker can keep its screen-only placement. Check
+  `StaticLoss.blank_widgets` for omissions and
+  `StaticLoss.screen_only_widgets` for retained screen slots.
+
+- Static snapshots can draw a gray device hairline for a verified
+  unchecked, undecorated checkbox missing its normal Off artwork
+  (#482). Check `Edited.generated_appearances` for the input widgets,
+  even on a copy reporting removed actions. Printed thickness depends
+  on the device. Strict and compatible modes keep their previous behavior.
+
+- Static snapshots can retain HTTP and HTTPS page links with verified
+  UTF-8 Latin domains (#473). The links remain clickable and their
+  original bytes survive. The writer never follows them.
+
+- Static snapshots preserve verified empty span positions outside the
+  reading order (#471). `StaticLoss.isolated_text_slots` reports how
+  many positions lack a physical mark. It defaults to zero.
+
+- Static snapshots can accept one verified control character in a
+  terminal field name (#468). If dropping it, replacing it with a space
+  or truncating the name could alias another field, the copy is refused.
+  The original names and all three ordinary modes are unchanged.
+
+- Static copies verify supported incremental saves and use only the
+  current field appearances and action bindings (#392). Keep the
+  original to retain its history.
+
+- Static copies accept an object stream that extends a later one
+  in the same save (#470). Both streams must have verified positions
+  and slot ownership. The entire extension graph must be acyclic.
+  References across saves must still point to an earlier stream.
+
+- Static snapshots can keep checked bookmarks, page links and linked
+  widget positions in the reading order (#393). Web links remain
+  clickable. `StaticLoss` counts retained links and bookmarks and
+  separately reports obsolete bookmark entries omitted on save.
+
+- Static snapshots preserve a verified empty text marker without a Form
+  subtype, including its original stream bytes and placement (#396).
+  `StaticLoss.normalized_markers` identifies the input widgets whose
+  markers gained the subtype. Missing normal checkbox states still
+  prevent a static copy.
+
+- Static form copies keep linked widgets in their original reading
+  positions, including shared Form elements and verified blanks.
+  Supported passive layout attributes survive the rewrite (#399).
+
+- Static snapshots can discard checked widget-local editing defaults
+  on verified empty text fields. A saved normal text marker retains
+  its own resources and placement (#400).
+
+- Static snapshots can retain saved black and white paths and empty
+  text markers on supported DeviceRGB transparency group pages (#402).
+  The page group, artwork and colour declarations stay in the copy.
+
+- Static copies retain verified black text and combo box appearances
+  on supported DeviceRGB group pages (#503). The original clip,
+  embedded TrueType program and optional white fill stay together,
+  including when the saved label consists entirely of spaces.
+
+- When these features are combined, a linked blank keeps an empty
+  reading position and a saved marker keeps its own resources. A
+  marker may gain a missing Form subtype only on a page without a
+  transparency group.
+
+- Static copies can omit unreferenced duplicates of complete page
+  widget lists. `StaticLoss.discarded_widget_lists` counts them (#405).
+
+- Static copies can preserve explicit normal Off appearances when
+  the unused state names contain high bytes or when siblings have
+  distinct On names and the field has no value or default (#408).
+
+- Static copies can preserve verified paragraph and span subtrees
+  outside the logical reading order without reattaching them (#411).
+
+- Static copies can discard verified text validation triggers and
+  privately owned script streams (#413). Widget and field receipts
+  now accept `V` after `K` and `F`. No value is validated or changed.
+
+- Static copies preserve checked named appearances separately from
+  named destinations and keep bookmark colours and style flags (#409).
+  Verified obsolete sibling lists are omitted and counted in
+  `StaticLoss.discarded_bookmarks`.
+
+- Static copies keep escaped spaces in verified custom text roles
+  without changing the role names or their mappings (#417).
+
+- Static copies count alternate names on intermediate field groups
+  and accept redundant print flags verified on every child widget
+  (#418).
+
+- Static copies can verify a split initial cross-reference table when
+  only the primary stream supplies the catalog and document information
+  references (#416). Both streams must identify the same save and
+  account for all rows. Later revisions keep their existing checks.
+
+- Static copies can account for unreachable bookmark runs between
+  consecutive live siblings without changing the live outline (#423).
+
+- Static copies can verify earlier structure elements with escaped or
+  UTF-8 role names when the current element confirms the same role and
+  page (#424). Only the current structure is retained.
+
+- Static copies can discard up to 16 verified empty private dictionaries
+  from the form (#421). `StaticLoss.discarded_empty_extensions` reports
+  their count, defaulting to zero. No private names are reported.
+
+- Static copies preserve a live bookmark's link to a verified logical
+  element on its explicit destination page, including when that
+  element contains widgets converted to marked content (#426).
+- Static copies accept redundant text type and flag declarations on
+  separate widgets. A local left alignment is accepted only when no
+  field or form alignment is present (#432).
+- Static snapshots can discard a private indirect reset string on a
+  text or choice field with a direct current string and verified saved
+  artwork. Both strings must be nonempty. The reset value never supplies
+  a drawing (#447).
+- Static copies retain verified structure identifier indexes, including
+  identifiers on elements whose widget references become marked page
+  content. The index must match the live reading order exactly (#450).
+
+### Fixed
+
+- Static copies can retain a paragraph spanning pages when a marked
+  content reference names its own page. Check each child against that
+  page's content and parent array. Widget references and the default,
+  strict and compatible modes retain their previous rules (#500).
+
+- Static flattening identifies a refused primary widget action by its
+  input page and annotation slot, even when the action definition comes
+  first in storage. Structure attributes retain their own checks. No
+  additional actions are supported or executed (#494).
+
+- Static copies check retained catalog entries, document information
+  and remaining page entries on every reopen (#487). This includes
+  article threads and their page references even when the form has
+  no private declarations. The existing graph limits apply to these
+  entries too. Default, strict and compatible are unchanged.
+
 ## Unreleased
 
 ### Added
@@ -65,6 +422,40 @@ may break callers.
   Scalar receipts go to `bench/out/jpeg-scalar/`. Both modes now record
   `jpeg_simd`. The comparison refuses mixed modes and older damage
   receipts without that field.
+- `bench/gates/static_acceptance.py` (#391): an offline acceptance gate for
+  form flattening snapshots. It verifies the 104 manifest inputs by their
+  SHA-256, classifies them into the pinned 62 eligible, 28 without fields
+  and 14 encrypted, and runs the default, explicit strict, compatible and
+  static flattening on each, recording refusal classes, output hashes,
+  action and loss receipts, determinism, reopened copies, retained
+  annotations, the surviving navigation by page position, and a `StaticLoss`
+  verified against counts read independently of it. Copies are compared
+  with a rendering at four scales between two independently verified inert
+  in-memory controls, one built on each side and compared against the files
+  they were built from before any rendering, with the public render
+  verified separately; marked-content attributes are handled as inert
+  structure, distinctly from actions; bookmark /SE identity through the
+  widget-to-structure substitution, V events and payload ownership, and
+  the empty private form extensions are verified; and a saved-artwork
+  rendering difference beyond one channel level is reported as a finding
+  for review. Receipts go to `proof/` in the git
+  directory and hold no filename, value or document text. A pinned baseline
+  is compared by input hash; a previous run is regression evidence, never a
+  correctness oracle; gaps withhold a full acceptance. No public interface
+  changes.
+
+- `FlattenForms(mode="static")` keeps a retained link whose stored address
+  has no scheme and removes its click action (#612, approved 2026-12-29).
+  The removal is limited to one exclusive indirect URI action with exactly
+  `/S` and `/URI`, naming a direct, nonempty address of at most 4,096 bytes
+  that contains no colon, whatever the byte values, with no catalog base,
+  alternative destination, additional action, chain or sharing, and no
+  second route to the action object anywhere in the file. The link
+  annotation and every visible and structural attribute stay; only the
+  `/A` entry goes, so the link becomes inert. The bytes are never decoded,
+  resolved or visited. `StaticLoss.discarded_link_actions` counts the
+  removals beside `retained_links` and never exceeds it. Other unsupported
+  addresses and actions remain refusals.
 
 ### Changed
 

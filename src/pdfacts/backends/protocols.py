@@ -104,6 +104,314 @@ class RecoveredBytes:
 
 
 @dataclass(frozen=True, slots=True)
+class ButtonChange:
+    """Indirect objects in one specific file, and a decoded PDF name without its slash."""
+
+    field: tuple[int, int]
+    widgets: tuple[tuple[int, int], ...]
+    state: bytes
+    # In page order, paired with widgets. Checkboxes use state for all.
+    radio_states: tuple[bytes, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddedFont:
+    """One static program and the sorted characters of this batch.
+
+    The position in characters plus one is the CID. Metrics use 1/1000 em.
+    """
+
+    program: bytes = field(repr=False)
+    name: str
+    characters: str
+    glyph_ids: tuple[int, ...]
+    widths: tuple[int, ...]
+    bbox: tuple[int, int, int, int]
+    ascent: int
+    descent: int
+    cap_height: int
+    italic_angle: float
+    weight: int
+    overhang: int
+
+
+@dataclass(frozen=True, slots=True)
+class StrokeResources:
+    space: str
+    state: str
+    profile: bytes
+    settings: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TextStyle:
+    """Resolved default appearance and inherited constraints of one field."""
+
+    declaration: bytes
+    font: str
+    size: float
+    colour: tuple[float, ...]
+    alignment: int
+    max_length: int | None
+    embedded: EmbeddedFont | None = None
+    # References can change on save. Compare the resources at their
+    # respective widget positions via TextStream instead.
+    strokes: Mapping[tuple[int, int], StrokeResources] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TextStream:
+    width: float
+    height: float
+    data: bytes = field(repr=False)
+    stroke: StrokeResources | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChoiceChange:
+    """Indices into the terminal /Opt. A combo has no top row."""
+
+    original: tuple[int, ...]
+    indices: tuple[int, ...]
+    top: int | None
+    multiple: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TextChange:
+    """Displayed text and one normal appearance per widget in page order.
+
+    For a choice the selection determines the stored value independently.
+    """
+
+    field: tuple[int, int]
+    widgets: tuple[tuple[int, int], ...]
+    value: str
+    style: TextStyle
+    streams: tuple[TextStream, ...]
+    choice: ChoiceChange | None = None
+
+    @property
+    def has_glyphs(self) -> bool:
+        """A clear or a value consisting entirely of line endings needs no program."""
+        return bool(self.value.strip("\r\n"))
+
+
+@dataclass(frozen=True, slots=True)
+class OffAppearance:
+    """Proposed ink and source declarations for a missing normal Off state."""
+
+    rect: tuple[float, float, float, float]
+    size: tuple[float, float]
+    border: float | None
+    stroke: tuple[float, ...] | None
+    fill: tuple[float, ...] | None
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class FlatPlacement:
+    """The target rectangle and, for saved art, the bounds after the Form matrix."""
+
+    target: Box
+    source: Box | None
+
+    def fit(self) -> tuple[float, float, float, float]:
+        """Scale and translate a saved appearance in default user space."""
+        if self.source is None:
+            raise ValueError("no saved appearance to fit")
+        left, bottom, right, top = self.source
+        x0, y0, x1, y1 = self.target
+        sx, sy = (x1 - x0) / (right - left), (y1 - y0) / (top - bottom)
+        return sx, sy, x0 - sx * left, y0 - sy * bottom
+
+
+@dataclass(frozen=True, slots=True)
+class FlatWidget:
+    """A selected stream, a proposed drawing, or neither pending blank checks."""
+
+    index: int
+    widget: tuple[int, int]
+    owner: tuple[int, int]
+    artwork: tuple[int, int] | OffAppearance | None
+    placement: FlatPlacement
+    checkbox_on: bytes | None
+    on_stream: tuple[int, int] | None
+    screen_only: bool = False
+    overlapping: bool = False
+
+    @property
+    def stream(self) -> tuple[int, int] | None:
+        return self.artwork if isinstance(self.artwork, tuple) else None
+
+    @property
+    def generated(self) -> OffAppearance | None:
+        return self.artwork if isinstance(self.artwork, OffAppearance) else None
+
+
+@dataclass(frozen=True, slots=True)
+class FlatPage:
+    page: tuple[int, int]
+    annotations: int
+    widgets: tuple[FlatWidget, ...]
+
+
+# Written field events supported by static copies, in public receipt order.
+STATIC_FORM_EVENTS = (b"K", b"F", b"V")
+# Focus is an annotation trigger, never a separate field event.
+STATIC_WIDGET_EVENTS = (*STATIC_FORM_EVENTS, b"Fo")
+MAX_VISIBILITY_STEPS = 32
+
+
+class WidgetVisibility(NamedTuple):
+    """One primary widget trigger and its private chain in input order."""
+
+    page: int
+    annotation: int
+    owner: tuple[int, int]
+    steps: tuple[tuple[tuple[int, int], bool], ...]
+
+
+class WidgetReset(NamedTuple):
+    """Private ordered target evidence for one exclusive reset click."""
+
+    page: int
+    annotation: int
+    owner: tuple[int, int]
+    action: tuple[int, int]
+    exclusions: tuple[tuple[bytes, tuple[int, int]], ...]
+
+
+class RemovedTrigger(NamedTuple):
+    """Input positions and both ends of a written field binding."""
+
+    page: int | None
+    annotation: int | None
+    owner: tuple[int, int]
+    event: bytes
+    action: tuple[int, int]
+
+
+class NavigationAction(NamedTuple):
+    """Where one navigation action is bound in this particular file."""
+
+    place: ActionPlace
+    owner: tuple[int, int]
+    page: int | None
+    annotation: int | None
+    action: tuple[int, int]
+    kind: bytes
+
+
+class StaticNavigation(NamedTuple):
+    """The live inventory and any separate, unreferenced local definitions."""
+
+    bindings: tuple[NavigationAction, ...]
+    detached: frozenset[tuple[int, int]]
+    links: int
+    bookmarks: int
+    # Specification and stream in this read's object space, never filenames.
+    embedded: tuple[tuple[int, int], tuple[int, int]] | None = None
+    # Click actions of retained links the copy discards (#612). Each binding
+    # names the retained link annotation and the removed URI action.
+    discarded_link_actions: tuple[NavigationAction, ...] = ()
+
+
+MAX_EMPTY_EXTENSIONS = 16
+
+
+@dataclass(frozen=True, slots=True)
+class StaticEvidence:
+    alternate_names: int
+    unlinked: bool
+    navigation: StaticNavigation
+    discarded_widget_lists: int = 0
+    discarded_empty_extensions: int = 0
+    isolated_text_slots: int = 0
+    unowned_artifacts: int = 0
+    discarded_field_declarations: int = 0
+    discarded_widget_dates: int = 0
+    visibility: tuple[WidgetVisibility, ...] = ()
+    resets: tuple[WidgetReset, ...] = field(default=(), repr=False)
+    document_script: tuple[tuple[int, int], tuple[int, int]] | None = None
+    screen_only: tuple[tuple[int, int, tuple[int, int]], ...] = ()
+    # Retained encodings and their fonts by graph position and incoming edge count.
+    encoding_uses: tuple[tuple[int, int], ...] = ()
+    overprint: tuple[AppearanceBinding, ...] = ()
+    cmyk_pages: tuple[int, ...] = ()
+    logical_artifacts: int = 0
+    detached_layout_paragraphs: int = 0
+    discarded_parent_entries: int = 0
+    discarded_structure_titles: int = 0
+    unlisted_actions: tuple[tuple[int, int], ...] = ()
+
+
+class AppearanceBinding(NamedTuple):
+    """The input widget and the output resource binding on the same page."""
+
+    page: int
+    annotation: int
+    widget: tuple[int, int]
+    key: str
+    space: bool = False
+
+
+class HairlineBinding(NamedTuple):
+    """An input widget and its exact byte interval in the page suffix."""
+
+    page: int
+    annotation: int
+    widget: tuple[int, int]
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class Flattened:
+    data: bytes = field(repr=False)
+    expected: bytes
+    # Page index and placement names, independent of save-time object numbers.
+    grouped: tuple[tuple[int, tuple[str, ...]], ...]
+    generated: tuple[tuple[AppearanceBinding | HairlineBinding, OffAppearance], ...] = ()
+    # Structure-only annotation key, page index and original marked-content ID.
+    retained: tuple[int, int, int] | None = None
+    # None outside static mode. An empty static plan still requires verification.
+    removed: tuple[RemovedTrigger, ...] | None = None
+    # Includes definitions proven to have no incoming references.
+    action_objects: frozenset[tuple[int, int]] = frozenset()
+    static: StaticEvidence | None = None
+    normalized: tuple[AppearanceBinding, ...] = ()
+
+
+class FormWriter(Protocol):
+    """Write all changes together. Check the links and declarations in each file."""
+
+    incremental_save: bool
+
+    def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened: ...
+
+    def verify_flattened(
+        self, pages: tuple[tuple[int, int], ...], written: Flattened
+    ) -> StaticNavigation | None: ...
+
+    def subset_tags(self) -> frozenset[str]: ...
+
+    def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
+
+    def choice_signature(self, changes: tuple[TextChange, ...], *, written: bool) -> bytes: ...
+
+    def text_styles(
+        self, fields: tuple[tuple[int, int], ...], overrides: tuple[str | None, ...]
+    ) -> tuple[TextStyle, ...]: ...
+
+    def write_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> bytes: ...
+
+    def verify_fields(self, changes: tuple[ButtonChange | TextChange, ...]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class DecryptedBytes:
     """An encrypted file as QPDF reads it, written anew without encryption."""
 
@@ -948,6 +1256,8 @@ class Action:
     # the bytes of each string and the object of each reference; an integer.
     fields: tuple[bytes | tuple[int, int], ...] | str | None = None
     flags: int | str | None = None
+    # Only for the independent check of a Hide instruction. Never read its target.
+    hide: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

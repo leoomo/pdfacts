@@ -42,7 +42,8 @@ revisions where a check needs them.
 - [The facts of a page](#the-facts-of-a-page) — [text](#text), [forms](#forms),
   [paths and images](#paths-and-images), [annotations](#annotations),
   [inspection](#inspection), [recovery](#recovery), [decryption](#decryption),
-  [the edit session](#the-edit-session)
+  [the edit session](#the-edit-session),
+  [flattening forms](#flattening-forms-development-branch-after-10)
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
 - [Limits](#limits)
@@ -308,6 +309,507 @@ print(edited.page_count, len(edited.data))  # written anew, then checked
 `Decrypt()` beside `Rewrite()` rebuilds a damaged encrypted file and then
 decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
 do alone.
+
+### Filling forms (development branch after 1.0)
+
+For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a
+single-line text field named `name`, read both references from the same
+bytes you give the session.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (box,) = (f for f in form if f.name == "agree" and f.type == pdfacts.FieldType.CHECKBOX)
+    (name,) = (f for f in form if f.name == "name" and f.type == pdfacts.FieldType.TEXT)
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(box.ref, True))  # False clears the box
+session.add(pdfacts.Fill(name.ref, "Müller"))  # "" clears the text
+filled = session.apply().data
+```
+
+Add any combination of these operations before calling `apply()`. The
+session reuses each checkbox's existing on and Off streams. For plain
+text it writes a new normal appearance for each widget. This supports
+the standard Latin PDF fonts with verified WinAnsi characters, including
+German umlauts. A custom font, a complex layout or text that will not
+fit can cause the whole session to fail.
+
+To replace the face explicitly, use
+`pdfacts.Fill(name.ref, "Müller", font="Helvetica")`. This still uses the
+form's colour, alignment and size. Omitting `font` keeps the original
+rules. No installed font is selected.
+
+For Chinese, install the `fonts` extra from this development branch
+(`uv sync --extra fonts` in a checkout). Supply the bytes of a static
+TrueType font with the requested glyphs. Use a font you trust and may
+embed and distribute. By default the whole program goes into the PDF.
+If the licence permits subsetting, use `subset=True` to embed just the
+required glyphs and their components. Given the same input, references
+and your own `ttf_bytes`, this writes a checked box and a name together.
+
+```python
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(box.ref, True))
+session.add(pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True))
+filled = session.apply().data
+```
+
+Use the same mode for every field with identical font bytes in a
+session. They share one font. Pass the original bytes again to replace
+the text or clear it with `""`. A clear embeds no font for that field.
+The override applies to the saved appearance. It leaves the form's
+shared font resources and defaults alone. Unsupported glyphs or
+scripts requiring shaping fail the operation.
+
+For a form with a multiline field named `notes`, pass the text directly.
+The field's Multiline flag can come from its parent.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (notes,) = (f for f in form if f.name == "notes" and f.type == pdfacts.FieldType.TEXT)
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(notes.ref, "North entrance\nPlease ring twice."))
+filled = session.apply().data
+```
+
+The saved value keeps your spaces and line endings (LF, CR or CRLF).
+Each widget wraps the text to its own width. Only the appearance gains
+those extra lines. A fixed font size stays fixed. Automatic sizing can
+shrink to 4 units. If any widget runs out of space the whole session
+fails. Single-line fields still reject line breaks and never wrap.
+
+For a radio group named `route` with an `East` appearance, take its
+`Name` from the widget. Options can span pages. Match the exact bytes
+of the state, even if the form has separate export strings in `/Opt`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (route,) = (f for f in form if f.name == "route" and f.type == pdfacts.FieldType.RADIO)
+    choices = []
+    for index in range(document.page_count):
+        widgets = pdfacts.widgets(document, index)
+        if isinstance(widgets, pdfacts.Unknown):
+            raise ValueError(widgets.detail)
+        for widget in widgets:
+            if widget.field == route and isinstance(widget.states, tuple):
+                choices.extend(s for s in widget.states if s.raw == b"East")
+    (choice,) = choices
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(route.ref, choice))
+filled = session.apply().data
+```
+
+Selecting another option switches the group. Repeating the selection
+keeps it on. To clear a group, pass the `Off` name from one widget.
+Groups with NoToggleToOff refuse that request. A single session can
+combine radio buttons, text and checkboxes.
+
+For a combo box or list, pass an option from the field's own `options`.
+This example picks the entry with export code `"b"` in the combo box
+`colour` and two entries in the multi-select list `palette`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (colour,) = (f for f in form if f.name == "colour")
+    (palette,) = (f for f in form if f.name == "palette")
+    if not isinstance(colour.options, tuple) or not isinstance(palette.options, tuple):
+        raise ValueError("Missing or unreadable options")
+    (blue,) = (o for o in colour.options if o.export == "b")
+    picks = (palette.options[0], palette.options[2])
+
+session = pdfacts.EditSession(data)
+session.add(pdfacts.Fill(colour.ref, blue))
+session.add(pdfacts.Fill(palette.ref, picks))
+filled = session.apply().data
+```
+
+The saved value contains export codes. The form shows the corresponding
+labels and highlights the selected list rows. Pass `()` to clear either
+kind of field. A cleared list still shows its options. For Chinese labels
+use a font that covers them, for example
+`pdfacts.Fill(palette.ref, picks, font=ttf_bytes, subset=True)`.
+Editable combo boxes, ambiguous options and selections that cannot all
+be shown together fail the session.
+
+The session verifies the new file before returning it. Read `fields()`
+again on `filled` before replacing or clearing a value, since a full
+rewrite can change the object numbers. A reference carries no file
+identity. A reference from another file could select the wrong field.
+
+`FillFailedError` explains an unsupported or unverifiable change, including
+mixing `Fill` with `Rewrite` or `Decrypt`. No partial result is returned.
+See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-checkboxes),
+[Filling text](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-text),
+[Choosing a font](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#choosing-a-font),
+[Subsetting a font](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#subsetting-a-font),
+[Filling multiline text](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-multiline-text),
+[Filling radio buttons](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-radio-buttons)
+and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#filling-combo-boxes-and-lists)
+for the accepted forms. `Page.render()` omits widgets. Use a form viewer
+to see them.
+
+### Flattening forms (development branch after 1.0)
+
+Keep the original. Save any fills before flattening and write
+`result.data` to a separate file. Choose the mode for the copy you
+intend to share.
+
+| Mode | When to use it |
+| --- | --- |
+| Default or `strict` | Require saved artwork for every painted widget. Verified empty text fields can still be omitted. |
+| `compatible` | Allow a replacement frame for a supported unchecked box with missing artwork. Inspect each generated frame. |
+| `static` | Keep the opening appearance and accept the reported loss of form behaviour and metadata. Check the receipt, display and print preview. |
+
+The [fixed-corpus report](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
+shows which modes succeeded and how the copies compared on screen and
+in print. Choose a mode explicitly before retrying a refused form.
+A `FlattenFailedError` leaves you with the original and no partial copy.
+Its detail describes the first failed check.
+
+In a static refusal, an input field index starts at zero in
+`pdfacts.fields(document)` order. A signature field can be empty.
+Its presence alone does not establish that the document was signed.
+Page and annotation indices also start at zero. Annotation indices
+include links. An overlap message identifies both positions and says
+when the check included clearance for a generated outline.
+A navigation refusal can identify an embedded file or web capture
+index key. The key alone does not establish that an attachment exists
+or that its contents are valid. A rejected link address is identified
+by its page and annotation in the input or the reopened copy. Removing
+widgets can change the annotation index. The address stays private.
+Correct the source in its authoring application if possible. Keep the
+interactive version when users need its calculations or validation.
+
+In this example the form has a text field named `town`.
+
+```python
+with pdfacts.open(data) as document:
+    form = pdfacts.fields(document)
+    if isinstance(form, pdfacts.Unknown):
+        raise ValueError(form.detail)
+    (town,) = (f for f in form if f.name == "town")
+
+saved = pdfacts.EditSession(data).add(pdfacts.Fill(town.ref, "München")).apply().data
+flat = pdfacts.EditSession(saved).add(pdfacts.FlattenForms()).apply().data
+with pdfacts.open(flat) as document:
+    assert pdfacts.fields(document) == ()
+    assert all(pdfacts.widgets(document, i) == () for i in range(document.page_count))
+    preview = document.pages[0].render(scale=2)
+```
+
+`FlattenForms()` paints the saved normal appearances as vector objects
+and removes the fields and widgets from the copy. Every widget must
+be visible and printable. A hidden widget, an unsigned signature
+field or a missing appearance can block the whole operation.
+`FlattenFailedError` explains a refusal.
+See [Flattening forms](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-forms)
+for the supported subset. The copy may still contain links, other
+annotations and private data. Flattening provides no redaction, protection
+against edits or PDF/A guarantee.
+
+The same example works for [supported tagged forms](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-tagged-forms).
+For example, a visitor field between a heading and a link keeps its
+place in the reading order. Its existing Form tag points to the painted
+page content in the copy. A widget without a matching structure entry
+in a tagged file blocks the operation. No accessible text is generated
+and PDF/UA conformance is not assessed.
+
+An untagged form may also have an unused notes field. If its value
+and default are empty and all its widgets lack artwork and decoration,
+the same example can leave the underlying page visible there. See
+[Flattening blank text fields](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#flattening-blank-text-fields)
+for the exact checks. A damaged appearance or a checkbox missing its
+`Off` stream blocks strict flattening. Even an unchecked box can show
+an outline.
+
+If you accept a newly drawn outline for a missing normal `Off` state,
+choose [compatible flattening](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#compatible-flattening)
+explicitly. For example, on a saved form in `data` with an unchecked box:
+
+```python
+operation = pdfacts.FlattenForms(mode="compatible")
+result = pdfacts.EditSession(data).add(operation).apply()
+for ref in result.generated_appearances:
+    print(ref.page_index, ref.annotation_index)
+with pdfacts.open(result.data) as copy:
+    preview = copy.pages[0].render(scale=2)
+```
+
+The printed positions identify widgets in the input. Check the preview
+before sharing. The default generated frame is grey with a transparent
+centre. A supported explicit border or background takes precedence.
+The result can look different from a viewer's outline. Pressed and
+rollover drawings never supply the missing state. Other restrictions
+still apply to the entire form. Omit the mode or use `mode="strict"`
+to require saved artwork.
+
+On a tagged form, compatible and static modes can also keep a
+[structure-only strikeout](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#structure-only-strikeout)
+and its closed popup. They stay outside the page annotation lists. The
+copy retains their metadata and drawing even though you cannot see them
+in a page preview. Flattening does not sanitize a file.
+
+For a [static copy](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#static-field-and-page-plans)
+of a supported form, you can explicitly discard text-field
+keystroke, format and validation actions, blank widget focus scripts,
+verified visibility or reset
+clicks and a supported document script. Inspect the receipt and
+preview the copy before sharing it. Here `data` still holds the
+interactive original.
+
+```python
+operation = pdfacts.FlattenForms(mode="static")
+result = pdfacts.EditSession(data).add(operation).apply()
+loss = result.static_loss
+assert loss is not None
+print(loss.fields, loss.widgets, loss.blank_widgets, loss.alternate_names, loss.unlinked_widgets)
+if loss.discarded_field_declarations:
+    print("Unused field records removed", loss.discarded_field_declarations)
+    print("Unused field labels lost", loss.discarded_field_alternate_names)
+for label, count in (
+    ("Document scripts removed", loss.discarded_document_scripts),
+    ("Decorations without a reading position", loss.unowned_artifacts),
+    ("Text marked as an artifact, readers may skip it", loss.logical_artifacts),
+    ("Readers may skip paragraphs outside the reading order", loss.detached_layout_paragraphs),
+    ("Empty text positions preserved", loss.isolated_text_slots),
+    ("Empty form extensions removed", loss.discarded_empty_extensions),
+    ("Unused widget lists removed", loss.discarded_widget_lists),
+    ("Widget modification dates lost", loss.discarded_widget_dates),
+    ("Hidden strikeouts retained, check contents and author", loss.retained_strikeouts),
+    ("Attachments retained, review before sharing", loss.retained_embedded_files),
+    ("Independent index entries removed", loss.discarded_parent_entries),
+    ("Empty title records removed", loss.discarded_structure_titles),
+    ("Unlisted links and annotation contents removed", loss.discarded_unlisted_links),
+    ("Links retained", loss.retained_links),
+    ("Click actions removed, address text may remain", loss.discarded_link_actions),
+    ("Bookmarks retained", loss.retained_bookmarks),
+    ("Obsolete bookmarks removed", loss.discarded_bookmarks),
+):
+    if count:
+        print(label, count)
+if loss.discarded_document_scripts:
+    print("Check the saved view against the intended result. Scripts did not run.")
+for widget in loss.overprint_widgets:
+    print("Check overprint separations", widget.page_index, widget.annotation_index)
+for widget in loss.overlapping_markers:
+    print("Overlapping marker kept", widget.page_index, widget.annotation_index)
+for widget in loss.normalized_spaces:
+    print(
+        "Single-space drawing kept, editing defaults lost",
+        widget.page_index,
+        widget.annotation_index,
+    )
+for marker in loss.normalized_markers:
+    print("marker", marker.page_index, marker.annotation_index)
+for widget in loss.screen_only_widgets:
+    print("Screen only", widget.page_index, widget.annotation_index)
+if loss.screen_only_widgets:
+    print("Check that the printer respects layer settings.")
+for widget in result.generated_appearances:
+    print("New checkbox outline", widget.page_index, widget.annotation_index)
+for widget in loss.cmyk_hairlines:
+    print("Check width and separations", widget.page_index, widget.annotation_index)
+for binding in loss.field_actions:
+    print(binding.field.object_number, binding.field.generation, binding.event, binding.kind)
+for action in result.removed_actions:
+    ref = action.widget
+    print(ref.page_index, ref.annotation_index, action.event, action.kind)
+    if action.kind == "ResetForm":
+        print("Fields excluded from reset", action.reset_exclusions)
+    elif action.kind == "Hide":
+        print("Hide instructions", action.hide_count, "show instructions", action.show_count)
+with pdfacts.open(result.data) as copy:
+    preview = copy.pages[0].render(scale=2)
+```
+
+From a development checkout you can [create a verified static copy or
+check an existing one](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/bench/README.md#review-one-static-copy).
+The command compares display and print at four scales. With `--create` it
+writes a new file only after verification and never replaces an existing file.
+Add `--json` to either command for structured counts and warnings on success
+or a fixed reason on failure.
+For common refusals, the command explains the first obstacle without
+printing document contents. Keep signed originals for verification.
+A successful write alone does not establish visual agreement.
+
+The counts cover terminal fields, widgets, verified blanks, alternate
+names and widgets without logical links on tagged pages. A
+`normalized_markers` entry identifies an empty text marker that gained
+a Form subtype. It keeps its placement, resources and stream bytes.
+The blank count includes only widgets omitted for lack of artwork.
+
+`overprint_widgets` lists input checkboxes with a verified saved
+overprinting outline, including matching drawings outside page groups.
+The copy keeps the original colour profile and local graphics states.
+Check separations before sending the copy to press. Previews can miss
+a change to an overprint flag. An empty tuple says nothing about other
+uses of overprint in the document.
+
+`overlapping_markers` lists each intersecting text widget whose saved
+drawing was verified to paint nothing. The copy keeps each drawing.
+`normalized_spaces` lists widgets whose saved drawing shows a single
+space matching the field value. The copy adds the missing Form subtype,
+keeps the original font and drawing bytes and drops editing defaults.
+A space counts as content even when it leaves no visible ink.
+
+For example, one field can have two verified empty boxes on different
+pages. If one has an empty saved drawing, static mode can retain that
+drawing and omit the other box. The receipt counts one field, two
+widgets and one blank. A lost modification date on the saved box
+increments `discarded_widget_dates`. An unused copy of a page's widget
+list contributes to `discarded_widget_lists` without increasing the
+widget count.
+
+A file can also contain old field descriptions that point to live
+blank text boxes. Static mode can drop a description when nothing
+references it, the styles agree and it has no value or action.
+The two extra counts report these records and their lost labels
+separately. The live field count and its labels exclude the old records.
+No name or value from them supplies content for the copy.
+
+On supported DeviceRGB transparency pages, static mode keeps the
+saved artwork of verified text and combo boxes. A label made of spaces
+can still have a visible white background. The copy keeps that paint,
+the clip and the embedded font together. Check small lettering in
+the intended viewer or printer. Glyph edges can render differently
+when a form becomes page content.
+
+Static mode can draw a gray hairline along the boundary of a plain,
+printable checkbox explicitly set to `Off` when its normal Off artwork
+is missing. Check every position in `generated_appearances` even when
+the copy also reports removed actions. The interior stays transparent.
+The line thickness depends on the display or printer. Use strict
+flattening if every painted checkbox must have saved artwork.
+On DeviceCMYK transparency pages, `cmyk_hairlines` lists the affected
+positions. The original spot colours stay in the copy. Proof line widths
+and colour separations on the intended printer before distribution.
+
+For a text widget with saved artwork and no annotation flags, static
+mode can keep the artwork visible on screen in a vector layer set to
+stay off in print. This requires a supported PDF version from 1.5
+onward and no existing layers. On a supported transparency group page,
+only a verified empty text marker qualifies for this layer.
+Check `screen_only_widgets` and preview the print job. Readers that
+ignore layer print settings may print the artwork.
+
+`isolated_text_slots` counts existing empty positions in the structure
+index. They remain outside the reading order. The copy preserves this
+defect and supplies no missing text.
+`unowned_artifacts` counts numbered page decorations whose corresponding
+index positions are empty. The drawing stays visible and the index stays
+empty. This preserves a tagging defect without adding to the reading order.
+
+`logical_artifacts` counts text sequences that the page marks as artifacts
+even though the reading order includes them. The copy preserves both
+declarations. **Readers may skip that text.** Check the reading order
+with the intended reader before distributing the copy.
+
+`detached_layout_paragraphs` counts paragraphs with verified layout
+attributes that remain outside the logical reading order. The count
+includes paragraphs identified by a verified one-step role mapping.
+Assistive readers may skip them even when the words look right on the page.
+Check the copy with the intended reader before sharing. A zero count
+does not establish that every paragraph is accessible.
+
+`discarded_parent_entries` counts independent index entries outside all
+pages and the reading order. An entry can contain several empty title
+records or one unlisted link. Check `discarded_structure_titles` and
+`discarded_unlisted_links` for their separate counts. Keep the original
+for these titles, link annotation contents and actions.
+
+`retained_strikeouts` counts a hidden strikeout and its closed popup as
+one pair. The copy keeps the original drawing and may contain review
+text and author information. Check this count before sharing the file,
+even when the page preview shows no annotation.
+`discarded_empty_extensions` counts empty private dictionaries removed
+with the form. It defaults to zero. A private entry may have meaning to
+the application that created it, even when empty. The final two loops
+report triggers on separate fields and on widgets. All references
+identify objects in the input.
+
+`A` identifies a removed primary click. The copy keeps the opening
+view. For `Hide`, each `True` in `action.hide` means hide and each `False` means
+show, in instruction order. The counts tell you how many instructions
+were lost. No target is looked up or reported. Check that the opening
+view alone contains everything you want to share.
+
+For `ResetForm`, `reset_exclusions` counts the fields the click would
+leave alone. Several clicks can exclude the same field. The copy keeps
+the saved artwork without resetting anything. `discarded_document_scripts`
+counts document scripts removed. A reader that runs scripts when opening
+the original may display different content. No field name, script text
+or script name appears in these receipts.
+
+`K` means keystroke, `F` means format and `V` means validation.
+`Fo` means a blank text widget lost its focus script. The saved view
+cannot show changes that would happen only after selecting that widget.
+No script runs. A validation entry means the copy lost that check.
+It tells you nothing about whether the original value would pass.
+The painted text may differ from the stored value or the display
+after a viewer runs a formatter.
+
+The same example works with [verified blank text fields](https://github.com/leoomo/pdfacts/blob/f4d7e42404b809d21ae9dd8e1a9d998fcc2bf81f/docs/conventions.md#blank-text-in-static-copies)
+on supported packed forms. If a plain text widget has no artwork,
+no decoration and no text or default to paint, the page beneath stays
+visible. Its removed actions still appear in the receipt. An ambiguous
+checkbox state or an unverified text field stops the entire operation.
+
+**Static copies lose tooltips and field accessibility labels.** Alternate
+names (`/TU`) contribute only a count. Keep the interactive original
+for field values, defaults, choices, labels and behaviour. On supported
+tagged pages, the copy keeps the page's reading order. Widget artwork
+without a logical link stays outside that order. A verified local
+opening view can remain. Review the copy for accessibility and appearance.
+A static copy offers no redaction or sanitization.
+
+**Recipients can still access attachments.** Check
+`loss.retained_embedded_files` before distribution. Static mode can
+preserve one independently indexed attachment, including its original
+name and metadata. The copy check verifies the stored bytes and their
+ownership. It never opens the attachment or assesses its safety.
+Review it separately before sharing.
+
+For a form saved several times, static mode checks supported
+cross-reference streams against the current object table. It uses
+the latest saved artwork and reports the current form actions it
+removes. The copy has no revision history. Keep the original.
+
+**Web links can still be clicked in a static copy.** No link is
+followed while making it. Supported HTTP and HTTPS links can include
+UTF-8 Latin letters in the domain. The copy keeps the original bytes.
+Different viewers may display the same domain differently.
+Check `loss.retained_links` for the number
+of remaining link annotations and `loss.retained_bookmarks` for the
+number of live bookmarks. A link can stay on the page even when its
+stored address has no scheme and the copy removes its click action.
+`loss.discarded_link_actions` counts these links. Page or annotation
+text may still reveal the address. The counts do not disclose targets.
+`loss.discarded_bookmarks` counts obsolete entries that the input
+outline tree no longer reaches. On fully linked forms the artwork
+takes the widget's place in the reading order. An existing figure
+outside the reading order stays outside it.
+
+The preview above covers the first page. Compare the filled text,
+selections and checkbox states on every page with the saved original
+in a viewer that shows form widgets with actions disabled.
+`Page.render()` alone omits the original widgets. If the drawing and
+stored value disagree, resolve the discrepancy in the source before
+sharing the copy. To save the copy without overwriting an existing
+file, use Python's `open(path, "xb")` and write `result.data`.
 
 ## Two engines, one answer
 

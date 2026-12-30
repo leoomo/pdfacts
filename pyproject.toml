@@ -27,6 +27,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+fonts = ["fonttools==4.69.1"]
+
 [project.urls]
 Repository = "https://github.com/leoomo/pdfacts"
 Issues = "https://github.com/leoomo/pdfacts/issues"
@@ -40,6 +43,7 @@ bench = [
     "pypdf==7.4.2",
 ]
 dev = [
+    "fonttools==4.69.1",
     "mypy==2.5.0",
     "numpy==2.5.3",
     "pytest>=8.3",

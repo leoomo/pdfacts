@@ -70,7 +70,12 @@ def active(data: bytes, password: str | None = None) -> ActiveContent:
 
 def action(kind: bytes | str | None, written_in: int, following: int | None = None) -> Action:
     """An action; `following` is its /Next as an index into sequences."""
-    return Action(kind=kind, written_in=(written_in, 0), next=following)
+    return Action(
+        kind=kind,
+        written_in=(written_in, 0),
+        next=following,
+        hide=True if kind == b"Hide" else None,
+    )
 
 
 def entry(
@@ -733,6 +738,12 @@ def test_each_action_type(kind):
     it."""
     found = active(one_page(objects={4: b"<< /S /" + kind + b" >>"}))
     assert found.actions == (action(kind, 4),)
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(b"false", False), (b"true", True), (b"1", None)])
+def test_visibility_instruction_flag(flag, expected):
+    found = active(one_page(objects={4: b"<< /S /Hide /T (opaque) /H " + flag + b" >>"}))
+    assert found.actions == (Action(kind=b"Hide", written_in=(4, 0), next=None, hide=expected),)
 
 
 def test_streams_read_as_dictionaries():

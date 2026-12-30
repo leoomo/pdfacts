@@ -351,6 +351,406 @@ usual. Set `JSIMD_FORCENONE=1` before starting the process that **reads**
 the resulting file. This can slow down JPEG decoding and affects other
 users of libjpeg-turbo in that process.
 
+### Review one static copy
+
+To create a separate PDF after all checks pass, choose a new filename in a
+trusted local directory and run
+
+```bash
+uv run --locked python bench/gates/static_review.py --create original.pdf static.pdf
+```
+
+The command stages the checked bytes in the destination directory, flushes
+and reads them back, then publishes the complete file with a hard link.
+Use a filesystem that supports hard links. An existing file or link at the
+destination prevents publication, even if it appeared during review. Keep
+the directory private. An interrupted process can leave a temporary file
+containing the document.
+
+To check an existing copy without writing anything, use the same locked
+development checkout that made it and omit `--create`.
+
+```bash
+uv run --locked python bench/gates/static_review.py original.pdf static.pdf
+```
+
+Use trusted local files. Supply the exact input to `FlattenForms(mode="static")`
+first. If you filled the form before flattening, supply that saved, filled
+version. Read-only review requires a byte match with the current writer's
+output. Even a later save that only changes metadata will fail this check.
+The reviewer never opens the supplied copy in a PDF reader.
+
+Both commands run the static writer in memory and check the reopened
+result, geometry, retained artwork, navigation and losses. They use the
+same inert controls, blank checks, public rendering check and
+[regional comparisons](#the-form-snapshot-acceptance-gate) as the corpus
+gate. They run display and print at 1, 1.5, 2 and 3 times the page size.
+No script runs and no link is followed. Neither command modifies the
+original, writes a receipt file or affects the fixed corpus.
+
+- Exit 0 means the copy was created or matched and all checks passed.
+  Review the printed loss counts. For individual widget details, use the
+  [writer's receipts](../README.md#flattening-forms-development-branch-after-10).
+  Check hidden review information and retained attachments before sharing.
+  The command counts attachments without opening or assessing their contents.
+  When widget, field or document scripts were removed, the command warns
+  once to check the saved appearance against the intended values. The same
+  warning identifies a removed focus script. A reset or visibility action
+  alone does not trigger a script warning. A nonzero `unlinked_widgets`
+  count means the original had widgets outside its logical reading order.
+  Check whether assistive software can read their content in the copy.
+  A nonzero `logical_artifacts` count warns that readers may skip text
+  even though the structure tree gives it a reading position.
+  A nonzero `detached_layout_paragraphs` count warns that readers may
+  skip paragraphs outside that order. Both text and JSON reports include
+  these counts and warnings without quoting the page text.
+  Proof overprint and screen-only layers on the intended print path.
+- Exit 1 means a mismatch, a failed check or missing evidence. Treat any
+  displayed counts as diagnostic. In particular, text edges can exceed the
+  one-level RGB limit even with unchanged text drawing commands.
+- Exit 2 means the check or file operation could not finish. The original must
+  support static flattening. When the readers cannot verify encryption or
+  the field list, the command reports `unknown-encryption` or `unknown-fields`
+  and stops before calling the writer. For common writer refusals it adds
+  a fixed hint about the first obstacle, such as a locked control or
+  ambiguous stacking order. Other problems may remain. An unsupported
+  signature field alone does not establish that the form is signed.
+  Unknown reasons keep the generic message. Neither command prints the
+  writer's error detail, retries another mode or renders a refused input.
+  Each regular file must fit in 64 MiB and
+  each page must fit in 16 million pixels at 3x. These local review limits
+  do not apply to the corpus gate.
+
+#### Read the result as JSON
+
+Add `--json` to either command to read one object from standard output.
+
+```bash
+uv run --locked python bench/gates/static_review.py --json original.pdf static.pdf
+```
+
+Check that `version` is 1 and `status` matches the exit code. Only status 0
+includes an `outcome` of `verified` (existing file) or `created` (new file).
+
+- `loss` gives one count per `StaticLoss` field. Lists become counts.
+  `generated` counts generated appearances.
+- `actions` counts removed widget scripts (`scripts`, including the `focus`
+  subset), Hide clicks and steps (`hide`, `steps`), and ResetForm clicks
+  and excluded fields (`reset`, `exclusions`).
+- `regions` gives one row per `view` (`display` or `print`) and `scale`.
+  Each row includes total `pages` and `pixels`, changed pixel counts
+  (`saved`, `drawn`, `blank`, `shared`, `outside`) and the largest absolute
+  RGB channel difference (`peak`).
+- Show the `warnings` to the person preparing the copy for distribution.
+
+Failure returns a fixed `reason` and may include a human-readable `hint`.
+For example, `copy_mismatch` means the supplied bytes differ from the
+writer's output. `writer_refused` means the writer declined the input.
+For `visual_failure`, a hint can identify which view and scale exceeded
+the limit in saved artwork, a generated outline, a blank widget or the
+area outside widgets. A region identifies where the pixels changed.
+Page content behind a control can also affect that region. The command
+makes no diagnosis from incomplete measurements and never retries with
+different rendering settings.
+No failure includes success counts, even when publication fails after
+the visual checks. Paths, digests, widget positions, field values and
+engine messages stay out of the result. Counts can still distinguish
+documents, so keep results private.
+
+This developer tool is not a sandbox. Keep normal process isolation and
+resource limits in place. The command cannot establish that a saved
+drawing reflects the intended field value, that a script would leave it
+unchanged or that a copy is safe to disclose.
+
+### The form snapshot acceptance gate
+
+An offline acceptance gate for the flattening of forms (`#391`, `#397`), run
+from a clean checkout with a corpus of its own:
+
+```bash
+uv run --locked python bench/gates/static_acceptance.py --commit "$(git rev-parse HEAD)" \
+    --corpus /path/to/bench/corpus/files \
+    --baseline /path/to/baseline.json [--previous PATH] [--out PATH] [--scales 1,1.5,2,3]
+```
+
+It verifies all 104 manifest files against their SHA-256 — missing, changed
+or duplicated inputs are refused — classifies them with the library into the
+pinned groups of 62 eligible files with fields and widgets, 28 in
+`no-fields` and 14 in `encrypted`. For continuity the latter two groups
+include unverifiable field lists and unverifiable encryption respectively.
+The gate refuses a classification that differs from the pinned baseline,
+a dirty working tree, or a commit that is not the checked-out head
+(`#397`). It then runs the default, the explicit strict, the compatible and
+the static flattening on every input, and records each result by input hash,
+refusal class, output hash, action and loss receipts, counts and the union of
+inputs that complete in at least one mode. Every copy is written again and
+compared for determinism, reopened, and checked for page count, geometry, an
+empty form and widget inventory, its retained non-widget annotations, the
+surviving navigation digest with pages keyed by position, and — for a static
+copy — its `StaticLoss` against independent counts. If verification fails,
+the gate records the writer outcome and the failure, skips all visual work
+for that copy and withholds acceptance. The counts include fields,
+widgets, blanks, tooltips, unlinked widgets, discarded widget lists,
+retained links and attachments, and live and discarded bookmarks.
+Count labels only on members of the field tree and page widgets,
+once per declaration.
+In tagged originals count widget slots without a structure key.
+A duplicate of a whole page's widget list counts as detached only
+when no active object or trailer refers to it. Inspect stream
+dictionaries without interpreting stream bytes as references.
+For navigation, compare all catalog entries in scope and page links
+as a single graph. Match link sources by page and position among
+surviving annotations, even without a page backlink. Compare shared
+references and hash stored stream bytes, including indexed artwork
+that no page paints. Bind each bookmark's `/SE` to its path of child
+positions in the logical tree. Two headings can have the same role
+on the same page. The role, page and child presence checks still apply
+at that position after widget replacement. The private navigation
+digest format changed in #464. Compare input and output within a run.
+Cross-run regressions still use the PDF hashes and receipts.
+
+For an embedded file, match the file specification and stream to the
+active-content inventory on each read. Count references from all active
+objects, including unused definitions. Check the stored length separately
+because the navigation fingerprint omits stream lengths. The fingerprint
+covers the names, other metadata and stored bytes. Only the actual PDF
+keeps the attachment. Both inert rendering controls omit the name tree.
+
+For an indexed static copy the gate maps each structure identifier to
+its path of child positions and its role in the reading order. Both
+must survive renumbering and widget replacement. The comparison stays
+in memory and stores no identifiers in the receipt. Only the rendering
+controls omit the verified index leaf. They retain the logical elements
+and their identifiers. The check for a surviving `/Names` anywhere in a
+control still applies.
+
+For every successful copy, resolve inherited page resources at the nearest
+ancestor when absent on the page. Account for each added XObject name
+with a placement call and for the screen layer property with a verified
+screen placement. Compare the remaining bindings, transparency groups,
+original page streams in order and selected saved Forms in a single graph.
+This checks shared targets across pages even when object numbers change.
+The writer can copy the resource dictionaries it extends. Check normalized
+markers and single-space drawings in this same traversal. Only their
+verified source streams get the expected Form subtype for comparison.
+Derive intersections from original annotation boxes and check each
+nonpainting call. Independently parse the saved text shows across
+siblings, compare them with the stored space and verify that the
+selected embedded font is shared. Check the two lists of original
+slots separately from empty markers that gained a subtype. Shared font references must
+still agree across markers, saved drawings and original page resources.
+
+Read only the writer's unfiltered placement commands for geometry. Match
+the blank slots, normalized markers and generated drawings in annotation
+order. Projecting the four corners through the Form and page matrices
+must recover the widget rectangle to one millionth of a page unit, or two
+millionths for a compatible generated box whose size and position round
+separately. For a static checkbox hairline compare the exact stroke at
+its input slot against the original rectangle. Independently collect
+generated positions on DeviceCMYK transparency pages, check both groups
+and the retained resource graph, and match the ordered subset against
+`cmyk_hairlines`. The two preview passes cannot certify physical line
+widths or press separations.
+
+For a tagged widget, match its original object reference to the same
+child slot in the saved reading order. Its mark must identify the actual
+page and the next appended parent-array entry in paint order. Check that
+entry's owner and the identifier in the placement command, even when
+the widget is blank. In every mode match retained annotation references
+by logical position, parent key, page and slot among surviving annotations.
+Include their dictionaries and artwork in the reading metadata graph.
+The compatible structure-only strikeout and its popup must stay off the
+page annotation list. Check every parent key exactly once.
+
+Keep existing logical marks in their original page and parent slots. For page
+marks outside the logical order, compare the owners in page and slot
+order as a single graph with the role and class maps.
+Check shared owners, ancestors, figure text and
+layout across renumbering. Include catalog language, marking information
+and the metadata of each logical element in this comparison. Match
+parent and page references by position. Compare child counts and array
+shape separately from the planned widget replacements. Preserve every
+unused parent slot by page, key and index, including trailing gaps on
+pages without linked widgets. Count isolated empty text positions
+separately. For numbered artifacts at empty slots, independently match
+each direct page mark to its page, key and slot on both reads. Compare
+the exact set of positions and the reported count. For artifact text in
+the reading order, count the conflicts separately. Match each physical
+sequence to its Part, logical path and literal integer child slot before
+and after writing. Check the incoming references on both paths, including
+unused definitions. The gate does not judge the meaning
+of tags or decide whether a saved appearance expresses the field value.
+
+For each static success, check the inert input before accepting a new
+or cached visual comparison. Each terminal field must have a distinct
+full name and at least one widget. Match every widget by page and
+annotation index to PDFium's forms overlay, including all widgets of
+a shared field. Compare the entire UTF-16 name in memory. An extra
+widget, a missing slot or an unreadable or conflicting name fails
+verification. The receipt and errors contain no field names. This
+checks field bindings. A saved drawing can still misrepresent a field value.
+
+For static inputs with omitted blank widgets, the `omissions` section
+also records a comparison between two inert **input** controls. Match
+the omitted slots to the loss count and to widgets without an appearance
+dictionary. Set just the Hidden bit on those slots in the second control,
+verify the reopened graph and field identities, and keep forms enabled
+on both sides. Check each affected page at every requested scale for
+display and print before accepting even a cached output comparison.
+Count changes inside the union of the omitted rectangles and elsewhere.
+Any change or incomplete measurement fails the run. Matching images
+establish only the joint visible contribution in that scene. A matching
+background or an opaque neighbour can conceal paint. The checks on
+declarations, placements and the final copy still apply.
+
+Before any rendering or reuse of a computed visual, both controls are
+compared against the files they were built from: every page and annotation
+of each side is visited, and only the slots the inerting strips are lifted
+from the comparison — a link's /A and a widget's /AA at the annotation's own
+level, and the /P back-reference, read as the page it names; every other
+key, nested keys included, is compared as written. A control that fails this
+is a fault of the inerting and fails the run; a changed control is caught
+there, per kind. A copy is compared with a rendering at 1, 1.5, 2 and 3
+times scale between the two inert controls, the original rendered with forms
+enabled against the copy, other annotations enabled on both sides. A control
+is the file with the receipt's verified widget and field triggers and its
+navigation actions removed in memory, proven to reopen as it was written, to
+keep everything a rendering sees, and to hold nothing an action or a script
+can hang on; marked-content attributes are inert structure and are verified
+as preserved, distinctly from actions. The field triggers a static copy
+discards carry their events (keystroke, format, validation) and the /V and
+/DV storage of the field tree is counted per owner. Separate counts
+for indirect strings appear only when present. No text is recorded.
+The gate matches a focus trigger to the annotation inventory and the
+printed blank text widget. It checks private ownership before removing
+the binding from the control. The receipt keeps `Fo` distinct from `F`.
+For reset clicks the gate matches the excluded names to terminal fields,
+checks the written byte strings against the page-side parent chains and
+compares counts per input slot. For a document script it checks ownership
+and removes only the verified leaf from the input navigation comparison.
+The passive appearance index must match before both rendering controls
+drop navigation. Neither script contents nor field names enter the report.
+The empty private form extensions are counted independently. Bookmark identity through the
+widget-to-structure substitution is validated by walking the outline trees
+of the input and the copy in parallel: every bookmark's title, target page
+and /SE element — its /S, the page its /Pg names, and the presence of a /K —
+agree, and the substitution itself is verified by the rendering comparison.
+For a static copy, flattening the original-side control is proven to give
+the copy-side control's graph. The library's own render of the copy is
+verified separately against the same direct rendering. Distinct outputs
+can yield identical controls when navigation is removed. Reuse the two
+control views in that case, but compare each distinct output through the
+public display API at every requested scale. Each pair's `public outputs`
+maps output hashes to page, pixel and difference counts. A missing scale,
+mismatched shape or changed pixel prevents acceptance. Identical output
+bytes with the same control pair share the public check. Changes outside
+widgets, in blank or shared regions, or against the public render fail
+the run. The gate records differences inside saved artwork and generated
+outlines separately. It prints a review finding for each saved-artwork
+peak above one RGB channel level per scale and view of a control pair.
+
+For each static copy, a peak above one channel level in either artwork
+region fails acceptance. This check also applies when an ordinary call
+measured the pair first. Ordinary calls keep their existing review
+policy. Unverified controls prevent full acceptance. The gate never
+runs a script, executes an action or follows a link. Originals, copies
+and renders live in memory only.
+
+The gate runs the same comparison twice. The receipt records the display
+results under `scales` and PDFium's print rendering under `print scales`.
+Both use the same widget regions and failure criteria. Only the display
+comparison includes the public rendering check. PDFium can draw a
+nonprinting widget in its forms overlay even with the print flag set.
+The gate also checks each original widget's visibility flags independently.
+These comparisons do not predict the output of a physical printer.
+
+The gate keeps all four calls on all files. A success outside the
+eligible group fails the run. The receipt retains that outcome, and
+the gate excludes it from coverage and control construction. Only a
+fully accepted run with eligible inputs prints rates. The denominator
+includes every eligible refusal. The union counts each eligible input
+once across modes. Static display and print totals count each successful
+static input once per scale, even when different modes or originals
+share a control. Each view must report complete, consistent regional
+counts. Round widget bounds outwards in display coordinates and clip
+them to the bitmap. A widget entirely beyond the crop covers no pixel.
+The peak is the maximum absolute RGB channel change. Each view records
+the full frame peak in `max channel` and the two artwork peaks in
+`saved max channel` and `drawn max channel`. Each regional peak is
+zero exactly when no pixel changed there. Only the saved region's
+own peak determines a saved-artwork finding.
+
+When a fully accepted run has static copies, the console also totals
+each `StaticLoss` field once per successful static input. Position lists
+contribute their lengths. Generated appearances, widget script triggers,
+Hide clicks and their hide or show steps, ResetForm clicks and their
+excluded fields are separate counts. Field triggers and document scripts
+stay in their own receipt fields. These totals use fixed labels and
+counts only. They do not change the private receipt or any comparison.
+
+For a diagnostic run, `--scales 1` measures just one scale. The gate
+records missing required scales as gaps and exits with status 1 if the
+run is otherwise successful. Full acceptance requires every page in both
+views at 1, 1.5, 2 and 3 times scale. Scales must be positive, finite and
+distinct.
+
+The receipt goes to `proof/static-acceptance-<head>.json` in the
+repository's git directory, which version control ignores, and holds no
+filename, manifest position, value or document text; what the gate prints is
+an aggregate. `--baseline` compares the run with the pinned matrix: on the
+pinned commit every recorded output hash has to reproduce, and on a later
+commit the transitions are reported — new static coverage is legitimate, a
+lost success or a changed output is a regression. `--matrix`, `--losses` and
+`--receipts` compare against a proof's matrix, its static loss receipts and
+its per-mode output receipts. Supply `--matrix` for the current run.
+Each input must have exactly four mode entries. Each pair is either
+`["success", "<lowercase SHA-256>"]` or `["<full refusal detail>", null]`.
+A different hash or even a change of position within the same refusal
+class prevents acceptance. Historical comparisons use refusal classes
+and allow new successes. All three comparison files must cover the same
+inputs and modes. Historical files must also agree on input groups.
+Duplicate JSON keys or missing outcomes invalidate the evidence.
+
+For a separate first pass over the same originals, run the following
+from the repository root in a clean checkout. Use a fresh directory
+for each capture. Keep the three files together in the local git
+directory. They contain input hashes and refusal locations.
+
+```bash
+head=$(git rev-parse HEAD)
+proof="$(git rev-parse --git-dir)/proof/capture-$head"
+corpus=/path/to/bench/corpus/files
+uv run --locked python bench/gates/static_capture.py \
+    --commit "$head" --corpus "$corpus" --out "$proof" &&
+uv run --locked python bench/gates/static_acceptance.py \
+    --commit "$head" --corpus "$corpus" --baseline /path/to/baseline.json \
+    --previous /path/to/previous.json --matrix "$proof/matrix.json" \
+    --losses "$proof/losses.json" --receipts "$proof/receipts.json"
+```
+
+The capture reads the public results directly. It verifies the manifest
+and group counts, repeats the static writes, reopens each copy, checks
+page geometry and inventories, and keeps only evidence on disk.
+The capture does no rendering and gives no acceptance verdict. The
+second command repeats the calls, reconstructs the evidence independently
+and performs the full structural, visual and regression checks.
+Only use a capture that exited successfully. An interrupted write can
+leave an incomplete directory. The capture refuses an existing directory.
+
+Both `--losses` and `--receipts` independently require exactly the
+successes they cover, down to the ordered events and
+original object identities. Missing and extra entries, duplicate keys and
+changed value types fail the comparison. The gate stores normalized markers
+and generated appearances as page, annotation, object number and generation
+in that order. Earlier receipts with only the first two numbers still work
+as outcome history. A previous run (`--previous`)
+is regression evidence, never a correctness oracle, and a skipped visual is
+never counted as a pass. Exit status 2 means the run was refused; 1 means it
+is not a full acceptance — a failed check, a gap, or a reported regression;
+0 is a full acceptance: every input read, every check held, every success
+verified, and the default and the explicit strict call alike on every
+input.
+
 ### The general gate
 
 The general gate measures what pdfacts gives for files beyond official
