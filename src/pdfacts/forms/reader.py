@@ -7,7 +7,7 @@ of D8, over the plain data of P1; and the public entry points `widgets()` and
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 from pdfacts.annotation import reader as annotation_reader
@@ -237,6 +237,125 @@ def _widget(
         background_colour=_colour(entry, b"MK/BG"),
         border=_border(entry),
     )
+
+
+_HIDDEN, _NO_VIEW, _NO_ZOOM, _NO_ROTATE = 1 << 1, 1 << 5, 1 << 3, 1 << 4
+
+
+def _covered_by(widgets, access, page_index, annotations, disagreed):
+    """The later annotations that may paint over each widget, from the file.
+
+    An annotation after the widget paints over it where its rectangle
+    intersects the widget's with positive area, where it is not Hidden and
+    not NoView, and where its /AP selects a normal appearance. The fact is
+    unknown where a rectangle or the flags of an annotation involved are
+    unknown, where an annotation involved carries the NoZoom or NoRotate
+    flag, or where the engines disagree on the widget or on an annotation
+    at or after its place."""
+    paints = {}
+    for other in access.annotations_other(page_index):
+        position = other.annotation.index
+        paints[position] = (
+            _rect(other.entries.get(b"Rect")),
+            _flags(other.entries.get(b"F")),
+            other.appearance is not None,
+        )
+    known = {}
+    for widget_ in widgets:
+        position = widget_.ref.annotation_index
+        if position in disagreed:
+            continue
+        known[position] = (widget_.rect, widget_.annotation_flags, widget_.appearance is not None)
+    # A widget is involved with every annotation at or after its own place.
+    # The suffix remembers whether any of them is one the engines disagree
+    # on, so each widget reads its own fact once.
+    trouble = False
+    suffix = [False] * count_len(widgets, annotations)
+    for position in sorted(known, reverse=True):
+        suffix[position] = trouble
+        if position in disagreed:
+            trouble = True
+    out = []
+    for widget_ in widgets:
+        position = widget_.ref.annotation_index
+        if isinstance(widget_.covered_by, Unknown):
+            out.append(widget_)
+            continue
+        if isinstance(widget_.rect, Unknown):
+            out.append(replace(widget_, covered_by=widget_.rect))
+            continue
+        if isinstance(widget_.annotation_flags, Unknown):
+            out.append(replace(widget_, covered_by=widget_.annotation_flags))
+            continue
+        if widget_.annotation_flags & (_NO_ZOOM | _NO_ROTATE):
+            out.append(
+                replace(
+                    widget_,
+                    covered_by=Unknown(
+                        UnknownReason.UNREADABLE,
+                        "the NoZoom or NoRotate flag of the widget at place "
+                        f"{position} makes what a viewer paints depend on the viewer",
+                    ),
+                )
+            )
+            continue
+        if suffix[position] if position < len(suffix) else False:
+            out.append(
+                replace(
+                    widget_,
+                    covered_by=Unknown(
+                        UnknownReason.ENGINES_DISAGREE,
+                        "the engines disagree on the widget or on an annotation at or "
+                        f"after place {position}",
+                    ),
+                )
+            )
+            continue
+        covers = []
+        for later in range(position + 1, count_len(widgets, annotations)):
+            rect, flags, appearance = known.get(
+                later, paints.get(later, (None, None, False))
+            )
+            if isinstance(flags, Unknown):
+                out.append(replace(widget_, covered_by=flags))
+                break
+            if isinstance(rect, Unknown):
+                out.append(replace(widget_, covered_by=rect))
+                break
+            if flags & (_NO_ZOOM | _NO_ROTATE):
+                out.append(
+                    replace(
+                        widget_,
+                        covered_by=Unknown(
+                            UnknownReason.UNREADABLE,
+                            "the NoZoom or NoRotate flag of the annotation at place "
+                            f"{later} makes what a viewer paints depend on the viewer",
+                        ),
+                    )
+                )
+                break
+            if flags & (_HIDDEN | _NO_VIEW) or not appearance:
+                continue
+            if _overlaps(widget_.rect, rect):
+                covers.append(later)
+        else:
+            out.append(replace(widget_, covered_by=tuple(covers)))
+    return out
+
+
+def count_len(widgets, annotations):
+    return max(
+        [len(annotations.entries)] + [w.ref.annotation_index + 1 for w in widgets]
+    )
+
+
+def _overlaps(own: Rect, other: Rect | Unknown) -> bool:
+    """Whether two rectangles overlap with positive area."""
+    if isinstance(other, Unknown):
+        return False
+    across = min(own.x1, other.x1) - max(own.x0, other.x0)
+    up = min(own.y1, other.y1) - max(own.y0, other.y0)
+    return across > 0 and up > 0
 
 
 def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, object]:
@@ -676,6 +795,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
         widget_entries = {one.annotation.index: one for one in annotations.widgets}
         out = []
         made: dict[tuple, tuple] = {}
+        disagreed: set[int] = set()
         for k, view in enumerate(views):
             entry = annotations.entries[k] if k < len(annotations.entries) else None
             ours = entry is not None and entry.subtype == b"Widget"
@@ -685,6 +805,7 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
                 detail = _check(widget_entry, view)
                 if detail is not None:
                     out.append(_disagreed(k, page_index, detail))
+                    disagreed.add(k)
                 else:
                     quiet = access.annotation_quiet(
                         page_index,
@@ -696,7 +817,8 @@ def widgets(document: Document, page_index: int) -> tuple[Widget, ...] | Unknown
             elif ours or theirs:
                 side = "QPDF" if ours else "PDFium"
                 out.append(_disagreed(k, page_index, f"only {side} sees a widget here"))
-        return tuple(out)
+                disagreed.add(k)
+        return tuple(_covered_by(out, access, page_index, annotations, disagreed))
 
 
 def fields(document: Document) -> tuple[Field, ...] | Unknown:
@@ -837,6 +959,7 @@ def _disagreed(annotation_index: int, page_index: int, detail: str) -> Widget:
         states=unknown,
         state=unknown,
         export_value=unknown,
+        covered_by=unknown,
         border_colour=unknown,
         background_colour=unknown,
         border=unknown,

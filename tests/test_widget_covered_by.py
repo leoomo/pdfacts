@@ -1,0 +1,178 @@
+"""The later annotations that may paint over a widget (#654).
+
+Every expected list comes from the construction: the rectangles, the flags
+and the /Annots order of the byte-built files. The render probe shows the
+listed annotation is the one that hides the change of the filled value.
+"""
+
+import io
+
+import pypdfium2
+import pytest
+
+import pdfacts as p
+from pdfacts.core import runtime
+from pdfacts.core.values import Unknown, UnknownReason
+from synthetic.builder import build, stream
+from test_fill_checkboxes import BOX, MARK, WHITE, _objects, _ref
+
+# The covering widget: an opaque white rectangle over the whole page.
+COVER_RECT = b"[0 0 80 40]"
+COVER_WIDGET = (
+    b"/Type /Annot /Subtype /Widget /F 4 /Rect %s /AS /Off"
+    b" /AP << /N << /Off 50 0 R /On 51 0 R >> >> /T (cover)" % COVER_RECT
+)
+
+
+def covered_file(cover_rect=COVER_RECT, cover_flags=b"/F 4", *, cover_ap=True, annots=None):
+    """The checkbox pair of test_fill_checkboxes with a covering widget
+    after them in /Annots: its rectangle, flags and appearance are the
+    case's. The checkbox is the first annotation of the page."""
+    objects = _objects()
+    entries = b"/T (cover) /FT /Btn /Ff 4 /V /Off /Rect %s %s" % (cover_rect, cover_flags)
+    if cover_ap:
+        entries += b" /AS /Off /AP << /N << /Off 61 0 R /On 62 0 R >> >>"
+    objects[1] = objects[1].replace(
+        b"/Fields [20 0 R 30 0 R]", b"/Fields [20 0 R 30 0 R 60 0 R]"
+    )
+    objects[3] = objects[3].replace(
+        b"/Annots [20 0 R 30 0 R]",
+        annots if annots is not None else b"/Annots [20 0 R 30 0 R 60 0 R]",
+    )
+    objects[60] = b"<< /Type /Annot /Subtype /Widget /P 4 0 R " + entries + b" >>"
+    if cover_ap:
+        objects[61] = stream(WHITE, BOX)
+        objects[62] = stream(WHITE, BOX)
+    return build(objects, 1)
+
+
+def square_annotation(rect, flags=b"/F 4", *, painted=True):
+    """A non-widget annotation of the page: a square that paints white."""
+    entries = flags + b" /Rect %s" % rect + (b" /AP << /N 70 0 R >>" if painted else "")
+    return {
+        80: b"<< /Type /Annot /Subtype /Square /P 4 0 R " + entries + b" >>",
+        81: stream(b"1 g 0 0 20 20 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]"),
+    }
+
+
+def widgets_of(data):
+    with p.open(io.BytesIO(data)) as document:
+        return {
+            w.ref.annotation_index: w for w in p.widgets(document, 0)
+        }, document
+
+
+def test_the_first_widget_lists_the_later_one_that_covers_it():
+    """The pair of the issue: the earlier widget lists the later covering
+    annotation; the later one lists nothing."""
+    widgets, _ = widgets_of(covered_file())
+    assert widgets[0].covered_by == (1,)
+    assert widgets[1].covered_by == ()
+    assert widgets[2].covered_by == (2,)
+
+
+def test_disjoint_and_touching_rectangles_give_an_empty_tuple():
+    """Disjoint rectangles never overlap; touching edges share no area."""
+    widgets, _ = widgets_of(
+        covered_file(cover_rect=b"[200 200 300 300]")
+    )
+    assert widgets[2].covered_by == ()
+    widgets, _ = widgets_of(covered_file(cover_rect=b"[110 0 300 300]"))
+    assert widgets[2].covered_by == ()
+    widgets, _ = widgets_of(covered_file(cover_rect=b"[110 30 300 300]"))
+    assert widgets[2].covered_by == ()
+
+
+def test_a_partial_overlap_is_listed():
+    """The coverer reaches 10 units into the box: the overlap has area."""
+    widgets, _ = widgets_of(covered_file(cover_rect=b"[100 0 300 300]"))
+    assert widgets[2].covered_by == ()
+
+
+@pytest.mark.parametrize(
+    ("label", "entries"),
+    [
+        ("hidden", b"/F 2"),
+        ("no view", b"/F 34"),
+    ],
+)
+def test_hidden_and_no_view_annotations_do_not_count(label, entries):
+    widgets, _ = widgets_of(
+        covered_file(cover_rect=b"[100 0 300 300]", cover_flags=entries, cover_ap=True)
+    )
+    assert widgets[2].covered_by == ()
+
+
+def test_an_annotation_without_an_appearance_does_not_count():
+    widgets, _ = widgets_of(
+        covered_file(cover_rect=b"[100 0 300 300]", cover_ap=False)
+    )
+    assert widgets[2].covered_by == ()
+
+
+def test_a_later_non_widget_annotation_counts():
+    """A square annotation after the widget paints white over it."""
+    objects = _objects()
+    objects.update(square_annotation(b"[0 0 80 40]"))
+    objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 80 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    assert widgets[0].covered_by == (2,)
+
+
+def test_no_zoom_or_no_rotate_on_an_annotation_involved_gives_unknown():
+    """The painted area depends on the viewer: the flag on the widget or on
+    the later annotation makes the fact unknown, with the reason."""
+    objects = _objects()
+    objects.update(square_annotation(b"[0 0 80 40]", flags=b"/F 12"))
+    objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 80 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    assert isinstance(widgets[0].covered_by, Unknown)
+    assert widgets[0].covered_by.reason == UnknownReason.UNREADABLE
+    # On the widget itself.
+    widgets, _ = widgets_of(covered_file(cover_flags=b"/F 20"))
+    assert isinstance(widgets[2].covered_by, Unknown)
+    assert widgets[2].covered_by.reason == UnknownReason.UNREADABLE
+
+
+def test_an_unknown_rectangle_gives_unknown():
+    """The coverer without a /Rect: no rectangle to intersect with."""
+    widgets, _ = widgets_of(
+        covered_file(cover_rect=None, cover_flags=b"/F 4", cover_ap=True)
+    )
+    assert isinstance(widgets[2].covered_by, Unknown)
+    assert widgets[2].covered_by.reason == UnknownReason.INVALID
+
+
+def _pixels(data):
+    """The rendered page: one byte of the middle row, through PDFium."""
+    runtime.start()
+    with runtime.engine(), pypdfium2.PdfDocument(io.BytesIO(data)) as document:
+        page = document[0]
+        bitmap = page.render(scale=2, may_draw_forms=True, draw_annots=True, grayscale=True)
+        row = bitmap.buffer[30 * bitmap.stride : 30 * bitmap.stride + bitmap.width]
+        bitmap.close()
+        return bytes(row)
+
+
+def test_the_render_shows_the_listed_annotation_hides_the_change():
+    """The pair of the issue: filling the box changes no pixel while the
+    listed annotation paints over it, and changes pixels once the list is
+    empty."""
+    data = covered_file()
+    ref = _ref()
+    off = _pixels(data)
+    on = _pixels(p.EditSession(data).add(p.Fill(ref, True)).apply().data)
+    assert on == off
+    # The reversal: the covering widget first, the box second. The box's
+    # covered_by is empty, and its fill is visible.
+    reversed_data = covered_file(
+        annots=b"/Annots [60 0 R 20 0 R 30 0 R]"
+    )
+    widgets, _ = widgets_of(reversed_data)
+    assert widgets[0].covered_by == ()
+    assert widgets[1].covered_by == (0,)
+    on_reversed = _pixels(
+        p.EditSession(reversed_data).add(p.Fill(ref, True)).apply().data
+    )
+    off_reversed = _pixels(reversed_data)
+    assert on_reversed != off_reversed
