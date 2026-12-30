@@ -2996,6 +2996,14 @@ def _opening_obstacle(obj):
     return None
 
 
+def _present_value(obj, key):
+    """Missing keys are expensive to fetch in the pinned binding.
+
+    Use only for resolved values where null and absence mean the same thing.
+    """
+    return obj.get(key) if key in obj else None
+
+
 def _check_form_write(
     pdf: pikepdf.Pdf, *, tags: set[str] | None = None, local_view: bool = False
 ) -> None:
@@ -3023,9 +3031,9 @@ def _check_form_write(
             if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
                 if (
                     "/ByteRange" in obj
-                    or _subtype_is(obj.get("/Type"), b"Sig")
-                    or _subtype_is(obj.get("/Type"), b"DocTimeStamp")
-                    or _subtype_is(obj.get("/FT"), b"Sig")
+                    or _subtype_is(kind := _present_value(obj, "/Type"), b"Sig")
+                    or _subtype_is(kind, b"DocTimeStamp")
+                    or _subtype_is(_present_value(obj, "/FT"), b"Sig")
                 ):
                     raise EngineFailure(FailureKind.FORMAT, signed)
                 if local_view and (reason := _opening_obstacle(obj)):
@@ -3424,7 +3432,7 @@ class _FlatGraph(_FormResources):
             self.digest.update(b"P" + self.positions[obj.objgen].to_bytes(4))
             return
         if isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary)) and (
-            obj.get("/Subtype") == pikepdf.Name.Widget or "/FT" in obj or "/OC" in obj
+            _present_value(obj, "/Subtype") == pikepdf.Name.Widget or "/FT" in obj or "/OC" in obj
         ):
             raise EngineFailure(
                 FailureKind.FORMAT, "widget, field or optional content in preserved resources"
