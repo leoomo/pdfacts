@@ -154,9 +154,9 @@ def _label_row(data):
 )
 @pytest.mark.parametrize("multiline", [False, True])
 def test_an_exact_thousandth_ceiling_stays_exact(multiline, ceiling, written):
-    """8.12, 4.02 and 8.03 are exact thousandths that binary floats hold a
-    hair off (8.12 * 1000 is 8120.000...01): the stored ceiling is the
-    exact thousandth, and both writers write it. The 80 by 40 multiline
+    """8.12, 4.02 and 8.03 are exact thousandths whose doubles sit a hair
+    low (8.12 * 1000 is 8119.999999999999): the stored ceiling is the
+    exact thousandth, and every writer writes it. The 80 by 40 multiline
     box fits the ceiling, so it is the ceiling that is written."""
     if multiline:
         data = _write(_multiline_form(80, 40, size=0), "1234567890", max_auto_size=ceiling)
@@ -164,6 +164,37 @@ def test_an_exact_thousandth_ceiling_stays_exact(multiline, ceiling, written):
     else:
         data = _write(_file(), "WWWWWW", max_auto_size=ceiling)
         assert _tfs(_single(data)) == [written]
+
+
+@pytest.mark.parametrize(
+    ("x1", "written"),
+    [(26.105696, b"11.908"), (26.115104, b"11.915"), (26.148704, b"11.94")],
+)
+def test_a_fit_just_below_a_thousandth_stays_byte_identical(x1, written):
+    """No ceiling. The box is x1 - 10 wide, and the width bound times 1000
+    lands a hair below a whole thousandth (16.005696 / 1.344 * 1000 is
+    11908.999999999998): the size is the floor of it, exactly as the
+    default rule has always written, and the fill is not refused."""
+    data = _write(_file(rect=("[10 8 %s 32]" % x1).encode()), "W")
+    assert _tfs(_single(data)) == [written]
+
+
+@pytest.mark.parametrize("ceiling", [8.12, 4.02, 8.03])
+def test_an_exact_thousandth_ceiling_for_a_combo(ceiling):
+    data = _write(build(_choice_form(da=b"/Body 0 Tf"), 1), ITEMS[0], ref=REF, max_auto_size=ceiling)
+    assert _tfs(_label_row(data)) == [str(ceiling).encode()]
+
+
+def test_an_exact_thousandth_ceiling_for_a_list():
+    """The list fit binds at 47.15, above the stored 8.12, so the ceiling
+    is written."""
+    data = _write(
+        build(_choice_form(flags=0, da=b"/Body 0 Tf"), 1),
+        ITEMS[0],
+        ref=REF,
+        max_auto_size=8.12,
+    )
+    assert _tfs(_label_row(data)) == [b"8.12"]
 
 
 def test_a_ceiling_beyond_a_float_raises_value_error():

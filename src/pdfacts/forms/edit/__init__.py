@@ -111,7 +111,8 @@ class Fill:
             # The stored ceiling is the one every path uses: rounded down to
             # thousandths here, exactly as the fitted sizes are. The round
             # before the floor keeps an exact thousandth from landing one
-            # thousandth low on the binary floats (8.12 is 8120.000...01).
+            # thousandth low on the binary floats: 8.12 * 1000 is
+            # 8119.999999999999, and the round recovers 8120.
             object.__setattr__(self, "max_auto_size", math.floor(round(ceiling * 1000, 6)) / 1000)
 
 
