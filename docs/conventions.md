@@ -15,7 +15,9 @@ about one million glyphs).
 | user | PDF default user space of the page, as written in the file |
 | display | the visible page: media box intersected with crop box, rotation applied, origin bottom left, y upwards |
 
-Facts are stored in user space. `PageGeometry` provides the transform to display
+Facts are stored in user space. The exceptions are `AppearanceStream.bbox`
+in the appearance's own space and `Bitmap.display_region` in display space.
+`PageGeometry` provides the transform to display
 space and back. A library that writes into the file needs user space; a viewer
 overlay needs display space.
 
