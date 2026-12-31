@@ -20,9 +20,9 @@ position mean alternatives. A generic maps its name to its arguments.
 Missing defaults mean required arguments. Reference identity and hashing
 record field names only. The error tables in [errors.md](errors.md)
 come from the source archive's conventions with the session correction
-below. Pytest compares the retained rows, including editorial changes
-within a row, and exercises the corrected session cases directly against
-the runtime. New rows can be added. The tables alone cannot prove dispatch.
+below. Pytest compares both tables including the corrected rows. Even
+editorial changes within a row require review. New rows can be added.
+The tables alone cannot prove dispatch.
 
 The following decisions separate the released evidence from the candidate.
 

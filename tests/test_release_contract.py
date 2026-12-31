@@ -192,35 +192,14 @@ def test_error_conditions():
     rows = (FIXTURE / "errors.md").read_text().splitlines()
     conventions = (FIXTURE.parents[1] / "docs" / "conventions.md").read_text()
     section = conventions.split("## Errors\n", 1)[1].split("## Damaged files", 1)[0]
-    # The two corrected #668 rows are exercised directly below. The released
-    # table described only rewrite and decrypt, despite supporting four operations.
-    retained = {
-        row for row in rows if row.startswith("| `") and not row.startswith("| `EditSession")
-    }
+    retained = {row for row in rows if row.startswith("| `")}
     assert not retained.difference(section.splitlines())
 
 
-def test_session_error_conditions():
-    """The pre-1.0 dispatch correction applies even before the prose is published."""
-    fill = p.Fill(p.FieldRef(object_number=8, generation=0, path=None), "x")
-    flat = p.FlattenForms()
-    with pytest.raises(TypeError):
-        p.EditSession(b"", None)
-    with pytest.raises(TypeError):
-        p.EditSession(b"").add(object())
+def test_password_content_precedes_input_classification():
+    # The rest of the session matrix is exercised in test_edit_contract.
     with pytest.raises(ValueError):
         p.EditSession(b"", password="\0").apply()
-    for data, kind in [
-        (b"", p.EmptyInputError),
-        (b"abc", p.NotPdfError),
-        (b"%PDF-", p.FlattenFailedError),
-    ]:
-        with pytest.raises(kind):
-            p.EditSession(data).add(fill).add(flat).apply()
-    with pytest.raises(p.LimitExceededError):
-        p.EditSession(b"%PDF-").add(fill).add(flat).apply(limits=p.Limits(max_bytes=1))
-    with pytest.raises(p.FillFailedError):
-        p.EditSession(b"%PDF-").add(p.Decrypt()).add(fill).apply()
 
 
 def test_error_base_and_attribute_are_separate_promises():
