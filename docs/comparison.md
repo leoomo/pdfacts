@@ -14,19 +14,17 @@ computes" below). Read every number beside what its column computes.
 
 ## Versions, date and machine
 
-- Run date: 2026-12-24.
-- Part 1 commit (`ask_libraries.py`): base `6082a4d4d151338efb3181536188ac8d2c62d4a0` (its receipt says `-dirty` only because the
-  part 2 files were uncommitted beside it; `ask_libraries.py`, `library_cases.py` and the AST of
-  `adapters/asking.py`'s `answer()` are verified identical between `6082a4d4d151338efb3181536188ac8d2c62d4a0` and `9251efe226b40a9c819af0aefa2321f1474db89c`).
-- Part 2 code commit: `9251efe226b40a9c819af0aefa2321f1474db89c` (`bench/libraries/time_libraries.py` and timed adapter paths).
-- Machine model: `Mac16,12` (CPU: `Apple M4`), 10 logical cores (`os.cpu_count()`), architecture `arm64`.
-- OS: `macOS-27.2.1-arm64-arm-64bit-Mach-O` (ProductName: macOS, ProductVersion: 27.2.1, BuildVersion: 26B131).
+Both parts ran on 2026-12-31 at commit
+`e510211e07dcc471543263336f0362adc4ae2927` (#279).
+
+- Machine: Mac16,12, Apple M4, 10 logical cores, arm64.
+- OS: `macOS-27.2.1-arm64-arm-64bit-Mach-O`.
 - Limits per child in part 2: wall 60 s, CPU (`RLIMIT_CPU`) 60 s, resident memory 1500 MiB.
 
 | Package / engine | Version |
 | --- | --- |
 | Python (all five environments) | pdfacts: 3.13.5, pdfplumber: 3.13.5, pymupdf: 3.13.5, pypdf: 3.13.5, pypdfium2: 3.13.5 |
-| pdfacts (built from the checkout of #200's branch) | 0.3.0 |
+| pdfacts (built from the measured commit) | 0.8.0.dev0 |
 | PDFium in pdfacts / pypdfium2 | 161.0.8216.0 / 161.0.8216.0@sourcebuild-toolchained |
 | pikepdf / QPDF in pdfacts | 10.19.0 / 12.4.4 |
 | pypdfium2 package | 5.16.0 |
@@ -41,37 +39,33 @@ bring along is recorded in `receipt.json` and `time_receipt.json`. PyMuPDF is
 imported only inside its own `bench/` environment (`adapters/pymupdf_.py`); it
 is not a dependency of pdfacts.
 
-## Load (`uptime`) before and after each run, and the idle-machine deviation
+## Machine load and the start bound
 
-**This run's part 2 was made on a shared, loaded machine, contrary to issue
-#200's requirement of an idle one** ("Part 2: time and memory, on real files ...
-on an idle machine"). Other work ran on the host during the measurements: the
-1-minute load average was 2.79 before part 2's overall run and 3.70 after it
-on a 10-logical-core machine, and moved between 2.17 and 3.70 across its three
-tasks (table below, copied verbatim from the receipts). Part 1 also ran up to
-four child processes at a time on that same shared machine.
+The start bound was a one-minute load average below 1.0. The host's
+32 other containers were stopped. The wrapper waited 24 minutes and
+part 1 started at 0.96, below the bound.
 
-The numbers above and in part 2's tables are therefore kept and reported as
-measured on that shared, loaded machine, not presented as idle-machine
-benchmarks. Competing load can shift CPU times and ratios (part 2 times are
-per-process user+system CPU of each child, which competing processes do not
-add to directly, but scheduling and cache contention on a loaded host affect
-timings, and peak RSS of a child is its own resident set, not host-wide
-memory). Decision of the maintainer's coordinator on 2026-12-24: **keep this
-run's results**, stating this deviation plainly, and **plan a rerun on an idle
-machine before the 1.0 release** (as #200 itself also schedules: "It is run
-again after #198 and #199 and before 1.0"). No rerun is made now while the
-machine is not idle.
+**Part 2 exceeded the start bound.** Timing began at 1.38 just after
+installing five fresh environments. On 10 logical cores, the load
+averages in the part 2 samples ranged from 1.25 to 1.95 across all
+three windows. The one-minute readings ranged from 1.38 to 1.95.
+Part 2 ran one child at a time. A busy child alone accounts for about
+one unit of load. These boundary samples do not establish continuous
+idle conditions. Scheduling and cache contention can affect the timings.
 
-The recorded `uptime` lines, unchanged from the receipts:
+**On 2026-12-31 the maintainer decided to keep these measurements**
+despite the deviation from #200's idle-machine requirement.
 
-| Run | `uptime` before | `uptime` after |
+The run log supplies the part 1 boundaries (the second is the start of
+part 2 setup). The timing receipt supplies the remaining `uptime` lines.
+
+| Run | Before | After |
 | --- | --- | --- |
-| Part 1 (`ask_libraries.py`) | `2:46  up  7:33, 1 user, load averages: 2.28 2.70 3.85` | `2:46  up  7:33, 1 user, load averages: 2.42 2.72 3.86` |
-| Part 2 overall (after env installs) | `2:48  up  7:35, 1 user, load averages: 2.79 2.71 3.68` | `3:26  up  8:13, 1 user, load averages: 3.70 3.65 3.49` |
-| Part 2: open and count pages | `2:48  up  7:35, 1 user, load averages: 2.79 2.71 3.68` | `2:54  up  7:41, 1 user, load averages: 2.17 2.81 3.46` |
-| Part 2: words of all pages with their boxes | `2:54  up  7:41, 1 user, load averages: 2.17 2.81 3.46` | `3:18  up  8:05, 1 user, load averages: 3.53 3.37 3.42` |
-| Part 2: the form fields | `3:18  up  8:05, 1 user, load averages: 3.53 3.37 3.42` | `3:26  up  8:13, 1 user, load averages: 3.70 3.65 3.49` |
+| Part 1 | `19:47  up 8 days, 34 mins, 1 user, load averages: 0.96 1.17 1.22` | `19:47  up 8 days, 34 mins, 1 user, load averages: 1.41 1.26 1.25` |
+| Part 2 overall | `19:47  up 8 days, 34 mins, 1 user, load averages: 1.38 1.25 1.25` | `20:21  up 8 days,  1:08, 1 user, load averages: 1.95 1.85 1.70` |
+| open and count pages | `19:47  up 8 days, 34 mins, 1 user, load averages: 1.38 1.25 1.25` | `19:53  up 8 days, 40 mins, 1 user, load averages: 1.59 1.53 1.38` |
+| words of all pages with their boxes | `19:53  up 8 days, 40 mins, 1 user, load averages: 1.59 1.53 1.38` | `20:14  up 8 days,  1:01, 1 user, load averages: 1.64 1.70 1.60` |
+| the form fields | `20:14  up 8 days,  1:01, 1 user, load averages: 1.64 1.70 1.60` | `20:21  up 8 days,  1:08, 1 user, load averages: 1.95 1.85 1.70` |
 
 Part 1 ran with its own runner (up to 4 child processes at a time for the 168
 case/column questions). Part 2 ran strictly **one child process at a time**, in
@@ -103,10 +97,9 @@ uv run python bench/libraries/time_libraries.py --table
 uv run pytest tests/test_ask_libraries.py tests/test_time_libraries.py
 ```
 
-`fetch.py` flags used for this run: `--from DIR --verify-only` (copy matching
-local files after hash check without downloading). The full part 2 run took
-2271.58 s wall in total (`open-pages` 371.08 s, `words-boxes`
-1421.44 s, `fields` 479.02 s), plus environment installs.
+Part 2 took 2035.99 s wall after environment installation. The task
+intervals were 356.88 s for `open-pages`, 1278.28 s for `words-boxes`
+and 400.76 s for `fields`.
 
 Receipts are written to `bench/out/libraries/receipt.json` (part 1) and
 `bench/out/libraries/time_receipt.json` (part 2), with each part 2 child
@@ -241,12 +234,7 @@ through its environment (`PDF_PASSWORD`), never written to a receipt.
   one child at a time. The runner sets `PYTHONHASHSEED` to `0` in each child's
   environment dictionary, **but the child runs `python -E -s` and `-E` ignores
   `PYTHONHASHSEED`**, so `PYTHONHASHSEED` was not in effect in the measured run:
-  Python hash randomization was on in every child
-  (`sys.flags.hash_randomization == 1`, and `hash("test")` differs between
-  children). Verified after the run with
-  `PYTHONHASHSEED=0 uv run --no-project python -E -s -c 'import sys;print(sys.flags.hash_randomization,hash("test"))'`,
-  which printed `1 -7447989703452797958` on one run and
-  `1 7120005503276357688` on the next.
+  Python used its default hash randomization.
 - **Five rounds per cell, no rounds cut.** Per cell the reported time is the
   fastest CPU time of its 5 rounds and the reported peak RSS is the largest
   peak RSS of its 5 rounds.
@@ -286,15 +274,15 @@ through its environment (`PDF_PASSWORD`), never written to a receipt.
 
 ### open and count pages
 
-Common files in every ratio: 170 of 171. Median of pdfacts on them: 0.0952 s.
+Common files in every ratio: 170 of 171. Median of pdfacts on them: 0.1024 s.
 
 | Column | ok | failed | median s | p90 s | ratio vs pdfacts | median items | median RSS MiB | slowest file (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| pdfacts | 170 | 1 | 0.0952 | 0.1046 | 1.00 | 4 | 43.8 | test-pr6531-2.pdf (0.1264) |
-| pypdfium2 | 171 | 0 | 0.0371 | 0.0379 | 0.39 | 3 | 28.8 | tagged-usgs-sir20265038.pdf (0.0416) |
-| pypdf | 170 | 1 | 0.0597 | 0.0676 | 0.63 | 4 | 39.0 | tagged-usgs-sir20265038.pdf (0.0910) |
-| pdfplumber | 170 | 1 | 0.0629 | 0.0758 | 0.66 | 4 | 39.3 | 04_Steuererklaerung_ESt1A_2025.pdf (0.1394) |
-| PyMuPDF | 170 | 1 | 0.0675 | 0.0687 | 0.71 | 4 | 56.0 | test-pr6531-2.pdf (0.0896) |
+| pdfacts | 170 | 1 | 0.1024 | 0.1117 | 1.00 | 4 | 46.5 | tagged-usgs-sir20265038.pdf (0.1317) |
+| pypdfium2 | 171 | 0 | 0.0344 | 0.0350 | 0.34 | 3 | 28.7 | test-pr6531-2.pdf (0.0380) |
+| pypdf | 170 | 1 | 0.0553 | 0.0632 | 0.54 | 4 | 38.8 | tagged-usgs-sir20265038.pdf (0.0872) |
+| pdfplumber | 170 | 1 | 0.0586 | 0.0710 | 0.57 | 4 | 39.3 | 04_Steuererklaerung_ESt1A_2025.pdf (0.1350) |
+| PyMuPDF | 170 | 1 | 0.0626 | 0.0635 | 0.61 | 4 | 56.0 | test-pr6531-2.pdf (0.0854) |
 
 Files not read (error type names):
 
@@ -305,37 +293,37 @@ Files not read (error type names):
 
 ### words of all pages with their boxes
 
-Common files in every ratio: 165 of 171. Median of pdfacts V1 on them: 0.1850 s.
+Common files in every ratio: 166 of 171. Median of pdfacts V1 on them: 0.1983 s.
 
 | Column | ok | failed | median s | p90 s | ratio vs pdfacts V1 | median items | median RSS MiB | slowest file (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| pdfacts V1 | 170 | 1 | 0.1824 | 0.6092 | 1.00 | 931 | 53.6 | tagged-nist-sp800-57.pdf (6.7274) |
-| pdfacts V2 | 165 | 6 | 0.1568 | 0.4899 | 0.85 | 951 | 54.5 | tagged-nist-sp800-57.pdf (4.3817) |
-| pdfacts V3 | 165 | 6 | 0.1580 | 0.4924 | 0.85 | 953 | 54.5 | tagged-nist-sp800-57.pdf (4.4589) |
+| pdfacts V1 | 170 | 1 | 0.1954 | 0.6343 | 1.00 | 931 | 57.8 | tagged-nist-sp800-57.pdf (6.5624) |
+| pdfacts V2 | 166 | 5 | 0.1666 | 0.4588 | 0.84 | 964 | 58.1 | tagged-nist-sp800-57.pdf (3.8209) |
+| pdfacts V3 | 166 | 5 | 0.1660 | 0.4611 | 0.84 | 964 | 58.1 | tagged-nist-sp800-57.pdf (3.8707) |
 | pypdfium2 | no interface | — | — | — | — | — | — | — |
 | pypdf | no interface | — | — | — | — | — | — | — |
-| pdfplumber | 170 | 1 | 0.1804 | 0.7697 | 1.02 | 938 | 55.7 | tagged-nist-sp800-57.pdf (8.2475) |
-| PyMuPDF | 170 | 1 | 0.0875 | 0.1480 | 0.48 | 931 | 58.8 | tagged-nist-sp800-57.pdf (0.9042) |
+| pdfplumber | 170 | 1 | 0.1765 | 0.7543 | 0.95 | 938 | 55.1 | tagged-nist-sp800-57.pdf (8.0707) |
+| PyMuPDF | 170 | 1 | 0.0827 | 0.1420 | 0.42 | 931 | 58.8 | tagged-nist-sp800-57.pdf (0.8728) |
 
 Files not read (error type names):
 
 - **pdfacts V1**: test-encrypted-attachment.pdf (PasswordRequiredError)
-- **pdfacts V2**: cjk-nonembedded.pdf (Failed), cjk-vertical-fallback.pdf (Failed), cjk-vertical-selection.pdf (Failed), cjk-vertical.pdf (Failed), slides-ntrs-19940019140.pdf (Failed), test-encrypted-attachment.pdf (PasswordRequiredError)
-- **pdfacts V3**: cjk-nonembedded.pdf (Failed), cjk-vertical-fallback.pdf (Failed), cjk-vertical-selection.pdf (Failed), cjk-vertical.pdf (Failed), slides-ntrs-19940019140.pdf (Failed), test-encrypted-attachment.pdf (PasswordRequiredError)
+- **pdfacts V2**: cjk-nonembedded.pdf (Failed), cjk-vertical-fallback.pdf (Failed), cjk-vertical-selection.pdf (Failed), cjk-vertical.pdf (Failed), test-encrypted-attachment.pdf (PasswordRequiredError)
+- **pdfacts V3**: cjk-nonembedded.pdf (Failed), cjk-vertical-fallback.pdf (Failed), cjk-vertical-selection.pdf (Failed), cjk-vertical.pdf (Failed), test-encrypted-attachment.pdf (PasswordRequiredError)
 - **pdfplumber**: test-encrypted-attachment.pdf (PdfminerException)
 - **PyMuPDF**: test-encrypted-attachment.pdf (NeedsPassword)
 
 ### the form fields
 
-Common files in every ratio: 170 of 171. Median of pdfacts on them: 0.1080 s.
+Common files in every ratio: 170 of 171. Median of pdfacts on them: 0.1085 s.
 
 | Column | ok | failed | median s | p90 s | ratio vs pdfacts | median items | median RSS MiB | slowest file (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| pdfacts | 170 | 1 | 0.1080 | 0.1436 | 1.00 | 0 | 44.1 | 12_Sozialhilfe_SGBXII_Antrag.pdf (0.2429) |
-| pypdfium2* | 171 | 0 | 0.0513 | 0.0671 | 0.48 | 0 | 33.3 | tagged-nist-sp800-57.pdf (0.1235) |
-| pypdf | 170 | 1 | 0.0620 | 0.0796 | 0.57 | 0 | 39.3 | 90_Buergergeld_AnlageEKS_Selbststaendige.pdf (0.1121) |
-| pdfplumber* | 170 | 1 | 0.0692 | 0.1332 | 0.64 | 0 | 39.6 | tagged-usgs-sir20265038.pdf (0.4074) |
-| PyMuPDF | 170 | 1 | 0.0719 | 0.1006 | 0.67 | 0 | 57.1 | 12_Sozialhilfe_SGBXII_Antrag.pdf (0.3865) |
+| pdfacts | 170 | 1 | 0.1085 | 0.1271 | 1.00 | 0 | 47.2 | test-pr6531-2.pdf (0.1506) |
+| pypdfium2* | 171 | 0 | 0.0468 | 0.0592 | 0.43 | 0 | 33.1 | tagged-nist-sp800-57.pdf (0.1173) |
+| pypdf | 170 | 1 | 0.0581 | 0.0741 | 0.54 | 0 | 39.2 | 97_Rente_Rentenantrag_R0100.pdf (0.1116) |
+| pdfplumber* | 170 | 1 | 0.0658 | 0.1288 | 0.61 | 0 | 39.6 | tagged-nist-sp800-57.pdf (0.3996) |
+| PyMuPDF | 170 | 1 | 0.0666 | 0.0957 | 0.61 | 0 | 56.9 | 12_Sozialhilfe_SGBXII_Antrag.pdf (0.3698) |
 
 Files not read (error type names):
 
@@ -350,15 +338,15 @@ Read the columns of these tables carefully: `ok` and `median s`/`p90 s`/`median 
 
 `common_median_time` and `ratio` are **computed when tables are built** from the per-file `columns` stored in `time_receipt.json` (`summarize_task` / `table_for_task`, which `time_libraries.py --table` calls): they are **not stored in `time_receipt.json`** (it contains 0 lines with `common_median_time`). Recomputed from `time_receipt.json` (rounded to 4 decimals as in the tables above), the common-set medians are:
 
-| Column | open-pages common s (170 files) | words-boxes common s (165 files) | fields common s (170 files) |
+| Column | open-pages common s (170 files) | words-boxes common s (166 files) | fields common s (170 files) |
 | --- | --- | --- | --- |
-| pdfacts / pdfacts V1 | 0.0952 | 0.1850 | 0.1080 |
-| pdfacts V2 | — | 0.1568 | — |
-| pdfacts V3 | — | 0.1580 | — |
-| pypdfium2 | 0.0371 | no interface | 0.0513 |
-| pypdf | 0.0597 | no interface | 0.0620 |
-| pdfplumber | 0.0629 | 0.1892 | 0.0692 |
-| PyMuPDF | 0.0675 | 0.0884 | 0.0719 |
+| pdfacts / pdfacts V1 | 0.1024 | 0.1983 | 0.1085 |
+| pdfacts V2 | — | 0.1666 | — |
+| pdfacts V3 | — | 0.1660 | — |
+| pypdfium2 | 0.0344 | no interface | 0.0468 |
+| pypdf | 0.0553 | no interface | 0.0581 |
+| pdfplumber | 0.0586 | 0.1888 | 0.0658 |
+| PyMuPDF | 0.0626 | 0.0834 | 0.0666 |
 
 ### What each task computes
 
@@ -379,15 +367,13 @@ Note above all that `pdfacts.open` opens **both** of pdfacts's engines: as
 `docs/architecture.md` states, "Every document is opened by both engines" (PDFium
 and QPDF), and `open()` also classifies input and checks EOF. `pypdfium2` and
 PyMuPDF open one C engine; `pypdf` and `pdfplumber` open one pure-Python reader.
-Because interpreter startup and library import are inside every child's CPU
-time, the medians of this task are close to import cost and must not be read as
-a pure page-parse benchmark. On the 170 common files of the open task, every offering column gave the same page count for each file (0 files disagree). (For open-pages `median items`
-on each column's own ok files is rounded to whole pages, so an even-size ok set
-whose median is 3.5 displays as 4.)
+The times include interpreter startup and imports. All five columns agreed
+on the page count of each of the 170 common files. The median was 3.5 pages
+on that set. The table rounds the median over each column's successful
+files to whole pages.
 
 **Words of all pages with their boxes (`words-boxes`)** — pdfacts V1, V2, V3 are
-separate columns; two libraries have `no interface` here even though both had
-`right` on part 1's word-string cases:
+separate columns. The word-string cases in part 1 do not require boxes.
 
 | Column | What the timed child does | Boxes and grouping |
 | --- | --- | --- |
@@ -409,12 +395,11 @@ Three consequences matter when reading the words tables:
   `Failed` where `pdfacts.words` returns `Unknown` for a page — so a page
   whose words are `Unknown` makes that file failed for that pdfacts column
   rather than silently returning fewer words. That is what the `Failed`
-  entries on the five `cjk-*` / slides files of pdfacts V2 and V3 are: V2/V3
-  read words from content tokens and leave them unknown where their text
-  rules cannot read the font/text, while `V1` reads PDFium's text page.
+  entries on the four `cjk-*` files of pdfacts V2 and V3 indicate.
 - The table's `median items` is rounded to an integer (`:.0f`) over each
   column's own ok files. More comparable: median word counts on the shared
-  `common files` (165 files) are pdfacts V1 951, pdfacts V2 951, pdfacts V3 953, pdfplumber 962, PyMuPDF 943 — close in
+  `common files` (166 files) are pdfacts V1 963.5, pdfacts V2 963.5,
+  pdfacts V3 964.5, pdfplumber 969 and PyMuPDF 948 — close in
   magnitude here, though still not one shared definition of "word". For one
   concrete example, part 1's table above shows PDFium-based V1 and pypdfium2
   giving `wrong` on letters drawn twice at one place where V2, V3, pypdf,
@@ -431,9 +416,8 @@ field-tree dict entries, or widget annotations):
 | pdfplumber* | `page.annots` `data` dictionaries with `/Subtype` `/Widget` on `pdf.pages`, opened with `raise_unicode_errors=False` (`low level`) | **widget annotations** from pdfplumber's `annots` objects (part 1's documented object-dict route; pdfplumber/`PDFDocument` has no `get_fields` method). Default `raise_unicode_errors` is `True`; setting it to `False` stops one undecodable annotation `/T` or `/Contents` string from raising out of `page.annots` (measured in smoke on a form). |
 | PyMuPDF | `Page.widgets()` for every page of the document (`low level` false — public method) | **widget annotations** yielded by PyMuPDF's `Page.widgets()` generator; adapter counts the yielded `Widget` objects without reading each widget's `.field_value`. |
 
-The median items in the fields table are `0` on each column's own ok files:
-more than half of the 171 corpus files have no form fields (median over the
-170 common files is also 0). On the 83 common files where
+The median count is zero for each column on its successful files and
+on the 170 common files. On the 83 common files where
 pdfacts's count is above 0, median counts on that same set of files
 are: pdfacts 55, pypdfium2 63, pypdf 58, pdfplumber 63, PyMuPDF 63 (a column counting fewer fields can still have 0 on some of them). Nor do the calls materialize the same Python objects:
 `get_fields()` builds a dict of `Field` objects and `pdfacts.fields()` returns
@@ -443,38 +427,22 @@ times measure exactly those calls, not a common internal representation.
 
 ### When another library is a better choice
 
-Claim only what these two tables show. Numbers below come from the part 2 tables above.
-
-- **Page count / metadata only, and you want minimum process overhead**: the
-  open task's medians include Python startup and imports. Here pypdfium2's
-  median open is 0.0371 s (ratio 0.39, median RSS 28.8 MiB)
-  against pdfacts's 0.0952 s (ratio 1.00, median RSS 43.8 MiB);
-  pypdf, pdfplumber and PyMuPDF sit at ratios 0.63, 0.66 and 0.71.
-  pypdfium2 also opened `test-encrypted-attachment.pdf` for its page count
-  where pdfacts, pypdf, pdfplumber and PyMuPDF reported a password-required
-  error type (see the failure lists under the tables). On the part 1
-  constructed page-size case, pdfacts and pypdf gave `right`, PyMuPDF `right`,
-  pdfplumber `right*` and pypdfium2 `no interface` for `/UserUnit`.
-- **Words with boxes**: PyMuPDF's default word call has the lowest median here
-  (0.0875 s, ratio 0.48, slowest file 0.9042 s vs pdfplumber's 8.2475 s
-  on tagged-nist-sp800-57.pdf), with a higher median RSS than pdfacts
-  or pdfplumber (58.8 MiB vs pdfacts V1 53.6 MiB and pdfplumber 55.7 MiB).
-  pdfplumber's median time is close to pdfacts V1's on common files (ratio 1.02 vs 1.00)
-  and pdfplumber reads **five more files** than pdfacts V2/V3 (170 vs 165 ok,
-  170 - 165 = 5). Choose by what words mean in your pipeline: pdfacts V2/V3 fail
-  on those five files (`cjk-nonembedded.pdf`, `cjk-vertical-fallback.pdf`,
-  `cjk-vertical-selection.pdf`, `cjk-vertical.pdf`, `slides-ntrs-19940019140.pdf`,
-  `Failed` on `Unknown` words) which pdfplumber and pdfacts V1 both read, V1 and V2 leave out
-  turned words (`absent` in part 1) where V3 and PyMuPDF give `right`, and
-  pdfplumber's and PyMuPDF's grouping rules differ from pdfacts's (above).
-- **Form fields**: on field values and widget facts part 1 gives pdfacts `right`
-  without an asterisk on all four field cases, while pypdfium2 gives `no
-  interface` for export options and several libraries need `low level` object
-  or C-API reads. For counting what the fields columns count, the fields table's ratios are
-  pypdfium2 0.48, pypdf 0.57, pdfplumber 0.64, PyMuPDF 0.67 against pdfacts (0.1080 s),
-  but most of those columns count widget annotations rather than terminal
-  fields (above), and pypdf's `get_fields()` counts dict entries. `pypdfium2`'s
-  field count also includes `init_forms()`.
+- **Counting pages.** pypdfium2 had the lowest median CPU time
+  (0.0344 s, ratio 0.34) and median RSS (28.7 MiB). For pdfacts the
+  medians were 0.1024 s and 46.5 MiB. Only pypdfium2 counted pages in
+  `test-encrypted-attachment.pdf`. If displayed page dimensions also
+  matter, its adapter had no interface for `/UserUnit` in part 1.
+- **Words with boxes.** PyMuPDF had the lowest median CPU time
+  (0.0827 s, ratio 0.42) and highest median RSS (58.8 MiB).
+  pdfplumber had the lowest median RSS (55.1 MiB). Both read 170 files,
+  as did pdfacts V1. V2 and V3 each read 166, missing four additional
+  files listed above. V1 and V2 omit turned words in part 1, where
+  V3 and PyMuPDF give the constructed answers.
+- **Form fields.** For counting widgets, pypdfium2 had the lowest
+  median CPU time (0.0468 s, ratio 0.43), including `init_forms()`.
+  pdfacts took 0.1085 s at the median to read terminal fields. On the
+  four constructed form cases pdfacts gave four direct correct answers.
+  pypdfium2 had no interface for the export options.
 - **Cases where part 1 limits pdfacts**: pdfacts has `no interface` for the CMYK
   components set with `k` (pypdf, pdfplumber and PyMuPDF answer that case),
   V1 and V2 omit turned words, and V1 miscounts the word drawn twice at one
