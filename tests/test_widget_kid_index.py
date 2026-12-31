@@ -111,11 +111,11 @@ def twice_kids_file() -> bytes:
     )
 
 
-def two_parents_file() -> bytes:
+def two_parents_file(roots=b"8 0 R 9 0 R") -> bytes:
     """Two fields claim the widget through their /Kids."""
     return build(
         {
-            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 9 0 R] >> >>",
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [" + roots + b"] >> >>",
             2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
             4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >>"
             b" /Annots [6 0 R] >>",
@@ -249,7 +249,7 @@ def _fields_not_an_array_file():
 
 
 def _field_not_listed_file():
-    """The field 8 is not in /Fields; another field's /Kids names widget 6."""
+    """The field 8 is not in /Fields; another field's /Kids names widget 7."""
     return build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] >> >>",
@@ -272,7 +272,6 @@ def _field_not_listed_file():
         _empty_fields_file,
         _no_fields_file,
         _fields_not_an_array_file,
-        _field_not_listed_file,
     ],
 )
 def test_a_field_outside_the_field_tree_keeps_its_kid_index(file_builder):
@@ -286,3 +285,64 @@ def test_a_field_outside_the_field_tree_keeps_its_kid_index(file_builder):
     assert [w.export_value for w in ordered] == ["A", "B"]
     for widget_ in widgets:
         assert isinstance(widget_.field, p.Field)
+
+
+@pytest.mark.parametrize("roots", [(9,), (8, 9), (9, 8), (8,), ()])
+@pytest.mark.parametrize("fields_first", [True, False])
+def test_observed_owners(roots, fields_first):
+    data = two_parents_file(b" ".join(b"%d 0 R" % n for n in roots))
+    with p.open(data) as doc:
+        for _ in range(2):
+            if fields_first:
+                fields = p.fields(doc)
+            (w,) = p.widgets(doc, 0)
+            if not fields_first:
+                fields = p.fields(doc)
+            assert tuple(f.ref.object_number for f in fields) == roots
+            assert w.ref.object_number == 6
+            if 9 in roots:
+                assert all(isinstance(f.kid_count, Unknown) for f in fields)
+                if 8 in roots:
+                    assert w.field == fields[roots.index(8)]
+                    assert isinstance(w.kid_index, Unknown)
+                    assert isinstance(w.export_value, Unknown)
+                else:
+                    assert isinstance(w.field, Unknown)
+                    assert w.field.reason == UnknownReason.INVALID
+                    assert w.field == w.kid_index == w.export_value
+            else:
+                assert w.field.ref.object_number == 8
+                assert w.field.in_form == bool(roots)
+                assert (w.kid_index, w.export_value, w.field.kid_count) == (0, "A", 1)
+                if roots:
+                    assert w.field == fields[0]
+
+
+def test_distinct_owners_can_share_positions_across_pages():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>",
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Annots [6 0 R 10 0 R] >>",
+            5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Annots [7 0 R] >>",
+            6: widget(b"/Parent 8 0 R"),
+            7: widget(b"/Parent 8 0 R").replace(b"/P 4", b"/P 5"),
+            10: widget(b"/Parent 9 0 R"),
+            8: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(B) (A)] /Kids [7 0 R 6 0 R] >>",
+            9: b"<< /T (p) /FT /Btn /Ff 32768 /Opt [(B)] /Kids [10 0 R] >>",
+        },
+        1,
+    )
+    with p.open(data) as doc:
+        (seven,) = p.widgets(doc, 1)
+        six, ten = p.widgets(doc, 0)
+        assert [
+            (w.field.ref.object_number, w.kid_index, w.export_value) for w in (six, seven, ten)
+        ] == [(8, 1, "A"), (8, 0, "B"), (9, 0, "B")]
+
+
+def test_only_the_competing_child_loses_its_link():
+    six, seven = widgets_of(_field_not_listed_file())
+    assert (six.field.ref.object_number, six.kid_index, six.export_value) == (8, 0, "A")
+    assert isinstance(seven.field, Unknown)
+    assert seven.field == seven.kid_index == seven.export_value

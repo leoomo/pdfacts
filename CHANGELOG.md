@@ -4,6 +4,12 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+- When the field tree assigns a widget to a different known owner than
+  its unlisted `/Parent`, the widget's field, child index and export value
+  now give `Unknown` with reason `invalid-in-file` (#666).
+
 ## 0.6.0 (2026-12-31)
 
 Read how many entries a field's `/Kids` holds, so that a caller can prove

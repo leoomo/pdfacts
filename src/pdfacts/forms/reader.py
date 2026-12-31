@@ -451,6 +451,21 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
     if node_index is not None and nodes.tree.nodes[node_index].kids is None:
         unknown = _unreadable("the field tree is deeper than 32 levels here")
         return unknown, unknown, unknown
+    # A local /Parent outside the tree may still list the widget once.
+    # Reject only a competing owner whose indirect identity is known.
+    if terminal == 1 and node_index is None and head.object_number is not None:
+        key = (entry.annotation.object_number, entry.annotation.generation)
+        widget_index = nodes.by_object.get(key)
+        if widget_index is not None:
+            parent = nodes.tree.nodes[widget_index].parent
+            if parent is not None:
+                owner = nodes.tree.nodes[parent].entry
+                if owner.object_number is not None and (owner.object_number, owner.generation) != (
+                    head.object_number,
+                    head.generation,
+                ):
+                    unknown = _invalid("the field tree and /Parent name different widget owners")
+                    return unknown, unknown, unknown
     # The link.
     if not _link_holds(entry, terminal, nodes, node_index):
         unknown = _invalid("the /Parent of the widget does not list it")
