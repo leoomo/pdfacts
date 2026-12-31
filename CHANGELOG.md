@@ -1,8 +1,17 @@
 # Changelog
 
 Every change to the public interface or to a convention is recorded here.
-Versions are 0.x until the first consumer has switched; until then a change
-may break callers.
+Before 1.0 the interface may change in ways that break callers.
+From 1.0 onward a breaking change requires a new major version.
+
+## Unreleased
+
+- Align the binding edit-session error rows and session description with
+  the implemented calls and dispatch order (maintainer consent 2026-12-31,
+  #668). Runtime behaviour is unchanged.
+- M6 integration completed on 0.6.0 (#106). Earlier release plans linking
+  the switch to 1.0 are historical. The 1.0 decision remains separate.
+  Clarify form editing, font choices and the service limits example.
 
 ## 0.6.0 (2026-12-31)
 

@@ -226,7 +226,7 @@ box holds its glyphs' boxes, a line's its words' boxes ("Word and line
 boxes").
 
 Reason: on the corpus, these rules give 97.6 % of the words and 92.8 % of
-the lines of the engine the first consumer uses now, 93.6 % of the lines that
+the lines of the engine the first consumer used at the time, 93.6 % of the lines that
 are upright as shown; the line breaks PDFium adds give 54.8 % of the lines,
 since PDFium joins the text of separate columns on one baseline into one
 line. A step back is no gap: an italic glyph's ink can reach past its
@@ -451,7 +451,7 @@ Reason: PDFium's text interface leaves out the white space after a label,
 which shapes the line it is on, and its advance boxes reach to the ink. The
 text probe of M4b measured the second rule set's glyphs against the first's
 (`ROADMAP.md`); the box scaled to span one size is the approach of the engine
-the first consumer uses, measured, not copied (`docs/provenance.md`).
+the first consumer used at the time, measured, not copied (`docs/provenance.md`).
 
 ## Appearance streams
 
@@ -1892,8 +1892,8 @@ What each entry raises (measured, 2026-10-06):
 | `open()` | `TypeError` for `data` that is not `bytes`, a `password` that is not a string or None, `limits` that are not `Limits` or None; `ValueError` for a password holding a NUL or not writable as UTF-8; `EmptyInputError`, `NotPdfError`, `DamagedFileError`, `PasswordRequiredError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`; `LimitUncheckedError` for `max_objects` and `max_forms_per_page` where they cannot be checked; `EngineError` otherwise, for example for a security handler PDFium does not support |
 | `recover()` | the argument errors of `open()`; `EmptyInputError`, `NotPdfError`, `PasswordRequiredError`; `RecoveryFailedError` where QPDF cannot rebuild the file or the result fails a check, never `DamagedFileError`; `LimitExceededError` for `max_bytes`, `max_pages`, `max_objects`, `deadline_seconds`; `EngineError` |
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
-| `EditSession()`, `add()` | `TypeError` for `data` that is not `bytes`, and for an operation that is neither a `Rewrite` nor a `Decrypt` |
-| `EditSession.apply()` | with a `Rewrite`, or without an operation, every error of `recover()`; with a `Decrypt`, every error of `decrypt()` |
+| `EditSession(data, *, password=None)`, `add(operation)` | `TypeError` for non-bytes data, a positional password or another invalid call shape. `add` accepts `Rewrite`, `Decrypt`, `Fill` and `FlattenForms`, otherwise raises `TypeError`. |
+| `EditSession.apply(*, limits=None)` | `TypeError` for invalid call shape or password or limits type, `ValueError` for invalid password content. Then `EmptyInputError`, `LimitExceededError` for `max_bytes`, or `NotPdfError` for a missing header. Flattening takes precedence over filling. Both retain opening, reading and limit errors. Conflicts, unsupported operations within the selected family and verification failures raise `FlattenFailedError` or `FillFailedError` respectively. Otherwise an empty or rewrite-only session has the errors of `recover()`, and decryption those of `decrypt()` plus rebuild errors when combined with `Rewrite` (see below). |
 | `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_script_bytes` no `int`; `ValueError` for a negative `max_script_bytes`; the errors of `inspect()` |
@@ -2076,15 +2076,23 @@ it rebuild the table, and the file counts as damaged.
 
 ## The edit session
 
-`EditSession(data, password=None)` collects operations and `apply()` applies
-them to the input in one step and checks the written file
-(`docs/architecture.md`, rules 3 and 4). `Rewrite` is what `recover()` does
-and `Decrypt` what `decrypt()` does: the session runs the code of those
-functions, with their checks, errors and limits. An empty session is one
-`Rewrite`. Neither the order of the operations nor naming one twice changes
-the result.
+`EditSession(data, *, password=None)` requires bytes. The password is
+keyword-only. `add(operation)` returns the session and rejects unsupported
+operation types immediately. `apply(*, limits=None)` validates the password
+and limits, then checks for empty input, excess input bytes and a missing
+PDF header, in that order. This classification precedes conflict checks
+and does not require opening the document.
 
-A session with a `Decrypt` is decrypt(), a `Rewrite` beside it or not: an
+Any `FlattenForms` selects flattening first. Identical modes collapse.
+Conflicting modes or any other operation alongside flattening raise
+`FlattenFailedError`. Otherwise compatible `Fill` requests can mix. A fill
+with `Rewrite` or `Decrypt` raises `FillFailedError`. Both form families
+open and read the input and verify the new copy. See the sections below
+for the supported inputs and verification requirements.
+
+For sessions containing only rewrite and decryption operations, an empty
+session or rewrites alone use `recover()`. Any `Decrypt` selects the
+decryption path, with or without a `Rewrite`. An
 input that is not encrypted is `NotEncryptedError`. The `Rewrite` counts where
 `open()` refuses the input as damaged. Without it that is the session's
 `DamagedFileError`; with it the input is rebuilt first, as recover() rebuilds
@@ -5070,8 +5078,9 @@ in `[ [ 1 ] (a) ] TJ`; nor does an array left open, which both engines read to
 the end. A known gap remains where QPDF reads more than PDFium: a hex string
 holding a byte that is not a hexadecimal digit is ended there by QPDF and read
 on by PDFium to its `>` or the end of the stream, so that `<41 / /Fx Do` counts
-a form PDFium does not draw (measured, #297). The separate case where QPDF
-reaches its parser error limit is tracked in #311.
+a form PDFium does not draw (measured, #297). Where QPDF stops at a parser
+limit with content unread, a set `max_forms_per_page` raises
+`LimitUncheckedError` (#311).
 
 The numbers are passed in by the caller. The library has no built-in defaults.
 

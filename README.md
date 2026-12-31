@@ -858,23 +858,35 @@ limits = pdfacts.Limits(
     max_items_per_page=50_000,
     max_forms_per_page=5_000,
     deadline_seconds=180,
+    # Illustrative service choices, separate from the six measured settings.
+    max_render_pixels=8_000_000,
+    max_content_bytes_per_page=16 * 2**20,
 )
 with pdfacts.open(data, limits=limits) as document:
     for page in document.pages:
         print(page.index)
 ```
 
-A file that goes beyond one raises `LimitExceededError`, when it is opened or
-when the page that goes beyond is read. A page whose forms cannot be counted
-raises `LimitUncheckedError`. The values are
-well above what the project's two corpora need; "Limits" in
-[docs/conventions.md](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)
-has the numbers.
+The first six settings come from the historical corpus measurement in
+[Limits](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#limits).
+Choose the last two for your workload. Accessing a page checks decoded
+content before PDFium loads it. The count includes page streams and visited
+forms, patterns, soft masks, Type 3 procedures and normal appearances.
+Calling `page.render()` also checks the pixels for the requested region and
+scale. A known excess raises `LimitExceededError`. A count that cannot be
+established, for example with damaged Flate content, raises
+`LimitUncheckedError` when the corresponding limit is set.
 
-Limits do not hold everything. A small file can still decode to much
-more memory than its size, and the deadline is looked at between steps, so it
-does not end one that runs. Read files from strangers in a process of its own,
-which is ended from outside beyond a time and a memory you choose
+For `widgets()`, `max_items_per_page` counts entries in `/Annots`. With
+`n` coincident visible widgets their `covered_by` tuples can hold
+`n * (n - 1) / 2` positions in total. There is no separate pair limit.
+
+Decoded content limits leave out images, font programs and object streams
+decoded at open. ASCII filters can decode whole streams, and parsed arrays
+can use much more memory than their input. Deadlines are cooperative and
+cannot stop a running engine call. Read untrusted files in a separate
+low-privilege process, enforce time and memory limits from outside it
+and discard partial results if it is stopped
 ([SECURITY.md](https://github.com/leoomo/pdfacts/blob/main/SECURITY.md)).
 
 ## Compared across platforms
