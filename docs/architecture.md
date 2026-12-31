@@ -216,7 +216,7 @@ A milestone builds only the parts of the skeleton that its own features call.
 | widget references | M2 | form reader |
 | references for other annotations | M5b | annotation reader |
 | content-stream interpretation for text, on QPDF's tokens: the walk of the content in `backends/qpdf.py`, the text state in `backends/content_text.py`, the fonts in `backends/fonts.py` with Adobe's data in `backends/adobe_fonts.py` | M4b | `glyphs()` with `TextRules.V2` (F2); `words()` and `lines()` with it (F3) |
-| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; a writer protocol is not built yet, as nothing calls it (AGENTS.md, "Build what is called") |
+| edit session | M5b | rewrite and decrypt, which exist as plain functions from M5a on; form filling and flattening use the `FormWriter` protocol since 0.4.0 |
 
 Version 0.4.0 includes form filling and flattening. They write a separate
 copy and refuse signed inputs. The [M5b design note](design/form-filling.md)
@@ -228,11 +228,11 @@ verification. It identifies which checks share a reader.
 
 ## Saving
 
-Not built yet; this is the rule a write feature that needs it will follow. A
-write backend will declare whether it supports incremental saving. QPDF
-rewrites the whole file. PDFium can save incrementally. A signed file keeps its
-signature only with an incremental save, so callers will have to be able to
-ask.
+The document layer delegates form writes and verification to the QPDF
+backend through `FormWriter` in `backends/protocols.py`. Its
+`incremental_save` flag is false. A form edit rewrites the whole file
+into a new copy. Reopen it for new references. Incremental saving remains
+future work.
 
 ## Planned features and the rules they rely on
 

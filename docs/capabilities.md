@@ -78,11 +78,11 @@ describe the requests tried. They do not classify every field in a file.
 
 ## Text round trips
 
-In 0.4.0 (#350), pdfacts builds a normal
-appearance for each text widget. QPDF saves it together with the field
-value and any checkbox changes. The implementation uses standard Latin
-fonts with known metrics. It does not embed fonts, ask a viewer to
-generate an appearance or rely on a substitute for a custom font.
+In the original #350 trial, pdfacts built a normal
+appearance for each text widget. QPDF saved it together with the field
+value and any checkbox changes. The default path used standard Latin
+fonts with known metrics and did not embed a font or rely on viewer
+generation. The explicit font trials below cover additional choices.
 
 On constructed files, PDFium with widgets enabled draws ink on both
 pages after setting and replacing text and none in the text interior
@@ -120,8 +120,12 @@ removal of the text commands. There were two selections of targets.
 These are overlapping trials of specific requests. In particular a
 refused batch says nothing about each field in isolation. Unembedded
 nonstandard fonts such as Roboto cannot establish glyph coverage from
-the name and widths alone. Embedded custom fonts, shaping and text
-outside the supported WinAnsi mapping need separate work.
+the name and widths alone. The default Latin path is limited to the supported WinAnsi mapping.
+An explicit supported static TrueType program can extend coverage with
+the fonts extra, subject to glyph availability and embedding permissions.
+Subsetting also requires permission. These choices do not provide general
+text shaping. See [Font selection checks](#font-selection-checks) and
+[Subset comparison](#subset-comparison).
 
 ## Font selection checks
 
@@ -2502,9 +2506,9 @@ platform) and a memory limit, and receipts are compared with
 `bench/gates/general_compare.py`; how to run it on the three platforms is
 in [bench/README.md](../bench/README.md#the-general-gate).
 
-What V1 leaves out beside V2 is tracked in
-[#211](https://github.com/leoomo/pdfacts/issues/211) and is not described
-here. The table below is written by `bench/gates/general_table.py` from the
+The [text conventions](conventions.md#glyphs-words-and-lines) document
+V1 and V2 differences for `/ActualText`, spaces and ligatures (#211).
+The table below is written by `bench/gates/general_table.py` from the
 manifest and the receipts of a run, so no number is copied by hand.
 
 <!-- general-corpus-table:start -->
