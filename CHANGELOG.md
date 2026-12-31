@@ -4,7 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
-## Unreleased
+## 0.6.0 (2026-12-31)
+
+Read how many entries a field's `/Kids` holds, so that a caller can prove
+it has found every widget of a field across pages. Existing facts do not
+change. Code that constructs a `Field` itself must pass the new argument.
+
+### Added
 
 - `Field.kid_count` gives the number of entries in the terminal field's
   `/Kids`, including widgets on no page. Callers constructing a `Field`
