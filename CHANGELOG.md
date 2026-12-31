@@ -9,7 +9,8 @@ From 1.0 onward a breaking change requires a new major version.
 ### Changed
 
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
-- Clarify the coordinate spaces of `AppearanceStream.bbox` and
+- Clarify the coordinate spaces of `AppearanceStream.bbox`,
+  `AnnotationAppearance.bbox`, `Path.written_line_width` and
   `Bitmap.display_region` (#679). The coordinates are unchanged.
 
 ## 0.7.0 (2026-12-31)
