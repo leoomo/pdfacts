@@ -118,6 +118,8 @@ def test_a_partial_overlap_is_listed():
     [
         ("hidden", b"/F 6"),
         ("no view", b"/F 36"),
+        ("hidden with NoZoom", b"/F 10"),
+        ("no view with NoRotate", b"/F 48"),
     ],
 )
 def test_hidden_and_no_view_annotations_do_not_count(label, flags):
@@ -458,3 +460,18 @@ def test_empty_state_name_leaves_selection_to_the_value(widget, value):
         else:
             assert cover.appearance is None
         assert widgets[0].covered_by == (2,)
+
+
+@pytest.mark.parametrize("flags", [b"/F 2", b"/F 32", b"/F 10", b"/F 48", b"/F 0", b"/F (2)"])
+def test_unreadable_later_rectangle(flags):
+    """Synthetic square at slot 2. Only readable Hidden or NoView excludes it."""
+    objects = _objects()
+    objects.update(square_annotation(b"[10 10 20]", flags=flags))
+    objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 80 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    for widget in widgets.values():
+        if flags in (b"/F 0", b"/F (2)"):
+            assert widget.covered_by.reason == UnknownReason.INVALID
+            assert ("flags" if flags == b"/F (2)" else "rectangle") in widget.covered_by.detail
+        else:
+            assert widget.covered_by == ()

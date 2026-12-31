@@ -8,6 +8,11 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Changed
 
+- `Widget.covered_by` skips a later entry whose readable flags set Hidden
+  or NoView before checking its rectangle. An unreadable rectangle on that
+  entry no longer makes coverage unknown. The maintainer approved this
+  convention clarification on 2026-12-31 (#675).
+
 - `Widget.covered_by` can return larger tuples because PDFium can supply
   missing artwork. An invalid or unmatched explicit normal state on a
   visible overlapping candidate gives `Unknown`. With forms initialised,
