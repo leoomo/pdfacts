@@ -776,12 +776,14 @@ def _coverage(annots, index):
         item = annots[slot]
         if not _is_dictionary(item):
             continue
-        subtype = _get(item, "/Subtype")
         flags = _flags(_get(item, "/F"), 0)
-        if not isinstance(subtype, pikepdf.Name) or not name_bytes(subtype) or _is_unknown(flags):
+        if _is_unknown(flags):
             return _unknown(INVALID)
         if flags & (2 | 32):  # Hidden or NoView
             continue
+        subtype = _get(item, "/Subtype")
+        if not isinstance(subtype, pikepdf.Name) or not name_bytes(subtype):
+            return _unknown(INVALID)
         box = _rect(item)
         if _is_unknown(box):
             return _unknown(INVALID)

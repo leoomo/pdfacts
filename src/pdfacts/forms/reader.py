@@ -386,6 +386,9 @@ def _covered_by(
                 entry = annotations.entries[later]
                 if not entry.dictionary:
                     continue
+                written = entry.unlisted_flags
+                if written is not None and 0 <= written < 2**32 and written & (_HIDDEN | _NO_VIEW):
+                    continue
                 if isinstance(entry.subtype, str):
                     covered[position] = Unknown(
                         _INVALID,

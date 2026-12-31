@@ -841,6 +841,10 @@ class QpdfDocument:
             subtypes: dict = {}
             for position, item in enumerate(annots):
                 entry = _annotation_entry(position, item, subtypes)
+                if entry.dictionary and (not isinstance(entry.subtype, bytes) or not entry.subtype):
+                    flags = _looked_up(item, "/F")
+                    if type(flags) is int:
+                        entry = replace(entry, unlisted_flags=flags)
                 entries.append(entry)
                 if entry.subtype != b"Widget":
                     continue
