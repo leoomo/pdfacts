@@ -2219,6 +2219,15 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 0.6.0 checks
+
+Version 0.6.0 adds `Field.kid_count` (#661). The engine pins did not
+change. The release pull request records `tools/checks.py --all` of the
+versioned commit on macOS arm64, Linux arm64 and Linux x86_64. Pull
+request #662 compared the widget facts with main on the 104 forms and the
+67 general documents and found no file with a differing existing fact.
+The full preflight of 0.4.0 was not repeated for this release.
+
 ## Release 0.5.0 checks
 
 Version 0.5.0 adds `Widget.kid_index` (#653), `Widget.covered_by` (#654)

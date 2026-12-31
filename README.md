@@ -105,7 +105,7 @@ The package is not on a public index yet. From 0.3.0 on, each version is a
 wheel to a project:
 
 ```bash
-uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.5.0/pdfacts-0.5.0-py3-none-any.whl"
+uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.6.0/pdfacts-0.6.0-py3-none-any.whl"
 ```
 
 `pip install` takes the same address in quotes. A checkout of the repository is
