@@ -6,6 +6,15 @@ may break callers.
 
 ## Unreleased
 
+### Changed
+
+- `Widget.covered_by` can return larger tuples because PDFium can supply
+  missing artwork. An invalid or unmatched explicit normal state on a
+  visible overlapping candidate gives `Unknown`. With forms initialised,
+  PDFium draws widgets again above ordinary annotations, so a listed
+  candidate need not obscure the widget. The maintainer approved this
+  convention change on 2026-12-31 (#665).
+
 ### Fixed
 
 - When the field tree assigns a widget to a different known owner than
