@@ -94,6 +94,9 @@ class Field:
       signature and for a text written as a stream.
     - `options`: The `/Opt` of a combo box or a list box. None where there is
       none, and for other types.
+    - `kid_count`: The number of entries in the terminal field's `/Kids`,
+      including widgets that appear on no page. None when absent, unknown
+      for a non-array, a non-widget entry, a duplicate or an invalid node.
     - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
     Two unknown refs with the same reason and detail are equal; group widgets
@@ -110,6 +113,7 @@ class Field:
     default_value: str | tuple[str, ...] | Name | None | Unknown
     options: tuple[ChoiceOption, ...] | None | Unknown
     in_form: bool | Unknown
+    kid_count: int | None | Unknown
 
     @property
     def written_name(self) -> str | Unknown:
@@ -150,6 +154,14 @@ class Field:
             for option in self.options:
                 if not isinstance(option, ChoiceOption):
                     raise TypeError(f"options holds ChoiceOptions, not {type(option).__name__}")
+        if self.kid_count is not None and not isinstance(self.kid_count, Unknown):
+            if type(self.kid_count) is not int:
+                raise TypeError(
+                    "kid_count must be an int, None or Unknown,"
+                    f" not {type(self.kid_count).__name__}"
+                )
+            if self.kid_count < 0:
+                raise ValueError("kid_count cannot be negative")
         if not isinstance(self.in_form, (bool, Unknown)):
             raise TypeError(f"in_form must be a bool or Unknown, not {type(self.in_form).__name__}")
 

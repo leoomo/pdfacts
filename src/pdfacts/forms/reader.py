@@ -16,6 +16,7 @@ from pdfacts.backends.protocols import (
     AnnotationView,
     FieldEntry,
     FieldTree,
+    Kids,
     PageAnnotations,
     QuietAnnotation,
     WidgetEntry,
@@ -74,6 +75,23 @@ class _NodeTable:
     invalid: tuple[bool, ...]  # per node index: a structurally invalid field
     by_object: dict[tuple[int, int], int]  # object number and generation -> index
     places: tuple[int, ...]  # per node index: its index in /Fields or its parent's /Kids
+    summaries: dict[int, _KidsSummary]  # keyed by the identity of each shared array
+
+    def kid_count(
+        self, entry: FieldEntry, index: int | None, unlisted: Kids | None = None
+    ) -> int | None | Unknown:
+        if entry.kids_invalid:
+            return _invalid("the field's /Kids is not an array")
+        if index is not None:
+            kids = self.tree.nodes[index].kids
+            # Both readers reject a cut node before constructing a Field.
+            count = self.summaries[id(kids)].count if entry.kids else None
+            if self.invalid[index] and not isinstance(count, Unknown):
+                return _invalid("the field tree is not valid here")
+            return count
+        if unlisted is None:
+            return None
+        return _count(len(unlisted.entries), unlisted.all_widgets, unlisted.duplicate_widget)
 
     def path(self, index: int) -> tuple[int, ...]:
         """The indices from /Fields through each /Kids to the node."""
@@ -84,6 +102,14 @@ class _NodeTable:
         return tuple(reversed(path))
 
 
+def _count(length: int, all_widgets: bool, duplicate: bool) -> int | Unknown:
+    if not all_widgets:
+        return _invalid("an entry in the field's /Kids is not a widget dictionary")
+    if duplicate:
+        return _invalid("the field's /Kids lists a widget more than once")
+    return length
+
+
 class _KidsSummary(NamedTuple):
     """What _nodes asks of the entries of one /Fields or /Kids array."""
 
@@ -91,12 +117,13 @@ class _KidsSummary(NamedTuple):
     others: bool  # one is a dictionary and no field
     none: bool  # one is no dictionary
     misplaced: bool  # one names another /Parent, or is reached twice
+    count: int | Unknown  # valid only for a terminal field's /Kids
 
 
 def _nodes(tree: FieldTree | None) -> _NodeTable:
     """The table of D7, computed once per call of widgets() and fields()."""
     if tree is None:
-        return _NodeTable(None, (), (), (), {}, ())
+        return _NodeTable(None, (), (), (), {}, (), {})
     count = len(tree.nodes)
     fields = [False] * count
     for index in tree.roots:
@@ -120,6 +147,11 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
                 kid is not None
                 and (not tree.nodes[kid].parent_matches or tree.nodes[kid].reached_twice)
                 for kid in kids
+            ),
+            count=_count(
+                len(kids),
+                all(kid is not None and tree.nodes[kid].entry.subtype_widget for kid in kids),
+                len(set(kids)) != len(kids),
             ),
         )
         # From the last to the first: of two entries for one node the first counts.
@@ -153,7 +185,7 @@ def _nodes(tree: FieldTree | None) -> _NodeTable:
                 break
             parent = tree.nodes[parent].parent
     return _NodeTable(
-        tree, tuple(fields), tuple(terminal), tuple(invalid), by_object, tuple(places)
+        tree, tuple(fields), tuple(terminal), tuple(invalid), by_object, tuple(places), summaries
     )
 
 
@@ -197,6 +229,7 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
                 default_value=facts["default_value"],
                 options=facts["options"],
                 in_form=True,
+                kid_count=nodes.kid_count(entry, index),
             )
         )
     return tuple(fields)
@@ -448,6 +481,9 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
         default_value=facts["default_value"],
         options=facts["options"],
         in_form=_in_form(nodes, node_index, head),
+        kid_count=nodes.kid_count(
+            head, node_index, entry.own_kids if terminal == 0 else entry.parent_kids
+        ),
     )
     kid_index: int | None | Unknown
     if terminal == 0:

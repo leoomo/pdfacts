@@ -4,6 +4,12 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+- `Field.kid_count` gives the number of entries in the terminal field's
+  `/Kids`, including widgets on no page. Callers constructing a `Field`
+  must supply this new argument (#661).
+
 ## 0.5.0 (2026-12-31)
 
 Read where each widget sits in its terminal field's `/Kids` and

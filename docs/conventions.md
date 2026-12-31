@@ -1568,6 +1568,17 @@ unknown when the tree is invalid or cut, or the terminal field has no object
 number. A `Field` returned by `fields()` that has an object number equals the
 `field` of every widget of it whose check passed.
 
+A terminal field's `kid_count` is the number of entries in its own
+`/Kids` array, including widgets on no page's `/Annots`. An empty array
+gives zero. An absent array gives `None`, as for a merged field and widget
+without `/Kids`. A non-array value, an entry other than a widget dictionary,
+a repeated entry or an invalid field-tree node gives `invalid-in-file`
+with the case in the detail. The whole-answer rules for a cut tree or
+a broken widget link still apply. The count is the same through `fields()`
+and `Widget.field`. A caller can compare the set of known `kid_index`
+values across all pages with `set(range(kid_count))` for a known count
+to check whether every place is represented.
+
 Where QPDF gives a warning while building the field tree in a view opened
 for that build — resolving `/AcroForm` or `/Fields`, walking any node or
 `/Kids` or `/Parent`, reading `/V`, `/DV`, `/Ff` or any other entry, or

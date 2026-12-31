@@ -57,6 +57,7 @@ def field(**changes) -> Field:
         default_value=None,
         options=None,
         in_form=True,
+        kid_count=None,
     )
     data.update(changes)
     return Field(**data)

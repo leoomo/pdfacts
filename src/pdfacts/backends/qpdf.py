@@ -11307,11 +11307,13 @@ def _field_entry(dictionary: pikepdf.Dictionary, kept: _Kept) -> FieldEntry:
         if value is not None:
             entries[key.encode("ascii")[1:]] = _written(value, 0, kept)
     objgen = dictionary.objgen if dictionary.is_indirect else None
+    kids = _looked_up(dictionary, "/Kids")
     entry = FieldEntry(
         object_number=objgen[0] if objgen else None,
         generation=objgen[1] if objgen else None,
         entries=MappingProxyType(entries),
-        kids=isinstance(_looked_up(dictionary, "/Kids"), pikepdf.Array),
+        kids=isinstance(kids, pikepdf.Array),
+        kids_invalid=kids is not None and not isinstance(kids, pikepdf.Array),
         subtype_widget=_looked_up(dictionary, "/Subtype") == pikepdf.Name("/Widget"),
     )
     if dictionary.is_indirect:
@@ -11342,6 +11344,7 @@ def _kids(array: pikepdf.Array) -> Kids:
         tuple(entries),
         MappingProxyType({key: tuple(value) for key, value in positions.items()}),
         all_widgets,
+        any(len(places) > 1 for places in positions.values()),
     )
 
 
@@ -11350,6 +11353,10 @@ def _parent_kids(dictionary: pikepdf.Dictionary, kept: _Kept) -> Kids | None:
     parent = _looked_up(dictionary, "/Parent")
     if not (isinstance(parent, pikepdf.Dictionary) and parent.is_indirect):
         return None
+    return _field_kids(parent, kept)
+
+
+def _field_kids(parent: pikepdf.Dictionary, kept: _Kept) -> Kids | None:
     kids_value = _looked_up(parent, "/Kids")
     if not isinstance(kids_value, pikepdf.Array):
         return None
@@ -11358,6 +11365,8 @@ def _parent_kids(dictionary: pikepdf.Dictionary, kept: _Kept) -> Kids | None:
     else:
         # A direct array is kept by the indirect parent that holds it, so that
         # parents sharing one array share one Kids.
+        if not parent.is_indirect:
+            return _kids(kids_value)
         store, key = kept.direct_kids, parent.objgen
     if key not in store:
         store[key] = _kids(kids_value)
@@ -11461,6 +11470,7 @@ def _widget_entry(
         chain_cut=chain_cut,
         parent_invalid=parent_invalid,
         parent_kids=_parent_kids(dictionary, kept),
+        own_kids=_field_kids(dictionary, kept) if chain[0].kids else None,
     )
 
 
