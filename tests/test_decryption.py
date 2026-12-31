@@ -1520,7 +1520,8 @@ def test_what_the_checks_read_of_the_backend():
     # every widget is a dictionary whose /Subtype is /Widget.
     left_out = {
         PageAnnotations: {"entries"},
-        AnnotationEntry: {"dictionary", "subtype"},
+        # unlisted_flags applies only to entries without a usable subtype.
+        AnnotationEntry: {"dictionary", "subtype", "unlisted_flags"},
         FieldTree: {"unreadable"},
     }
     for kind, names in compared.items():

@@ -302,11 +302,16 @@ def _covered_by(
     widget of the scan."""
     invalid_state = "/AS is invalid or names no normal state"
     paints = {}
+    hidden = set()
     for other in access.annotations_other(page_index):
         position = other.annotation.index
+        flags = _flags(other.entries.get(b"F"))
+        if not isinstance(flags, Unknown) and flags & (_HIDDEN | _NO_VIEW):
+            hidden.add(position)
+            continue
         paints[position] = (
             _rect(other.entries.get(b"Rect")),
-            _flags(other.entries.get(b"F")),
+            flags,
             invalid_state
             if other.invalid_state and not isinstance(other.appearance, str)
             else other.appearance,
@@ -316,6 +321,10 @@ def _covered_by(
     for one in facts:
         position = one["ref"].annotation_index
         positions.append(position)
+        flags = one["annotation_flags"]
+        if not isinstance(flags, Unknown) and flags & (_HIDDEN | _NO_VIEW):
+            hidden.add(position)
+            continue
         appearance = one["appearance"]
         state = one["state"]
         if (
@@ -364,6 +373,8 @@ def _covered_by(
             continue
         covers = []
         for later in range(position + 1, count):
+            if later in hidden:
+                continue
             other_rect, other_flags, appearance = known.get(
                 later, paints.get(later, (None, None, None))
             )
@@ -374,6 +385,9 @@ def _covered_by(
                 # bytes, leaves it undecided whether it paints.
                 entry = annotations.entries[later]
                 if not entry.dictionary:
+                    continue
+                written = entry.unlisted_flags
+                if written is not None and 0 <= written < 2**32 and written & (_HIDDEN | _NO_VIEW):
                     continue
                 if isinstance(entry.subtype, str):
                     covered[position] = Unknown(
@@ -405,8 +419,6 @@ def _covered_by(
                     f"{later} makes what a viewer paints depend on the viewer",
                 )
                 break
-            if other_flags & (_HIDDEN | _NO_VIEW):
-                continue
             if isinstance(appearance, (Unknown, str)):
                 # Whether the annotation paints is not decided; it matters
                 # only where it would cover the widget.

@@ -1503,8 +1503,10 @@ they are unknown as its other values are.
 
 A widget's `covered_by` lists the original zero-based places in the page's
 `/Annots` strictly after this widget, in ascending order without repeats.
-It includes every widget or other annotation with neither Hidden nor
-NoView set whose rectangle intersects the widget's with positive area.
+It includes every later widget or other annotation whose rectangle
+intersects the widget's with positive area, except that an entry whose
+readable flags set Hidden or NoView is not involved and its rectangle
+is not read for this check.
 Rectangles that only touch and non-dictionaries do not count. PDFium can
 supply missing artwork, so an entry needs no saved normal stream,
 decoration or value to count.

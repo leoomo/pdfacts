@@ -500,6 +500,9 @@ class AnnotationEntry:
     # a str saying why where it is a name without bytes (Written, "invalid
     # name").
     subtype: bytes | str | None
+    # Page inventory only: an integer /F for dictionaries omitted from
+    # both the widget and other-annotation readings.
+    unlisted_flags: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

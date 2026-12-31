@@ -467,3 +467,49 @@ def test_non_widget_child():
     )
     assert m2_referee.field_counts(data) == [((8, 0), INVALID)]
     assert not m2.check_file(data)["field_differences"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (b"/F 2", []),
+        (b"/F 32", []),
+        (b"/F 0", INVALID),
+        (b"/F (2)", INVALID),
+    ],
+)
+def test_unreadable_later_rectangle(flags, expected):
+    """The synthetic square has only three coordinates and cannot paint if hidden."""
+    data = overlay(flags, b"[20 15 30]")
+    (row,), _ = m2_referee.read(data)
+    assert row["covered_by"] == expected
+    assert m2.check_file(data)["differences"] == []
+
+
+@pytest.mark.parametrize("subtype", [b"", b"/Subtype /", b"/Subtype (Square)", b"/Subtype /Widget"])
+@pytest.mark.parametrize("flags", [b"/F 2", b"/F 32"])
+def test_hidden_dictionary_needs_neither_subtype_nor_rectangle(subtype, flags):
+    """Synthetic slot 1 cannot paint. The widget has its own field name."""
+    is_widget = subtype == b"/Subtype /Widget"
+    field = b"/FT /Tx /T (later)" if is_widget else b""
+    data = forms_file(
+        {
+            6: widget(b"/T (first) /FT /Tx"),
+            7: b"<< " + subtype + b" " + flags + b" " + field + b" /Rect [20 15 30] >>",
+        },
+        b"[6 0 R 7 0 R]" if is_widget else b"[6 0 R]",
+    )
+    with pdfacts.open(data) as document:
+        first = pdfacts.widgets(document, 0)[0]
+        assert first.covered_by == ()
+    rows, _ = m2_referee.read(data)
+    assert rows[0]["covered_by"] == []
+    assert m2.check_file(data)["differences"] == []
+
+
+@pytest.mark.parametrize("flags", [b"/F (2)", b"/F -2", b"/F 4294967298", b"/F 0"])
+def test_unlisted_dictionary_needs_readable_hiding_flags(flags):
+    data = forms_file({6: widget(b"/FT /Tx /T (first)"), 7: b"<< " + flags + b" >>"}, b"[6 0 R]")
+    (row,), _ = m2_referee.read(data)
+    assert row["covered_by"] == INVALID
+    assert m2.check_file(data)["differences"] == []
