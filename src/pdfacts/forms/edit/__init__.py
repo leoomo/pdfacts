@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import numbers
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -60,7 +60,8 @@ class Fill:
     - `max_auto_size`: For text and the labels of combo boxes and lists, a
       ceiling for the automatic fit that replaces the default 12 units
       where the effective size is 0, from 4 through 12. None keeps the
-      default. The stored ceiling is rounded down to thousandths, and the
+      default. The constructor accepts a `numbers.Real`, including `Fraction`.
+      The stored float is rounded down to thousandths, and the
       field's /DA keeps size 0: only the new appearance stream carries the
       fitted size, and a positive declared size is used as declared.
       Requests for one field must agree on it, compared after the
@@ -76,7 +77,19 @@ class Fill:
     subset: bool = field(default=False, kw_only=True)
     max_auto_size: float | None = field(default=None, kw_only=True)
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        field_ref: FieldRef,
+        value: bool | str | Name | ChoiceOption | tuple[ChoiceOption, ...],
+        *,
+        font: str | bytes | None = None,
+        subset: bool = False,
+        max_auto_size: numbers.Real | float | None = None,
+    ) -> None:
+        object.__setattr__(self, "field_ref", field_ref)
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "font", font)
+        object.__setattr__(self, "subset", subset)
         if not isinstance(self.field_ref, FieldRef):
             raise TypeError("field_ref must be a FieldRef")
         if type(self.value) not in (bool, str, Name, ChoiceOption, tuple) or (
@@ -91,29 +104,24 @@ class Fill:
             raise TypeError("subset must be a bool")
         if self.subset and not isinstance(self.font, bytes):
             raise TypeError("subset=True requires TrueType font bytes")
-        if self.max_auto_size is not None:
-            if isinstance(self.value, (bool, Name)):
-                raise TypeError("max_auto_size applies to text and choice labels")
-            if isinstance(self.max_auto_size, bool) or not isinstance(
-                self.max_auto_size, numbers.Real
-            ):
-                raise TypeError("max_auto_size must be a real number or None")
-            try:
-                ceiling = float(self.max_auto_size)
-            except OverflowError:
-                raise ValueError(
-                    "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
-                ) from None
-            if not math.isfinite(ceiling) or not 4 <= ceiling <= 12:
-                raise ValueError(
-                    "max_auto_size is a ceiling for the automatic fit, from 4 through 12"
-                )
-            # The stored ceiling is the one every path uses: rounded down to
-            # thousandths here, exactly as the fitted sizes are. The round
-            # before the floor keeps an exact thousandth from landing one
-            # thousandth low on the binary floats: 8.12 * 1000 is
-            # 8119.999999999999, and the round recovers 8120.
-            object.__setattr__(self, "max_auto_size", math.floor(round(ceiling * 1000, 6)) / 1000)
+        if max_auto_size is not None and isinstance(value, (bool, Name)):
+            raise TypeError("max_auto_size applies to text and choice labels")
+        object.__setattr__(self, "max_auto_size", _ceiling(max_auto_size))
+
+
+def _ceiling(value: numbers.Real | float | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError("max_auto_size must be a real number or None")
+    if not 4 <= value <= 12:
+        raise ValueError("max_auto_size is a ceiling for the automatic fit, from 4 through 12")
+    if isinstance(value, numbers.Rational):
+        return (value.numerator * 1000 // value.denominator) / 1000
+    # Compare against each grid point as represented by a float. Multiplying
+    # the input first can erase the difference from an adjacent float.
+    index = bisect_right(range(12001), value, lo=4000, key=lambda n: n / 1000)
+    return (index - 1) / 1000
 
 
 def _object(ref: FieldRef | AnnotationRef) -> tuple[int, int]:

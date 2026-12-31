@@ -20,6 +20,13 @@ may break callers.
 - When the field tree assigns a widget to a different known owner than
   its unlisted `/Parent`, the widget's field, child index and export value
   now give `Unknown` with reason `invalid-in-file` (#666).
+- `Fill` checks the original automatic-size ceiling before flooring it.
+  Exact fractions outside 4 through 12 now fail, and a float immediately
+  below a thousandth stays below it. The constructor accepts real numbers
+  including `Fraction` in typed code and stores a float or `None` (#667).
+- References and `Unknown.detail` store plain integer and string values
+  so restored keys remain hashable even with unhashable input subclasses
+  (#667).
 
 ## 0.6.0 (2026-12-31)
 

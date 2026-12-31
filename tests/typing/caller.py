@@ -11,6 +11,7 @@ functions so test_reference.py can check coverage.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from fractions import Fraction
 from typing import assert_type
 
 import pdfacts
@@ -154,3 +155,9 @@ def unknown() -> None:
     assert_type(by_value, Unknown)
     assert_type(by_value.reason, pdfacts.UnknownReason)
     assert_type(Unknown(pdfacts.UnknownReason.NOT_READ).detail, str)
+
+
+def ceiling(ref: pdfacts.FieldRef) -> None:
+    assert_type(pdfacts.Fill(ref, "W", max_auto_size=Fraction(17, 2)).max_auto_size, float | None)
+    pdfacts.Fill(ref, "W", max_auto_size=8)
+    pdfacts.Fill(ref, "W", max_auto_size=8.12)
