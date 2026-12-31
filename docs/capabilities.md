@@ -2228,15 +2228,17 @@ Seconds are the time the gate script took over the corpus.
 Version 0.7.0 holds the fixes of the review before 1.0: #665, #666, #667,
 #668, #669 and #675. The engine pins did not change. The release pull
 request records `tools/checks.py --all` of the versioned commit on macOS
-arm64, Linux arm64 and Linux x86_64. On the 104 forms, pull request #670
-found 132 added `covered_by` positions in 13 files, all later widgets
-without a selected saved appearance, and one more unreadable coverage
-value (23 to 24); every other widget fact, the field inventories and the
-warnings matched. Pull request #671 matched its base byte for byte on the
-104 forms and the 67 general documents. The M2 gate (`bench/gates/m2.py`)
-matched all 174,548 widget comparisons on the 104 forms in #674, and
-again on the parent and the head of #676. The full preflight of 0.4.0 was
-not repeated for this release.
+arm64, Linux arm64 and Linux x86_64. The corpus comparisons below ran on
+the development heads of the pull requests named. On the 104 forms and
+the 67 general documents, pull request #670 found 132 added `covered_by`
+positions (128 in 13 forms files, 4 in 2 general files), all later
+widgets without a selected saved appearance, and one more unreadable
+coverage value on the forms (23 to 24); every other widget fact, the
+field inventories and the warnings matched. Pull request #671 matched its
+base byte for byte on the 104 forms and the 67 general documents. The M2
+gate (`bench/gates/m2.py`) matched all 174,548 widget comparisons on the
+104 forms in #674, and again on the parent and the head of #676. The full
+preflight of 0.4.0 was not repeated for this release.
 
 ## Release 0.6.0 checks
 

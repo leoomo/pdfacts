@@ -9,8 +9,9 @@ From 1.0 onward a breaking change requires a new major version.
 The fixes of the review before 1.0. `Widget.covered_by` now also lists
 later annotations that PDFium can paint without a saved appearance, so an
 empty tuple stays safe to rely on; its tuples can grow. Facts that rested
-on conflicting owners of a widget become `Unknown`. The engine pins did
-not change.
+on conflicting owners of a widget become `Unknown`. `Fill` checks its
+automatic-size ceiling exactly and accepts `Fraction` in typed code. The
+engine pins did not change.
 
 ### Changed
 
