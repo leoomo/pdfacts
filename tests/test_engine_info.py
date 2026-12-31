@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import io
+import pickle
 import re
 import tomllib
 from importlib import metadata
@@ -93,3 +95,23 @@ def test_both_engines_read_a_document_built_here():
         ]
     finally:
         loaded.close()
+
+
+def test_constructed_engine_info_has_slots_and_keeps_its_values():
+    """Synthetic build labels exercise the record independently of installed engines."""
+    values = dict(
+        pdfacts="a",
+        pypdfium2="b",
+        pdfium="c",
+        pdfium_origin="d",
+        pdfium_flags=("one", "two"),
+        pikepdf="e",
+        qpdf="f",
+        font_policy=pdfacts.FontPolicy.EMBEDDED_ONLY,
+    )
+    info = pdfacts.EngineInfo(**values)
+    assert "__slots__" in vars(pdfacts.EngineInfo)
+    assert not hasattr(info, "__dict__")
+    for result in (info, copy.copy(info), pickle.loads(pickle.dumps(info))):
+        assert result == pdfacts.EngineInfo(**values)
+        assert dataclasses.asdict(result) == values

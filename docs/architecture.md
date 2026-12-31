@@ -26,8 +26,8 @@ Dependencies point downwards. Core never imports a feature package.
 
 | Engine | Responsible for |
 | --- | --- |
-| PDFium | what needs interpretation: text positions of `TextRules.V1` (M4b), paths, rendering |
-| QPDF | file structure: objects, dictionaries, streams, rewrite, decryption; the tokens of content streams |
+| PDFium | what needs interpretation: text positions of `TextRules.V1` (M4a), paths, rendering |
+| QPDF | file structure: objects, dictionaries, streams, rewrite, decryption; the tokens of content streams used for `TextRules.V2` (M4b) and `TextRules.V3` (M5b) |
 
 A value that is written directly in a dictionary may be read through QPDF:
 object numbers, `UserUnit`, the field tree.
@@ -37,7 +37,9 @@ needs what PDFium's interface does not give. There are two such places:
 - the colour state that confirms a path's pattern colour ("Paths and
   images" in [conventions.md](conventions.md));
 - from M4b, the text of `TextRules.V2`, whose glyphs include the white space
-  that PDFium's text interface leaves out. The text probe of M4b in
+  that PDFium's text interface leaves out. `TextRules.V3` (M5b, #142)
+  uses the same glyphs apart from the line-dependent `hyphen` flag.
+  The text probe of M4b in
   [ROADMAP.md](../ROADMAP.md) decided this on 2026-10-07.
 
 Every document is opened by both engines. They are checked against each other

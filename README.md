@@ -814,8 +814,8 @@ file, use Python's `open(path, "xb")` and write `result.data`.
 
 | Engine | Binding | Used for |
 | --- | --- | --- |
-| PDFium | pypdfium2 | what needs interpretation: text positions of `TextRules.V1` (M4b), paths, rendering |
-| QPDF | pikepdf | file structure: objects, dictionaries, streams, rewrite, decryption; the tokens of content streams, which pdfacts interprets for the colour state that confirms a pattern colour and for the text of `TextRules.V2` (M4b) |
+| PDFium | pypdfium2 | what needs interpretation: text positions of `TextRules.V1` (M4a), paths, rendering |
+| QPDF | pikepdf | file structure: objects, dictionaries, streams, rewrite, decryption; the tokens of content streams, which pdfacts interprets for the colour state that confirms a pattern colour and for the text of `TextRules.V2` (M4b) and `TextRules.V3` (M5b), which uses the same glyphs as V2 apart from the line-dependent `hyphen` flag |
 
 Where both engines can answer, the checks listed under "Object identity"
 in [conventions](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md)

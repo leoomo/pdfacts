@@ -4,6 +4,15 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface may change in ways that break callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Changed
+
+- `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
+- Clarify the coordinate spaces of `AppearanceStream.bbox`,
+  `AnnotationAppearance.bbox`, `Path.written_line_width` and
+  `Bitmap.display_region` (#679). The coordinates are unchanged.
+
 ## 0.7.0 (2026-12-31)
 
 The fixes of the review before 1.0. `Widget.covered_by` now also lists
@@ -66,7 +75,8 @@ Read where each widget sits in its terminal field's `/Kids` and
 which later annotations may paint over it, cap the automatic text size
 when filling, and get boxes on the correct side of the baseline for
 reflected text. The additions do not change existing facts; the fix
-changes the quads of reflected text only.
+changes the quads of reflected text only. Code that constructs a `Widget`
+itself must pass both `kid_index` and `covered_by`.
 
 ### Added
 

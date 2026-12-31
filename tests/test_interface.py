@@ -163,3 +163,9 @@ def test_a_matrix_without_an_inverse_says_so(matrix):
 def test_a_point_a_matrix_takes_beyond_a_float_is_refused():
     with pytest.raises(ValueError):
         Matrix(1e300, 0, 0, 1, 0, 0).apply(Point(1e300, 0))
+
+
+def test_exported_frozen_dataclasses_have_slots():
+    for name, cls in CLASSES.items():
+        if dataclasses.is_dataclass(cls) and cls.__dataclass_params__.frozen:
+            assert "__slots__" in vars(cls), name
