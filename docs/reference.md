@@ -653,9 +653,12 @@ One widget of a page: an annotation that belongs to a field.
 - `covered_by`: The zero-based places in the page's `/Annots` of the
   annotations after this widget that may paint over it: they intersect
   the widget's rectangle with positive area, they are not Hidden and
-  not NoView, and they have a normal appearance. Unknown where a
-  rectangle or flag involved is unknown, where the normal appearance
-  of an annotation involved is not decided, where an annotation
+  not NoView. PDFium can supply missing artwork, so even entries without
+  a saved appearance count. The places are unique and ascending. An empty
+  tuple excludes later covering paint. A listed entry need not hide the
+  widget, since PDFium can draw widgets again above ordinary annotations.
+  Unknown where a rectangle or flag involved is unknown, where the normal
+  appearance of an annotation involved is not decided, where an annotation
   involved has the NoZoom or NoRotate flag, where an annotation
   involved is a dictionary that names no `/Subtype` as a name (an
   entry of `/Annots` that is no dictionary paints nothing and does not

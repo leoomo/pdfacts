@@ -4,6 +4,17 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+### Changed
+
+- `Widget.covered_by` can return larger tuples because PDFium can supply
+  missing artwork. An invalid or unmatched explicit normal state on a
+  visible overlapping candidate gives `Unknown`. With forms initialised,
+  PDFium draws widgets again above ordinary annotations, so a listed
+  candidate need not obscure the widget. The maintainer approved this
+  convention change on 2026-12-31 (#665).
+
 ## 0.6.0 (2026-12-31)
 
 Read how many entries a field's `/Kids` holds, so that a caller can prove

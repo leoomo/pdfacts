@@ -50,7 +50,7 @@ def pair_file(cover_rect=COVER_RECT, cover_flags=b"/F 4", *, cover_ap=True, anno
 
 def square_annotation(rect, flags=b"/F 4", *, painted=True):
     """A non-widget annotation of the page: a square that paints white."""
-    entries = flags + b" /Rect %s" % rect + (b" /AP << /N 81 0 R >>" if painted else "")
+    entries = flags + b" /Rect %s" % rect + (b" /AP << /N 81 0 R >>" if painted else b"")
     return {
         80: b"<< /Type /Annot /Subtype /Square /P 4 0 R " + entries + b" >>",
         81: stream(b"1 g 0 0 20 20 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]"),
@@ -125,14 +125,14 @@ def test_hidden_and_no_view_annotations_do_not_count(label, flags):
     assert widgets[0].covered_by == ()
 
 
-def test_an_annotation_without_an_appearance_does_not_count():
+def test_an_annotation_without_an_appearance_counts():
     widgets, _ = widgets_of(pair_file(cover_ap=False))
-    assert widgets[0].covered_by == ()
+    assert widgets[0].covered_by == (1,)
 
 
 def test_a_later_non_widget_annotation_counts():
-    """A square annotation after the widget paints white over it; the note
-    between them has no normal appearance and does not count."""
+    """The square overlaps only the box. The disjoint note
+    between them keeps its original place in the array."""
     objects = _objects()
     objects.update(square_annotation(b"[0 0 20 20]"))
     objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 80 0 R]")
@@ -220,15 +220,16 @@ def test_an_appearance_of_no_decided_state_gives_unknown():
     assert widgets[1].covered_by == ()
 
 
-def test_a_later_widget_of_no_decided_appearance_gives_unknown():
-    """The covering widget's /AS is a number too: the same unknown, for the
+@pytest.mark.parametrize("state", [b"5", b"/Missing", b"(X)"])
+def test_a_later_widget_of_no_decided_appearance_gives_unknown(state):
+    """The covering widget's /AS is invalid or unmatched: unknown for the
     widget it stands after and for the note between them."""
     objects = _objects()
     objects[1] = objects[1].replace(b"/Fields [20 0 R 30 0 R]", b"/Fields [20 0 R 30 0 R 60 0 R]")
     objects[3] = objects[3].replace(b"/Annots [20 0 R 30 0 R]", b"/Annots [20 0 R 30 0 R 60 0 R]")
     objects[60] = (
         b"<< /Type /Annot /Subtype /Widget /P 4 0 R /T (cover) /FT /Btn /V /Off"
-        b" /Rect [0 0 80 40] /F 4 /AS 5 /AP << /N << /X 62 0 R >> >> >>"
+        b" /Rect [0 0 80 40] /F 4 /AS " + state + b" /AP << /N << /X 62 0 R >> >> >>"
     )
     objects[62] = stream(WHITE, BOX)
     widgets, _ = widgets_of(build(objects, 1))
@@ -236,6 +237,9 @@ def test_a_later_widget_of_no_decided_appearance_gives_unknown():
         assert isinstance(widgets[place].covered_by, Unknown)
         assert widgets[place].covered_by.reason == UnknownReason.UNREADABLE
         assert "place 2" in widgets[place].covered_by.detail
+    if state == b"(X)":
+        assert widgets[2].appearance.ref.object_number == 62
+        assert "coverage" in widgets[0].covered_by.detail
 
 
 def test_a_short_deadline_stops_the_scan():
@@ -319,3 +323,138 @@ def test_the_render_shows_a_disjoint_coverer_hides_nothing():
     off = _pixels(data)
     on = _pixels(p.EditSession(data).add(p.Fill(_ref(), True)).apply().data)
     assert on != off
+
+
+def _overprint(kind, *, before=False, alone=False):
+    """Synthetic checked black box on a mid-grey page and a coincident annotation."""
+    objects = _objects(on=b"Yes")
+    objects[20] = objects[20].replace(b"/Off", b"/Yes", 2)
+    objects[50] = stream(b"0.502 g 0 0 80 40 re f")
+    other = b"60 0 R"
+    box = b"20 0 R"
+    order = other if alone else (other + b" " + box if before else box + b" " + other)
+    objects[3] = objects[3].replace(
+        b"/Annots [20 0 R 30 0 R]", b"/Contents 50 0 R /Annots [" + order + b"]"
+    )
+    objects[1] = objects[1].replace(
+        b"20 0 R 30 0 R", order if kind != "square" else (b"" if alone else box)
+    )
+    rect = b"/Rect [10 10 30 30] /F 4"
+    tx = b"/Subtype /Widget /T (cover) /FT /Tx /V ()"
+    white = b" /AP << /N 61 0 R >>"
+    entries = {
+        "saved": tx + white,
+        "none": tx,
+        "mk": tx + b" /MK << /BG [1 1 1] >>",
+        "mk-button": b"/Subtype /Widget /T (cover) /FT /Btn /AS /Off /V /Off "
+        b"/MK << /BG [1 1 1] /BC [1 1 1] >> /BS << /S /S /W 7 >>",
+        "square": b"/Subtype /Square" + white,
+    }
+    objects[60] = b"<< /Type /Annot " + rect + b" " + entries[kind] + b" >>"
+    if kind in ("saved", "square"):
+        objects[61] = stream(WHITE, BOX)
+    return build(objects, 1)
+
+
+@pytest.mark.parametrize("kind", ["saved", "none", "mk", "mk-button", "square"])
+@pytest.mark.parametrize("before", [False, True])
+def test_candidate_places_do_not_depend_on_saved_artwork(kind, before):
+    widgets, _ = widgets_of(_overprint(kind, before=before))
+    target = widgets[int(before)]
+    assert target.ref.object_number == 20
+    assert target.covered_by == (() if before else (1,))
+
+
+def _centre(data, forms):
+    runtime.start()
+    with runtime.engine(), pypdfium2.PdfDocument(io.BytesIO(data)) as doc:
+        if forms:
+            doc.init_forms()
+        page = doc[0]
+        try:
+            bitmap = page.render(scale=1, may_draw_forms=forms, draw_annots=True, grayscale=True)
+            try:
+                return bitmap.buffer[20 * bitmap.stride + 20]
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "after", "off", "alone"),
+    [
+        ("saved", 255, 128, 255),
+        ("none", 0, 128, 128),
+        ("mk", 255, 128, 255),
+        ("mk-button", 255, 128, 255),
+        ("square", 0, 255, 255),
+    ],
+)
+def test_pdfium_centre_with_and_without_the_widget_pass(kind, after, off, alone):
+    for before in (False, True):
+        data = _overprint(kind, before=before)
+        assert _centre(data, True) == (0 if before else after)
+        assert _centre(data, False) == off
+    assert _centre(_overprint(kind, alone=True), True) == alone
+
+
+def test_mixed_candidates_keep_original_places():
+    objects = _objects()
+    objects.update(square_annotation(b"[10 10 30 30]", painted=False))
+    objects[82] = objects[80].replace(b"/F 4", b"/F 6")
+    objects[83] = objects[80].replace(b"[10 10 30 30]", b"[30 10 50 30]")
+    objects[84] = objects[80].replace(b"/F 4", b"/F 36")
+    objects[85] = objects[80]
+    objects[3] = objects[3].replace(b"30 0 R]", b"30 0 R 80 0 R 82 0 R 83 0 R 84 0 R 85 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    assert widgets[0].covered_by == (2, 6)
+    assert widgets[1].covered_by == (4,)
+
+
+@pytest.mark.parametrize(
+    ("flags", "undecided"), [(b"/F 4", True), (b"/F 6", False), (b"/F 36", False)]
+)
+@pytest.mark.parametrize("state", [b"/Missing", b"(X)"])
+def test_invalid_state_matters_only_for_shown_overlaps(flags, undecided, state):
+    objects = _objects()
+    objects.update(square_annotation(b"[10 10 30 30]", flags))
+    objects[80] = objects[80].replace(
+        b"/AP << /N 81 0 R >>", b"/AS " + state + b" /AP << /N << /X 81 0 R >> >>"
+    )
+    objects[3] = objects[3].replace(b"30 0 R]", b"30 0 R 80 0 R]")
+    widgets, _ = widgets_of(build(objects, 1))
+    if undecided:
+        assert widgets[0].covered_by.reason == UnknownReason.UNREADABLE
+    else:
+        assert widgets[0].covered_by == ()
+    assert widgets[1].covered_by == ()
+
+
+@pytest.mark.parametrize("widget", [True, False])
+@pytest.mark.parametrize("value", [b"/X", b"/Missing"])
+def test_empty_state_name_leaves_selection_to_the_value(widget, value):
+    """Synthetic /AS / makes no choice. /V selects object 62 or no artwork."""
+    objects = _objects()
+    subtype = b"/Square"
+    if widget:
+        subtype = b"/Widget /T (cover) /FT /Btn"
+        objects[1] = objects[1].replace(b"/Fields [", b"/Fields [60 0 R ")
+    objects[3] = objects[3].replace(b"30 0 R]", b"30 0 R 60 0 R]")
+    objects[60] = (
+        b"<< /Type /Annot /Subtype "
+        + subtype
+        + b" /Rect [0 0 80 40] /AS / /V "
+        + value
+        + b" /AP << /N << /X 62 0 R >> >> >>"
+    )
+    objects[62] = stream(WHITE, BOX)
+    with p.open(build(objects, 1)) as document:
+        widgets = p.widgets(document, 0)
+        cover = widgets[-1] if widget else p.annotations(document, 0)[-1]
+        assert cover.ref.annotation_index == 2
+        if value == b"/X":
+            assert cover.appearance.ref.object_number == 62
+        else:
+            assert cover.appearance is None
+        assert widgets[0].covered_by == (2,)
