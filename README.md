@@ -893,8 +893,8 @@ same counts, same digests, file by file. In the
 all 104 agreed on these measures and on paths and widgets.
 
 Results can differ on other files. If a page demonstrably uses an embedded
-TrueType program under a contradictory font subtype, version 0.4.0
-returns `Unknown` for its V1 text and refuses to render it. A damaged JPEG
+TrueType program under a contradictory font subtype, from version 0.4.0 on
+pdfacts returns `Unknown` for its V1 text and refuses to render it. A damaged JPEG
 can still render differently across processors. See the
 [platform findings](https://github.com/leoomo/pdfacts/blob/main/docs/capabilities.md#across-platforms).
 

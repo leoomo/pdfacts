@@ -2228,10 +2228,11 @@ records `tools/checks.py --all` of the versioned commit on macOS arm64,
 Linux arm64 and Linux x86_64.
 
 Each change was compared with the main branch before it on the 104 forms
-and the 67 general documents, as its pull request records:
+and the general documents, as its pull request records:
 
-- #652: only pages holding text under a matrix of negative area changed;
-  paths and images did not change.
+- #652, on the 104 forms and 65 of the 67 general documents: only pages
+  holding text under a matrix of negative area changed; paths and images
+  did not change.
 - #656, #657: no file had a differing widget fact.
 - #658: 6,929 fills without the new argument gave identical outputs or
   identical refusals.
