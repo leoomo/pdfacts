@@ -4,15 +4,15 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface may change in ways that break callers.
 From 1.0 onward a breaking change requires a new major version.
 
-## Unreleased
+## 0.7.0 (2026-12-31)
+
+The fixes of the review before 1.0. `Widget.covered_by` now also lists
+later annotations that PDFium can paint without a saved appearance, so an
+empty tuple stays safe to rely on; its tuples can grow. Facts that rested
+on conflicting owners of a widget become `Unknown`. The engine pins did
+not change.
 
 ### Changed
-
-- `Widget.covered_by` skips a later entry whose readable flags set Hidden
-  or NoView even when it lacks a subtype name. Its unreadable rectangle
-  or NoZoom or NoRotate flag no longer makes coverage unknown.
-  The maintainer approved this
-  convention clarification on 2026-12-31 (#675).
 
 - `Widget.covered_by` can return larger tuples because PDFium can supply
   missing artwork. An invalid or unmatched explicit normal state on a
@@ -20,6 +20,10 @@ From 1.0 onward a breaking change requires a new major version.
   PDFium draws widgets again above ordinary annotations, so a listed
   candidate need not obscure the widget. The maintainer approved this
   convention change on 2026-12-31 (#665).
+- `Widget.covered_by` skips a later entry whose readable flags set Hidden
+  or NoView even when it lacks a subtype name. Its unreadable rectangle
+  or NoZoom or NoRotate flag no longer makes coverage unknown. The
+  maintainer approved this convention clarification on 2026-12-31 (#675).
 
 ### Fixed
 
