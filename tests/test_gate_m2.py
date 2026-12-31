@@ -243,3 +243,227 @@ def test_10_the_two_passes_are_compared(monkeypatch):
     entry = m2.check_file(a1())
     assert entry["stable"] is False
     assert m2.exit_status({"errors": {}, "files": {"a.pdf": entry}}) == 1
+
+
+def cross_page():
+    """Synthetic A, B, C in /Kids, with B on page one, A on two and C off-page."""
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] >> >>",
+            2: b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 400 300] >>",
+            4: b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>",
+            5: b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            6: widget(b"/Parent 8 0 R").replace(b"/P 4", b"/P 5"),
+            7: widget(b"/Parent 8 0 R"),
+            8: b"<< /FT /Tx /T (confidential) /Kids [6 0 R 7 0 R 9 0 R] >>",
+            9: widget(b"/Parent 8 0 R").replace(b"/P 4 0 R", b""),
+        },
+        1,
+    )
+
+
+def test_child_order_is_independent_of_pages():
+    data = cross_page()
+    rows, _ = m2_referee.read(data)
+    assert [(r["page"], r["index"], r["kid_index"], r["kid_count"]) for r in rows] == [
+        (0, 0, 1, 3),
+        (1, 0, 0, 3),
+    ]
+    assert m2_referee.field_counts(data) == [((8, 0), 3)]
+    entry = m2.check_file(data)
+    assert entry["field_checks"] == 1
+    assert not m2.exit_status({"files": {"a": entry}, "errors": {}})
+
+
+INVALID = {"unknown": "invalid-in-file"}
+UNREADABLE = {"unknown": "unreadable"}
+
+
+@pytest.mark.parametrize(
+    ("kids", "expected"),
+    [
+        (b"", None),
+        (b"/Kids []", 0),
+        (b"/Kids 2", INVALID),
+        (b"/Kids [null]", INVALID),
+        (b"/Kids [7 0 R 7 0 R]", INVALID),
+    ],
+)
+def test_counts_without_page_widgets(kids, expected):
+    data = forms_file(
+        {}, b"[8 0 R]", {8: b"<< /T (f) /FT /Tx " + kids + b" >>", 7: widget(b"/Parent 8 0 R")}
+    )
+    assert m2_referee.field_counts(data) == [((8, 0), expected)]
+    entry = m2.check_file(data)
+    assert entry["field_checks"] == 1 and not entry["field_differences"]
+
+
+@pytest.mark.parametrize("roots", [b"[]", b"[9 0 R]", b"[<< /T (d) /Kids [6 0 R] >>]"])
+def test_unlisted_parent(roots):
+    data = forms_file(
+        {6: widget(b"/Parent 8 0 R")},
+        roots,
+        {8: b"<< /T (p) /FT /Tx /Kids [6 0 R] >>", 9: b"<< /T (q) /Kids [6 0 R] >>"},
+    )
+    (row,), _ = m2_referee.read(data)
+    assert (row["kid_index"], row["kid_count"]) == (
+        (0, 1) if roots == b"[]" else (INVALID, INVALID)
+    )
+    entry = m2.check_file(data)
+    assert entry["differences"] == []
+    # Preserve the older gate's additional inventory rule even for a
+    # locally valid link to a field not in the tree.
+    assert entry["field_differences"] == ([[8, 0]] if roots == b"[]" else [])
+    assert m2.exit_status({"errors": {}, "files": {"a": entry}}) == int(roots == b"[]")
+
+
+def overlay(extra=b"", rect=b"[20 15 30 25]", reverse=False):
+    cover = b"<< /Subtype /Square /Rect " + rect + b" " + extra + b" >>"
+    return forms_file(
+        {
+            5 if reverse else 8: cover,
+            6: widget(b"/T (confidential) /FT /Tx"),
+            7: b"<< /Subtype /Square /Rect [200 0 210 10] >>",
+        },
+        b"[6 0 R]",
+        {9: STREAM},
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (b"", [2]),
+        (b"/AP << /N 9 0 R >>", [2]),
+        (b"/F 2", []),
+        (b"/F 32", []),
+        (b"/AS /Z /AP << /N << /X 9 0 R >> >>", UNREADABLE),
+        (b"/AS / /V /X /AP << /N << /X 9 0 R >> >>", [2]),
+    ],
+)
+def test_original_slots(extra, expected):
+    for data, places in [
+        (overlay(extra), expected),
+        (overlay(extra, reverse=True), []),
+        (overlay(extra, b"[110 10 120 20]"), []),
+    ]:
+        (row,), _ = m2_referee.read(data)
+        assert [row["kid_count"], row["kid_index"], row["covered_by"]] == [None, None, places]
+        assert not m2.check_file(data)["differences"]
+
+
+@pytest.mark.parametrize("fact", ["kid_count", "kid_index", "covered_by"])
+def test_missing_column_fails(monkeypatch, fact):
+    real = m2.as_plain
+
+    def changed(widget, page_index):
+        row = real(widget, page_index)
+        del row[fact]
+        return row
+
+    monkeypatch.setattr(m2, "as_plain", changed)
+    entry = m2.check_file(overlay())
+    assert entry["differences"] == [[0, 0, fact]]
+    assert m2.exit_status({"errors": {}, "files": {"a": entry}}) == 1
+
+
+def test_stable_field_mistake_fails(monkeypatch):
+    real = pdfacts.fields
+
+    def changed(document):
+        return tuple(dataclasses.replace(f, kid_count=2) for f in real(document))
+
+    monkeypatch.setattr(pdfacts, "fields", changed)
+    entry = m2.check_file(cross_page())
+    assert entry["stable"] and [0, "kid_count"] in entry["field_differences"]
+    assert m2.exit_status({"errors": {}, "files": {"a": entry}}) == 1
+    assert "confidential" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize(
+    ("data", "fact", "wrong"),
+    [
+        (cross_page(), "kid_index", 0),
+        (cross_page(), "kid_count", 2),
+        (overlay(), "covered_by", (1,)),
+        (a1(), "kid_index", 0),
+        (a1(), "covered_by", pdfacts.Unknown("unreadable")),
+        (overlay(b"/F 8"), "covered_by", pdfacts.Unknown("invalid-in-file")),
+    ],
+)
+def test_both_reads_make_the_same_mistake(monkeypatch, data, fact, wrong):
+    real = pdfacts.widgets
+
+    def changed(document, page_index):
+        (w,) = real(document, page_index)
+        if page_index:
+            return (w,)
+        if fact == "kid_count":
+            return (dataclasses.replace(w, field=dataclasses.replace(w.field, kid_count=wrong)),)
+        return (dataclasses.replace(w, **{fact: wrong}),)
+
+    monkeypatch.setattr(pdfacts, "widgets", changed)
+    entry = m2.check_file(data)
+    assert entry["stable"] and entry["differences"] == [[0, 0, fact]]
+    assert "confidential" not in json.dumps(entry)
+    assert m2.exit_status({"errors": {}, "files": {"a": entry}}) == 1
+
+
+def test_columns_preserve_the_original_nineteen():
+    assert set(m2_referee.FACTS) == set(
+        """object rect annotation_flags field_ref name partial_names
+        type field_flags label value default_value options in_form states state export_value
+        border_colour background_colour border kid_count kid_index covered_by""".split()
+    )
+    with pdfacts.open(cross_page()) as doc:
+        row = m2.as_plain(pdfacts.widgets(doc, 0)[0], 0)
+        assert row["kid_count"] == 3 and row["kid_index"] == 1 and row["covered_by"] == []
+        assert set(row) == {"page", "index", *m2_referee.FACTS}
+
+
+def test_qpdf_cannot_certify_engine_agreement(monkeypatch):
+    def unavailable(document, page_index):
+        return pdfacts.Unknown("engines-disagree", "confidential")
+
+    monkeypatch.setattr(pdfacts, "widgets", unavailable)
+    entry = m2.check_file(a1())
+    assert entry["uncheckable"] == [[0, "widgets", "engines-disagree"]]
+    assert "confidential" not in json.dumps(entry)
+    assert m2.exit_status({"errors": {}, "files": {"a": entry}}) == 1
+
+
+def test_mixed_positions_and_one_unlisted_control():
+    """Neither names nor positions of unrelated groups establish child identity."""
+    data = forms_file(
+        {6: widget(b"/Parent 8 0 R"), 7: widget(b"/Parent 9 0 R")},
+        b"[9 0 R]",
+        {8: b"<< /T (same) /FT /Tx /Kids [6 0 R] >>", 9: b"<< /T (same) /FT /Tx /Kids [7 0 R] >>"},
+    )
+    rows, _ = m2_referee.read(data)
+    assert [(r["kid_index"], r["kid_count"], r["in_form"]) for r in rows] == [
+        (0, 1, False),
+        (0, 1, True),
+    ]
+    assert [r["covered_by"] for r in rows] == [[1], []]
+    assert m2.check_file(data)["differences"] == []
+
+
+def test_repeated_child_on_page():
+    data = forms_file(
+        {6: widget(b"/Parent 8 0 R")}, b"[8 0 R]", {8: b"<< /FT /Tx /Kids [6 0 R 6 0 R] >>"}
+    )
+    (row,), _ = m2_referee.read(data)
+    assert row["kid_count"] == row["kid_index"] == INVALID
+    entry = m2.check_file(data)
+    assert entry["field_unknown"] == {"invalid-in-file": 1}
+    assert entry["differences"] == []
+
+
+def test_non_widget_child():
+    data = forms_file(
+        {},
+        b"[8 0 R]",
+        {8: b"<< /FT /Tx /Kids [7 0 R] >>", 7: b"<< /Subtype /Square /Parent 8 0 R >>"},
+    )
+    assert m2_referee.field_counts(data) == [((8, 0), INVALID)]
+    assert not m2.check_file(data)["field_differences"]

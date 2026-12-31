@@ -843,3 +843,41 @@ library's reading with its own reading of the original.
 PyMuPDF is installed here with the group `bench`, for comparison. It is
 licensed under the AGPL and must not be imported by the library or by the
 library's tests.
+
+### Independent M2 comparisons after #669
+
+Run from the root of a clean checkout with the 104 manifest files available.
+
+```sh
+uv run --locked python bench/gates/m2.py --commit "$(git rev-parse HEAD)" --out "$receipt" --corpus "$forms"
+```
+
+The original 19 columns retain the provenance described in `m2_referee.py`.
+The additional checks use the same raw QPDF access and the written rules.
+Their author had seen the production reader. The referee imports no library
+reader. It compares the following independently of repeat stability.
+
+- For each terminal field in tree order, including fields with no widget
+  on a page, compare its object and generation where present and its own
+  child count. Direct fields use traversal position. Check the count again
+  through widget links, including local parent claims outside the tree.
+- For each page and original annotation slot compare the child's place by
+  object and generation in the terminal array. Keep absent, empty and
+  structurally invalid arrays distinct. The older field inventory check
+  still flags an indirect widget field absent from the returned inventory,
+  even where its local link is valid.
+- For coverage compare the open intervals of the written rectangles, flags,
+  subtype and explicit state against later slots. An absent stream does
+  not exclude an entry. This checks candidates under the convention, not
+  rendered pixels, opacity or actual visibility.
+
+The referee cannot certify PDFium agreement, reproduce the library's
+warning isolation or adjudicate how a damaged stream will render. Whole
+unknown page inventories and engine disagreements are recorded as
+`uncheckable` and fail the run. Other differences and read exceptions
+still fail. A matching unknown compares the reason only. The field checks,
+field unknowns and differences are separate from widget equality counts.
+A missing input or digest mismatch refuses the run before comparison.
+Keep receipts local and report only aggregate counts, positions and fact
+identifiers. The release procedure in CONTRIBUTING.md applies separately
+to the versioned candidate.

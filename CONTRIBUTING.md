@@ -61,6 +61,10 @@ general corpus is listed in `bench/corpus/general.csv`, and
 `bench/corpus/fetch.py`
 fetches it from the public addresses it names.
 
+The [public contract fixture](tests/release/README.md) is checked offline
+by pytest. Review its release provenance and the construction tests before
+changing a compatibility expectation.
+
 ## Making a release
 
 Publishing needs the maintainer's go-ahead for that version. The steps:
