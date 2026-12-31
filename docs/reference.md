@@ -686,6 +686,7 @@ class Field:
     default_value: str | tuple[str, ...] | Name | None | Unknown
     options: tuple[ChoiceOption, ...] | None | Unknown
     in_form: bool | Unknown
+    kid_count: int | None | Unknown
 ```
 
 One terminal field of the form. The type, the flags and the values are
@@ -705,6 +706,9 @@ inherited from the fields above it where its own dictionary has none.
   signature and for a text written as a stream.
 - `options`: The `/Opt` of a combo box or a list box. None where there is
   none, and for other types.
+- `kid_count`: The number of entries in the terminal field's `/Kids`,
+  including widgets that appear on no page. None when absent, unknown
+  for a non-array, a non-widget entry, a duplicate or an invalid node.
 - `in_form`: Whether the field tree of `/AcroForm /Fields` reaches the field.
 
 Two unknown refs with the same reason and detail are equal; group widgets

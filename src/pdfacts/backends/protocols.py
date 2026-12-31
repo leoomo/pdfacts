@@ -512,6 +512,7 @@ class FieldEntry:
     entries: Mapping[bytes, Written]
     kids: bool  # /Kids is present and an array
     subtype_widget: bool  # /Subtype is the name Widget
+    kids_invalid: bool = False  # /Kids is present but is not an array
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,6 +534,7 @@ class Kids:
     # direct ones counted too.
     widget_positions: Mapping[tuple[int, int], tuple[int, ...]]
     all_widgets: bool  # every entry is a widget dictionary
+    duplicate_widget: bool  # an indirect widget occurs more than once
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +558,7 @@ class WidgetEntry:
     # The /Kids of the widget's own /Parent; None without an indirect /Parent
     # or when it has no /Kids array.
     parent_kids: Kids | None
+    own_kids: Kids | None  # the widget may itself be the terminal field
 
 
 @dataclass(frozen=True, slots=True)
