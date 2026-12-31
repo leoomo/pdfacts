@@ -620,3 +620,9 @@ def test_static_copy_example_with_cmyk_hairline(capsys):
     assert capsys.readouterr().out == (
         "2 2 1 0 0\nLinks retained 1\nNew checkbox outline 0 2\nCheck width and separations 0 2\n"
     )
+
+
+def test_service_example_bounds_content_and_pixels():
+    block = block_with("limits = pdfacts.Limits(")
+    assert "max_render_pixels=" in block
+    assert "max_content_bytes_per_page=" in block

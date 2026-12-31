@@ -3,9 +3,8 @@
 Each milestone has a gate. A milestone is done when its gate has been run and
 the result recorded, not when the code looks finished.
 
-The first consumer decides the priorities. The order below brings it to the
-point where it can switch to pdfacts as early as possible: first for documents
-with form fields, later for documents without.
+The original priorities put documents with form fields first. Integration
+for those documents was completed on 0.6.0 (#106).
 
 | Order | Milestone | Content | State |
 | --- | --- | --- | --- |
@@ -16,13 +15,12 @@ with form fields, later for documents without.
 | 5 | M4a | text, first level | done 2026-10-02 |
 | 6 | M5a | inspection, repair and decryption | done 2026-10-05 |
 | 7 | M4b | text probe, then text in full | done 2026-10-09 |
-| 8 | M6 | the first consumer switches for documents with form fields; version 1.0 | releases 0.1.0, 0.2.0 and 0.3.0 made; the switch waits in the first consumer's project |
+| 8 | M6 | integration for documents with form fields | done 2026-12-31, on 0.6.0 (#106) |
 | 9 | M5b | what was left out on the way: edit session, annotations, rotated text | done 2026-10-10 |
 | - | M7 | checks before going public | public since 2026-10-11 (#148, #162); corpus and comparison merged 2026-12-24 (#194, #200); the rerun of the comparison (#279) is open |
 
-Until M6 nothing is built that the switch does not need, except M4b: on
-2026-10-06, with the switch waiting in the first consumer's project, the
-maintainer moved it ahead of the switch and of version 1.0.
+The original plan limited work before M6 to what integration needed.
+On 2026-10-06 the maintainer moved M4b ahead of integration and 1.0.
 
 ## Supported platforms
 
@@ -41,8 +39,9 @@ systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
 
 ## Versions
 
-Versions are 0.x until M6. Before 1.0 the interface may change in ways that
-break callers; every such change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Version 1.0 is a separate release decision. Before 1.0 the interface may
+change in ways that break callers. Every such change is recorded in
+[CHANGELOG.md](CHANGELOG.md).
 From 1.0 on, fact structures only grow (rule 7 in
 [docs/architecture.md](docs/architecture.md)), and a change that breaks
 callers needs a new major version.
@@ -175,10 +174,8 @@ Recorded results are in [docs/capabilities.md](docs/capabilities.md).
 
 ## M4b Text in full
 
-The main technical risk of the project. The switch does not depend on it.
-It was planned after M6; it comes before the switch and before version 1.0
-(decision of the maintainer, 2026-10-06), so that what the probe decides
-about text can still change the interface without a major version.
+The original plan placed M4b after M6. The maintainer moved it earlier
+on 2026-10-06 to allow interface changes before 1.0.
 
 It starts with a probe, time-boxed to two weeks. Two glyph sources are
 compared on the same files: the PDFium text interface, and a content-stream
@@ -269,22 +266,16 @@ Recorded results are in [docs/capabilities.md](docs/capabilities.md).
 
 ## M6 Integration
 
-The first consumer switches to pdfacts for documents with form fields. Its
-acceptance criteria live in that project. After each earlier milestone the
-consumer's comparison is run again outside this repository, so that the
-interface meets a real caller early.
-
-Version 1.0 is released with this milestone. Two releases were made in it on
-2026-10-06: 0.1.0, the release the consumer switches on, and 0.2.0, the
-interface as the review before 1.0 left it. 0.3.0 followed on 2026-12-24, with
-what M4b and M5b added and both engines brought up to date. The switch itself
-waits in the first consumer's project.
+Integration for documents with form fields was verified in the consumer's
+project on 0.6.0. Issue #106 records acceptance on 2026-12-31.
+The earlier releases were 0.1.0 and 0.2.0 on 2026-10-06 and 0.3.0 on
+2026-12-24. Completing integration did not release 1.0.
 
 ## M5b What was left out on the way
 
-Begun on 2026-10-09, while the first consumer's switch stays parked in its
+Begun on 2026-10-09, while the first consumer's switch was parked in its
 project (#137, the maintainer's decision of that day; the switch and 1.0
-wait in #106). The sub-issues, in the order #137 proposes: B1 annotations
+were then linked in #106). The sub-issues, in the order #137 proposes: B1 annotations
 other than widgets, B2 `TextRules.V3`, B3 the edit session, B4 the design
 note #15, written from the interface as it is then. All four were merged on
 2026-10-10: B1 as #140, B2 as #142, B3 as #144 and B4 as #145; the note's
@@ -306,8 +297,8 @@ record left open, was proven the same day by the M5b gate
 
 ## M7 Before going public
 
-Prepared from 2026-10-10 while the first consumer's switch stays parked in
-its project (#106) and this repository's work stands done through M5b: the
+Prepared from 2026-10-10 while the first consumer's switch was parked in
+its project (#106) and this repository's work was done through M5b: the
 items that need no other project — the audits of the history and of the
 provenance, the contribution policy, the documents of versioning and
 contact, the platforms statement, and the license once the maintainer
@@ -337,8 +328,7 @@ items then still open.
 
 The maintainer approved shipping form filling and flattening in 0.4.0
 on 2026-12-30 (#647). The [form checks](docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
-record the supported forms and their limits. The switch in M6 still
-determines when 1.0 ships.
+record the supported forms and their limits. Version 1.0 remains a separate decision.
 
 ## After 1.0
 

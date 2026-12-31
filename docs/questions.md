@@ -149,6 +149,10 @@ with pdfacts.open(data) as document:
 It gives facts and draws no conclusions from them: no tables, no reading order beyond
 the order of the content, no paragraphs, no guess which label belongs to which field.
 It does no OCR and does not judge whether a signature is valid. It writes only what
-`recover()`, `decrypt()` and the operations of an `EditSession` write; it fills no
-form. [capabilities.md](capabilities.md) lists what works and how it was tested, and
+`recover()`, `decrypt()` and the operations of an `EditSession` write; it can
+[fill supported AcroForms](../README.md#filling-forms) with checkbox,
+radio, plain text, combo box and list box values. A separate session can
+[flatten a supported form](../README.md#flattening-forms) into page content.
+The default mode requires saved appearances. Review the reported losses
+before sharing a static copy. [capabilities.md](capabilities.md) lists what works and how it was tested, and
 [ROADMAP.md](../ROADMAP.md) what is planned.
