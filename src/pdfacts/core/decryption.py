@@ -388,6 +388,7 @@ class _Fields:
             self._labels(entry.object_number, entry.generation),
             _entries(entry.entries),
             entry.kids,
+            entry.kids_invalid,
             entry.subtype_widget,
         )
 
@@ -440,6 +441,9 @@ class _Fields:
         that is no dictionary, and the /Kids of its own /Parent (_kids)."""
         annotation = widget.annotation
         kids = widget.parent_kids
+        # A widget can itself be the terminal field outside the tree.
+        # Compare what determines its count without retaining direct arrays.
+        own = widget.own_kids
         return (
             annotation.index,
             self._labels(annotation.object_number, annotation.generation),
@@ -453,6 +457,7 @@ class _Fields:
             widget.chain_cut,
             widget.parent_invalid,
             None if kids is None else self._kept_digest(kids, lambda: _kids(kids, self._labels)),
+            None if own is None else (len(own.entries), own.all_widgets, own.duplicate_widget),
         )
 
 
@@ -474,6 +479,7 @@ def _kids(kids: Kids, labels: _Labels) -> tuple:
             sorted((labels(*key), positions) for key, positions in kids.widget_positions.items())
         ),
         kids.all_widgets,
+        kids.duplicate_widget,
     )
 
 

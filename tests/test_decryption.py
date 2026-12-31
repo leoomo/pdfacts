@@ -1467,13 +1467,34 @@ def test_what_the_backend_converts_anew_is_not_kept():
         assert (len(fields._kept), len(fields._nodes)) == kept
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [(b" /Kids 42", b""), (b" /Kids []", b" /Kids [5 0 R]")],
+)
+def test_widget_comparison_preserves_its_own_kid_count(before, after):
+    """The widget is its own terminal field outside the field tree."""
+
+    def facts(entries):
+        with pdfacts.open(grouped(form=False, widget_entries=entries)) as document:
+            return decryption._Fields(document).page(0)
+
+    assert facts(before) != facts(after)
+
+
 def test_what_the_checks_read_of_the_backend():
     """Each structure the backend gives for the fields, and what of it the
     checks compare: a new attribute has to be taken, or left out here."""
     compared = {
         FieldTree: {"nodes", "roots", "invalid", "cut"},
         FieldNode: {"entry", "kids", "parent", "parent_matches", "reached_twice"},
-        FieldEntry: {"object_number", "generation", "entries", "kids", "subtype_widget"},
+        FieldEntry: {
+            "object_number",
+            "generation",
+            "entries",
+            "kids",
+            "kids_invalid",
+            "subtype_widget",
+        },
         PageAnnotations: {"not_an_array", "widgets"},
         WidgetEntry: {
             "annotation",
@@ -1487,9 +1508,10 @@ def test_what_the_checks_read_of_the_backend():
             "chain_cut",
             "parent_invalid",
             "parent_kids",
+            "own_kids",
         },
         AnnotationEntry: {"index", "object_number", "generation"},
-        Kids: {"entries", "widget_positions", "all_widgets"},
+        Kids: {"entries", "widget_positions", "all_widgets", "duplicate_widget"},
         KidEntry: {"object_number", "generation", "widget"},
         # _digest is digest() of the two, once it is made.
         Written: {"kind", "data", "_digest"},
