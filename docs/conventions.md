@@ -2192,6 +2192,25 @@ Any refusal, including failure to verify one widget, fails the session.
   for a solid border, side bearings, glyph advances and the full height
   of the standard font box including accents. The line is centred
   vertically. `/Q` selects left (0), centre (1) or right (2).
+- The fit accepts a caller-supplied ceiling: the keyword-only
+  `max_auto_size` of `Fill`, a `numbers.Real` from 4 through 12 — a
+  `Decimal` is not a `numbers.Real`, and raises `TypeError`. The stored
+  ceiling is the one every writer uses, rounded down to thousandths at
+  construction. Where it is
+  given, it replaces the 12 of the bullet above wherever a size is fitted
+  — single-line text, multiline text and the labels of combo boxes and
+  lists — and the rounding down to thousandths and the 4-unit floor apply
+  to it as they do to 12; it never enlarges text beyond what fits. Where
+  the effective default appearance declares a positive size, that size is
+  used and the ceiling has no effect. The field's `/DA` keeps size 0: only
+  the new appearance stream carries the fitted size, so a viewer that
+  regenerates the appearance fits on its own terms. Requests for the same
+  field must agree on the ceiling, compared after the rounding, so 8.1234
+  and 8.1239, both stored as 8.123, agree. A ceiling that is no
+  `numbers.Real`, or is a bool, raises `TypeError` on construction; one
+  that is not finite, lies outside the range, or that a float cannot hold,
+  raises `ValueError`; with a boolean value or a radio name, `Fill` raises
+  `TypeError`.
 - With no existing normal appearance the writer can paint a simple
   `/MK` background and solid border. Otherwise it accepts a single Form
   stream with a zero-origin box and absent or identity matrix. It keeps
@@ -2356,6 +2375,8 @@ the field type or its flags.
   per widget. A nonempty value fails below 4 units. A glyph too wide
   for one line or any line beyond the available height fails the entire
   session. The writer never clips, truncates or relies on scrolling.
+- A caller-supplied ceiling (`Fill`'s `max_auto_size`) replaces the 12
+  here, as "Filling text" says.
 - "Choosing a font" and "Subsetting a font" also apply here. Line
   endings consume no character codes and require no glyphs. A widget
   containing only line endings neither shows text nor embeds a program.
@@ -2463,6 +2484,8 @@ for text also apply to choice labels.
   fails. The same font bytes may serve text, combo and list fields in one
   batch, with one shared character map. Only label characters contribute
   to the map for a choice field.
+- A caller-supplied ceiling (`Fill`'s `max_auto_size`) applies to the
+  fitted labels, as "Filling text" says.
 - All fills share the existing conflict, document, deadline, warning,
   appearance budget and full-rewrite checks. Reopening verifies the
   terminal entries, positions in `/Kids`, original option and default
