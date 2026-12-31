@@ -15,7 +15,9 @@ computes" below). Read every number beside what its column computes.
 ## Versions, date and machine
 
 Both parts ran on 2026-12-31 at commit
-`e510211e07dcc471543263336f0362adc4ae2927` (#279).
+`e510211e07dcc471543263336f0362adc4ae2927` (#279), version 0.8.0.dev0, the
+candidate for 1.0. A commit that changes only versions and documents after it
+does not change what was measured; a change to code needs a new run.
 
 - Machine: Mac16,12, Apple M4, 10 logical cores, arm64.
 - OS: `macOS-27.2.1-arm64-arm-64bit-Mach-O`.
@@ -437,7 +439,7 @@ times measure exactly those calls, not a common internal representation.
   pdfplumber had the lowest median RSS (55.1 MiB). Both read 170 files,
   as did pdfacts V1. V2 and V3 each read 166, missing four additional
   files listed above. V1 and V2 omit turned words in part 1, where
-  V3 and PyMuPDF give the constructed answers.
+  V3 and every other library give the constructed answers.
 - **Form fields.** For counting widgets, pypdfium2 had the lowest
   median CPU time (0.0468 s, ratio 0.43), including `init_forms()`.
   pdfacts took 0.1085 s at the median to read terminal fields. On the
