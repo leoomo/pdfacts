@@ -237,6 +237,9 @@ def test_a_later_widget_of_no_decided_appearance_gives_unknown(state):
         assert isinstance(widgets[place].covered_by, Unknown)
         assert widgets[place].covered_by.reason == UnknownReason.UNREADABLE
         assert "place 2" in widgets[place].covered_by.detail
+    if state == b"(X)":
+        assert widgets[2].appearance.ref.object_number == 62
+        assert "coverage" in widgets[0].covered_by.detail
 
 
 def test_a_short_deadline_stops_the_scan():
@@ -426,3 +429,32 @@ def test_invalid_state_matters_only_for_shown_overlaps(flags, undecided, state):
     else:
         assert widgets[0].covered_by == ()
     assert widgets[1].covered_by == ()
+
+
+@pytest.mark.parametrize("widget", [True, False])
+@pytest.mark.parametrize("value", [b"/X", b"/Missing"])
+def test_empty_state_name_leaves_selection_to_the_value(widget, value):
+    """Synthetic /AS / makes no choice. /V selects object 62 or no artwork."""
+    objects = _objects()
+    subtype = b"/Square"
+    if widget:
+        subtype = b"/Widget /T (cover) /FT /Btn"
+        objects[1] = objects[1].replace(b"/Fields [", b"/Fields [60 0 R ")
+    objects[3] = objects[3].replace(b"30 0 R]", b"30 0 R 60 0 R]")
+    objects[60] = (
+        b"<< /Type /Annot /Subtype "
+        + subtype
+        + b" /Rect [0 0 80 40] /AS / /V "
+        + value
+        + b" /AP << /N << /X 62 0 R >> >> >>"
+    )
+    objects[62] = stream(WHITE, BOX)
+    with p.open(build(objects, 1)) as document:
+        widgets = p.widgets(document, 0)
+        cover = widgets[-1] if widget else p.annotations(document, 0)[-1]
+        assert cover.ref.annotation_index == 2
+        if value == b"/X":
+            assert cover.appearance.ref.object_number == 62
+        else:
+            assert cover.appearance is None
+        assert widgets[0].covered_by == (2,)

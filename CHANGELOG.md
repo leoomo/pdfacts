@@ -6,6 +6,8 @@ may break callers.
 
 ## Unreleased
 
+### Changed
+
 - `Widget.covered_by` can return larger tuples because PDFium can supply
   missing artwork. An invalid or unmatched explicit normal state on a
   visible overlapping candidate gives `Unknown`. With forms initialised,

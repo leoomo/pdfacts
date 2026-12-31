@@ -1503,11 +1503,11 @@ they are unknown as its other values are.
 
 A widget's `covered_by` lists the original zero-based places in the page's
 `/Annots` strictly after this widget, in ascending order without repeats.
-It includes every widget or other annotation eligible for normal display
-whose rectangle intersects the widget's with positive area. Hidden and
-NoView entries, rectangles that only touch, and non-dictionaries do not
-count. PDFium can supply missing artwork, so an entry needs no saved
-normal stream, decoration or value to count.
+It includes every widget or other annotation with neither Hidden nor
+NoView set whose rectangle intersects the widget's with positive area.
+Rectangles that only touch and non-dictionaries do not count. PDFium can
+supply missing artwork, so an entry needs no saved normal stream,
+decoration or value to count.
 
 An empty tuple means no later annotation may paint over this widget.
 A listed entry need not paint opaque ink or change a pixel. Array order
@@ -1523,8 +1523,10 @@ that names no `/Subtype` as a name, for whether such an entry paints is not
 decidable from the file, `unreadable` where the NoZoom or the NoRotate flag
 stands on the widget or on an annotation involved, for what a viewer paints
 then depends on its scale and rotation, or where the normal appearance of
-an annotation involved is not decided, as where its `/AS` is invalid or
-names no state of its `/N` dictionary. Such a state matters only for a
+an annotation involved is not decided. With a normal state dictionary,
+an empty `/AS` name leaves selection to the usual fallback starting at `/V`.
+A nonempty name with no matching stream or a non-name `/AS` makes coverage
+unknown even if PDFium selects a stream from a string. This matters only for a
 positive-area overlap when neither Hidden nor NoView is set.
 The reason is `engines-disagree` where the engines disagree on the widget
 or on a widget annotation at or after its place — only a widget can be one

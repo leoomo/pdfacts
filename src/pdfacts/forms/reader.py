@@ -322,7 +322,7 @@ def _covered_by(
             isinstance(one["states"], tuple)
             and state is not None
             and not isinstance(appearance, Unknown)
-            and (isinstance(state, Unknown) or not state.raw or appearance is None)
+            and (isinstance(state, Unknown) or (state.raw and appearance is None))
         ):
             appearance = invalid_state
         known[position] = (one["rect"], one["annotation_flags"], appearance)
@@ -412,10 +412,10 @@ def _covered_by(
                 # only where it would cover the widget.
                 if _overlaps(rect, other_rect):
                     why = appearance if isinstance(appearance, str) else appearance.detail
+                    subject = "coverage by" if why == invalid_state else "the normal appearance of"
                     covered[position] = Unknown(
                         UnknownReason.UNREADABLE,
-                        f"the normal appearance of the annotation at place {later}"
-                        f" is not decided: {why}",
+                        f"{subject} the annotation at place {later} is not decided: {why}",
                     )
                     break
                 continue

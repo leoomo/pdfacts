@@ -15262,10 +15262,10 @@ def _other_annotation(
     # missing artwork. Preserve the selected stream for annotations().
     ap = _dict_of(_looked_up(item, "/AP"))
     invalid_state = False
-    if ap is not None and isinstance(ap.get("/N"), pikepdf.Dictionary):
-        state = item.get("/AS")
+    if ap is not None and isinstance(_looked_up(ap, "/N"), pikepdf.Dictionary):
+        state = _looked_up(item, "/AS")
         invalid_state = state is not None and (
-            not isinstance(state, pikepdf.Name) or not _name_bytes(state) or selected is None
+            not isinstance(state, pikepdf.Name) or (selected is None and _name_bytes(state) != b"")
         )
     return OtherAnnotation(
         annotation=entry, entries=values, appearance=appearance, invalid_state=invalid_state
