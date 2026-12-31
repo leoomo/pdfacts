@@ -4,6 +4,16 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
+## Unreleased
+
+- `Fill` checks the original automatic-size ceiling before flooring it.
+  Exact fractions outside 4 through 12 now fail, and a float immediately
+  below a thousandth stays below it. The constructor accepts real numbers
+  including `Fraction` in typed code and stores a float or `None` (#667).
+- References and `Unknown.detail` store plain integer and string values
+  so restored keys remain hashable even with unhashable input subclasses
+  (#667).
+
 ## 0.6.0 (2026-12-31)
 
 Read how many entries a field's `/Kids` holds, so that a caller can prove

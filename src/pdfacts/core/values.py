@@ -51,7 +51,7 @@ class Unknown:
         object.__setattr__(self, "reason", UnknownReason(reason))
         if not isinstance(detail, str):
             raise TypeError(f"detail must be a string, not {type(detail).__name__}")
-        object.__setattr__(self, "detail", detail)
+        object.__setattr__(self, "detail", str.__str__(detail))
 
     def __bool__(self) -> bool:
         raise TypeError(
