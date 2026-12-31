@@ -4,7 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Versions are 0.x until the first consumer has switched; until then a change
 may break callers.
 
-## Unreleased
+## 0.5.0 (2026-12-31)
+
+Read where each widget sits in its terminal field's `/Kids` and
+which later annotations may paint over it, cap the automatic text size
+when filling, and get boxes on the correct side of the baseline for
+reflected text. The additions do not change existing facts; the fix
+changes the quads of reflected text only.
 
 ### Added
 
@@ -18,10 +24,12 @@ may break callers.
   rectangle intersects the widget's with positive area, that is not Hidden
   and not NoView, and that has a normal appearance. It is a geometric fact:
   it says "may cover", never that the paint is opaque or anything is hidden.
-  Unknown where a rectangle involved is not readable, where the NoZoom or
-  the NoRotate flag stands on the widget or on an annotation involved, or
-  where the engines disagree on the widget or on an annotation at or after
-  its place (#654).
+  Unknown, `invalid`, where a rectangle involved is not readable or an
+  annotation involved names no `/Subtype` as a name; `unreadable` where the
+  NoZoom or the NoRotate flag stands on the widget or on an annotation
+  involved, or where an overlapping, shown annotation's normal appearance
+  is not decided; `engines-disagree` where the engines disagree on the
+  widget or on a widget at or after its place (#654).
 - `Fill` takes a keyword-only `max_auto_size`: a caller-supplied ceiling
   for the automatic text fit, from 4 through 12, that replaces the default
   12 units wherever a size is fitted — single-line text, multiline text

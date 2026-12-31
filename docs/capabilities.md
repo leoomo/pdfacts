@@ -2219,6 +2219,28 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 0.5.0 checks
+
+Version 0.5.0 adds `Widget.kid_index` (#653), `Widget.covered_by` (#654)
+and `Fill(max_auto_size=...)` (#655), and fixes the quads of reflected
+text (#651). The engine pins did not change. The release pull request
+records `tools/checks.py --all` of the versioned commit on macOS arm64,
+Linux arm64 and Linux x86_64.
+
+Each change was compared with the main branch before it on the 104 forms
+and the general documents, as its pull request records:
+
+- #652, on the 104 forms and 65 of the 67 general documents: only pages
+  holding text under a matrix of negative area changed; paths and images
+  did not change.
+- #656, #657: no file had a differing widget fact.
+- #658: 6,929 fills without the new argument gave identical outputs or
+  identical refusals.
+
+The full preflight of 0.4.0 was not repeated for this release: the gates
+on three platforms, the constructed damage runs and the timing rounds.
+Its results above describe 0.4.0.
+
 ## Release 0.4.0 preflight
 
 On 2026-12-30 we tested the library at `7894f76e` (#646), still
