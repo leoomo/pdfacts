@@ -15,6 +15,12 @@ may break callers.
   candidate need not obscure the widget. The maintainer approved this
   convention change on 2026-12-31 (#665).
 
+### Fixed
+
+- When the field tree assigns a widget to a different known owner than
+  its unlisted `/Parent`, the widget's field, child index and export value
+  now give `Unknown` with reason `invalid-in-file` (#666).
+
 ## 0.6.0 (2026-12-31)
 
 Read how many entries a field's `/Kids` holds, so that a caller can prove
