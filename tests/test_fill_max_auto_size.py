@@ -311,3 +311,57 @@ def test_conflicting_ceilings_fail_for_one_field():
     p.EditSession(data).add(p.Fill(REF_, "WW", max_auto_size=11)).add(
         p.Fill(REF_, "WW", max_auto_size=11)
     ).apply()
+
+
+@pytest.mark.parametrize(
+    ("cap", "expected"),
+    [
+        (math.nextafter(11.0, 0.0), 10.999),
+        (10.9999999999, 10.999),
+        (Fraction(11) - Fraction(1, 10**18), 10.999),
+        (math.nextafter(8.12, 0.0), 8.119),
+        (4, 4.0),
+        (12, 12.0),
+        (8.12, 8.12),
+        (4.02, 4.02),
+        (8.03, 8.03),
+        (Fraction(17, 2), 8.5),
+    ],
+)
+def test_floor_grid(cap, expected):
+    value = p.Fill(REF_, "W", max_auto_size=cap).max_auto_size
+    assert type(value) is float and value == expected
+
+
+@pytest.mark.parametrize("cap", [4 - Fraction(1, 10**18), 12 + Fraction(1, 10**18)])
+def test_exact_range(cap):
+    with pytest.raises(ValueError):
+        p.Fill(REF_, "W", max_auto_size=cap)
+
+
+@pytest.mark.parametrize(
+    "cap", [math.nextafter(11.0, 0.0), 10.9999999999, Fraction(11) - Fraction(1, 10**18)]
+)
+def test_all_writers_floor_below_eleven(cap):
+    for data, value, ref, commands in [
+        (_file(), "W", REF_, _single),
+        (_multiline_form(80, 40, size=0), "W", REF_, _commands),
+        (build(_choice_form(da=b"/Body 0 Tf"), 1), ITEMS[0], REF, _label_row),
+        (build(_choice_form(flags=0, da=b"/Body 0 Tf"), 1), ITEMS[0], REF, _label_row),
+    ]:
+        result = _write(data, value, ref=ref, max_auto_size=cap)
+        assert _tfs(commands(result)) == [b"10.999"]
+        assert b"/Body 0 Tf" in result
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_duplicate_grid_requests(reverse):
+    def pair(a, b):
+        session = p.EditSession(_file())
+        for size in (b, a) if reverse else (a, b):
+            session.add(p.Fill(REF_, "W", max_auto_size=size))
+        return session.apply()
+
+    assert _tfs(_single(pair(8.1234, 8.1239).data)) == [b"8.123"]
+    with pytest.raises(p.FillFailedError):
+        pair(math.nextafter(11.0, 0.0), 11.0)

@@ -572,6 +572,7 @@ class OtherAnnotation:
     # The appearance QPDF selects, as for a widget (SelectedAppearance); a str
     # where QPDF cannot tell which one; None where /AP selects none.
     appearance: SelectedAppearance | str | None
+    invalid_state: bool  # explicit /AS invalid or unmatched in a normal state dictionary
 
 
 @dataclass(frozen=True, slots=True)

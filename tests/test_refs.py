@@ -86,3 +86,62 @@ def test_a_subclass_of_str_or_tuple_is_kept_as_the_plain_value():
     field = FieldRef(object_number=None, generation=None, path=Path((Index.FIRST, Index.SECOND)))
     assert type(field.path) is tuple and [type(index) for index in field.path] == [int, int]
     assert field == FieldRef(object_number=None, generation=None, path=(0, 1))
+
+
+class _Int(int):
+    __hash__ = None
+
+    def __int__(self):
+        return 99
+
+    def __lt__(self, other):
+        return False
+
+
+class _Str(str):
+    __hash__ = None
+
+    def __str__(self):
+        return "other"
+
+
+def test_restored_keys():
+    import pdfacts as p
+
+    def keys(i, s):
+        obj = dict(object_number=i(20), generation=i(0))
+        note = p.AnnotationRef(page_index=i(1), annotation_index=i(2), kind=s("Widget"), **obj)
+        missing = p.Unknown(UnknownReason.INVALID, s("missing"))
+        return [
+            p.PageRef(page_index=i(1), **obj),
+            note,
+            p.FieldRef(path=None, **obj),
+            p.ObjectRef(**obj),
+            p.GraphicRef(page_index=i(1), drawing_index=i(3), annotation=note),
+            p.GlyphRef(page_index=i(1), glyph_index=i(4), rules=p.TextRules.V1),
+            missing,
+            p.FieldRef(object_number=None, generation=None, path=missing),
+        ]
+
+    for restored, plain in zip(keys(_Int, _Str), keys(int, str), strict=True):
+        assert restored == plain and hash(restored) == hash(plain)
+        assert {restored: 1}[plain] == 1
+        for f in dataclasses.fields(restored):
+            assert type(getattr(restored, f.name)) is type(getattr(plain, f.name))
+    assert Unknown(UnknownReason.INVALID, _Str("missing")) != Unknown(
+        UnknownReason.INVALID, "other"
+    )
+    with pytest.raises(ValueError):
+        PageRef(page_index=_Int(-1), object_number=1, generation=0)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_restored_checkbox(duplicate):
+    import pdfacts as p
+    from synthetic.builder import build
+    from test_fill_checkboxes import RAW, _check, _objects, _ref
+
+    session = p.EditSession(build(_objects(), 1)).add(p.Fill(_ref(_Int(20), _Int(0)), True))
+    if duplicate:
+        session.add(p.Fill(_ref(), True))
+    _check(session.apply(), RAW, False)

@@ -291,29 +291,41 @@ def _covered_by(
     """The later annotations that may paint over each widget, from the file,
     as the `covered_by` of the widget at each place.
 
-    An annotation after the widget paints over it where its rectangle
+    An annotation after the widget may cover it where its rectangle
     intersects the widget's with positive area, where it is not Hidden and
-    not NoView, and where its /AP selects a normal appearance. The fact is
+    not NoView. PDFium can supply missing artwork. The fact is
     unknown where a rectangle or the flags of an annotation involved are
     unknown, where the normal appearance of an annotation involved is not
     decided, where an annotation involved carries the NoZoom or NoRotate
     flag, or where the engines disagree on the widget or on a widget
     annotation at or after its place. The deadline is polled for each
     widget of the scan."""
+    invalid_state = "/AS is invalid or names no normal state"
     paints = {}
     for other in access.annotations_other(page_index):
         position = other.annotation.index
         paints[position] = (
             _rect(other.entries.get(b"Rect")),
             _flags(other.entries.get(b"F")),
-            other.appearance,
+            invalid_state
+            if other.invalid_state and not isinstance(other.appearance, str)
+            else other.appearance,
         )
     known = {}
     positions = []
     for one in facts:
         position = one["ref"].annotation_index
         positions.append(position)
-        known[position] = (one["rect"], one["annotation_flags"], one["appearance"])
+        appearance = one["appearance"]
+        state = one["state"]
+        if (
+            isinstance(one["states"], tuple)
+            and state is not None
+            and not isinstance(appearance, Unknown)
+            and (isinstance(state, Unknown) or (state.raw and appearance is None))
+        ):
+            appearance = invalid_state
+        known[position] = (one["rect"], one["annotation_flags"], appearance)
     count = _count_len(annotations, positions)
     # A widget is involved with every annotation at or after its own place.
     # The suffix remembers whether any of them is one the engines disagree
@@ -400,14 +412,12 @@ def _covered_by(
                 # only where it would cover the widget.
                 if _overlaps(rect, other_rect):
                     why = appearance if isinstance(appearance, str) else appearance.detail
+                    subject = "coverage by" if why == invalid_state else "the normal appearance of"
                     covered[position] = Unknown(
                         UnknownReason.UNREADABLE,
-                        f"the normal appearance of the annotation at place {later}"
-                        f" is not decided: {why}",
+                        f"{subject} the annotation at place {later} is not decided: {why}",
                     )
                     break
-                continue
-            if appearance is None:
                 continue
             if _overlaps(rect, other_rect):
                 covers.append(later)
@@ -451,6 +461,21 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
     if node_index is not None and nodes.tree.nodes[node_index].kids is None:
         unknown = _unreadable("the field tree is deeper than 32 levels here")
         return unknown, unknown, unknown
+    # A local /Parent outside the tree may still list the widget once.
+    # A direct owner in the tree is necessarily distinct from that indirect parent.
+    if terminal == 1 and node_index is None and head.object_number is not None:
+        key = (entry.annotation.object_number, entry.annotation.generation)
+        widget_index = nodes.by_object.get(key)
+        if widget_index is not None:
+            parent = nodes.tree.nodes[widget_index].parent
+            if parent is not None:
+                owner = nodes.tree.nodes[parent].entry
+                if (owner.object_number, owner.generation) != (
+                    head.object_number,
+                    head.generation,
+                ):
+                    unknown = _invalid("the field tree and /Parent name different widget owners")
+                    return unknown, unknown, unknown
     # The link.
     if not _link_holds(entry, terminal, nodes, node_index):
         unknown = _invalid("the /Parent of the widget does not list it")

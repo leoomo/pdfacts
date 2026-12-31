@@ -34,6 +34,8 @@ def _check_object(ref: object, *, none: bool, unknown: bool) -> None:
             continue
         if not _is_int(value):
             raise TypeError(f"{name} must be {expected}, not {type(value).__name__}")
+        value = int.__index__(value)
+        object.__setattr__(ref, name, value)
         if value < lowest:
             raise ValueError(f"{name} must be at least {lowest}, not {value}")
         if name == "generation" and value > 65535:
@@ -56,6 +58,7 @@ class PageRef:
     def __post_init__(self) -> None:
         if not _is_int(self.page_index):
             raise TypeError(f"page_index must be an int, not {type(self.page_index).__name__}")
+        object.__setattr__(self, "page_index", int.__index__(self.page_index))
         if self.page_index < 0:
             raise ValueError(f"a page index starts at 0, not {self.page_index}")
         _check_object(self, none=False, unknown=True)
@@ -84,6 +87,8 @@ class AnnotationRef:
             value = getattr(self, name)
             if not _is_int(value):
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
+            value = int.__index__(value)
+            object.__setattr__(self, name, value)
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
         if not isinstance(self.kind, str):
@@ -169,6 +174,8 @@ class GraphicRef:
             value = getattr(self, name)
             if not _is_int(value):
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
+            value = int.__index__(value)
+            object.__setattr__(self, name, value)
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
         if not (self.annotation is None or isinstance(self.annotation, AnnotationRef)):
@@ -201,6 +208,8 @@ class GlyphRef:
             value = getattr(self, name)
             if not _is_int(value):
                 raise TypeError(f"{name} must be an int, not {type(value).__name__}")
+            value = int.__index__(value)
+            object.__setattr__(self, name, value)
             if value < 0:
                 raise ValueError(f"{name} starts at 0, not {value}")
         if type(self.rules) is not TextRules:
