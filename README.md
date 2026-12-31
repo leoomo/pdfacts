@@ -869,8 +869,10 @@ with pdfacts.open(data, limits=limits) as document:
 
 The first six settings come from the historical corpus measurement in
 [Limits](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#limits).
-Choose the last two for your workload. Accessing a page checks decoded
-content before PDFium loads it. The count includes page streams and visited
+Choose the last two for your workload. With `max_content_bytes_per_page`
+set, `open()` raises `LimitUncheckedError` if QPDF's values are unknown
+for the whole document. With that limit set, accessing a page checks
+decoded content before PDFium loads it. The count includes page streams and visited
 forms, patterns, soft masks, Type 3 procedures and normal appearances.
 Calling `page.render()` also checks the pixels for the requested region and
 scale. A known excess raises `LimitExceededError`. A count that cannot be

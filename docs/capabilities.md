@@ -2494,7 +2494,8 @@ platform) and a memory limit, and receipts are compared with
 in [bench/README.md](../bench/README.md#the-general-gate).
 
 The [text conventions](conventions.md#glyphs-words-and-lines) document
-V1 and V2 differences for `/ActualText`, spaces and ligatures (#211). The table below is written by `bench/gates/general_table.py` from the
+V1 and V2 differences for `/ActualText`, spaces and ligatures (#211).
+The table below is written by `bench/gates/general_table.py` from the
 manifest and the receipts of a run, so no number is copied by hand.
 
 <!-- general-corpus-table:start -->

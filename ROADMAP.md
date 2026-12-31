@@ -15,7 +15,7 @@ for those documents was completed on 0.6.0 (#106).
 | 5 | M4a | text, first level | done 2026-10-02 |
 | 6 | M5a | inspection, repair and decryption | done 2026-10-05 |
 | 7 | M4b | text probe, then text in full | done 2026-10-09 |
-| 8 | M6 | integration for documents with form fields | complete on 0.6.0 (#106) |
+| 8 | M6 | integration for documents with form fields | done 2026-12-31, on 0.6.0 (#106) |
 | 9 | M5b | what was left out on the way: edit session, annotations, rotated text | done 2026-10-10 |
 | - | M7 | checks before going public | public since 2026-10-11 (#148, #162); corpus and comparison merged 2026-12-24 (#194, #200); the rerun of the comparison (#279) is open |
 
@@ -39,8 +39,9 @@ systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
 
 ## Versions
 
-Version 1.0 is a separate release decision. Before 1.0 the interface may change in ways that
-break callers; every such change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Version 1.0 is a separate release decision. Before 1.0 the interface may
+change in ways that break callers. Every such change is recorded in
+[CHANGELOG.md](CHANGELOG.md).
 From 1.0 on, fact structures only grow (rule 7 in
 [docs/architecture.md](docs/architecture.md)), and a change that breaks
 callers needs a new major version.
@@ -265,7 +266,8 @@ Recorded results are in [docs/capabilities.md](docs/capabilities.md).
 
 ## M6 Integration
 
-Integration for documents with form fields was completed on 0.6.0 (#106).
+Integration for documents with form fields was verified in the consumer's
+project on 0.6.0. Issue #106 records acceptance on 2026-12-31.
 The earlier releases were 0.1.0 and 0.2.0 on 2026-10-06 and 0.3.0 on
 2026-12-24. Completing integration did not release 1.0.
 

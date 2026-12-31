@@ -6,6 +6,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Documentation
+
 - Align the binding edit-session error rows and session description with
   the implemented calls and dispatch order (maintainer consent 2026-12-31,
   #668). Runtime behaviour is unchanged.
