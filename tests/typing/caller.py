@@ -157,7 +157,36 @@ def unknown() -> None:
     assert_type(Unknown(pdfacts.UnknownReason.NOT_READ).detail, str)
 
 
-def ceiling(ref: pdfacts.FieldRef) -> None:
-    assert_type(pdfacts.Fill(ref, "W", max_auto_size=Fraction(17, 2)).max_auto_size, float | None)
+def forms(document: pdfacts.Document, data: bytes, ref: pdfacts.FieldRef) -> None:
+    fields = pdfacts.fields(document)
+    if not isinstance(fields, Unknown):
+        for field in fields:
+            assert_type(field.kid_count, int | None | Unknown)
+    widgets = pdfacts.widgets(document, 0)
+    if not isinstance(widgets, Unknown):
+        for widget in widgets:
+            assert_type(widget.kid_index, int | None | Unknown)
+            assert_type(widget.covered_by, tuple[int, ...] | Unknown)
+            if not isinstance(widget.field, Unknown):
+                assert_type(widget.field.kid_count, int | None | Unknown)
+    fill = pdfacts.Fill(ref, "W", max_auto_size=Fraction(17, 2))
+    assert_type(fill, pdfacts.Fill)
     pdfacts.Fill(ref, "W", max_auto_size=8)
     pdfacts.Fill(ref, "W", max_auto_size=8.12)
+    assert_type(fill.max_auto_size, float | None)
+    assert_type(pdfacts.EditSession(data).add(fill), pdfacts.EditSession)
+    for operation in (
+        pdfacts.FlattenForms(),
+        pdfacts.FlattenForms(mode="strict"),
+        pdfacts.FlattenForms(mode="compatible"),
+        pdfacts.FlattenForms(mode="static"),
+    ):
+        assert_type(operation, pdfacts.FlattenForms)
+        assert_type(operation.mode, str)
+        result = pdfacts.EditSession(data).add(operation).apply()
+        assert_type(result, pdfacts.Edited)
+        assert_type(result.generated_appearances, tuple[pdfacts.AnnotationRef, ...])
+        assert_type(result.removed_actions, tuple[pdfacts.RemovedAction, ...])
+        assert_type(result.static_loss, pdfacts.StaticLoss | None)
+        if result.static_loss is not None:
+            assert_type(result.static_loss.field_actions, tuple[pdfacts.RemovedFieldAction, ...])

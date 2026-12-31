@@ -4,10 +4,11 @@ It reads one engine, QPDF through pikepdf's raw objects, and implements the
 rules of the conventions ("Forms") and of the issues P1 (widget chain, the
 /Kids of a widget's /Parent, the field tree walk), P3 (text strings and
 names) and P4 (D4, D5, D7, D8). It imports pikepdf and the standard library
-only. It was written clean-room, from the texts of issues #36, #38, #39 and
-#40, docs/conventions.md and tests/synthetic, by an author who had not read
-the source of pdfacts (review of #53), so that it does not share its
-readings.
+only. The original 19 checks were written clean-room, from the texts of
+issues #36, #38, #39 and #40, docs/conventions.md and tests/synthetic,
+by an author who had not read the source of pdfacts (review of #53).
+The #669 additions use this referee and the conventions. Their
+author has also seen the library. They make no clean-room claim.
 
 `read(data)` gives the widgets of every page, in page order and /Annots order,
 each a dictionary of plain values, and the number of terminal fields of the
@@ -30,10 +31,7 @@ NOT_READ = "not-read"
 CHAIN_LIMIT = 33  # dictionaries in a widget's chain, its own included
 TREE_DEPTH = 32  # levels below a root whose /Kids are still followed
 
-FACTS = (
-    "object",
-    "rect",
-    "annotation_flags",
+FIELD_COLUMNS = (
     "field_ref",
     "name",
     "partial_names",
@@ -44,16 +42,22 @@ FACTS = (
     "default_value",
     "options",
     "in_form",
+    "kid_count",
+)
+WIDGET_COLUMNS = (
     "states",
     "state",
     "export_value",
     "border_colour",
     "background_colour",
     "border",
+    "kid_index",
+    "covered_by",
 )
+FACTS = ("object", "rect", "annotation_flags") + FIELD_COLUMNS + WIDGET_COLUMNS
 # The facts that are the field's: each is the field's unknown when the field
 # is unknown as a whole.
-FIELD_FACTS = FACTS[3:13] + ("export_value",)
+FIELD_FACTS = FIELD_COLUMNS + ("export_value", "kid_index")
 
 _FLAG_LIMIT = 2**32 - 1
 _PUSHBUTTON = 1 << 16  # bit 17
@@ -662,8 +666,17 @@ def _field_facts(widget, tree: _Tree) -> dict:
             holds = True
             if terminal_index == 1:
                 widget_node = tree.node(_ref(widget))
+                # A child indexed under a tree parent cannot simultaneously
+                # belong to a different, unlisted indirect field.
+                competing = (
+                    node is None
+                    and _ref(terminal) is not None
+                    and widget_node is not None
+                    and widget_node.parent is not None
+                )
                 holds = (
-                    parent_kids is not None
+                    not competing
+                    and parent_kids is not None
                     and parent_kids.all_widgets
                     and len(parent_kids.positions.get(_ref(widget), ())) == 1
                     and not (widget_node is not None and widget_node.field)
@@ -687,6 +700,11 @@ def _field_facts(widget, tree: _Tree) -> dict:
                 facts[fact] = _unknown(INVALID)  # the field tree is not valid here
         return facts
 
+    facts["kid_count"] = _count(terminal)
+    if terminal_index:
+        (facts["kid_index"],) = parent_kids.positions[_ref(widget)]
+    else:
+        facts["kid_index"] = None
     facts["partial_names"], facts["name"] = _names(field_chain)
     flags = _flags(_first(field_chain, "/Ff"), 0)
     facts["field_flags"] = flags
@@ -703,15 +721,84 @@ def _field_facts(widget, tree: _Tree) -> dict:
     facts["default_value"] = _value(_first(field_chain, "/DV"), kind)
     facts["options"] = _options(terminal, kind)
     facts["export_value"] = _export_value(
-        field_chain, kind, terminal_index, widget, dictionaries[0], _parent_kids(widget)
+        field_chain, kind, terminal_index, widget, dictionaries[0], parent_kids
     )
     return facts
 
 
-def _widget(widget, page: int, index: int, tree: _Tree) -> dict:
+def _count(field):
+    kids = _get(field, "/Kids")
+    if kids is None:
+        return None
+    if not isinstance(kids, pikepdf.Array) or not all(map(_is_widget, kids)):
+        return _unknown(INVALID)
+    refs = [ref for child in kids if (ref := _ref(child)) is not None]
+    return len(kids) if len(set(refs)) == len(refs) else _unknown(INVALID)
+
+
+def field_counts(data):
+    """Terminal fields in depth-first order, including fields without a page widget."""
+    with pikepdf.open(io.BytesIO(data), attempt_recovery=False, conversion_mode="implicit") as pdf:
+        tree = _Tree(pdf)
+        if _is_unknown(tree.field_count()):
+            return []
+        return [
+            (n.ref, _unknown(INVALID) if n.invalid else _count(n.dictionary))
+            for n in tree.nodes
+            if n.terminal
+        ]
+
+
+def _undecided(item):
+    ap = _get(item, "/AP")
+    normal = _get(ap, "/N") if _is_dictionary(ap) else None
+    state = _get(item, "/AS")
+    if not _is_dictionary(normal) or state is None:
+        return False
+    if not isinstance(state, pikepdf.Name):
+        return True
+    raw = name_bytes(state)
+    return bool(raw) and not any(
+        key_bytes(k) == raw and isinstance(v, pikepdf.Stream) for k, v in normal.items()
+    )
+
+
+def _coverage(annots, index):
+    """Compare open intervals on each axis at the original annotation slots."""
+    target = _rect(annots[index])
+    flags = _flags(_get(annots[index], "/F"), 0)
+    if _is_unknown(target) or _is_unknown(flags):
+        return _unknown(INVALID)
+    if flags & (8 | 16):  # NoZoom or NoRotate
+        return _unknown(UNREADABLE)
+    result = []
+    for slot in range(index + 1, len(annots)):
+        item = annots[slot]
+        if not _is_dictionary(item):
+            continue
+        subtype = _get(item, "/Subtype")
+        flags = _flags(_get(item, "/F"), 0)
+        if not isinstance(subtype, pikepdf.Name) or not name_bytes(subtype) or _is_unknown(flags):
+            return _unknown(INVALID)
+        if flags & (2 | 32):  # Hidden or NoView
+            continue
+        box = _rect(item)
+        if _is_unknown(box):
+            return _unknown(INVALID)
+        if flags & (8 | 16):  # NoZoom or NoRotate
+            return _unknown(UNREADABLE)
+        if all(max(target[i], box[i]) < min(target[i + 2], box[i + 2]) for i in (0, 1)):
+            if _undecided(item):
+                return _unknown(UNREADABLE)
+            result.append(slot)
+    return result
+
+
+def _widget(widget, page: int, index: int, tree: _Tree, annots) -> dict:
     ref = _ref(widget)
     border_colour, background_colour = _colours(widget)
     facts = {
+        "covered_by": _coverage(annots, index),
         "object": list(ref) if ref is not None else None,
         "rect": _rect(widget),
         "annotation_flags": _flags(_get(widget, "/F"), 0),
@@ -738,5 +825,5 @@ def read(data: bytes) -> tuple[list[dict], int | dict]:
                 continue  # absent, or not an array: no widget entry to read
             for index, item in enumerate(annots):
                 if _is_widget(item):
-                    widgets.append(_widget(item, page_index, index, tree))
+                    widgets.append(_widget(item, page_index, index, tree, annots))
         return widgets, tree.field_count()

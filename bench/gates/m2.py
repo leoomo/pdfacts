@@ -50,6 +50,10 @@ RECEIPT_FILE_KEYS = (
     "fields",
     "fields_equal",
     "field_differences",
+    "uncheckable",
+    "field_checks",
+    "field_unknown",
+    "equal",
 )
 
 
@@ -112,7 +116,7 @@ def as_plain(widget, page_index: int) -> dict:
     out["rect"] = _plain(widget.rect)
     out["annotation_flags"] = _plain(widget.annotation_flags)
     field = widget.field
-    for fact in m2_referee.FACTS[3:13]:
+    for fact in m2_referee.FIELD_COLUMNS:
         if isinstance(field, Unknown):
             out[fact] = _unknown_form(field)
         elif fact == "field_ref":
@@ -126,7 +130,7 @@ def as_plain(widget, page_index: int) -> dict:
             )
         else:
             out[fact] = _plain(getattr(field, fact))
-    for fact in m2_referee.FACTS[13:]:
+    for fact in m2_referee.WIDGET_COLUMNS:
         out[fact] = _plain(getattr(widget, fact))
     return out
 
@@ -143,7 +147,7 @@ def differences(ours: list[dict], theirs: list[dict]) -> list[list]:
         out.extend(
             [one["page"], one["index"], fact]
             for fact in m2_referee.FACTS
-            if one[fact] != other[fact]
+            if fact not in one or fact not in other or one[fact] != other[fact]
         )
     for other in theirs_left.values():
         out.append([other["page"], other["index"], "widget"])
@@ -159,9 +163,17 @@ def check_file(data: bytes) -> dict:
     with pdfacts.open(data) as document:
         pages = [pdfacts.widgets(document, index) for index in range(document.page_count)]
         fields = pdfacts.fields(document)
-        stable = pages == [
-            pdfacts.widgets(document, index) for index in range(document.page_count)
-        ] and fields == pdfacts.fields(document)
+        repeat = [pdfacts.widgets(document, index) for index in range(document.page_count)]
+        repeated_fields = pdfacts.fields(document)
+        stable = pages == repeat and fields == repeated_fields
+    uncheckable = [
+        [i, "widgets", page.reason.value]
+        for i, page in enumerate(pages)
+        if isinstance(page, Unknown)
+    ]
+    if isinstance(fields, Unknown) and fields.reason == pdfacts.UnknownReason.ENGINES_DISAGREE:
+        uncheckable.append(["fields", fields.reason.value])
+    pages = [() if isinstance(page, Unknown) else page for page in pages]
     ours = [
         as_plain(widget, page_index)
         for page_index, widgets in enumerate(pages)
@@ -169,6 +181,7 @@ def check_file(data: bytes) -> dict:
     ]
     theirs, their_fields = m2_referee.read(data)
     entry: dict = {}
+    entry["uncheckable"] = uncheckable
     entry["widgets"] = len(ours)
     entry["differences"] = differences(ours, theirs)
     entry["stable"] = stable
@@ -186,8 +199,10 @@ def check_file(data: bytes) -> dict:
         kind = kind if isinstance(kind, str) else "unknown"
         types[kind] = types.get(kind, 0) + 1
         for fact in m2_referee.FACTS:
-            value = one[fact]
+            value = one.get(fact)
             if isinstance(value, dict) and "unknown" in value:
+                if value["unknown"] == "engines-disagree":
+                    uncheckable.append([one["page"], one["index"], fact, value["unknown"]])
                 key = f"{fact} {value['unknown']}"
                 unknown[key] = unknown.get(key, 0) + 1
                 by_type = unknown_types.setdefault(key, {})
@@ -199,12 +214,12 @@ def check_file(data: bytes) -> dict:
         other = theirs_by_key.get((one["page"], one["index"]))
         if other is not None:
             for fact in m2_referee.FACTS:
-                if one[fact] == other[fact]:
+                if fact in one and fact in other and one[fact] == other[fact]:
                     equal[fact] += 1
             # The buttons carry the states and export values, the choice fields the options.
             if kind in ("checkbox", "radio"):
                 for fact in equal_of_buttons:
-                    if one[fact] == other[fact]:
+                    if fact in one and fact in other and one[fact] == other[fact]:
                         equal_of_buttons[fact] += 1
             if kind in ("combo-box", "list-box") and one["options"] == other["options"]:
                 equal_of_choice["options"] += 1
@@ -226,7 +241,26 @@ def check_file(data: bytes) -> dict:
         fields_equal = their_fields == len(fields)
     entry["fields_equal"] = fields_equal
     differing: list[list] = []
+    entry["field_checks"] = 0
+    entry["field_unknown"] = {}
     if not isinstance(fields, Unknown):
+        expected = m2_referee.field_counts(data)
+        for position, (field, (ref, count)) in enumerate(zip(fields, expected, strict=False)):
+            entry["field_checks"] += 1
+            if isinstance(field.kid_count, Unknown):
+                key = field.kid_count.reason.value
+                entry["field_unknown"][key] = entry["field_unknown"].get(key, 0) + 1
+            actual = (
+                (field.ref.object_number, field.ref.generation)
+                if field.ref.object_number is not None
+                else None
+            )
+            if actual != ref:
+                differing.append([position, "field_ref"])
+            if _plain(field.kid_count) != count:
+                differing.append([position, "kid_count"])
+        if len(expected) != len(fields):
+            entry["fields_equal"] = False
         by_ref = {
             (one.ref.object_number, one.ref.generation): one
             for one in fields
@@ -253,7 +287,8 @@ def exit_status(receipt: dict) -> int:
         return 1
     for entry in receipt["files"].values():
         if (
-            entry["differences"]
+            entry.get("uncheckable")
+            or entry["differences"]
             or entry["field_differences"]
             or not entry["stable"]
             or not entry["fields_equal"]
@@ -331,6 +366,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments.out.write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
     _print_summary(len(rows), rich, errors)
+    print("terminal kid_count checks:", sum(e["field_checks"] for e in rich.values()))
+    print("uncheckable:", sum(len(e["uncheckable"]) for e in rich.values()))
     print(f"receipt {arguments.out}")
     status = exit_status(receipt)
     return status
@@ -400,7 +437,7 @@ def _print_summary(count: int, rich: dict[str, dict], errors: dict[str, str]) ->
     field_differences = sum(len(entry["field_differences"]) for entry in rich.values())
     print(
         f"fields: {fields_total} in {fields_files} files, equal to the referee's count in "
-        f"{fields_equal} of {count} files, {field_differences} differing from a widget's field"
+        f"{fields_equal} of {count} files, {field_differences} field differences"
     )
 
 
