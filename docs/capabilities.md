@@ -2228,6 +2228,19 @@ request #662 compared the widget facts with main on the 104 forms and the
 67 general documents and found no file with a differing existing fact.
 The full preflight of 0.4.0 was not repeated for this release.
 
+## Widget coverage with generated artwork (#665)
+
+On PDFium 161.0.8216.0, `tests/test_widget_covered_by.py` measures the
+centre of a synthetic checked box on grey at scale 1. With forms enabled,
+a later empty text widget with white background or a button with white
+background and border paints the centre white (255) without a saved
+appearance, as does a saved white text appearance. An undecorated text
+widget leaves it black (0). Reversing each pair leaves it black.
+A saved white Square paints white alone and with forms disabled, yet
+the widget pass leaves the centre black in either order. Without forms
+the widget pairs leave the grey page (128). All five later entries count
+in `covered_by`. No earlier entry counts.
+
 ## Release 0.5.0 checks
 
 Version 0.5.0 adds `Widget.kid_index` (#653), `Widget.covered_by` (#654)
