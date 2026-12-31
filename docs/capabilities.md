@@ -2525,8 +2525,11 @@ in [bench/README.md](../bench/README.md#the-general-gate).
 
 The [text conventions](conventions.md#glyphs-words-and-lines) document
 V1 and V2 differences for `/ActualText`, spaces and ligatures (#211).
-The table below is written by `bench/gates/general_table.py` from the
-manifest and the receipts of a run, so no number is copied by hand.
+
+At commit `3cb0fc4be0830c831f95168bac6d6171238d6264`, the general gate
+found no unexpected results on macOS arm64, Linux arm64 or Linux x86_64.
+The receipts agreed on every file. `bench/gates/general_table.py` generated
+the tables below from the manifest and all three receipts.
 
 <!-- general-corpus-table:start -->
 | Category | Listed | Read | Bytes listed | Pages | Glyphs V2 | Words V2 | Lines V2 |
@@ -2537,10 +2540,10 @@ manifest and the receipts of a run, so no number is copied by hand.
 | Arabic | 5 | 5 | 329,740 | 12 | 23,964 | 4,732 | 1,817 |
 | Greek and Cyrillic | 5 | 5 | 1,117,462 | 25 | 69,645 | 13,453 | 4,815 |
 | scans | 13 | 13 | 24,239,773 | 355 | 350,674 | 65,322 | 19,497 |
-| slides and drawings with many paths | 7 | 7 | 12,863,523 | 135 | 39,172 | 6,582 | 3,003 |
+| slides and drawings with many paths | 7 | 7 | 12,863,523 | 135 | 50,012 | 8,703 | 4,257 |
 | tagged reports with annotations and links | 5 | 5 | 10,731,085 | 383 | 1,001,798 | 152,002 | 20,476 |
 | encrypted, damaged or unusual files of public test suites | 11 | 8 | 159,861 | 8 | 170 | 26 | 9 |
-| together | 67 | 64 | 56,837,230 | 1,099 | 2,066,638 | 354,223 | 70,637 |
+| together | 67 | 64 | 56,837,230 | 1,099 | 2,077,478 | 356,344 | 71,891 |
 
 ### Pages whose V2 text is unknown
 
@@ -2548,7 +2551,6 @@ Counted once per function; glyphs, words and lines of `TextRules.V2` told apart:
 
 | Reason and detail | Pages (glyphs V2) | Pages (words V2) | Pages (lines V2) |
 | --- | --- | --- | --- |
-| unreadable QPDF warns that it mis-read an object of the file | 16 | 16 | 16 |
 | not-read pdfacts does not read the CMap /Identity-V | 2 | 2 | 2 |
 | not-read pdfacts does not read the CMap /UniJIS-UCS2-H | 1 | 1 | 1 |
 | not-read pdfacts does not read the CMap /UniJIS-UTF16-V | 1 | 1 | 1 |
