@@ -346,3 +346,16 @@ def test_only_the_competing_child_loses_its_link():
     assert (six.field.ref.object_number, six.kid_index, six.export_value) == (8, 0, "A")
     assert isinstance(seven.field, Unknown)
     assert seven.field == seven.kid_index == seven.export_value
+
+
+def test_direct_field_competes_with_unlisted_indirect_parent():
+    """The direct root and object 8 both list widget 6."""
+    data = two_parents_file(b"<< /T (d) /FT /Btn /Ff 32768 /Kids [6 0 R] >>")
+    with p.open(data) as doc:
+        (root,) = p.fields(doc)
+        assert root.ref.object_number is None
+        (child,) = p.widgets(doc, 0)
+        assert child.ref.object_number == 6
+        for fact in (child.field, child.kid_index, child.export_value):
+            assert isinstance(fact, Unknown)
+            assert fact.reason == UnknownReason.INVALID

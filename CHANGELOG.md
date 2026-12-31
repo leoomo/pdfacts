@@ -6,6 +6,8 @@ may break callers.
 
 ## Unreleased
 
+### Fixed
+
 - When the field tree assigns a widget to a different known owner than
   its unlisted `/Parent`, the widget's field, child index and export value
   now give `Unknown` with reason `invalid-in-file` (#666).
