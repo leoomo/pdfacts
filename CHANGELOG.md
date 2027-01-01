@@ -8,6 +8,9 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `Page.render(widgets=True)` previews form fields for display on a separate
+  PDFium document (#714). Ordinary renders still omit widgets.
+
 - `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
   (#705). Images, marks and text share a session in drawing order. The session
   checks each image and any soft mask after reopening the file. It

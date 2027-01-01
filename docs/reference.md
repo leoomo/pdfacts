@@ -163,6 +163,7 @@ Page.render(
     *,
     region: Rect | None = None,
     pixel_format: PixelFormat | str = PixelFormat.GREY,
+    widgets: bool = False,
 ) -> Bitmap
 ```
 
@@ -181,6 +182,8 @@ pixels than the engine addresses.
 Raises EngineError when page text is confirmed to use an embedded
 TrueType program under a contradictory font subtype, even for a
 region (docs/conventions.md, "Glyphs, words and lines").
+
+With widgets=True, draw the form fields for display on top of the page.
 
 Each call checks deadline_seconds after acquiring the engine lock,
 even if the page was rendered before. The deadline does not interrupt

@@ -143,6 +143,9 @@ with pdfacts.open(data) as document:
     bitmap = document.pages[0].render(3, region=pdfacts.Rect(50, 40, 110, 60))
     print(bitmap.width, bitmap.height, bitmap.row_length, bitmap.display_to_pixel)
 
+    # Include the form fields for display without flattening the file.
+    preview = document.pages[0].render(widgets=True)
+
 print(pdfacts.engine_info())  # the versions the facts depend on
 ```
 
@@ -459,8 +462,8 @@ See [Filling checkboxes](https://github.com/leoomo/pdfacts/blob/main/docs/conven
 [Filling multiline text](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#filling-multiline-text),
 [Filling radio buttons](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#filling-radio-buttons)
 and [Filling combo boxes and lists](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#filling-combo-boxes-and-lists)
-for the accepted forms. `Page.render()` omits widgets. Use a form viewer
-to see them.
+for the accepted forms. `Page.render()` omits widgets by default. Pass
+`widgets=True` to preview them.
 
 ### Flattening forms
 

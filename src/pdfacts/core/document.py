@@ -152,6 +152,7 @@ class Page(_InThisProcess):
         *,
         region: Rect | None = None,
         pixel_format: PixelFormat | str = PixelFormat.GREY,
+        widgets: bool = False,
     ) -> Bitmap:
         """The page, or a region of it, as raw bytes.
 
@@ -168,6 +169,8 @@ class Page(_InThisProcess):
         Raises EngineError when page text is confirmed to use an embedded
         TrueType program under a contradictory font subtype, even for a
         region (docs/conventions.md, "Glyphs, words and lines").
+
+        With widgets=True, draw the form fields for display on top of the page.
 
         Each call checks deadline_seconds after acquiring the engine lock,
         even if the page was rendered before. The deadline does not interrupt
@@ -192,7 +195,11 @@ class Page(_InThisProcess):
             raise LimitExceededError(limit="max_render_pixels", allowed=allowed, found=pixels)
         crop = (shown.x0, shown.y0, width - shown.x1, height - shown.y1)
         raw = self._document._render(
-            self._geometry.index, scale=scale, crop=crop, rgb=pixel_format is PixelFormat.RGB
+            self._geometry.index,
+            scale=scale,
+            crop=crop,
+            rgb=pixel_format is PixelFormat.RGB,
+            widgets=widgets,
         )
         return Bitmap(
             width=raw.width,
@@ -833,7 +840,13 @@ class Document(_InThisProcess):
             self._notes.append(note)
 
     def _render(
-        self, index: int, *, scale: float, crop: tuple[float, float, float, float], rgb: bool
+        self,
+        index: int,
+        *,
+        scale: float,
+        crop: tuple[float, float, float, float],
+        rgb: bool,
+        widgets: bool = False,
     ) -> RawBitmap:
         with runtime.engine():
             self._check_open()
@@ -844,7 +857,9 @@ class Document(_InThisProcess):
             self._check_forms(index)
             if detail := self._font_conflict(index):
                 raise EngineError(engine="pdfium", detail=detail)
-            return _pdfium_call(lambda: self._pdfium.render(index, scale=scale, crop=crop, rgb=rgb))
+            return _pdfium_call(
+                lambda: self._pdfium.render(index, scale=scale, crop=crop, rgb=rgb, widgets=widgets)
+            )
 
     def _string_scan(self, ref: PageRef) -> StringScan:
         """Use the verified page or check a bounded copy of PDFium's selection."""
