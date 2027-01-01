@@ -30,8 +30,8 @@ class Limits:
       checks it once the file is rebuilt and once the result is checked. Later
       it is checked before a page is loaded or rendered, when a reader begins,
       during the pre-load annotation walk and after counting forms. Readers
-      check even on a page already given. A step
-      that runs is not ended.
+      check even on a page already given. A running engine call cannot be
+      interrupted.
     - `max_render_pixels`: Pixels of one rendering, counted from the region
       and the scale; checked before the engine is called. Memory grows with
       the square of the scale, and a running engine call cannot be stopped.

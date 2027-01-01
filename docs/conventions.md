@@ -5070,9 +5070,10 @@ form stay countable — the page-tree repairs of the walked view, the recoveries
 of a content stream. General corpus file 48 gives 16 duplicate `/Length`
 warnings when its contents are read. They fall under #195 and do not by
 themselves prevent counting. A name without bytes is refused for itself,
-not for its warning. The count reads every entry of the page's `/Annots`,
-also where `max_items_per_page` would
-refuse the page's annotations. It may add QPDF's warnings about content
+not for its warning. Before it reads the first entry of the page's
+`/Annots`, the count compares the array's length with `max_items_per_page`
+and raises `LimitExceededError` where the length exceeds it (#692);
+otherwise it reads every entry. It may add QPDF's warnings about content
 streams to the document's warnings, and pikepdf warns of content that ends
 inside a string; where the caller makes warnings errors, such a page cannot be
 counted. Counting takes memory with the size of the page's content, up to

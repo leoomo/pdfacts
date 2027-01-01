@@ -43,4 +43,4 @@ def test_preload_stops_before_walking_all_annotations(monkeypatch, clock, budget
         assert visits == 0
         assert raised.value.found == count
     else:
-        assert 0 < visits <= 256
+        assert visits == 128
