@@ -6,11 +6,10 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from PIL import Image
-
 from pdfacts.backends.protocols import PageImage
 from pdfacts.core.errors import OverlayFailedError
 from pdfacts.core.geometry import Rect
+from pdfacts.overlay.png import check_png
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +39,10 @@ class PlaceImage:
 def prepare(data: bytes, name: str, deadline: Callable[[], None]) -> PageImage:
     if len(data) > 32 * 1024 * 1024:
         raise OverlayFailedError(detail="image exceeds 32 MiB")
+    from PIL import Image, ImageFile
+
+    if ImageFile.LOAD_TRUNCATED_IMAGES:
+        raise OverlayFailedError(detail="Pillow LOAD_TRUNCATED_IMAGES must be disabled")
     deadline()
     try:
         with warnings.catch_warnings():
@@ -56,9 +59,13 @@ def prepare(data: bytes, name: str, deadline: Callable[[], None]) -> PageImage:
                         or source.info.get("adobe_transform") == 2
                     ):
                         raise OverlayFailedError(detail="expected an 8-bit grey or RGB JPEG")
-                # Pillow converts 16-bit RGB to 8 bits on load. Check IHDR first.
-                elif data[24] == 16:
-                    raise OverlayFailedError(detail="16-bit PNG")
+                else:
+                    if (
+                        source.get_format_mimetype() == "image/apng"
+                        or getattr(source, "n_frames", 1) > 1
+                    ):
+                        raise OverlayFailedError(detail="APNG is not supported")
+                    grey_key = check_png(data, source.size, deadline)
                 deadline()
                 source.load()
                 deadline()
@@ -66,16 +73,28 @@ def prepare(data: bytes, name: str, deadline: Callable[[], None]) -> PageImage:
                 if jpeg:
                     return PageImage(name, w, h, grey, True, data, None)
                 alpha = None
-                if "A" in source.getbands() or "transparency" in source.info:
-                    mask = source.convert("RGBA").getchannel("A")
+                mask = None
+                if grey_key is not None:
+                    # For packed greys the tRNS key still has the original
+                    # precision but the L samples already span 0 through 255.
+                    samples = source.convert("L")
+                    mask = samples.point([0 if v == grey_key else 255 for v in range(256)])
+                elif "A" in source.getbands() or "transparency" in source.info:
+                    rgba = source.convert("RGBA")
+                    mask = rgba.getchannel("A")
+                    samples = rgba.convert("L" if grey else "RGB")
+                else:
+                    samples = source.convert("L" if grey else "RGB")
+                if mask is not None:
                     if not mask.getbbox():
                         raise OverlayFailedError(detail="fully transparent image")
                     alpha = zlib.compress(mask.tobytes())
-                pixels = zlib.compress(source.convert("L" if grey else "RGB").tobytes())
+                pixels = zlib.compress(samples.tobytes())
                 deadline()
                 return PageImage(name, w, h, grey, False, pixels, alpha)
     except (
         OSError,
+        zlib.error,
         ValueError,
         SyntaxError,
         IndexError,

@@ -4657,8 +4657,16 @@ deadline before and after decoding.
 An 8-bit grey or RGB JPEG keeps its original bytes under `/DCTDecode`.
 CMYK and Adobe-inverted JPEGs are refused. PNG samples, including palette
 entries, become 8-bit grey or RGB under `/FlateDecode`. Alpha becomes a
-grey soft mask. A 16-bit PNG, a fully transparent image or an unsupported
-format raises `OverlayFailedError` on application.
+grey soft mask. For greyscale transparency the key and samples are
+compared at the same precision. The writer checks PNG chunk order and
+CRCs through IEND. The compressed data must end cleanly and yield exactly
+the scanline bytes required by the header, including the filter byte on
+each row of each nonempty interlace pass.
+
+A 16-bit PNG, animated PNG (APNG, even with a separate default image),
+fully transparent image or unsupported format raises `OverlayFailedError`
+on application. Placement also refuses PNG and JPEG input if Pillow's
+`ImageFile.LOAD_TRUNCATED_IMAGES` is enabled. It leaves that setting alone.
 
 Use images and marks together in an `EditSession`, on as many pages as
 needed. They paint in the order added, below annotations. Chain
@@ -4695,9 +4703,10 @@ renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
 nodes and depth 32). New image and mask stream bytes are counted
 separately. A failed check returns no file.
 
-For images the session compares the saved matrix and resource name in
-the ordered operators, the image and mask dictionaries and the stored
-bytes with the plan. Through `images()` it checks the original images
+For images the session reconstructs the expected commands from the
+requested rectangles, assigned image names and any intervening marks.
+It checks the saved commands, image and mask dictionaries and stored
+bytes against that request. Through `images()` it checks the original images
 and one additional image per placement, before annotation appearances.
 Pixel dimensions and colour space must agree and each corner must match
 the rectangle within a relative tolerance of 1e-6.

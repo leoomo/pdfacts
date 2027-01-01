@@ -92,10 +92,10 @@ was published since and names PDFium (as of 2026-12-23).
 ### Pillow
 
 pikepdf depends on Pillow, and pdfacts requires Pillow 13.0.0 or later as a
-floor under that dependency. pdfacts itself does not import Pillow: reading a
-file through the public interface, `Page.render()`, `images()` and `inspect()`
-among it, loads no module of Pillow
-(measured on 2026-12-24 with a constructed page that draws an image).
+floor under that dependency. pdfacts imports Pillow only when preparing
+a `PlaceImage` operation. Importing pdfacts alone does not load Pillow.
+Reading a constructed page that draws an image through `Page.render()`,
+`images()` and `inspect()` loaded no Pillow module in the 2026-12-24 check.
 [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
 (CVE-2026-137940, medium) concerns `ImageMath` in Pillow up to 13.0.0, and the advisory lists no
 patched version as of 2026-12-24. Neither pdfacts nor pikepdf calls
