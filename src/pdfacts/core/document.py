@@ -345,11 +345,12 @@ class FeatureAccess:
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 
-    def subset_tags(self) -> frozenset[str]:
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]:
         """Subset prefixes already in use in the input."""
         writer: FormWriter = self._qpdf_ready()
         return _translated(
-            writer.subset_tags, lambda failure: FillFailedError(detail=failure.detail)
+            lambda: writer.subset_tags(overlay=overlay),
+            lambda failure: FillFailedError(detail=failure.detail),
         )
 
     def embedded_font(self, program: bytes, characters: str, tag: str | None) -> EmbeddedFont:

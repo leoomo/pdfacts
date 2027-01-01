@@ -186,6 +186,7 @@ READING = [
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
 MARKING = "pdfacts.PlaceMark("
+PLACING_TEXT = "pdfacts.PlaceText("
 EDITING = "edited = pdfacts.EditSession(data)"
 FILLING = 'pdfacts.Fill(name.ref, "Müller")'
 CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
@@ -221,6 +222,7 @@ def test_every_block_has_its_test():
         RECOVERY,
         DECRYPTION,
         MARKING,
+        PLACING_TEXT,
         EDITING,
         FILLING,
         CHINESE,
@@ -297,6 +299,15 @@ def test_mark_to_the_right_of_a_word():
         assert original.subpaths[0].rect == Rect(60, 45, 100, 55)
         # "all" ends at 20 + 6 * 5. Its box is 10 units high.
         assert check.subpaths[0].segments[0].end == Point(55.5, 63.5)
+
+
+def test_value_to_the_right_of_a_word():
+    names = continued(block_with(PLACING_TEXT), DATA)
+    with pdfacts.open(names["written"]) as doc:
+        added = pdfacts.glyphs(doc, 0, rules=pdfacts.TextRules.V2)[-3:]
+        assert "".join(g.text for g in added) == "Ada"
+        # "all" ends at 20 + 6 * 5. The label's bottom is 60 - 2.
+        assert added[0].origin == Point(54, 58)
 
 
 def _form_input():

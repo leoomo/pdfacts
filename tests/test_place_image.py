@@ -141,7 +141,7 @@ def test_independent_plan(monkeypatch, change):
     write = QpdfDocument.write_pages
 
     def corrupt(self, additions):
-        plan = additions[0]
+        (plan,) = additions[0]
         if change in ("matrix", "name", "opacity"):
             op = plan.operators
             wrong = {
@@ -150,12 +150,10 @@ def test_independent_plan(monkeypatch, change):
                 "opacity": b"/Invisible gs " + op,
             }[change]
             assert wrong != op
-            additions[0] = replace(plan, operators=wrong)
+            additions[0] = (replace(plan, operators=wrong),)
         elif change in ("pixels", "alpha"):
-            (img,) = plan.images
-            additions[0] = replace(
-                plan, images=(replace(img, **{change: zlib.compress(bytes(6))}),)
-            )
+            img = plan.image
+            additions[0] = (replace(plan, image=replace(img, **{change: zlib.compress(bytes(6))})),)
         return write(self, additions)
 
     if change.endswith("decode"):
@@ -340,17 +338,15 @@ def test_faulty_image_plan(monkeypatch, fault):
 
     def changed(*args):
         made = plan(*args)
-        commands = made.operators
         if fault == "swap":
-            commands = (
-                commands.replace(b"Im2", b"tmp").replace(b"Im3", b"Im2").replace(b"tmp", b"Im3")
+            a, b = made
+            return replace(a, operators=a.operators.replace(b"Im2", b"Im3")), replace(
+                b, operators=b.operators.replace(b"Im3", b"Im2")
             )
-        elif fault == "invisible":
-            commands = b"/Invisible gs " + commands
-        else:
-            a, b, c = commands.splitlines(keepends=True)
-            commands = b + a + c
-        return replace(made, operators=commands)
+        if fault == "invisible":
+            return (replace(made[0], operators=b"/Invisible gs " + made[0].operators), *made[1:])
+        a, b, c = made
+        return b, a, c
 
     monkeypatch.setattr(overlay, "_plan", changed)
     session = p.EditSession(document())
@@ -423,7 +419,7 @@ def test_in_place_planner_sort(monkeypatch):
     plan = overlay._plan
 
     def sorted_plan(items, *args):
-        items.sort(key=lambda op: isinstance(op, p.PlaceImage))
+        items.sort(key=lambda slot: isinstance(slot.source, p.PlaceImage))
         return plan(items, *args)
 
     monkeypatch.setattr(overlay, "_plan", sorted_plan)
@@ -437,7 +433,7 @@ def test_binding_cannot_reorder_placements(monkeypatch):
     bind = overlay._bind_images
 
     def sorted_binding(items, *args):
-        items.sort(key=lambda op: isinstance(op, p.PlaceImage))
+        items.sort(key=lambda slot: isinstance(slot.source, p.PlaceImage))
         return bind(items, *args)
 
     monkeypatch.setattr(overlay, "_bind_images", sorted_binding)
@@ -451,10 +447,10 @@ def test_binding_cannot_reorder_placements(monkeypatch):
 def test_writer_accessor_is_not_the_verifier(monkeypatch, fault):
     from pdfacts.backends import qpdf
 
-    emit = qpdf._page_operators
+    emit = qpdf._page_commands
 
-    def changed(plan):
-        data = emit(plan)
+    def changed(plan, names):
+        data = emit(plan, names)
         first, mark, last = data.splitlines(keepends=True)
         wrong = {
             "swap": first.replace(b"Im2", b"Im3") + mark + last.replace(b"Im3", b"Im2"),
@@ -466,7 +462,7 @@ def test_writer_accessor_is_not_the_verifier(monkeypatch, fault):
         assert wrong != data
         return wrong
 
-    monkeypatch.setattr(qpdf, "_page_operators", changed)
+    monkeypatch.setattr(qpdf, "_page_commands", changed)
     with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
         _sandwich().apply()
 
@@ -517,3 +513,53 @@ def test_mapping_order_is_not_image_order(monkeypatch):
         objects = pdf.pages[0].Resources.XObject
         assert objects.PdfactsIm2.read_bytes() == bytes([255, 0, 0]) * 6
         assert objects.PdfactsIm3.read_bytes() == bytes([0, 0, 255]) * 6
+
+
+def _mixed(pages):
+    """Synthetic batch with two images and two faces per page."""
+    session = p.EditSession(document())
+    for i, face in enumerate(("Helvetica", "Courier")):
+        out = io.BytesIO()
+        Image.new("RGB", (3, 2), "white").save(out, "PNG")
+        for page in range(pages):
+            box = p.Rect(10 + 80 * i, 20, 70 + 80 * i, 50)
+            text = p.PlaceText(page, p.Point(box.x0, 100), "AB"[page ^ i], font=face, size=12)
+            image = p.PlaceImage(page, box, out.getvalue())
+            mark = p.PlaceMark(page, box, p.MarkKind.FILL)
+            session.add(mark if i else image).add(text).add(image if i else mark)
+    return session
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+def test_mixed_placements(pages):
+    with p.open(_mixed(pages).apply().data) as doc:
+        for page in range(pages):
+            assert "".join(g.text for g in p.glyphs(doc, page, rules=p.TextRules.V2)) == (
+                "BA" if page else "AB"
+            )
+            assert len(p.images(doc, page)) == 3
+            assert len(p.paths(doc, page)) == 2
+            # The last paint wins at each centre, black on the left and white on the right.
+            for x, expected in [(40, 0), (120, 255)]:
+                bitmap = doc.pages[page].render(region=p.Rect(x - 2, 33, x + 2, 37))
+                assert bitmap.data[0] == expected
+
+
+@pytest.mark.parametrize("helper", ["_plan", "_bind_images", "plan_lines", "extra_paint"])
+def test_mixed_batch_reversal(monkeypatch, helper):
+    from pdfacts import overlay
+
+    extra = helper == "extra_paint"
+    if extra:
+        helper = "_plan"
+    original = getattr(overlay, helper)
+
+    def backwards(*args):
+        made = original(*args)
+        if extra:
+            return (made[0], b"/Invisible gs\n", *made[1:])
+        return made[::-1]
+
+    monkeypatch.setattr(overlay, helper, backwards)
+    with pytest.raises(p.OverlayFailedError, match="ordered overlay plan|binding order"):
+        _mixed(2).apply()

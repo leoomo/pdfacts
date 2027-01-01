@@ -1,11 +1,17 @@
-"""Plan page marks and images and check them on the reopened file."""
+"""Plan page marks, text and images and check them on the reopened file."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from math import isclose
 
-from pdfacts.backends.protocols import ImagePlacement, PageAdditions, PageImage
+from pdfacts.backends.protocols import (
+    ImagePlacement,
+    PageAdditions,
+    PageImage,
+    PageRun,
+    PageTextRun,
+)
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import LimitError, OverlayFailedError, PdfactsError
 from pdfacts.core.geometry import DeviceColour, DisplayColour, Rect
@@ -14,10 +20,12 @@ from pdfacts.core.values import Unknown
 from pdfacts.graphics.images import ColourSpace, Image
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
 from pdfacts.graphics.reader import images, paths
+from pdfacts.overlay.common import check_placement, inside, numbers
 from pdfacts.overlay.image import PlaceImage, prepare
 from pdfacts.overlay.slots import Slot, checked_bindings
+from pdfacts.overlay.text import LinePlan, PlaceText, plan_lines, read_text, verify_text
 
-__all__ = ["MarkKind", "OverlayFailedError", "PlaceImage", "PlaceMark"]
+__all__ = ["MarkKind", "OverlayFailedError", "PlaceImage", "PlaceMark", "PlaceText"]
 
 
 class MarkKind(StrEnum):
@@ -49,26 +57,13 @@ class PlaceMark:
     colour: DeviceColour = field(default=DeviceColour((0.0,)), kw_only=True)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.page_index, int) or isinstance(self.page_index, bool):
-            raise TypeError("page_index must be an int")
+        check_placement(self.page_index, self.colour)
         if not isinstance(self.rect, Rect):
             raise TypeError("rect must be a Rect")
         if not self.rect.width or not self.rect.height:
             raise ValueError("the mark needs a positive width and height")
         if not isinstance(self.kind, MarkKind):
             raise TypeError("kind must be a MarkKind")
-        if not isinstance(self.colour, DeviceColour):
-            raise TypeError("colour must be a DeviceColour")
-        if not self.colour.components:
-            raise ValueError("a mark cannot be transparent")
-
-
-def _inside(box: Rect, area: Rect) -> bool:
-    return area.x0 <= box.x0 and area.y0 <= box.y0 and area.x1 >= box.x1 and area.y1 >= box.y1
-
-
-def _numbers(*values: float) -> bytes:
-    return b" ".join(f"{n:.9f}".rstrip("0").rstrip(".").encode() for n in values)
 
 
 def _geometry(mark: PlaceMark) -> tuple[tuple[tuple[float, float], ...], ...]:
@@ -92,29 +87,29 @@ def _operators(mark: PlaceMark) -> bytes:
     shape = _geometry(mark)
     colour = mark.colour.components
     op = {1: b"g", 3: b"rg", 4: b"k"}[len(colour)]
-    start = b"q " + _numbers(*colour) + b" "
+    start = b"q " + numbers(*colour) + b" "
     if mark.kind is MarkKind.FILL:
         (x, y), _, (right, top), _, _ = shape[0]
-        return start + op + b" " + _numbers(x, y, right - x, top - y) + b" re f Q\n"
+        return start + op + b" " + numbers(x, y, right - x, top - y) + b" re f Q\n"
     width = 0.12 * min(mark.rect.width, mark.rect.height)
     segments = b" ".join(
-        _numbers(*pt) + (b" l" if i else b" m") for line in shape for i, pt in enumerate(line)
+        numbers(*pt) + (b" l" if i else b" m") for line in shape for i, pt in enumerate(line)
     )
-    return start + op.upper() + b" " + _numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
+    return start + op.upper() + b" " + numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
 
 
 def _expected_mark(mark: PlaceMark) -> bytes:
     """Rebuild the allowed tokens from the request, independent of _operators."""
     components = mark.colour.components
     points = _geometry(mark)
-    tokens = [b"q", _numbers(*components)]
+    tokens = [b"q", numbers(*components)]
     if mark.kind is MarkKind.FILL:
         x, y = points[0][0]
         right, top = points[0][2]
         tokens.extend(
             (
                 {1: b"g", 3: b"rg", 4: b"k"}[len(components)],
-                _numbers(x, y, right - x, top - y),
+                numbers(x, y, right - x, top - y),
                 b"re",
                 b"f",
             )
@@ -123,16 +118,16 @@ def _expected_mark(mark: PlaceMark) -> bytes:
         tokens.extend(
             (
                 {1: b"G", 3: b"RG", 4: b"K"}[len(components)],
-                _numbers(min(mark.rect.width, mark.rect.height) * 0.12),
+                numbers(min(mark.rect.width, mark.rect.height) * 0.12),
                 b"w",
                 b"1 J",
                 b"1 j",
             )
         )
         for first, *rest in points:
-            tokens.extend((_numbers(*first), b"m"))
+            tokens.extend((numbers(*first), b"m"))
             for end in rest:
-                tokens.extend((_numbers(*end), b"l"))
+                tokens.extend((numbers(*end), b"l"))
         tokens.append(b"S")
     return b" ".join([*tokens, b"Q\n"])
 
@@ -183,7 +178,7 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
                 len(seg.points) != 1
                 or not isclose(pt.x, x, rel_tol=1e-6, abs_tol=1e-4)
                 or not isclose(pt.y, y, rel_tol=1e-6, abs_tol=1e-4)
-                or not _inside(
+                or not inside(
                     Rect(pt.x - radius, pt.y - radius, pt.x + radius, pt.y + radius), mark.rect
                 )
             ):
@@ -256,52 +251,60 @@ def _bind_images(
     return tuple(bound)
 
 
+type _Placement = Slot[PlaceMark] | Slot[PlaceImage] | Slot[PlaceText]
+type _Lines = Mapping[Slot[PlaceText], tuple[LinePlan, PageTextRun]]
+type _Images = Mapping[Slot[PlaceImage], PageImage]
+
+
 def _plan(
-    ops: list[PlaceMark | PlaceImage], bound: tuple[PageImage, ...], deadline: Callable[[], None]
-) -> bytes | ImagePlacement:
-    chunks = []
-    resources = iter(bound)
-    for op in ops:
+    ops: list[_Placement], bound: _Images, lines: _Lines, deadline: Callable[[], None]
+) -> tuple[PageRun, ...]:
+    runs: list[PageRun] = []
+    for slot in ops:
         deadline()
+        op = slot.source
         if isinstance(op, PlaceMark):
-            chunks.append(_operators(op))
-            continue
-        r = op.rect
-        matrix = _numbers(r.width, 0, 0, r.height, r.x0, r.y0)
-        chunks.append(b"q " + matrix + b" cm " + next(resources).name.encode() + b" Do Q\n")
-    operators = b"".join(chunks)
-    return ImagePlacement(operators, bound) if bound else operators
+            runs.append(_operators(op))
+        elif isinstance(op, PlaceText):
+            runs.append(lines[slot][0].run)
+        else:
+            image = bound[slot]
+            r = op.rect
+            matrix = numbers(r.width, 0, 0, r.height, r.x0, r.y0)
+            runs.append(
+                ImagePlacement(b"q " + matrix + b" cm " + image.name.encode() + b" Do Q\n", image)
+            )
+    return tuple(runs)
 
 
 def _requested_page(
-    ops: tuple[Slot[PlaceMark] | Slot[PlaceImage], ...], bound: Mapping[Slot[PlaceImage], PageImage]
-) -> bytes | ImagePlacement:
-    """Bind the reopened suffix to each caller rectangle and its assigned identity."""
-    expected = bytearray()
-    images = []
+    ops: tuple[_Placement, ...], bound: _Images, lines: _Lines
+) -> tuple[PageRun, ...]:
+    """Build the proof from the frozen caller order and the checked slot identities."""
+    expected: list[PageRun] = []
     for slot in ops:
         op = slot.source
         if isinstance(op, PlaceMark):
-            expected.extend(_expected_mark(op))
+            expected.append(_expected_mark(op))
+        elif isinstance(op, PlaceText):
+            expected.append(lines[slot][1])
         else:
             box = op.rect
             image = bound[slot]
-            images.append(image)
-            expected.extend(
-                b" ".join(
-                    (
-                        b"q",
-                        _numbers(box.x1 - box.x0),
-                        b"0 0",
-                        _numbers(box.y1 - box.y0),
-                        _numbers(box.x0, box.y0),
-                        b"cm",
-                        image.name.encode("ascii"),
-                        b"Do Q\n",
-                    )
+            command = b" ".join(
+                (
+                    b"q",
+                    numbers(box.x1 - box.x0),
+                    b"0 0",
+                    numbers(box.y1 - box.y0),
+                    numbers(box.x0, box.y0),
+                    b"cm",
+                    image.name.encode("ascii"),
+                    b"Do Q\n",
                 )
             )
-    return ImagePlacement(bytes(expected), tuple(images)) if images else bytes(expected)
+            expected.append(ImagePlacement(command, image))
+    return tuple(expected)
 
 
 def placed(
@@ -309,9 +312,9 @@ def placed(
     password: str | None,
     limits: Limits,
     deadline: Callable[[], None],
-    operations: tuple[PlaceMark | PlaceImage, ...],
+    operations: tuple[PlaceMark | PlaceImage | PlaceText, ...],
 ) -> tuple[bytes, int]:
-    by_page: dict[int, list[Slot[PlaceMark] | Slot[PlaceImage]]] = {}
+    by_page: dict[int, list[_Placement]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
@@ -323,13 +326,24 @@ def placed(
             page = source.pages[i]
             if isinstance(page.ref.object_number, Unknown):
                 raise OverlayFailedError(detail="cannot establish page identity")
-            if not _inside(op.rect, page.geometry.visible_box):
+            if not isinstance(op, PlaceText) and not inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="placement outside the visible box")
             geometries[i] = page.geometry
             by_page.setdefault(i, []).append(Slot(index, op))
         # Keep caller order independent of mutable planning inputs.
         groups = {i: tuple(items) for i, items in by_page.items()}
+        text_slots = tuple(
+            slot
+            for items in groups.values()
+            for slot in items
+            if isinstance(slot.source, PlaceText)
+        )
+        plans = checked_bindings(text_slots, plan_lines(source, text_slots, deadline), operations)
         image_pages = {op.page_index for op in operations if isinstance(op, PlaceImage)}
+        lines: dict[int, list[LinePlan]] = {}
+        for slot in text_slots:
+            lines.setdefault(slot.source.page_index, []).append(plans[slot][0])
+        requested: PageAdditions = {}
         with source._access() as access:
             names = access.image_names(image_pages) if image_pages else {}
             bindings = {}
@@ -339,9 +353,8 @@ def placed(
                 pairs = _bind_images(list(slots), names.get(i, set()), deadline)
                 bound = checked_bindings(slots, pairs, operations)
                 bindings[i] = bound
-                additions[i] = _plan(
-                    [slot.source for slot in items], tuple(bound[slot] for slot in slots), deadline
-                )
+                requested[i] = _requested_page(items, bound, plans)
+                additions[i] = _plan(list(items), bound, plans, deadline)
             written, expected = access.write_pages(additions.copy())
         deadline()
         original = {
@@ -349,33 +362,39 @@ def placed(
             for i, items in groups.items()
             if any(isinstance(item.source, PlaceMark) for item in items)
         }
+        texts = {i: read_text(source, i) for i in lines}
         prior_images = {i: _read_images(source, i) for i in image_pages}
     try:
         with _open(written, None, limits, deadline) as result:
             if result.page_count != count:
                 raise OverlayFailedError(detail="the page count changed")
-            for i, items in groups.items():
+            for i in groups:
                 page = result.pages[i]
                 if (
                     isinstance(page.ref.object_number, Unknown)
                     or page.geometry != geometries[i]
                     or any(
-                        not _inside(slot.source.rect, page.geometry.visible_box) for slot in items
+                        not inside(slot.source.rect, page.geometry.visible_box)
+                        for slot in groups[i]
+                        if not isinstance(slot.source, PlaceText)
+                    )
+                    or any(
+                        not inside(line.box, page.geometry.visible_box) for line in lines.get(i, ())
                     )
                 ):
                     raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                requested: PageAdditions = {
-                    i: _requested_page(items, bindings[i]) for i, items in groups.items()
-                }
                 access.verify_pages(requested, expected)
-            for i, items in groups.items():
+            for i in groups:
                 deadline()
+                items = groups[i]
+                # Only paths and images occupy drawing indices before annotations.
+                shift = len(items) - len(lines.get(i, ()))
+                if i in lines:
+                    verify_text(result, i, texts[i], lines[i])
                 if i in original:
                     expected_marks = [s.source for s in items if isinstance(s.source, PlaceMark)]
-                    added = _inserted(
-                        original[i], _read(result, i), len(expected_marks), len(items)
-                    )
+                    added = _inserted(original[i], _read(result, i), len(expected_marks), shift)
                     if not all(
                         _matches(path, mark)
                         for path, mark in zip(added, expected_marks, strict=True)
@@ -383,9 +402,7 @@ def placed(
                         raise OverlayFailedError(detail="written paths do not match the placement")
                 if i in image_pages:
                     slots = tuple(slot for slot in items if isinstance(slot.source, PlaceImage))
-                    found = _inserted(
-                        prior_images[i], _read_images(result, i), len(slots), len(items)
-                    )
+                    found = _inserted(prior_images[i], _read_images(result, i), len(slots), shift)
                     if not all(
                         _image_matches(img, slot.source.rect, bindings[i][slot])
                         for img, slot in zip(found, slots, strict=True)

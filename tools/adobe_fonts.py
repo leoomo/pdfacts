@@ -89,7 +89,7 @@ def glyph_list(text: str) -> dict[str, str]:
 
 def afm(text: str) -> dict:
     """What the module keeps of one AFM file."""
-    font = {"copyright": [], "codes": {}, "widths": {}}
+    font = {"copyright": [], "codes": {}, "widths": {}, "boxes": {}}
     for line in text.splitlines():
         key, _, rest = line.partition(" ")
         if key == "Comment" and rest.startswith("Copyright"):
@@ -104,6 +104,7 @@ def afm(text: str) -> dict:
             fields = dict(part.strip().split(" ", 1) for part in line.split(";") if part.strip())
             code, name, width = int(fields["C"]), fields["N"], int(float(fields["WX"]))
             font["widths"][name] = width
+            font["boxes"][name] = tuple(map(int, fields["B"].split()))
             if code >= 0:
                 font["codes"][code] = name
     return font
@@ -181,6 +182,7 @@ def main() -> None:
         "",
         "- from the Core 14 AFM files: each font's name, Ascender, Descender and",
         "  FontBBox, and for each glyph its name, its width (WX) and its code;",
+        "  also the WinAnsi glyph boxes (B) of the standard Latin faces;",
         "  everything else of the AFM files is left out;",
         "- from the Adobe Glyph List: glyphlist.txt and zapfdingbats.txt, each",
         "  name with the text it stands for.",
@@ -224,6 +226,15 @@ def main() -> None:
                     tuple(fonts[name]["codes"].get(code) for code in range(256)),
                 )
                 for name in sorted(fonts)
+            },
+        ),
+        "# Adobe Core 14 AFM B fields, indexed by WinAnsi byte for each Latin face.",
+        *literal(
+            "WIN_ANSI_BOXES",
+            {
+                name: tuple(fonts[name]["boxes"].get(glyph) for glyph in win_ansi)
+                for name in sorted(fonts)
+                if name not in ("Symbol", "ZapfDingbats")
             },
         ),
         "# fmt: on",

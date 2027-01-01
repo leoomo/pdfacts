@@ -95,7 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
-from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark
+from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
@@ -183,6 +183,7 @@ __all__ = [
     "PixelFormat",
     "PlaceImage",
     "PlaceMark",
+    "PlaceText",
     "Point",
     "Quad",
     "Recovery",

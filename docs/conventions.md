@@ -1923,8 +1923,9 @@ In 0.4.0, `add()` also accepts `Fill` and
   together. In a session without `FlattenForms`, combining a fill with
   `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
-From 1.1, the two session rows below describe calls without marks.
-`add()` also accepts `PlaceImage` and `PlaceMark`. After input classification, either
+From 1.1, the two session rows below describe calls without overlays.
+`add()` also accepts `PlaceImage`, `PlaceMark` and `PlaceText`. After input
+classification, an overlay
 selects [placement](#placing-content) before any form operation.
 Mixing the two raises `OverlayFailedError`.
 
@@ -2131,7 +2132,7 @@ PDF header, in that order. This classification precedes conflict checks
 and does not require opening the document.
 
 The next paragraphs cover sessions containing only `Rewrite`, `Decrypt`,
-`Fill` and `FlattenForms`. For images and marks see [Placing content](#placing-content).
+`Fill` and `FlattenForms`. For overlays see [Placing content](#placing-content).
 
 For all four operations, neither the order of the operations nor naming
 one twice changes the result. Conflicting requests fail in either order.
@@ -4668,12 +4669,46 @@ fully transparent image or unsupported format raises `OverlayFailedError`
 on application. Placement also refuses PNG and JPEG input if Pillow's
 `ImageFile.LOAD_TRUNCATED_IMAGES` is enabled. It leaves that setting alone.
 
-Use images and marks together in an `EditSession`, on as many pages as
-needed. They paint in the order added, below annotations. Chain
-sessions on the saved bytes for other operations. Opening, reading and
+`PlaceText(page_index, at, text, *, font, size, subset=False,
+colour=DeviceColour((0.0,)))` places one line. Give the first glyph's baseline origin
+as a `Point` in `at`. The line runs along the user-space x axis
+and turns with the page on display. The page index and colour rules are
+the same as for marks. Give 1 to 4096 characters without CR or LF and
+a finite size from 1 to 1000 inclusive. Violating these bounds raises
+`ValueError` at construction.
+
+Give the name of a standard Latin face, such as `Helvetica`, for text
+that maps to its WinAnsi glyphs. Alternatively, with `pdfacts[fonts]`,
+give the bytes of a static TrueType font that you may embed. The
+[font rules for filling text](#filling-text) apply, including character
+coverage, embedding permissions, 16 MiB per program and 32 MiB for
+each of the input and output batches. A session uses one character map
+per distinct program across its pages. Only font bytes allow
+`subset=True`. All uses of the same program must agree on subsetting.
+
+The text box is the union of the line metrics box and each placed
+glyph's outline box. The metrics box extends right from the origin by
+the sum of the advances, from the scaled descent below the baseline to
+the scaled ascent above it. For each glyph, scale its bounds by the font
+size and position them at its own origin. Standard Latin faces use the
+Adobe Core 14 AFM `B` values. TrueType uses the outline coordinates in
+`glyf`. For horizontal placement include both the outline's x range
+and the range of the same width starting at the left side bearing in
+`hmtx`. Placement refuses an unproved origin, including a composite
+that takes its metrics from a component. An empty space contributes
+only its advance. Missing bounds prevent placement. The whole union
+must fit in the visible area. An unsupported character, unavailable
+font metrics or failed embedding prevents the
+write. Existing font names keep their meanings. The page gets a private
+font dictionary with new names starting at `/PdfactsF1`, skipping names
+already in use.
+
+Use marks, images and text together in an `EditSession` across pages.
+They paint in the order added. For other operations, chain sessions on
+the saved bytes. Opening, reading and
 limit errors still apply. After input classification, `apply()` raises
-`OverlayFailedError` for a mixed session, a page or rectangle out of
-range, signed or encrypted input, or a write it cannot verify.
+`OverlayFailedError` for mixing overlays with other operations, a page
+or rectangle out of range, signed or encrypted input, or a write it cannot verify.
 
 The writer reads a page's original streams as one sequence. It counts
 top-level graphics state saves (`q`) and restores (`Q`) without counting
@@ -4697,19 +4732,37 @@ paths and each new path's geometry, opaque paint and absence of dashes
 through `paths()`. The saved suffix must match the planned operators in
 order, including the device colours. Reopening must establish page
 identity again, with unchanged geometry and each requested rectangle
-inside the visible box. Annotation paths
-follow the new paths. Verification compares resource graphs across object
+inside the visible box. Annotation paths follow the new paths.
+Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
-nodes and depth 32). New image and mask stream bytes are counted
-separately. A failed check returns no file.
+nodes and depth 32). New image and mask stream bytes and the checked
+batch of embedded font programs have separate byte allowances.
 
 For images the session reconstructs the expected commands from the
-requested rectangles, assigned image names and any intervening marks.
+requested rectangles, assigned image names and any intervening marks or text.
 It checks the saved commands, image and mask dictionaries and stored
 bytes against that request. Through `images()` it checks the original images
 and one additional image per placement, before annotation appearances.
 Pixel dimensions and colour space must agree and each corner must match
 the rectangle within a relative tolerance of 1e-6.
+
+Each text object resets character and word spacing, leading and rise
+to zero, horizontal scaling to 100 percent and render mode to 0 (fill).
+The session checks the saved commands against each ordered run through
+the end of the stream, including the resets, font name, size and exact
+device colour. Both glyph readers check render mode 0. V2 checks size
+within a relative tolerance of 1e-6 and an opaque fill. It also checks
+the display channels for grey and RGB to within 0.501 of one 8-bit step.
+For CMYK the session checks the device components without predicting a
+display conversion.
+
+On each page receiving text, both `TextRules.V2` and `TextRules.V1` must
+give the original glyphs followed by exactly the placed characters in
+order. V2 checks each origin within 0.01 user-space units on each axis
+and reads embedded characters back through `/ToUnicode`. V1 checks the
+characters through PDFium. This uses glyphs even on a rotated page,
+where V1 words exclude turned text. If either read cannot confirm the
+characters, the session refuses the write. A failed check returns no file.
 
 ## Decryption
 

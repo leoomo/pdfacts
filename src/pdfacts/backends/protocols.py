@@ -133,6 +133,8 @@ class EmbeddedFont:
     italic_angle: float
     weight: int
     overhang: int
+    # None means the horizontal origin is unproved for placement.
+    ink: tuple[tuple[float, float, float, float] | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,10 +401,21 @@ class PageImage:
 @dataclass(frozen=True, slots=True)
 class ImagePlacement:
     operators: bytes
-    images: tuple[PageImage, ...]
+    image: PageImage
 
 
-type PageAdditions = dict[int, bytes | ImagePlacement]
+@dataclass(frozen=True, slots=True)
+class PageTextRun:
+    """The writer assigns the resource name immediately before these Tf operands."""
+
+    font: str | EmbeddedFont
+    operators: bytes
+    size: float
+    colour: tuple[float, ...]
+
+
+type PageRun = bytes | PageTextRun | ImagePlacement
+type PageAdditions = dict[int, tuple[PageRun, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,6 +424,7 @@ class PageProof:
 
     digest: bytes
     depths: Mapping[int, int]
+    font_names: Mapping[int, Mapping[str | EmbeddedFont, str]]
 
 
 class PageWriter(Protocol):
@@ -436,7 +450,7 @@ class FormWriter(Protocol):
         self, pages: tuple[tuple[int, int], ...], written: Flattened
     ) -> StaticNavigation | None: ...
 
-    def subset_tags(self) -> frozenset[str]: ...
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]: ...
 
     def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
 

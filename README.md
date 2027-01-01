@@ -830,12 +830,31 @@ check = pdfacts.PlaceMark(0, box, pdfacts.MarkKind.CHECK)
 marked = pdfacts.EditSession(data).add(check).apply().data
 ```
 
-The check turns with the page. A viewer can draw annotations, including
-widgets, over it. To add a stamp, pass PNG or JPEG bytes to
+To write a value instead, use the baseline origin in user space.
+This example starts again from the original bytes.
+
+```python
+with pdfacts.open(data) as document:
+    words = pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)
+    if isinstance(words, pdfacts.Unknown):
+        raise ValueError(words.detail)
+    (label,) = (word for word in words if word.text == "all")
+
+at = pdfacts.Point(label.box.x1 + 4, label.box.y0)
+value = pdfacts.PlaceText(0, at, "Ada", font="Helvetica", size=10)
+written = pdfacts.EditSession(data).add(value).apply().data
+```
+
+To add a stamp, pass PNG or JPEG bytes to
 `pdfacts.PlaceImage(0, box, image_bytes)`. Choose the box proportions
-yourself. The image stretches to fill it. Images and marks paint in the
-order added. Keep them in a separate session from form edits. A placement that cannot be verified raises
-`OverlayFailedError` and returns no copy.
+yourself. The image stretches to fill it.
+
+Text runs along the user-space x axis. Text, marks and images turn with
+the page. A viewer can draw annotations, including widgets, over them.
+Use all three together in drawing order, separately from form edits.
+A placement that cannot be verified raises `OverlayFailedError` and
+returns no copy. For characters outside WinAnsi, install `pdfacts[fonts]`
+and supply the bytes of a supported TrueType font you may embed.
 
 ## Two engines, one answer
 
