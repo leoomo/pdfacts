@@ -640,6 +640,7 @@ class FieldTree:
     # QPDF warned while building the field tree in its view of the call (any
     # entry or value); fields() then gives Unknown for the whole call.
     unreadable: bool = False
+    kids_loop: bool = False
 
 
 @dataclass(frozen=True, slots=True)

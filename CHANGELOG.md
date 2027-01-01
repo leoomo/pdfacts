@@ -6,6 +6,12 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Fixed
+
+- A loop through field `/Kids` now makes `fields()` unknown instead of
+  returning an empty or incomplete list. A widget naming a non-terminal
+  field reports that broken link accurately (#686).
+
 ### Changed
 
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).

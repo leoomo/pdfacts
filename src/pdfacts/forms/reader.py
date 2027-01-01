@@ -200,6 +200,8 @@ def _fields(tree: FieldTree | None) -> tuple[Field, ...] | Unknown:
         return _invalid("the field tree of /AcroForm is not valid")
     if tree.cut:
         return _unreadable("the field tree is deeper than 32 levels")
+    if tree.kids_loop:
+        return _invalid("a loop through /Kids in the field tree")
     fields = []
     for index, node in enumerate(tree.nodes):
         if not nodes.terminal[index]:
@@ -490,7 +492,13 @@ def _field_of(entry: WidgetEntry, nodes: _NodeTable) -> tuple[Field | Unknown, o
                     return unknown, unknown, unknown
     # The link.
     if not _link_holds(entry, terminal, nodes, node_index):
-        unknown = _invalid("the /Parent of the widget does not list it")
+        if node_index is not None and not nodes.terminal[node_index]:
+            detail = "the widget names a non-terminal field"
+            if nodes.tree.kids_loop:
+                detail += " in a tree with a loop through /Kids"
+            unknown = _invalid(detail)
+        else:
+            unknown = _invalid("the /Parent of the widget does not list it")
         return unknown, unknown, unknown
 
     ref = _field_ref(head, nodes, node_index)

@@ -1589,6 +1589,10 @@ and `Widget.field`. A caller can compare the set of known `kid_index`
 values across all pages with `set(range(kid_count))` for a known count
 to check whether every place is represented.
 
+A loop through `/Kids` in an otherwise readable, uncut field tree makes
+the whole `fields()` answer `Unknown` with reason `invalid-in-file`.
+Reaching a field again after finishing its descendants is not a loop.
+
 Where QPDF gives a warning while building the field tree in a view opened
 for that build — resolving `/AcroForm` or `/Fields`, walking any node or
 `/Kids` or `/Parent`, reading `/V`, `/DV`, `/Ff` or any other entry, or
