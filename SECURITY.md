@@ -41,8 +41,9 @@ allow more than that. For files from untrusted sources:
   bytes per array content byte, within what the limit allows), ASCIIHex and
   ASCII85 data are decoded whole before sizing (ASCII85 can grow fourfold,
   as `z` does), and images, fonts, other streams and object streams decoded
-  at `open()` are not bounded by it; with `max_content_bytes_per_page` unset
-  (the default) no decoded stream size is bounded. An outer memory and time
+  at `open()` are not bounded by it. With the setting unset, there is no
+  general decoded page-content budget. The separate byte budgets for scripts
+  and appearance data still apply to those calls. An outer memory and time
   bound on the process remains necessary for every setting.
 
 The versions are pinned exactly, so a fix in an engine reaches an ordinary

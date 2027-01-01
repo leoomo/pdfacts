@@ -6,6 +6,12 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Documentation
+
+- Clarify that rule A recovery describes empty or rewrite-only sessions,
+  and that scripts and appearances retain separate byte budgets (#694).
+  Runtime behaviour is unchanged.
+
 ### Fixed
 
 - A loop through field `/Kids` now makes `fields()` unknown instead of

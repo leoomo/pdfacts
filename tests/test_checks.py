@@ -403,6 +403,8 @@ def test_a_container_runs_the_same_script(architecture):
     # The archive arrives on standard input and is unpacked before anything else runs.
     assert inside.index("tar -x") < inside.index("apt-get") < inside.index("pip install")
     assert f"uv=={checks.UV_VERSION}" in inside
+    assert "--require-hashes" in inside
+    assert f"--hash=sha256:{checks.UV_SHA256[architecture]}" in inside
     # The tests of the copy build a git repository; the image has no git.
     assert " git " in inside
     assert inside.endswith("python3 tools/checks.py --in-place")

@@ -45,8 +45,8 @@ from compare import GATES  # noqa: E402
 from checks import (  # noqa: E402
     CONTAINER_IMAGES,
     LINUX_ARCHITECTURES,
-    UV_VERSION,
     clean_environment,
+    install_uv,
     tree_archive,
     tree_state,
 )
@@ -94,8 +94,7 @@ def container_command(
             "set -e",
             "mkdir /work",
             "tar -x -C /work",
-            "pip install --quiet --disable-pip-version-check --root-user-action=ignore "
-            f"uv=={UV_VERSION}",
+            install_uv(architecture),
             "cd /work",
             "uv sync --locked --group bench",
             "uv run --locked python bench/corpus/fetch.py --verify-only --from /corpus",

@@ -57,14 +57,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # The version of uv that wrote uv.lock.
-UV_VERSION = "0.6.14"
-# Python 3.13.5, the version in .python-version, pinned by digest so that the
+UV_VERSION = "0.14.0"
+# Python 3.13.18, the version in .python-version, pinned by digest so that the
 # Linux checks do not drift with whatever image was pulled last. One digest per
 # architecture: Docker cannot keep two architectures under one index digest.
-_IMAGE = "python:3.13.5-slim@sha256:"
+_IMAGE = "python:3.13.18-slim@sha256:"
 CONTAINER_IMAGES = {
-    "arm64": _IMAGE + "fd07246d45ebcfd139882601b71eea086ffa824ddd87999bceb4f36885c2f3ec",
-    "amd64": _IMAGE + "a7cb177dc60dfa77b223192cd0d9e6ce1aac7cf9a569023d68e7c91b6371a718",
+    "arm64": _IMAGE + "fef1bf0551bb3484ded65b80d46c43ac63aad610c92c162baccf0350554ece72",
+    "amd64": _IMAGE + "493c6c74ffc9a9c235ac232846b1fef2820e08dcdf3ac3218b31a9ca074ff66d",
 }
 LINUX_ARCHITECTURES = tuple(CONTAINER_IMAGES)
 SCRATCH = "{scratch}"
@@ -369,6 +369,22 @@ def tree_archive(checkout: Path) -> bytes:
     return buffer.getvalue()
 
 
+# SHA-256 of the corresponding Linux wheels in the PyPI release metadata.
+UV_SHA256 = {
+    "arm64": "8e0f49f43a6b8dffa1101e53543e751f8ef2b89e2554b820dfd556bc4a4ae3c3",
+    "amd64": "db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66",
+}
+
+
+def install_uv(architecture: str) -> str:
+    """Bootstrap the same verified wheel for checks and corpus gates."""
+    return (
+        f"echo 'uv=={UV_VERSION} --hash=sha256:{UV_SHA256[architecture]}' > /tmp/uv.txt && "
+        "pip install --quiet --disable-pip-version-check --root-user-action=ignore "
+        "--only-binary=:all: --require-hashes -r /tmp/uv.txt"
+    )
+
+
 def container_command(architecture: str) -> list[str]:
     inside = (
         "set -e; "
@@ -378,8 +394,7 @@ def container_command(architecture: str) -> list[str]:
         "export DEBIAN_FRONTEND=noninteractive; "
         "apt-get update -qq >/dev/null; "
         "apt-get install -y -qq --no-install-recommends git >/dev/null; "
-        "pip install --quiet --disable-pip-version-check --root-user-action=ignore "
-        f"uv=={UV_VERSION}; "
+        f"{install_uv(architecture)}; "
         "cd /work; "
         "exec python3 tools/checks.py --in-place"
     )
