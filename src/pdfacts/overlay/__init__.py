@@ -187,7 +187,9 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
     return True
 
 
-def _verify(before: tuple[Path, ...], after: tuple[Path, ...], marks: list[PlaceMark]) -> None:
+def _verify(
+    before: tuple[Path, ...], after: tuple[Path, ...], marks: tuple[PlaceMark, ...]
+) -> None:
     # GraphicRef counts annotation appearances after the page content.
     # A full rewrite can renumber their objects.
     at = next((i for i, path in enumerate(before) if path.ref.annotation is not None), len(before))
@@ -218,7 +220,7 @@ def placed(
     deadline: Callable[[], None],
     operations: tuple[PlaceMark, ...],
 ) -> tuple[bytes, int]:
-    groups: dict[int, list[PlaceMark]] = {}
+    by_page: dict[int, list[PlaceMark]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
@@ -233,7 +235,9 @@ def placed(
             if not _inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
             geometries[i] = page.geometry
-            groups.setdefault(i, []).append(op)
+            by_page.setdefault(i, []).append(op)
+        # Keep caller order independent of mutable planning inputs.
+        groups = {i: tuple(items) for i, items in by_page.items()}
         additions = {i: b"".join(map(_operators, marks)) for i, marks in groups.items()}
         with source._access() as access:
             written, expected = access.write_pages(additions.copy())
