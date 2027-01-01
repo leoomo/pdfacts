@@ -12,6 +12,7 @@ from pdfacts.core.limits import Limits
 from pdfacts.core.values import Unknown
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
 from pdfacts.graphics.reader import paths
+from pdfacts.overlay.slots import Slot
 
 __all__ = ["MarkKind", "OverlayFailedError", "PlaceMark"]
 
@@ -220,11 +221,11 @@ def placed(
     deadline: Callable[[], None],
     operations: tuple[PlaceMark, ...],
 ) -> tuple[bytes, int]:
-    by_page: dict[int, list[PlaceMark]] = {}
+    by_page: dict[int, list[Slot[PlaceMark]]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
-        for op in operations:
+        for index, op in enumerate(operations):
             deadline()
             i = op.page_index
             if not 0 <= i < count:
@@ -235,10 +236,12 @@ def placed(
             if not _inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
             geometries[i] = page.geometry
-            by_page.setdefault(i, []).append(op)
+            by_page.setdefault(i, []).append(Slot(index, op))
         # Keep caller order independent of mutable planning inputs.
         groups = {i: tuple(items) for i, items in by_page.items()}
-        additions = {i: b"".join(map(_operators, marks)) for i, marks in groups.items()}
+        additions = {
+            i: b"".join(_operators(slot.source) for slot in items) for i, items in groups.items()
+        }
         with source._access() as access:
             written, expected = access.write_pages(additions.copy())
         deadline()
@@ -247,20 +250,25 @@ def placed(
         with _open(written, None, limits, deadline) as result:
             if result.page_count != count:
                 raise OverlayFailedError(detail="the page count changed")
-            for i, marks in groups.items():
+            for i, items in groups.items():
                 page = result.pages[i]
                 if (
                     isinstance(page.ref.object_number, Unknown)
                     or page.geometry != geometries[i]
-                    or any(not _inside(mark.rect, page.geometry.visible_box) for mark in marks)
+                    or any(
+                        not _inside(slot.source.rect, page.geometry.visible_box) for slot in items
+                    )
                 ):
                     raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                requested = {i: b"".join(map(_expected_mark, items)) for i, items in groups.items()}
+                requested = {
+                    i: b"".join(_expected_mark(slot.source) for slot in items)
+                    for i, items in groups.items()
+                }
                 access.verify_pages(requested, expected)
-            for i, marks in groups.items():
+            for i, items in groups.items():
                 deadline()
-                _verify(original[i], _read(result, i), marks)
+                _verify(original[i], _read(result, i), tuple(slot.source for slot in items))
     except (LimitError, OverlayFailedError):
         raise
     except PdfactsError as error:
