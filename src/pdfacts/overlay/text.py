@@ -62,6 +62,7 @@ class LinePlan:
     run: PageTextRun
     text: str
     origins: tuple[Point, ...]
+    box: Rect
 
 
 def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePlan:
@@ -103,7 +104,7 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
             b"Tj",
         )
     )
-    return LinePlan(PageTextRun(embedded or face, operators), op.text, tuple(origins))
+    return LinePlan(PageTextRun(embedded or face, operators), op.text, tuple(origins), box)
 
 
 def plan_lines(

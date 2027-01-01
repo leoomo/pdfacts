@@ -396,14 +396,23 @@ class PageTextRun:
 type PageAdditions = dict[int, tuple[bytes | PageTextRun, ...]]
 
 
+@dataclass(frozen=True, slots=True)
+class PageProof:
+    """Expected graph digest and save depths measured on the input pages."""
+
+    digest: bytes
+    depths: Mapping[int, int]
+    font_names: Mapping[int, tuple[str, ...]]
+
+
 class PageWriter(Protocol):
     """A full rewrite and a fingerprint of the expected page contents and resources."""
 
     incremental_save: bool
 
-    def write_pages(self, additions: PageAdditions) -> tuple[bytes, bytes]: ...
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]: ...
 
-    def page_signature(self, additions: PageAdditions) -> bytes: ...
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None: ...
 
 
 class FormWriter(Protocol):

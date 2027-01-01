@@ -274,3 +274,191 @@ def test_stored_bytes_of_single_stream():
         _, original, _ = pdf.pages[0].Contents
         assert original.read_raw_bytes() == encoded
         assert original.Filter == pikepdf.Name.FlateDecode
+
+
+def _art(*parts):
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R]"
+        b" /D << /BaseState /ON /OFF [6 0 R] >> >> >>",
+        2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+        b" /Resources << /XObject << /Im 5 0 R >> /Properties << /Test 6 0 R >>"
+        b" /ExtGState << /Zero << /ca 0 >> >> >> /Contents [%s] >>"
+        % b" ".join(b"%d 0 R" % n for n in range(7, 7 + len(parts))),
+        5: stream(
+            b"\0",
+            b"/Type /XObject /Subtype /Image /Width 1 /Height 1"
+            b" /ColorSpace /DeviceGray /BitsPerComponent 8",
+        ),
+        6: b"<< /Type /OCG /Name (test) >>",
+        **{i: stream(part) for i, part in enumerate(parts, 7)},
+    }
+    return build(objects, 1)
+
+
+def _black(data, box):
+    with p.open(data) as doc:
+        bitmap = doc.pages[0].render(region=box)
+        return sum(
+            bitmap.data[row * bitmap.row_length : row * bitmap.row_length + bitmap.width].count(0)
+            for row in range(bitmap.height)
+        )
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("bound", [False, True])
+def test_inline_data_cannot_hide_a_restore(split, bound):
+    start = b"2 0 0 2 0 0 cm " + (b"BI /W 8 /H 1 " if bound else b"") + b"ID"
+    end = b"Q EI q 10 0 0 10 50 50 cm /Im Do Q"
+    data = _art(start, end) if split else _art(start + b" " + end)
+    # The 10 by 10 image is doubled by the original CTM.
+    area = p.Rect(100, 100, 120, 120)
+    assert _black(data, area) == 400
+    session = p.EditSession(data).add(mark())
+    if not bound:
+        with pytest.raises(p.OverlayFailedError, match="uncertain"):
+            session.apply()
+    else:
+        copy = session.apply().data
+        assert _black(copy, area) == 400
+        assert _black(copy, BOX) == 14 * 14
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        b"/OC /Test BDC",
+        b"/Span BMC",
+        b"EMC",
+        b"BT",
+        b"ET",
+        b"BX",
+        b"EX",
+        b"1 BMC EMC",
+        b"/OC 2 BDC EMC",
+        b"/Tag BDC EMC",
+        b"BT BT ET ET",
+        b"1 BT ET",
+        b"BX 1 EX",
+        b"/Tag BMC 1 EMC",
+    ],
+)
+def test_refuse_uncertain_context(part):
+    with pytest.raises(p.OverlayFailedError, match="uncertain"):
+        p.EditSession(_art(part)).add(mark()).apply()
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        (b"/OC /Test BDC EMC",),
+        (b"/OC /Test BDC /Span BMC", b"EMC EMC"),
+        (b"/Span << /Lang (en) >> BDC BT", b"ET EMC BX EX"),
+    ],
+)
+def test_closed_context_leaves_the_mark_visible(parts):
+    data = p.EditSession(_art(*parts)).add(mark()).apply().data
+    assert _black(data, BOX) == 14 * 14
+
+
+@pytest.mark.parametrize("fault", ["white", "transparent", "swapped", "dash"])
+def test_verify_the_ordered_paint_independently_of_the_writer(monkeypatch, fault):
+    write = QpdfDocument.write_pages
+
+    def changed(self, additions):
+        operators = b"".join(additions[0])
+        if fault == "white":
+            wrong = operators.replace(b"q 0 g", b"q 1 g")
+        elif fault == "transparent":
+            wrong = operators.replace(b"q 0 g", b"q /Zero gs 0 g")
+        elif fault == "dash":
+            wrong = operators.replace(b"q 0 G", b"q [2 3] 0 d 0 G")
+        else:
+            first, second = operators.splitlines(keepends=True)
+            wrong = second + first
+        assert wrong != operators
+        return write(self, {0: (wrong,)})
+
+    monkeypatch.setattr(QpdfDocument, "write_pages", changed)
+    session = p.EditSession(_art(b"")).add(mark(kind="CROSS" if fault == "dash" else "FILL"))
+    if fault == "swapped":
+        session.add(p.PlaceMark(0, BOX, p.MarkKind.FILL, colour=p.DeviceColour((1.0, 0.0, 0.0))))
+    with pytest.raises(p.OverlayFailedError):
+        session.apply()
+
+
+def test_same_box_order_and_device_colours():
+    red = p.PlaceMark(0, BOX, p.MarkKind.FILL, colour=p.DeviceColour((1.0, 0.0, 0.0)))
+    data = p.EditSession(_art(b"")).add(mark()).add(red).apply().data
+    with p.open(data) as doc:
+        black, colour = p.paths(doc, 0)
+        assert black.fill_colour == p.DisplayColour(0, 0, 0, 255)
+        assert colour.fill_colour == p.DisplayColour(255, 0, 0, 255)
+
+
+@pytest.mark.parametrize("entry,value", [("/CropBox", [50, 50, 180, 180]), ("/Rotate", 90)])
+def test_saved_page_geometry(monkeypatch, entry, value):
+    write = QpdfDocument.write_pages
+
+    def changed(self, additions):
+        data, expected = write(self, additions)
+        with pikepdf.open(io.BytesIO(data), inherit_page_attributes=False) as pdf:
+            pdf.pages[0].obj[entry] = value
+            out = io.BytesIO()
+            pdf.save(
+                out, compress_streams=False, stream_decode_level=pikepdf.StreamDecodeLevel.none
+            )
+            return out.getvalue(), expected
+
+    monkeypatch.setattr(QpdfDocument, "write_pages", changed)
+    with pytest.raises(p.OverlayFailedError):
+        p.EditSession(_art(b"")).add(mark()).apply()
+
+
+@pytest.mark.parametrize(
+    "kind,fault",
+    [
+        ("CROSS", "unknown"),
+        ("FILL", "unknown"),
+        ("CROSS", "alpha"),
+        ("FILL", "alpha"),
+        ("CROSS", "dash"),
+    ],
+)
+def test_verify_read_paint(monkeypatch, kind, fault):
+    from dataclasses import replace
+
+    from pdfacts import overlay
+
+    def changed(doc, index):
+        found = p.paths(doc, index)
+        if not found:
+            return found
+        (path,) = found
+        if fault == "dash":
+            return (replace(path, dash=p.Dash((2.0, 3.0), 0.0)),)
+        colour = {
+            "unknown": p.Unknown(p.UnknownReason.UNREADABLE, "test"),
+            "alpha": p.DisplayColour(0, 0, 0, 0),
+        }[fault]
+        field = "fill_colour" if kind == "FILL" else "stroke_colour"
+        return (replace(path, **{field: colour}),)
+
+    monkeypatch.setattr(overlay, "paths", changed)
+    with pytest.raises(p.OverlayFailedError, match="paths"):
+        p.EditSession(document()).add(mark(kind=kind)).apply()
+
+
+@pytest.mark.parametrize("wrong", [b"14 13 14 14 re f", b"0 0 15 15 re W n 13 13 14 14 re f"])
+def test_verify_read_geometry_after_correct_save(monkeypatch, wrong):
+    from pdfacts import overlay
+
+    def misread(doc, index):
+        if not p.paths(doc, index):
+            return ()
+        with p.open(document(wrong)) as other:
+            return p.paths(other, index)
+
+    monkeypatch.setattr(overlay, "paths", misread)
+    with pytest.raises(p.OverlayFailedError, match="paths"):
+        p.EditSession(document()).add(mark()).apply()

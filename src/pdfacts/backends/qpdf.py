@@ -85,6 +85,7 @@ from pdfacts.backends.protocols import (
     PageAnnotations,
     PageContents,
     PageObject,
+    PageProof,
     PageTextRun,
     Painted,
     PathOperandFinding,
@@ -1290,7 +1291,7 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
-    def write_pages(self, additions: PageAdditions) -> tuple[bytes, bytes]:
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]:
         """Bracket original streams without modifying shared arrays or streams."""
         with self._own_view() as pdf, pikepdf.Pdf.new() as scratch:
             if pdf.is_encrypted or _lost_encryption(pdf):
@@ -1302,6 +1303,8 @@ class QpdfDocument:
             raw.precheck_objstm_containers()
             signature = _page_graph(additions)
             bodies = _font_bodies(pdf, _page_faces(additions))
+            depths = {}
+            font_names = {}
             for index, item in enumerate(pdf.pages):
                 page = item.obj
                 if index not in additions:
@@ -1313,6 +1316,7 @@ class QpdfDocument:
                     raise EngineFailure(
                         FailureKind.FORMAT, f"uncertain content walk on page {index}: {exc}"
                     ) from exc
+                depths[index] = depth
                 original = page.get("/Contents")
                 parts = (
                     [original]
@@ -1325,7 +1329,9 @@ class QpdfDocument:
                 )
                 if not isinstance(resources, pikepdf.Dictionary):
                     raise EngineFailure(FailureKind.FORMAT, "invalid page resources")
-                resources, operators = _page_operators(resources, additions[index], bodies)
+                resources, names = _page_fonts(resources, additions[index], bodies)
+                font_names[index] = tuple(names.values())
+                operators = _page_commands(additions[index], names)
                 # Start with a newline so a trailing comment ends. The current
                 # path is not part of the graphics state restored by Q.
                 suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + operators
@@ -1341,16 +1347,48 @@ class QpdfDocument:
                 raise EngineFailure(
                     FailureKind.FORMAT, f"uncertain content walk or save: {notices[0]}"
                 )
-            return written.getvalue(), signature.digest.digest()
+            return written.getvalue(), PageProof(signature.digest.digest(), depths, font_names)
 
-    def page_signature(self, additions: PageAdditions) -> bytes:
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None:
         with self._own_view() as pdf:
             signature = _page_graph(additions)
+            verified = {}
+            if (
+                additions.keys() != proof.depths.keys()
+                or additions.keys() != proof.font_names.keys()
+            ):
+                raise EngineFailure(FailureKind.FORMAT, "different overlay pages")
             for index, item in enumerate(pdf.pages):
-                _record_page(signature, item.obj, index in additions)
+                page = item.obj
+                _record_page(signature, page, index in additions)
+                if index in additions:
+                    # Reconstruct the entire suffix from the input depth and
+                    # the caller's plan, independent of the writer's digest.
+                    names = _verify_page_fonts(
+                        page, additions[index], proof.font_names[index], verified
+                    )
+                    suffix = (
+                        b"\n"
+                        + b"Q\n" * (proof.depths[index] + 1)
+                        + b"n\n"
+                        + _page_commands(additions[index], names)
+                    )
+                    parts = page.get("/Contents")
+                    if (
+                        not isinstance(parts, pikepdf.Array)
+                        or len(parts) < 2
+                        or not _overlay_stream(parts[0], b"q\n")
+                        or not _overlay_stream(parts[-1], suffix)
+                    ):
+                        raise EngineFailure(
+                            FailureKind.FORMAT, "written paths differ from the ordered overlay plan"
+                        )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written pages")
-            return signature.digest.digest()
+            if signature.digest.digest() != proof.digest:
+                raise EngineFailure(
+                    FailureKind.FORMAT, "page content or resources changed unexpectedly"
+                )
 
     # FormWriter. A new private view keeps mutations and save-time
     # warnings out of the reader, even if a later check fails.
@@ -3316,10 +3354,11 @@ def _page_graph(additions: PageAdditions) -> _FormResources:
     return graph
 
 
-def _page_operators(resources, runs: tuple[bytes | PageTextRun, ...], bodies):
+def _page_fonts(resources, runs: tuple[bytes | PageTextRun, ...], bodies):
     """Allocate local font names without changing either shared dictionary."""
-    if all(isinstance(run, bytes) for run in runs):
-        return resources, b"".join(runs)
+    faces = dict.fromkeys(run.font for run in runs if isinstance(run, PageTextRun))
+    if not faces:
+        return resources, {}
     resources = pikepdf.Dictionary(resources)
     fonts = resources.get("/Font", pikepdf.Dictionary())
     if not isinstance(fonts, pikepdf.Dictionary):
@@ -3328,19 +3367,44 @@ def _page_operators(resources, runs: tuple[bytes | PageTextRun, ...], bodies):
     resources.Font = fonts
     names = {}
     number = 1
-    out = bytearray()
-    for run in runs:
-        if isinstance(run, bytes):
-            out.extend(run)
-            continue
-        face = run.font
-        if face not in names:
-            while (key := f"/PdfactsF{number}") in fonts:
-                number += 1
-            fonts[key] = _text_font(face) if isinstance(face, str) else bodies[face]
-            names[face] = key.encode("ascii")
-        out.extend(b"q BT " + names[face] + b" " + run.operators + b" ET Q\n")
-    return resources, bytes(out)
+    for face in faces:
+        while (key := f"/PdfactsF{number}") in fonts:
+            number += 1
+        fonts[key] = _text_font(face) if isinstance(face, str) else bodies[face]
+        names[face] = key
+    return resources, names
+
+
+def _verify_page_fonts(page, runs, keys, verified):
+    faces = dict.fromkeys(run.font for run in runs if isinstance(run, PageTextRun))
+    if len(faces) != len(keys) or len(set(keys)) != len(keys):
+        raise EngineFailure(FailureKind.FORMAT, "wrong overlay font count")
+    names = dict(zip(faces, keys, strict=True))
+    for face, key in names.items():
+        body = page.Resources.Font[key]
+        if isinstance(face, EmbeddedFont):
+            _verify_font_body(body, face, verified)
+        elif body != _text_font(face):
+            raise EngineFailure(FailureKind.FORMAT, "wrong standard page font")
+    return names
+
+
+def _page_commands(runs, names) -> bytes:
+    return b"".join(
+        run
+        if isinstance(run, bytes)
+        else b"q BT " + names[run.font].encode("ascii") + b" " + run.operators + b" ET Q\n"
+        for run in runs
+    )
+
+
+def _overlay_stream(stream, expected: bytes) -> bool:
+    return (
+        isinstance(stream, pikepdf.Stream)
+        and set(stream.keys()) == {"/Length"}
+        and _integer(stream.Length) == len(expected)
+        and stream.read_raw_bytes() == expected
+    )
 
 
 def _record_page(signature: _FormResources, page, placed: bool) -> None:
@@ -3355,6 +3419,11 @@ def _record_page(signature: _FormResources, page, placed: bool) -> None:
     signature.add(resources)
 
 
+_OVERLAY_CONTEXTS = {
+    op.encode(): op for op in ("q", "Q", "BMC", "BDC", "EMC", "BT", "ET", "BX", "EX")
+}
+
+
 def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
     """Only top-level saves survive a Do. Treat /Contents as one program."""
     _check_written_contents(raw.dict_at(page.objgen), page, raw)
@@ -3362,36 +3431,85 @@ def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
     if owner is None:
         raise _CannotCount("unreadable /Contents")
     depth = 0
+    # Q cannot close marked content, text objects or compatibility sections.
+    scopes: list[str] = []
+    closing = {"BMC": "EMC", "BDC": "EMC", "BT": "ET", "BX": "EX"}
+    text = False
 
     def read(op, operands, count):
-        nonlocal depth
+        nonlocal depth, text
+        if op is None:  # inline data, checked separately below
+            return
+        if op in ("BMC", "BDC"):
+            if (
+                count != (1 if op == "BMC" else 2)
+                or not isinstance(operands[0], pikepdf.Name)
+                or (op == "BDC" and not isinstance(operands[1], (pikepdf.Name, pikepdf.Dictionary)))
+                or not _operands_groupable(operands)
+            ):
+                raise _CannotCount(f"unproved operands for {op}")
+            for operand in operands:
+                if isinstance(operand, pikepdf.Name) and not _name_bytes(operand):
+                    raise _CannotCount(f"invalid name for {op}")
+        elif count:
+            raise _CannotCount(f"unexpected operands for {op}")
         if op in ("q", "Q"):
-            if count:
-                raise _CannotCount(f"unexpected operands for {op}")
             depth += 1 if op == "q" else -1
             if depth < 0:
                 raise _CannotCount("Q without a saved graphics state")
+        elif op in closing:
+            if op == "BT":
+                if text:
+                    raise _CannotCount("nested BT")
+                text = True
+            scopes.append(closing[op])
+        elif not scopes or scopes.pop() != op:
+            raise _CannotCount(f"unmatched {op}")
+        elif op == "ET":
+            text = False
 
-    images: list[tuple[int, int, int]] = []
+    spans: list[tuple[int, int, int]] = []
+    images = []
     end: list[int] = []
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fault = _parse_content(
             owner,
             read,
-            {b"q": "q", b"Q": "Q"},
+            _OVERLAY_CONTEXTS,
             strict=True,
             replay_operands=True,
-            inline=images,
+            image=lambda *args: images.append(args),
+            inline=spans,
             end_state=end,
+            lookups=frozenset({"BDC", "BMC"}),
         )
     if fault:
         raise _CannotCount(fault)
     if caught:
         raise _CannotCount(str(caught[0].message))
-    if end != [0]:
-        raise _CannotCount("unfinished inline image")
-    if not _read_alike(pdf, page.objgen, [(start, length) for _, start, length in images]):
+    if scopes:
+        raise _CannotCount(f"missing {scopes[-1]} at end of page")
+    if end != [0] or len(spans) != len(images):
+        raise _CannotCount("unfinished inline image or ID without BI")
+    data = owner.read_bytes()
+    for (begin, start, length), (header, offset, size) in zip(spans, images, strict=True):
+        if (
+            header is None
+            or len(header) % 2
+            or any(item is None for item in header)
+            or not all(isinstance(key, pikepdf.Name) and _name_bytes(key) for key in header[::2])
+            or offset is None
+            or size is None
+            or (start, length) != (offset, size)
+            or not 0 <= begin < start <= start + length <= len(data)
+            or data[begin : begin + 2] != b"BI"
+            or data[start + length : start + length + 2] != b"EI"
+        ):
+            raise _CannotCount("inconsistent inline image header or span")
+    if _images_unsure(data, images) or not _read_alike(
+        pdf, page.objgen, [(start, length) for _, start, length in spans]
+    ):
         raise _CannotCount("ambiguous token or image boundary")
     return depth
 
@@ -10315,7 +10433,11 @@ def _verify_embedded(resources, font: EmbeddedFont, verified) -> None:
         or set(resources.Font.keys()) != {"/Body"}
     ):
         raise EngineFailure(FailureKind.FORMAT, bad)
-    body = resources.Font.Body
+    _verify_font_body(resources.Font.Body, font, verified)
+
+
+def _verify_font_body(body, font: EmbeddedFont, verified) -> None:
+    bad = "wrong embedded text appearance resources"
     if not isinstance(body, pikepdf.Dictionary) or not body.is_indirect:
         raise EngineFailure(FailureKind.FORMAT, bad)
     if font in verified:
