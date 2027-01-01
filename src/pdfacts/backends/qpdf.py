@@ -81,9 +81,11 @@ from pdfacts.backends.protocols import (
     NavigationAction,
     ObjectCounts,
     OtherAnnotation,
+    PageAdditions,
     PageAnnotations,
     PageContents,
     PageObject,
+    PageTextRun,
     Painted,
     PathOperandFinding,
     QuietAnnotation,
@@ -1288,7 +1290,7 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]:
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, bytes]:
         """Bracket original streams without modifying shared arrays or streams."""
         with self._own_view() as pdf, pikepdf.Pdf.new() as scratch:
             if pdf.is_encrypted or _lost_encryption(pdf):
@@ -1298,7 +1300,8 @@ class QpdfDocument:
             compressed = self._compressed()
             raw = _RawObjects(pdf, self._data, compressed)
             raw.precheck_objstm_containers()
-            signature = _FormResources("page")
+            signature = _page_graph(additions)
+            bodies = _font_bodies(pdf, _page_faces(additions))
             for index, item in enumerate(pdf.pages):
                 page = item.obj
                 if index not in additions:
@@ -1316,19 +1319,21 @@ class QpdfDocument:
                     if isinstance(original, pikepdf.Stream)
                     else ([] if original is None else list(original))
                 )
-                # Start with a newline so a trailing comment ends. The current
-                # path is not part of the graphics state restored by Q.
-                suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + additions[index]
-                contents = pikepdf.Array([pdf.make_stream(b"q\n"), *parts, pdf.make_stream(suffix)])
-                resources, owner = _resources_of(page)
-                if resources is None:
-                    resources = pikepdf.Dictionary()
+                original_resources, owner = _resources_of(page)
+                resources = (
+                    pikepdf.Dictionary() if original_resources is None else original_resources
+                )
                 if not isinstance(resources, pikepdf.Dictionary):
                     raise EngineFailure(FailureKind.FORMAT, "invalid page resources")
+                resources, operators = _page_operators(resources, additions[index], bodies)
+                # Start with a newline so a trailing comment ends. The current
+                # path is not part of the graphics state restored by Q.
+                suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + operators
+                contents = pikepdf.Array([pdf.make_stream(b"q\n"), *parts, pdf.make_stream(suffix)])
                 signature.add(contents)
                 signature.add(pikepdf.Dictionary(resources))
                 page.Contents = contents
-                if owner is not page or "/Resources" not in page:
+                if owner is not page or resources is not original_resources:
                     page.Resources = pikepdf.Dictionary(resources)
             written = io.BytesIO()
             _write_preserving_streams(pdf, written)
@@ -1338,11 +1343,11 @@ class QpdfDocument:
                 )
             return written.getvalue(), signature.digest.digest()
 
-    def page_signature(self, placed: frozenset[int]) -> bytes:
+    def page_signature(self, additions: PageAdditions) -> bytes:
         with self._own_view() as pdf:
-            signature = _FormResources("page")
+            signature = _page_graph(additions)
             for index, item in enumerate(pdf.pages):
-                _record_page(signature, item.obj, index in placed)
+                _record_page(signature, item.obj, index in additions)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written pages")
             return signature.digest.digest()
@@ -1617,10 +1622,16 @@ class QpdfDocument:
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned verifying form removal")
             return snapshot.nav.evidence if snapshot is not None else None
 
-    def subset_tags(self) -> frozenset[str]:
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]:
         tags: set[str] = set()
         with self._own_view() as pdf:
-            _check_form_write(pdf, tags=tags)
+            if overlay:
+                form = pdf.Root.get("/AcroForm")
+                _check_signatures(
+                    pdf, form if isinstance(form, pikepdf.Dictionary) else {}, tags=tags
+                )
+            else:
+                _check_form_write(pdf, tags=tags)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned reading font subset tags")
         return frozenset(tags)
@@ -3287,6 +3298,49 @@ class _FormResources:
             self._bytes(b"V", str(obj).encode())
         else:
             raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
+
+
+def _page_faces(additions: PageAdditions):
+    return dict.fromkeys(
+        run.font
+        for runs in additions.values()
+        for run in runs
+        if isinstance(run, PageTextRun) and isinstance(run.font, EmbeddedFont)
+    )
+
+
+def _page_graph(additions: PageAdditions) -> _FormResources:
+    graph = _FormResources("page")
+    # Keep the existing graph budget in addition to the checked font batch.
+    graph.remaining += sum(len(face.program) for face in _page_faces(additions))
+    return graph
+
+
+def _page_operators(resources, runs: tuple[bytes | PageTextRun, ...], bodies):
+    """Allocate local font names without changing either shared dictionary."""
+    if all(isinstance(run, bytes) for run in runs):
+        return resources, b"".join(runs)
+    resources = pikepdf.Dictionary(resources)
+    fonts = resources.get("/Font", pikepdf.Dictionary())
+    if not isinstance(fonts, pikepdf.Dictionary):
+        raise EngineFailure(FailureKind.FORMAT, "invalid page font resources")
+    fonts = pikepdf.Dictionary(fonts)
+    resources.Font = fonts
+    names = {}
+    number = 1
+    out = bytearray()
+    for run in runs:
+        if isinstance(run, bytes):
+            out.extend(run)
+            continue
+        face = run.font
+        if face not in names:
+            while (key := f"/PdfactsF{number}") in fonts:
+                number += 1
+            fonts[key] = _text_font(face) if isinstance(face, str) else bodies[face]
+            names[face] = key.encode("ascii")
+        out.extend(b"q BT " + names[face] + b" " + run.operators + b" ET Q\n")
+    return resources, bytes(out)
 
 
 def _record_page(signature: _FormResources, page, placed: bool) -> None:
@@ -10203,6 +10257,10 @@ def _batch_fonts(pdf, changes):
         for c in changes
         if isinstance(c, TextChange) and c.has_glyphs and c.style.embedded is not None
     )
+    return _font_bodies(pdf, faces)
+
+
+def _font_bodies(pdf, faces):
     if not faces:
         return {}
     needed = {font.program for font in faces}
@@ -10300,14 +10358,14 @@ def _verify_embedded(resources, font: EmbeddedFont, verified) -> None:
     verified[font] = body.objgen
 
 
-def _text_font(style: TextStyle) -> pikepdf.Dictionary:
+def _text_font(face: str) -> pikepdf.Dictionary:
     # A private standard font at a known encoding. Never reinterpret the
     # original font's character codes, or change resources used elsewhere.
     return pikepdf.Dictionary(
         Type=pikepdf.Name.Font,
         Subtype=pikepdf.Name.Type1,
         Encoding=pikepdf.Name.WinAnsiEncoding,
-        BaseFont=pikepdf.Name("/" + style.font),
+        BaseFont=pikepdf.Name("/" + face),
     )
 
 
@@ -10392,7 +10450,7 @@ def _write_text(pdf, field, widgets, change: TextChange, fonts) -> None:
             field["/TI"] = choice.top
     font = change.style.embedded
     if font is None:
-        body = _text_font(change.style)
+        body = _text_font(change.style.font)
     elif change.has_glyphs:
         body = fonts[font]
     else:
@@ -10452,7 +10510,7 @@ def _verify_text(field, widgets, change: TextChange, verified) -> None:
             _verify_embedded(resources, font, verified)
             continue
         expected = (
-            pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=_text_font(change.style)))
+            pikepdf.Dictionary(Font=pikepdf.Dictionary(Body=_text_font(change.style.font)))
             if font is None
             else pikepdf.Dictionary()
         )

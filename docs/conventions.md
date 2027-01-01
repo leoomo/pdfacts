@@ -1923,8 +1923,8 @@ In 0.4.0, `add()` also accepts `Fill` and
   together. In a session without `FlattenForms`, combining a fill with
   `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
-From 1.1, the two session rows below describe calls without marks.
-`add()` also accepts `PlaceMark`. After input classification, a mark
+From 1.1, the two session rows below describe calls without overlays.
+`add()` also accepts `PlaceMark` and `PlaceText`. After input classification, an overlay
 selects [placement](#placing-content) before any form operation.
 Mixing the two raises `OverlayFailedError`.
 
@@ -2131,7 +2131,7 @@ PDF header, in that order. This classification precedes conflict checks
 and does not require opening the document.
 
 The next paragraphs cover sessions containing only `Rewrite`, `Decrypt`,
-`Fill` and `FlattenForms`. For marks see [Placing content](#placing-content).
+`Fill` and `FlattenForms`. For overlays see [Placing content](#placing-content).
 
 For all four operations, neither the order of the operations nor naming
 one twice changes the result. Conflicting requests fail in either order.
@@ -4646,7 +4646,33 @@ Both stroked marks use round caps and joins and a width of 0.12 times
 above the original page content. Viewers draw annotations, including
 widgets, above that content. Placing a mark does not change a field value.
 
-Use marks alone in an `EditSession`, on as many pages as needed. Chain
+`PlaceText(page_index, at, text, *, font, size, subset=False,
+colour=DeviceColour((0.0,)))` places one line. The `Point` at `at` is the
+first glyph's baseline origin. The line runs along the user-space x axis
+and turns with the page on display. The page index and colour rules are
+the same as for marks. Give 1 to 4096 characters without CR or LF and
+a finite size from 1 to 1000 inclusive. Violating these bounds raises
+`ValueError` at construction.
+
+Give the name of a standard Latin face, such as `Helvetica`, for text
+that maps to its WinAnsi glyphs. Alternatively, with `pdfacts[fonts]`,
+give the bytes of a static TrueType font that you may embed. The
+[font rules for filling text](#filling-text) apply, including character
+coverage, embedding permissions, 16 MiB per program and 32 MiB for
+each of the input and output batches. A session uses one character map
+per distinct program across its pages. Only font bytes allow
+`subset=True`. All uses of the same program must agree on subsetting.
+
+The text box extends from the origin to the right by the sum of the
+advances. Its bottom and top are the baseline plus the scaled descent
+and ascent. The whole box must fit in the visible area. An unsupported
+character, unavailable font metrics or failed embedding prevents the
+write. Existing font names keep their meanings. The page gets a private
+font dictionary with new names starting at `/PdfactsF1`, skipping names
+already in use.
+
+Use marks and text together in an `EditSession`, on as many pages as needed.
+They paint in the order added. Chain
 sessions on the saved bytes for other operations. Opening, reading and
 limit errors still apply. After input classification, `apply()` raises
 `OverlayFailedError` for a mixed session, a page or rectangle out of
@@ -4657,8 +4683,8 @@ top-level graphics state saves (`q`) and restores (`Q`) without counting
 those inside form XObjects. An uncertain walk or a restore without a
 save prevents placement. The writer puts a new `q` stream before the
 original streams. If `d` saves remain open, the last stream restores
-`d + 1` states, ends any pending path and draws the marks. An inherited
-resource dictionary is copied onto the marked page.
+`d + 1` states, ends any pending path and draws the overlays. An inherited
+resource dictionary is copied onto the edited page.
 
 The session reopens the full rewrite. It checks the page count, every
 page's content and resources, including the original stored stream bytes
@@ -4666,7 +4692,16 @@ in order, and the added streams. On marked pages it checks the original
 paths and each new path's geometry through `paths()`. Annotation paths
 follow the new paths. Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
-nodes and depth 32). A failed check returns no file.
+nodes and depth 32). The checked batch of embedded programs has its
+own byte allowance in addition to those 8 MiB.
+
+On each page receiving text, both `TextRules.V2` and `TextRules.V1` must
+give the original glyphs followed by exactly the placed characters in
+order. V2 checks each origin within 0.01 user-space units on each axis
+and reads embedded characters back through `/ToUnicode`. V1 checks the
+characters through PDFium. This uses glyphs even on a rotated page,
+where V1 words exclude turned text. If either read cannot confirm the
+characters, the session refuses the write. A failed check returns no file.
 
 ## Decryption
 

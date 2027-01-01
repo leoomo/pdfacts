@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from math import isclose
 
+from pdfacts.backends.protocols import PageAdditions
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import LimitError, OverlayFailedError, PdfactsError
 from pdfacts.core.geometry import DeviceColour, Rect
@@ -12,8 +13,10 @@ from pdfacts.core.limits import Limits
 from pdfacts.core.values import Unknown
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
 from pdfacts.graphics.reader import paths
+from pdfacts.overlay.common import check_placement, inside, numbers
+from pdfacts.overlay.text import LinePlan, PlaceText, plan_lines, read_text, verify_text
 
-__all__ = ["MarkKind", "OverlayFailedError", "PlaceMark"]
+__all__ = ["PlaceText", "MarkKind", "OverlayFailedError", "PlaceMark"]
 
 
 class MarkKind(StrEnum):
@@ -45,26 +48,13 @@ class PlaceMark:
     colour: DeviceColour = field(default=DeviceColour((0.0,)), kw_only=True)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.page_index, int) or isinstance(self.page_index, bool):
-            raise TypeError("page_index must be an int")
+        check_placement(self.page_index, self.colour)
         if not isinstance(self.rect, Rect):
             raise TypeError("rect must be a Rect")
         if not self.rect.width or not self.rect.height:
             raise ValueError("the mark needs a positive width and height")
         if not isinstance(self.kind, MarkKind):
             raise TypeError("kind must be a MarkKind")
-        if not isinstance(self.colour, DeviceColour):
-            raise TypeError("colour must be a DeviceColour")
-        if not self.colour.components:
-            raise ValueError("a mark cannot be transparent")
-
-
-def _inside(box: Rect, area: Rect) -> bool:
-    return area.x0 <= box.x0 and area.y0 <= box.y0 and area.x1 >= box.x1 and area.y1 >= box.y1
-
-
-def _numbers(*values: float) -> bytes:
-    return b" ".join(f"{n:.9f}".rstrip("0").rstrip(".").encode() for n in values)
 
 
 def _geometry(mark: PlaceMark) -> tuple[tuple[tuple[float, float], ...], ...]:
@@ -88,15 +78,15 @@ def _operators(mark: PlaceMark) -> bytes:
     shape = _geometry(mark)
     colour = mark.colour.components
     op = {1: b"g", 3: b"rg", 4: b"k"}[len(colour)]
-    start = b"q " + _numbers(*colour) + b" "
+    start = b"q " + numbers(*colour) + b" "
     if mark.kind is MarkKind.FILL:
         (x, y), _, (right, top), _, _ = shape[0]
-        return start + op + b" " + _numbers(x, y, right - x, top - y) + b" re f Q\n"
+        return start + op + b" " + numbers(x, y, right - x, top - y) + b" re f Q\n"
     width = 0.12 * min(mark.rect.width, mark.rect.height)
     segments = b" ".join(
-        _numbers(*pt) + (b" l" if i else b" m") for line in shape for i, pt in enumerate(line)
+        numbers(*pt) + (b" l" if i else b" m") for line in shape for i, pt in enumerate(line)
     )
-    return start + op.upper() + b" " + _numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
+    return start + op.upper() + b" " + numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
 
 
 def _read(doc: Document, index: int) -> tuple[Path, ...]:
@@ -140,7 +130,7 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
                 len(seg.points) != 1
                 or not isclose(pt.x, x, rel_tol=1e-6, abs_tol=1e-4)
                 or not isclose(pt.y, y, rel_tol=1e-6, abs_tol=1e-4)
-                or not _inside(
+                or not inside(
                     Rect(pt.x - radius, pt.y - radius, pt.x + radius, pt.y + radius), mark.rect
                 )
             ):
@@ -177,9 +167,9 @@ def placed(
     password: str | None,
     limits: Limits,
     deadline: Callable[[], None],
-    operations: tuple[PlaceMark, ...],
+    operations: tuple[PlaceMark | PlaceText, ...],
 ) -> tuple[bytes, int]:
-    groups: dict[int, list[PlaceMark]] = {}
+    groups: dict[int, list[PlaceMark | PlaceText]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         for op in operations:
@@ -190,26 +180,50 @@ def placed(
             page = source.pages[i]
             if isinstance(page.ref.object_number, Unknown):
                 raise OverlayFailedError(detail="cannot establish page identity")
-            if not _inside(op.rect, page.geometry.visible_box):
+            if isinstance(op, PlaceMark) and not inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
             groups.setdefault(i, []).append(op)
-        additions = {i: b"".join(map(_operators, marks)) for i, marks in groups.items()}
+        plans = iter(
+            plan_lines(
+                source,
+                [op for ops in groups.values() for op in ops if isinstance(op, PlaceText)],
+                deadline,
+            )
+        )
+        additions: PageAdditions = {}
+        lines: dict[int, list[LinePlan]] = {}
+        marks: dict[int, list[PlaceMark]] = {}
+        for i, group in groups.items():
+            runs = []
+            for op in group:
+                if isinstance(op, PlaceMark):
+                    marks.setdefault(i, []).append(op)
+                    runs.append(_operators(op))
+                else:
+                    line = next(plans)
+                    lines.setdefault(i, []).append(line)
+                    runs.append(line.run)
+            additions[i] = tuple(runs)
         with source._access() as access:
             written, expected = access.write_pages(additions)
         deadline()
-        original = {i: _read(source, i) for i in groups}
+        original = {i: _read(source, i) for i in marks}
+        texts = {i: read_text(source, i) for i in lines}
     try:
         with _open(written, None, limits, deadline) as result:
             if result.page_count != count:
                 raise OverlayFailedError(detail="the page count changed")
             with result._access() as access:
-                if access.page_signature(frozenset(groups)) != expected:
+                if access.page_signature(additions) != expected:
                     raise OverlayFailedError(
                         detail="page content or resources changed unexpectedly"
                     )
-            for i, marks in groups.items():
+            for i in groups:
                 deadline()
-                _verify(original[i], _read(result, i), marks)
+                if i in marks:
+                    _verify(original[i], _read(result, i), marks[i])
+                if i in lines:
+                    verify_text(result, i, texts[i], lines[i])
     except (LimitError, OverlayFailedError):
         raise
     except PdfactsError as error:

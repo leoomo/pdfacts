@@ -1956,7 +1956,7 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
-Use PlaceMark operations together in their own session, in painting order.
+Use PlaceMark and PlaceText operations together in their own session, in painting order.
 
 One or more `Fill` operations set checkboxes, radio groups, plain
 text, combo boxes and list boxes in one verified rewrite of an
@@ -1968,11 +1968,11 @@ paint the selected appearances into ordinary page content.
 
 ```python
 EditSession.add(
-    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark,
+    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark | PlaceText,
 ) -> EditSession
 ```
 
-One more operation; marks are painted in the order added.
+One more operation; overlays are painted in the order added.
 
 #### EditSession.apply
 
@@ -1994,7 +1994,7 @@ docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling multiline text", "Filling radio buttons" and
 "Filling combo boxes and lists".
 
-For `PlaceMark`, a mixed session, unsupported input or failed
+For `PlaceMark` and `PlaceText`, a mixed session, unsupported input or failed
 verification raises OverlayFailedError.
 
 For `FlattenForms`, opening, reading and limit errors still apply.
@@ -2085,6 +2085,30 @@ Paint a mark above page content, below annotations.
 - `rect`: A positive area in user space inside the visible box.
 - `kind`: The shape to draw.
 - `colour`: Opaque device grey, RGB or CMYK. Defaults to black.
+
+### PlaceText
+
+```python
+class PlaceText:
+    page_index: int
+    at: Point
+    text: str
+    _: KW_ONLY
+    font: str | bytes
+    size: float
+    subset: bool = False
+    colour: DeviceColour = DeviceColour(components=(0.0,))
+```
+
+Place a single line above page content, below annotations.
+
+- `page_index`: Page from zero.
+- `at`: First glyph's baseline origin in user space.
+- `text`: One to 4096 characters without CR or LF.
+- `font`: Standard Latin face name or TrueType bytes with pdfacts[fonts].
+- `size`: Font size in user space, from 1 to 1000 inclusive.
+- `subset`: Embed only the required part of a supplied TrueType font.
+- `colour`: Device grey, RGB or CMYK. Defaults to black.
 
 ### MarkKind
 

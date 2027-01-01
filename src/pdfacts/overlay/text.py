@@ -1,0 +1,161 @@
+"""One horizontal line and the two independent text reads that check it."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from math import isfinite
+
+from pdfacts.backends.adobe_fonts import STANDARD_FONTS
+from pdfacts.backends.protocols import EmbeddedFont, PageTextRun
+from pdfacts.core.document import Document
+from pdfacts.core.errors import FillFailedError, OverlayFailedError
+from pdfacts.core.font_programs import encoded, programs_for_text
+from pdfacts.core.geometry import DeviceColour, Point, Rect
+from pdfacts.core.text_rules import TextRules
+from pdfacts.core.values import Unknown
+from pdfacts.overlay.common import check_placement, inside, numbers
+from pdfacts.text.glyphs import Glyph
+from pdfacts.text.reader import glyphs
+
+
+@dataclass(frozen=True, slots=True)
+class PlaceText:
+    """Place a single line above page content, below annotations.
+
+    - `page_index`: Page from zero.
+    - `at`: First glyph's baseline origin in user space.
+    - `text`: One to 4096 characters without CR or LF.
+    - `font`: Standard Latin face name or TrueType bytes with pdfacts[fonts].
+    - `size`: Font size in user space, from 1 to 1000 inclusive.
+    - `subset`: Embed only the required part of a supplied TrueType font.
+    - `colour`: Device grey, RGB or CMYK. Defaults to black.
+    """
+
+    page_index: int
+    at: Point
+    text: str
+    font: str | bytes = field(kw_only=True, repr=False)
+    size: float = field(kw_only=True)
+    subset: bool = field(kw_only=True, default=False)
+    colour: DeviceColour = field(kw_only=True, default=DeviceColour((0.0,)))
+
+    def __post_init__(self) -> None:
+        check_placement(self.page_index, self.colour)
+        if not isinstance(self.at, Point):
+            raise TypeError("at must be a Point")
+        if not isinstance(self.text, str):
+            raise TypeError("text must be a string")
+        if not 1 <= len(self.text) <= 4096 or "\r" in self.text or "\n" in self.text:
+            raise ValueError("expected one line of 1 to 4096 characters")
+        if type(self.font) not in (str, bytes):
+            raise TypeError("font must be a standard face name or TrueType bytes")
+        if type(self.subset) is not bool or (self.subset and not isinstance(self.font, bytes)):
+            raise TypeError("subset must be a bool and only TrueType bytes can be subset")
+        if not isinstance(self.size, (int, float)) or isinstance(self.size, bool):
+            raise TypeError("size must be a number")
+        if not 1 <= self.size <= 1000 or not isfinite(self.size):
+            raise ValueError("size must be finite and between 1 and 1000")
+        object.__setattr__(self, "size", float(self.size))
+
+
+@dataclass(frozen=True, slots=True)
+class LinePlan:
+    run: PageTextRun
+    text: str
+    origins: tuple[Point, ...]
+
+
+def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePlan:
+    if isinstance(op.font, bytes):
+        embedded = fonts[op.font]
+        face = embedded.name
+        ascent, descent = embedded.ascent, embedded.descent
+    else:
+        embedded = None
+        face = op.font
+        if face not in STANDARD_FONTS or face in ("Symbol", "ZapfDingbats"):
+            raise OverlayFailedError(detail="expected a standard Latin face")
+        ascent, descent = STANDARD_FONTS[face][:2]
+    if ascent is None or descent is None or not descent <= 0 < ascent:
+        raise OverlayFailedError(detail="unreliable font ascent or descent")
+    codes, widths, *_ = encoded(op.text, face, embedded)
+    x, y = op.at.x, op.at.y
+    scale = op.size / 1000
+    box = Rect(x, y + descent * scale, x + sum(widths) * scale, y + ascent * scale)
+    if not inside(box, area):
+        raise OverlayFailedError(detail="text outside the visible box")
+    origins = []
+    offset = 0
+    for width in widths:
+        origins.append(Point(x + offset * scale, y))
+        offset += width
+    components = op.colour.components
+    colour = {1: b"g", 3: b"rg", 4: b"k"}[len(components)]
+    operators = b" ".join(
+        (
+            numbers(op.size),
+            b"Tf",
+            numbers(*components),
+            colour,
+            b"1 0 0 1",
+            numbers(x, y),
+            b"Tm",
+            b"<" + codes.hex().encode() + b">",
+            b"Tj",
+        )
+    )
+    return LinePlan(PageTextRun(embedded or face, operators), op.text, tuple(origins))
+
+
+def plan_lines(
+    doc: Document, operations: list[PlaceText], deadline: Callable[[], None]
+) -> list[LinePlan]:
+    try:
+        fonts = programs_for_text(
+            doc,
+            (
+                (op.font, op.subset, op.text, False)
+                for op in operations
+                if isinstance(op.font, bytes)
+            ),
+            deadline,
+            overlay=True,
+        )
+        plans = []
+        for op in operations:
+            deadline()
+            plans.append(_plan(op, fonts, doc.pages[op.page_index].geometry.visible_box))
+        return plans
+    except FillFailedError as error:
+        raise OverlayFailedError(detail=error.detail) from error
+
+
+type TextFacts = dict[TextRules, tuple[Glyph, ...]]
+
+
+def read_text(doc: Document, index: int) -> TextFacts:
+    result = {}
+    for rules in (TextRules.V2, TextRules.V1):
+        found = glyphs(doc, index, rules=rules)
+        if isinstance(found, Unknown):
+            raise OverlayFailedError(detail=f"cannot verify {rules.name} glyphs: {found.detail}")
+        result[rules] = found
+    return result
+
+
+def verify_text(doc: Document, index: int, before: TextFacts, lines: list[LinePlan]) -> None:
+    text = "".join(line.text for line in lines)
+    after = read_text(doc, index)
+    for rules, old in before.items():
+        chars = after[rules]
+        if chars[: len(old)] != old or len(chars) != len(old) + len(text):
+            raise OverlayFailedError(detail=f"{rules.name} original glyphs or glyph count changed")
+        origins = (pt for line in lines for pt in line.origins)
+        for glyph, char, at in zip(chars[len(old) :], text, origins, strict=True):
+            if glyph.text != char:
+                raise OverlayFailedError(detail=f"{rules.name} placed characters differ")
+            if rules is TextRules.V2 and (
+                isinstance(glyph.origin, Unknown)
+                or abs(glyph.origin.x - at.x) > 0.01
+                or abs(glyph.origin.y - at.y) > 0.01
+            ):
+                raise OverlayFailedError(detail="V2 placed origins differ")

@@ -385,14 +385,25 @@ class Flattened:
     normalized: tuple[AppearanceBinding, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class PageTextRun:
+    """The writer assigns the resource name immediately before these Tf operands."""
+
+    font: str | EmbeddedFont
+    operators: bytes
+
+
+type PageAdditions = dict[int, tuple[bytes | PageTextRun, ...]]
+
+
 class PageWriter(Protocol):
     """A full rewrite and a fingerprint of the expected page contents and resources."""
 
     incremental_save: bool
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]: ...
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, bytes]: ...
 
-    def page_signature(self, placed: frozenset[int]) -> bytes: ...
+    def page_signature(self, additions: PageAdditions) -> bytes: ...
 
 
 class FormWriter(Protocol):
@@ -406,7 +417,7 @@ class FormWriter(Protocol):
         self, pages: tuple[tuple[int, int], ...], written: Flattened
     ) -> StaticNavigation | None: ...
 
-    def subset_tags(self) -> frozenset[str]: ...
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]: ...
 
     def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
 

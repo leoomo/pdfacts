@@ -189,7 +189,7 @@ def test_mark_is_verified_independently_of_the_backend_receipt(monkeypatch, wron
     write = QpdfDocument.write_pages
 
     def displaced(self, additions):
-        return write(self, {0: wrong})
+        return write(self, {0: (wrong,)})
 
     monkeypatch.setattr(QpdfDocument, "write_pages", displaced)
     with pytest.raises(p.OverlayFailedError, match="paths"):
