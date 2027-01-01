@@ -1908,7 +1908,7 @@ What each entry raises (measured, 2026-10-06):
 | `decrypt()` | every error of `open()`, then `NotEncryptedError`, `DecryptionFailedError`, the errors of `pages[i]` for a page of the input, `LimitExceededError` for `deadline_seconds`, `max_items_per_page`, `max_render_pixels`, and `EngineError` |
 | `EditSession(data, *, password=None)`, `add(operation)` | `TypeError` for non-bytes data, a positional password or another invalid call shape. `add` accepts `Rewrite`, `Decrypt`, `Fill` and `FlattenForms`, otherwise raises `TypeError`. |
 | `EditSession.apply(*, limits=None)` | `TypeError` for invalid call shape or password or limits type, `ValueError` for invalid password content. Then `EmptyInputError`, `LimitExceededError` for `max_bytes`, or `NotPdfError` for a missing header. Flattening takes precedence over filling. Both form families retain opening, reading and limit errors. Conflicts, unsupported operations within the selected family and verification failures raise `FlattenFailedError` or `FillFailedError` respectively. Otherwise an empty or rewrite-only session has the errors of `recover()`, and decryption those of `decrypt()` plus rebuild errors when combined with `Rewrite` (see below). |
-| `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds`, `max_forms_per_page` and, during the pre-load count, `max_items_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
+| `pages[i]`, iterating `Document.pages` | `TypeError` for an index that is not an `int`, a `bool` or a slice too; `IndexError` outside 0 to `page_count - 1`, a negative index too; `ClosedError`; `DamagedFileError` ("Damaged files"); `LimitExceededError` for `deadline_seconds` and `max_forms_per_page`; `LimitUncheckedError` for `max_forms_per_page`; `EngineError`. A page already given raises only `ClosedError`. Iteration stops at the first page that raises |
 | `widgets()`, `annotations()`, `paths()`, `images()`, `glyphs()`, `words()`, `lines()` | `TypeError` where the first argument is no `Document`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; for `glyphs()`, `words()` and `lines()`, `ValueError` where `rules` is neither a `TextRules` nor one's value |
 | `scripts()` | `TypeError` where the first argument is no `Document` or `max_script_bytes` no `int`; `ValueError` for a negative `max_script_bytes`; the errors of `inspect()` |
 | `appearances()` | `TypeError` where the first argument is no `Document` or `max_bytes` no `int`; `ValueError` for a negative `max_bytes`; the errors of `pages[i]`; `LimitExceededError` for `deadline_seconds`, also for a page already given, and for `max_items_per_page`; `EngineError` |
@@ -1922,6 +1922,10 @@ What each entry raises (measured, 2026-10-06):
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
+
+When a forms or decoded content byte limit requires a pre-load count,
+`pages[i]` and iteration also raise `LimitExceededError` if the length of
+`/Annots` exceeds `max_items_per_page` (#692).
 
 With `max_content_bytes_per_page` set (#213), `open()` also raises
 `LimitUncheckedError` if QPDF's values are unknown for the whole document.
