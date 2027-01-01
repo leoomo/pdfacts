@@ -1,7 +1,7 @@
 # Changelog
 
 Every change to the public interface or to a convention is recorded here.
-Before 1.0 the interface may change in ways that break callers.
+Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
 ## 1.0.0 (2027-01-01)

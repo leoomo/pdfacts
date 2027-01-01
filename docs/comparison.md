@@ -18,6 +18,9 @@ Both parts ran on 2026-12-31 at commit
 `e510211e07dcc471543263336f0362adc4ae2927` (#279), version 0.8.0.dev0, the
 candidate for 1.0. A commit that changes only versions and documents after it
 does not change what was measured; a change to code needs a new run.
+These tables are the development snapshot the maintainer accepted on
+2026-12-31. They were not run again for 1.0.0: between the measured commit
+and v1.0.0, eight source files changed and pikepdf moved to 10.21.0.
 
 - Machine: Mac16,12, Apple M4, 10 logical cores, arm64.
 - OS: `macOS-27.2.1-arm64-arm-64bit-Mach-O`.
