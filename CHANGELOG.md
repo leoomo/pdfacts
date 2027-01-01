@@ -6,6 +6,18 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Documentation
+
+- Clarify that rule A recovery describes empty or rewrite-only sessions,
+  and that scripts and appearances retain separate byte budgets (#694).
+  Runtime behaviour is unchanged.
+
+### Maintenance
+
+- The checks run on Python 3.13.18 (was 3.13.5) with uv 0.14.0 (was 0.6.14),
+  and the repository's lock takes lxml 6.2.1 (was 6.1.3). pdfacts' own
+  requirements are unchanged (#694).
+
 ### Fixed
 
 - V1 reports unreadable page text if a shown string exceeds 32,767 bytes

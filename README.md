@@ -915,7 +915,7 @@ can still render differently across processors. See the
 ## Supported platforms
 
 pdfacts installs on Python 3.13 or newer; the checks of every change run
-on Python 3.13.5. The wheels of the pinned dependencies need macOS 15 or
+on Python 3.13.18. The wheels of the pinned dependencies need macOS 15 or
 newer, or glibc 2.28 or newer; the checks run on newer systems, not
 on the oldest of these. pdfacts supports the platforms the checks of every
 change cover:

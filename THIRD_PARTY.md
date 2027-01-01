@@ -63,11 +63,11 @@ Every other version in this table is **only the lock of this repository**
   `packaging` (no version bound on `packaging`). `lxml` and `packaging` are
   dependencies of pikepdf, not direct dependencies in pdfacts's
   `pyproject.toml`.
-- `uv.lock` here locks Pillow `13.0.0`, lxml `6.1.3` and packaging `26.3`.
+- `uv.lock` here locks Pillow `13.0.0`, lxml `6.2.1` and packaging `26.3`.
   A wheel install outside this repository resolves current releases: on
   2026-12-24 PyPI's latest versions (queried from `https://pypi.org/pypi/<pkg>/json`)
-  were lxml `6.2.1`, packaging `26.4` and Pillow `13.0.0`. So a fresh install
-  gets lxml 6.2.1 and packaging 26.4, not 6.1.3 and 26.3. The licence
+  were lxml `6.2.1`, packaging `26.4` and Pillow `13.0.0`. Wheel consumers resolve
+  these dependencies independently of the lock. The licence
   descriptions for lxml and packaging below are read from the locked wheels
   named here; read the metadata and licence files of whatever version your
   product actually resolves.
@@ -79,7 +79,7 @@ Every other version in this table is **only the lock of this repository**
 | pikepdf | 10.21.0 | pinned by pdfacts (`pyproject.toml`) | MPL-2.0 (`License-Expression`) | binding to QPDF |
 | QPDF | 12.4.4 | built into pinned pikepdf | Apache-2.0 | engine (`libqpdf` shared library) |
 | Pillow | 13.0.0 | uv.lock only (`pyproject.toml` requires `pillow>=13.0.0`) | MIT-CMU (`License-Expression`) | dependency of pikepdf, also required by pdfacts at that minimum version |
-| lxml | 6.1.3 | uv.lock only (pikepdf requires `lxml>=4.8`; wheel `License` field `BSD-3-Clause`) | BSD-3-Clause, with the exceptions in `LICENSES.txt` (below) | dependency of pikepdf |
+| lxml | 6.2.1 | uv.lock only (pikepdf requires `lxml>=4.8`; wheel `License` field `BSD-3-Clause`) | BSD-3-Clause, with the exceptions in `LICENSES.txt` (below) | dependency of pikepdf |
 | packaging | 26.3 | uv.lock only (pikepdf requires `packaging`) | Apache-2.0 OR BSD-2-Clause (`License-Expression`, dual choice) | dependency of pikepdf |
 
 ## Optional TrueType support
@@ -320,7 +320,7 @@ section numbers quoted as in that text and in `pikepdf` `LICENSE.txt`):
 
 ### LGPL 2.1 (iconv bundled in lxml's binary wheels): license, source and relinking
 
-lxml 6.1.3's `LICENSES.txt` lists binary-wheel bundled libraries and their
+lxml 6.2.1's `LICENSES.txt` lists binary-wheel bundled libraries and their
 licenses: zlib (Zlib license), iconv (`LGPL 2.1`,
 `https://www.gnu.org/licenses/old-licenses/lgpl-2.1.en.html`), libxml2 (MIT,
 with `dict.c` and `list.c` carrying different copyright notices under a
@@ -391,7 +391,7 @@ PSF v2 summary and from LGPL 2.1's source and relinking duties for iconv above
 ### ElementTree permission notice in `lxml/_elementpath.py` (carried in the wheel)
 
 Where the wheel carries it: inside the package source file `lxml/_elementpath.py`
-in the wheel itself, header lines 19–50 (present in the locked lxml 6.1.3
+in the wheel itself, header lines 19–50 (present in the locked lxml 6.2.1
 wheel here; `lxml/_elementpath.cpython-313-darwin.so` is compiled from the
 same module). Its copyright lines are line 19 `Copyright (c) 2003-2009 by
 Fredrik Lundh.  All rights reserved.` (for `_elementpath.py`) and lines
@@ -454,11 +454,11 @@ Duties that places on a redistributor (from that header's own words):
   the block above).
 
 Upstream reference for the same header lines:
-`https://github.com/lxml/lxml/blob/lxml-6.1.3/src/lxml/_elementpath.py#L19-L48`.
+`https://github.com/lxml/lxml/blob/lxml-6.2.1/src/lxml/_elementpath.py#L19-L48`.
 
 ### libxml2's `dict.c` and `list.c` file notices (linked into lxml's binary wheel, notices not in the wheel)
 
-Verified on this machine's locked lxml 6.1.3 wheel (macOS arm64):
+Verified on this machine's locked lxml 6.2.1 wheel (macOS arm64):
 - lxml's `etree` links **libxml2 2.14.6**: `lxml.etree.LIBXML_COMPILED_VERSION`
   prints `(2, 14, 6)`. Both functions from the two files are in the binary:
   `nm -g` on `lxml/etree*.so` lists defined `T _xmlDictCreate` and `T _xmlListCreate`.

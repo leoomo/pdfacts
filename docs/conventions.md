@@ -2026,8 +2026,8 @@ Reason: recovery rewrites the file. Object numbers may change and the bytes and
 their hash do change. Facts read from recovered bytes describe the recovered
 file, so the caller has to hold those bytes.
 
-Where rule A has made every value from QPDF unknown, `recover()`, `Rewrite`
-and an `EditSession.apply()` without a `Decrypt` write QPDF's reading as usual
+Where rule A has made every value from QPDF unknown, `recover()` and
+`EditSession.apply()` on an empty or rewrite-only session write QPDF's reading
 and verify the rewritten file as `open()` opens it (#220). When QPDF's rewrite
 removes what rule A refuses — for a reference whose generation the
 cross-reference does not give, QPDF reads null and writes null — the result
@@ -2035,7 +2035,7 @@ passes verification and gives no separate warning about rule A on the input.
 When what rule A refuses survives the rewrite — a number of more than 256
 bytes is written again in the output — verification refuses it with
 `RecoveryFailedError`, because the recovered file gives warnings, for
-`recover()` and `EditSession.apply()` alike.
+`recover()` and for an empty or rewrite-only session alike.
 
 A recovery can lose pages, or objects a page uses, and still succeed, and the
 library cannot tell: the engine that rebuilds the file has repaired its page
