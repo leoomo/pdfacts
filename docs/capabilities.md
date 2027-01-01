@@ -2223,6 +2223,22 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 1.1.0 checks
+
+1.1.0 adds placing content (#702) to the code of 1.0.0. The gates ran
+again on the last commit of the release pull request (#712), with pikepdf
+10.21.0 and PDFium 161.0.8216.0, on macOS arm64, Linux arm64 and Linux
+x86_64. Their receipts name that commit and version 1.1.0, and the pull
+request records them. The gates are M1 through M5b on the 104 forms, the
+67 general documents, the damage gate with default and scalar JPEG
+decoding, the time gate alone on the host, the four flattening modes of
+the static acceptance, and the caller comparison outside this repository.
+The reading receipts are also compared with those of 1.0.0, because the
+new writer shares the reading code.
+
+The maintainer accepted the same pixel exception as for 1.0.0 (#347), for
+1.1.0 only and on the same conditions.
+
 ## Release 1.0.0 checks
 
 1.0.0 has the code of 0.8.0: since `c52fb7b` only release metadata (the
