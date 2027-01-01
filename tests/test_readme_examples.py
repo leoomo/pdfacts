@@ -119,6 +119,15 @@ def text() -> str:
     )
 
 
+def search_result() -> str:
+    x, y = AT
+    right = x + len(TEXT) * WIDTH
+    quad = Quad(
+        Point(x, y + BOTTOM), Point(right, y + BOTTOM), Point(right, y + TOP), Point(x, y + TOP)
+    )
+    return printed(((quad,),))
+
+
 def quick_start() -> str:
     # The region of the example, 50 to 110 by 40 to 60, at 3 pixels per unit. The page is
     # shown upside down, so there the region reaches from 90 to 150 and from 40 to 60.
@@ -161,6 +170,7 @@ QUICK_START = 'data = Path("form.pdf").read_bytes()'
 READING = [
     (QUICK_START, quick_start),
     ("for word in pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
+    ("matches = pdfacts.find_text(", search_result),
     ("pdfacts.widgets(document, 0)", fields),
     ("pdfacts.paths(document, 0)", drawings),
     (

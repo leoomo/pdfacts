@@ -480,6 +480,50 @@ text probe of M4b measured the second rule set's glyphs against the first's
 (`ROADMAP.md`); the box scaled to span one size is the approach of the engine
 the first consumer used at the time, measured, not copied (`docs/provenance.md`).
 
+## Searching text
+
+`find_text(document, page_index, text, *, rules=TextRules.V2,
+join_hyphens=False)` searches the selected layout in content order. Each
+line contributes its `Line.text`, with one space between words. One space
+separates adjacent lines. V1 leaves out turned words, so a phrase absent
+under V1 may be found under V3, which includes rotated lines.
+
+The query may contain at most 4096 code points before stripping. Tabs, line
+feeds and carriage returns count as white space. Every other control
+character (Unicode category Cc) raises `ValueError`. Strip leading and
+trailing white space and replace each
+remaining run of white space by one space. An empty result raises
+`ValueError`. Compare code points exactly, without case folding, Unicode
+normalisation, ligature expansion or diacritic folding. Take the leftmost
+match and continue after it. No matches gives an empty tuple.
+
+By default line-end hyphens remain. With `join_hyphens=True`, remove a
+final hyphen glyph and the space before the next line, if there is one.
+V1 recognises U+0002, written as "-" in the word. V2 and V3 recognise
+U+002D and U+00AD. This is a search option and makes no claim about the
+author's intent.
+
+Each `TextMatch` keeps the page index and the chosen rule set, including
+V3. Its indices refer to `glyphs()` under those same rules. Inserted
+spaces and removed hyphens contribute no indices. A glyph covering
+several characters contributes once per match even for a partial match.
+Each contributing line gives one user-space quad in line order. Take
+corners 1 and 4 from its first matched glyph. Use corners 2 and 3 from
+its last, reversing their order if the transverse edges point to opposite
+sides of the baseline. If the edges cannot be paired reliably or the quad
+crosses itself, return `Unknown(unreadable)` naming the line and endpoint
+glyphs. A zero advance is allowed.
+
+An unknown lines result passes through. If any line has unknown text,
+return `Unknown(unreadable)` naming the first such line, counted from
+zero. Before joining hyphens, check that every glyph belongs to a word
+on a line. Exempt proven white space even when its quad is unknown.
+V1 and V2 also exempt a glyph known to be turned only when both its
+text and its quad are known. Any other omission makes the whole answer
+`Unknown(unreadable)`, naming the glyph index and cause.
+An unknown matched quad likewise makes the whole answer unknown.
+The readers' limits and deadline checks apply.
+
 ## Appearance streams
 
 Path and image facts include what annotation and widget appearance streams

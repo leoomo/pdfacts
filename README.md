@@ -205,6 +205,19 @@ the content itself shows, white space included; `V3` is `V2` with the rotated gl
 lines. `V1` and `V2` give two lists: a glyph's index in one says nothing
 about the other.
 
+Find a literal phrase and print its highlight quads in user space.
+Search defaults to V2. Choose V3 to include turned lines.
+
+```python
+with pdfacts.open(data) as document:
+    matches = pdfacts.find_text(document, 0, "Hi all", rules=pdfacts.TextRules.V3)
+    if isinstance(matches, pdfacts.Unknown):
+        print(matches.detail)
+    else:
+        for match in matches:
+            print(match.quads)
+```
+
 ### Forms
 
 Fields and widgets as the file writes them:

@@ -99,6 +99,7 @@ from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
+from pdfacts.text.search import TextMatch, find_text
 
 # The version of the installed distribution, which pyproject.toml gives.
 __version__ = _metadata.version("pdfacts")
@@ -199,6 +200,7 @@ __all__ = [
     "StaticLoss",
     "Subpath",
     "SubpathSource",
+    "TextMatch",
     "TextRules",
     "Unknown",
     "UnknownReason",
@@ -213,6 +215,7 @@ __all__ = [
     "decrypt",
     "engine_info",
     "fields",
+    "find_text",
     "glyphs",
     "images",
     "inspect",

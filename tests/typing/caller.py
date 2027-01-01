@@ -39,6 +39,10 @@ def read(data: bytes) -> None:
         assert_type(glyphs, tuple[pdfacts.Glyph, ...] | Unknown)
         assert_type(pdfacts.words(document, 0, rules=rules), tuple[pdfacts.Word, ...] | Unknown)
         assert_type(pdfacts.lines(document, 0, rules=rules), tuple[pdfacts.Line, ...] | Unknown)
+        assert_type(
+            pdfacts.find_text(document, 0, "Hi", rules=rules),
+            tuple[pdfacts.TextMatch, ...] | Unknown,
+        )
         paths = pdfacts.paths(document, 0)
         assert_type(paths, tuple[pdfacts.Path, ...] | Unknown)
         if not isinstance(paths, Unknown):
