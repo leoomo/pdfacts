@@ -533,10 +533,14 @@ class PdfiumDocument:
             used = self._read_page(index, _used_programs)
             if not used:
                 return None
-            with pypdfium2.PdfDocument.new() as copy:
-                copy.import_pages(self._document, pages=[index])
-                data = _bounded_copy(copy)
+            data = self.selected_page(index)
             return (data, used) if data else None
+
+    def selected_page(self, index: int) -> bytes | None:
+        """Export only the page PDFium selected, under the copy byte bound."""
+        with _translated(), pypdfium2.PdfDocument.new() as copy:
+            copy.import_pages(self._document, pages=[index])
+            return _bounded_copy(copy)
 
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]:
         """What PDFium reads in each annotation dictionary of the page's /Annots.
