@@ -4,6 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `Page.render(widgets=True)` previews form fields for display on a separate
+  PDFium document (#714). Ordinary renders still omit widgets.
+
 ## 1.1.0 (2027-01-01)
 
 A minor release: it adds placing content on any page and changes nothing
@@ -18,9 +25,6 @@ GHSA-rr9w-vmjp-9cg9 still has no patched release (#248); pdfacts does not
 call `ImageMath`. The maintainer accepted both for 1.1.0 only.
 
 ### Added
-
-- `Page.render(widgets=True)` previews form fields for display on a separate
-  PDFium document (#714). Ordinary renders still omit widgets.
 
 - `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
   (#705). Images, marks and text share a session in drawing order. The session
