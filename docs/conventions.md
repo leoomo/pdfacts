@@ -4655,7 +4655,9 @@ range, signed or encrypted input, or a write it cannot verify.
 The writer reads a page's original streams as one sequence. It counts
 top-level graphics state saves (`q`) and restores (`Q`) without counting
 those inside form XObjects. An uncertain walk or a restore without a
-save prevents placement. The writer puts a new `q` stream before the
+save prevents placement. Inline image headers, data spans and endings
+must agree. An unmatched marked-content, text or compatibility delimiter
+also prevents placement. The writer puts a new `q` stream before the
 original streams. If `d` saves remain open, the last stream restores
 `d + 1` states, ends any pending path and draws the marks. An inherited
 resource dictionary is copied onto the marked page.
@@ -4663,7 +4665,11 @@ resource dictionary is copied onto the marked page.
 The session reopens the full rewrite. It checks the page count, every
 page's content and resources, including the original stored stream bytes
 in order, and the added streams. On marked pages it checks the original
-paths and each new path's geometry through `paths()`. Annotation paths
+paths and each new path's geometry, opaque paint and absence of dashes
+through `paths()`. The saved suffix must match the planned operators in
+order, including the device colours. Reopening must establish page
+identity again, with unchanged geometry and each requested rectangle
+inside the visible box. Annotation paths
 follow the new paths. Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
 nodes and depth 32). A failed check returns no file.

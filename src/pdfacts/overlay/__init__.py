@@ -7,7 +7,7 @@ from math import isclose
 
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import LimitError, OverlayFailedError, PdfactsError
-from pdfacts.core.geometry import DeviceColour, Rect
+from pdfacts.core.geometry import DeviceColour, DisplayColour, Rect
 from pdfacts.core.limits import Limits
 from pdfacts.core.values import Unknown
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
@@ -114,6 +114,11 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
         or path.form_depth != 0
     ):
         return False
+    paint = path.fill_colour if mark.kind is MarkKind.FILL else path.stroke_colour
+    # Compare device components in the saved operators. PDFium reports a
+    # display conversion here, including for CMYK.
+    if not isinstance(paint, DisplayColour) or paint.alpha != 255 or path.dash is not None:
+        return False
     radius = 0.0
     if mark.kind is MarkKind.FILL:
         if path.fill != FillRule.NONZERO or path.stroke is not False or len(path.subpaths) != 1:
@@ -182,6 +187,7 @@ def placed(
     groups: dict[int, list[PlaceMark]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
+        geometries = {}
         for op in operations:
             deadline()
             i = op.page_index
@@ -192,21 +198,27 @@ def placed(
                 raise OverlayFailedError(detail="cannot establish page identity")
             if not _inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
+            geometries[i] = page.geometry
             groups.setdefault(i, []).append(op)
         additions = {i: b"".join(map(_operators, marks)) for i, marks in groups.items()}
         with source._access() as access:
-            written, expected = access.write_pages(additions)
+            written, expected = access.write_pages(additions.copy())
         deadline()
         original = {i: _read(source, i) for i in groups}
     try:
         with _open(written, None, limits, deadline) as result:
             if result.page_count != count:
                 raise OverlayFailedError(detail="the page count changed")
+            for i, marks in groups.items():
+                page = result.pages[i]
+                if (
+                    isinstance(page.ref.object_number, Unknown)
+                    or page.geometry != geometries[i]
+                    or any(not _inside(mark.rect, page.geometry.visible_box) for mark in marks)
+                ):
+                    raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                if access.page_signature(frozenset(groups)) != expected:
-                    raise OverlayFailedError(
-                        detail="page content or resources changed unexpectedly"
-                    )
+                access.verify_pages(additions, expected)
             for i, marks in groups.items():
                 deadline()
                 _verify(original[i], _read(result, i), marks)

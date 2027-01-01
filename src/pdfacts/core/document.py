@@ -45,6 +45,7 @@ from pdfacts.backends.protocols import (
     OtherAnnotation,
     PageAnnotations,
     PageObject,
+    PageProof,
     PageText,
     PageWriter,
     Painted,
@@ -306,17 +307,17 @@ class FeatureAccess:
             raise OverlayFailedError(detail=why.detail)
         return self._qpdf_ready()
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]:
+    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]:
         writer = self._page_writer()
         return _translated(
             lambda: writer.write_pages(additions),
             lambda failure: OverlayFailedError(detail=failure.detail),
         )
 
-    def page_signature(self, placed: frozenset[int]) -> bytes:
+    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None:
         writer = self._page_writer()
         return _translated(
-            lambda: writer.page_signature(placed),
+            lambda: writer.verify_pages(additions, proof),
             lambda failure: OverlayFailedError(detail=failure.detail),
         )
 

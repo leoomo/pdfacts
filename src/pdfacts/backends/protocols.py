@@ -385,14 +385,22 @@ class Flattened:
     normalized: tuple[AppearanceBinding, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class PageProof:
+    """Expected graph digest and save depths measured on the input pages."""
+
+    digest: bytes
+    depths: Mapping[int, int]
+
+
 class PageWriter(Protocol):
     """A full rewrite and a fingerprint of the expected page contents and resources."""
 
     incremental_save: bool
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]: ...
+    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]: ...
 
-    def page_signature(self, placed: frozenset[int]) -> bytes: ...
+    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None: ...
 
 
 class FormWriter(Protocol):
