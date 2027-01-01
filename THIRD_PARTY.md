@@ -9,7 +9,8 @@ notices.
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
 and re-read on 2026-12-24 for pypdfium2, pikepdf, Pillow, lxml and packaging
-from this repository's locked environment; for pypdfium2, Pillow and pikepdf
+from this repository's locked environment, pikepdf again on 2027-01-01 for
+10.21.0; for pypdfium2, Pillow and pikepdf
 some rows also record a 2026-12-23 read of all three platforms' wheels, as
 stated in each section). Other platforms ship the same projects but may
 vendor different system libraries. Check the wheel you actually deploy.
@@ -49,7 +50,7 @@ data only, not AFM files.
 ## Runtime dependencies
 
 The default installation pins its two engines' Python packages in `pyproject.toml`:
-`pypdfium2==5.16.0` and `pikepdf==10.19.0`. Their bundled engine builds come
+`pypdfium2==5.16.0` and `pikepdf==10.21.0`. Their bundled engine builds come
 with those wheels: PDFium `161.0.8216.0` (`pypdfium2.PDFIUM_INFO` reads
 `161.0.8216.0@sourcebuild-toolchained` in the locked wheel) and QPDF `12.4.4`
 (`pikepdf.__libqpdf_version__`).
@@ -58,7 +59,7 @@ Every other version in this table is **only the lock of this repository**
 (`uv.lock`), not a version pdfacts pins for its users:
 
 - pdfacts declares `pillow>=13.0.0` (a minimum, not an exact pin).
-- pikepdf 10.19.0's wheel metadata declares `Pillow>=10.0.1`, `lxml>=4.8` and
+- pikepdf 10.21.0's wheel metadata declares `Pillow>=13.0.0`, `lxml>=4.8` and
   `packaging` (no version bound on `packaging`). `lxml` and `packaging` are
   dependencies of pikepdf, not direct dependencies in pdfacts's
   `pyproject.toml`.
@@ -75,7 +76,7 @@ Every other version in this table is **only the lock of this repository**
 | --- | --- | --- | --- | --- |
 | pypdfium2 | 5.16.0 | pinned by pdfacts (`pyproject.toml`) | Apache-2.0 or BSD-3-Clause (wheel `License` field: `BSD-3-Clause, Apache-2.0, dependency licenses`) | binding to PDFium |
 | PDFium | 161.0.8216.0 (`sourcebuild-toolchained` build of pypdfium2, without V8 and XFA) | built into pinned pypdfium2 | BSD-3-Clause (see `pypdfium2-5.16.0.dist-info/licenses/BUILD_LICENSES/pdfium.txt`, which also includes Apache-2.0 by reference) | engine |
-| pikepdf | 10.19.0 | pinned by pdfacts (`pyproject.toml`) | MPL-2.0 (`License-Expression`) | binding to QPDF |
+| pikepdf | 10.21.0 | pinned by pdfacts (`pyproject.toml`) | MPL-2.0 (`License-Expression`) | binding to QPDF |
 | QPDF | 12.4.4 | built into pinned pikepdf | Apache-2.0 | engine (`libqpdf` shared library) |
 | Pillow | 13.0.0 | uv.lock only (`pyproject.toml` requires `pillow>=13.0.0`) | MIT-CMU (`License-Expression`) | dependency of pikepdf, also required by pdfacts at that minimum version |
 | lxml | 6.1.3 | uv.lock only (pikepdf requires `lxml>=4.8`; wheel `License` field `BSD-3-Clause`) | BSD-3-Clause, with the exceptions in `LICENSES.txt` (below) | dependency of pikepdf |
@@ -131,15 +132,17 @@ Two details of these files, verified in the macOS arm64 wheel:
 ## Components inside the pikepdf wheel
 
 The wheel ships a third-party README and license texts at
-`pikepdf-10.19.0.dist-info/licenses/third-party-licenses/` and MPL-2.0 at
-`pikepdf-10.19.0.dist-info/licenses/LICENSE.txt`. According to that README
-(read on 2026-12-24 from pikepdf 10.19.0, and cross-checked against the files
+`pikepdf-10.21.0.dist-info/licenses/third-party-licenses/` and MPL-2.0 at
+`pikepdf-10.21.0.dist-info/licenses/LICENSE.txt`. According to that README
+(read on 2027-01-01 from pikepdf 10.21.0, and cross-checked against the files
 in the macOS wheel here):
 
 | Component | License | Where |
 | --- | --- | --- |
 | QPDF (`libqpdf`, version 12.4.4 in `pikepdf.__libqpdf_version__`) | Apache-2.0, plus the separate sphlib MIT notice in QPDF's upstream `NOTICE.md` (below) | all platforms, a shared library (`pikepdf/.dylibs/libqpdf.30.4.4.dylib` on macOS, linked by `_core`, with sphlib sha2 code compiled in); license text `third-party-licenses/qpdf.txt` (Apache-2.0 only). QPDF's upstream `NOTICE.md` is not shipped in the wheel (below) |
 | libjpeg-turbo | IJG, BSD-3-Clause and Zlib | all platforms (on macOS `pikepdf/.dylibs/libjpeg.8.3.2.dylib`, linked by `libqpdf.30.4.4.dylib`; statically inside `qpdf30.dll` on Windows); texts `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt` |
+| hayro-jbig2 0.5.0 and hayro-ccitt 0.6.0 | MIT in this wheel (upstream also offers Apache-2.0) | statically linked into `pikepdf/_core`, notice in `hayro.txt` |
+| Rust standard library | MIT in this wheel (upstream also offers Apache-2.0) | statically linked into `pikepdf/_core`, notice in `rust-std.txt` |
 | GCC runtime libraries | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | musllinux wheels only (per the README); texts `GPL-3.0.txt` and `GCC-exception-3.1.txt` |
 | OpenSSL, zlib, Microsoft Visual C++ runtime | Apache-2.0, Zlib, Microsoft terms | Windows wheels only (per the README); texts `openssl.txt`, `zlib.txt`, `microsoft-visual-cpp-runtime.txt` |
 | sRGB ICC profile (`pikepdf/pdfa/data/sRGB.icc`) | Zlib | data file in all wheels; text `sRGB-icc-profile.txt` |
@@ -247,7 +250,7 @@ is stated in its section below.
   which includes `qpdf.txt` (QPDF's Apache-2.0 license text),
   `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt`,
   `CC-BY-4.0-veraPDF.txt`, `README.md`, `sRGB-icc-profile.txt`,
-  `pdfminer.six.txt`, and the OpenSSL/zlib/MSVC or GPL/GCC-exception texts
+  `pdfminer.six.txt`, `hayro.txt`, `rust-std.txt`, and the OpenSSL/zlib/MSVC or GPL/GCC-exception texts
   for the platforms whose wheels you redistribute. Under Apache-2.0 §4(a)
   give recipients a copy of the Apache-2.0 license; under §4(c)–(d) retain
   copyright/patent/trademark/attribution notices from distributed derivative
@@ -568,8 +571,8 @@ Duty on someone redistributing lxml's binary wheel:
 
 ### QPDF's upstream `NOTICE.md` and the sphlib notice (notice in upstream `NOTICE.md`; code in the wheel's `libqpdf`)
 
-Where it is and is not carried, verified on 2026-12-24:
-- In the pikepdf 10.19.0 wheel: `libqpdf` (`pikepdf/.dylibs/libqpdf.30.4.4.dylib`
+Where it is and is not carried, verified on 2026-12-24 with the pikepdf wheel rechecked on 2027-01-01:
+- In the pikepdf 10.21.0 wheel: `libqpdf` (`pikepdf/.dylibs/libqpdf.30.4.4.dylib`
   on macOS; `pikepdf.__libqpdf_version__` is `12.4.4`) contains sphlib 3.0's
   compiled sha2 code — `nm -a` lists defined `_sph_sha*` functions
   (`_sph_sha224`, `_sph_sha224_init`, `_sph_sha224_comp`, etc., 16 matching
@@ -621,7 +624,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Duties on someone who redistributes a product containing `libqpdf`:
 - Obtain and preserve the applicable upstream notices from QPDF's `NOTICE.md`
-  for the QPDF version shipped (for pdfacts's pinned pikepdf 10.19.0 that is
+  for the QPDF version shipped (for pdfacts's pinned pikepdf 10.21.0 that is
   QPDF `12.4.4`, tag `v12.4.4` above) and give them to recipients with your
   binaries — including QPDF's copyright notice above and the sphlib
   copyright and permission notice above, in your product's third-party

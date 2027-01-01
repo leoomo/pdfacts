@@ -459,6 +459,11 @@ count against `max_items_per_page`, white space among them, and
 `max_forms_per_page` is checked first, as for the first rule set. No value
 takes the C library's trigonometry.
 
+Where the pages QPDF found are not the objects the file's page tree lists,
+a page object listed twice among them, the glyphs, words and lines of
+`TextRules.V2` and `TextRules.V3` are unknown as a whole, reason
+`unreadable`, as the other readers of QPDF's view are (#688).
+
 Reason: PDFium's text interface leaves out the white space after a label,
 which shapes the line it is on, and its advance boxes reach to the ink. The
 text probe of M4b measured the second rule set's glyphs against the first's
@@ -1597,6 +1602,10 @@ and `Widget.field`. A caller can compare the set of known `kid_index`
 values across all pages with `set(range(kid_count))` for a known count
 to check whether every place is represented.
 
+A loop through `/Kids` in an otherwise readable, uncut field tree makes
+the whole `fields()` answer `Unknown` with reason `invalid-in-file`.
+Reaching a field again after finishing its descendants is not a loop.
+
 Where QPDF gives a warning while building the field tree in a view opened
 for that build — resolving `/AcroForm` or `/Fields`, walking any node or
 `/Kids` or `/Parent`, reading `/V`, `/DV`, `/Ff` or any other entry, or
@@ -1926,6 +1935,10 @@ What each entry raises (measured, 2026-10-06):
 | `capabilities()`, `engine_info()` | none |
 | `Limits`, `Rect` and the other facts, built by a caller | `TypeError` or `ValueError` for a value of the wrong type or range |
 | `Matrix.apply()`, `apply_rect()`, `then()`, `inverse()` | `TypeError` for an argument of another type; `ValueError` where the result has a number beyond a float, and for `inverse()` where the determinant is 0 or beyond a float |
+
+When a forms or decoded content byte limit requires a pre-load count,
+`pages[i]` and iteration also raise `LimitExceededError` if the length of
+`/Annots` exceeds `max_items_per_page` (#692).
 
 With `max_content_bytes_per_page` set (#213), `open()` also raises
 `LimitUncheckedError` if QPDF's values are unknown for the whole document.
@@ -5070,9 +5083,10 @@ form stay countable — the page-tree repairs of the walked view, the recoveries
 of a content stream. General corpus file 48 gives 16 duplicate `/Length`
 warnings when its contents are read. They fall under #195 and do not by
 themselves prevent counting. A name without bytes is refused for itself,
-not for its warning. The count reads every entry of the page's `/Annots`,
-also where `max_items_per_page` would
-refuse the page's annotations. It may add QPDF's warnings about content
+not for its warning. Before it reads the first entry of the page's
+`/Annots`, the count compares the array's length with `max_items_per_page`
+and raises `LimitExceededError` where the length exceeds it (#692);
+otherwise it reads every entry. It may add QPDF's warnings about content
 streams to the document's warnings, and pikepdf warns of content that ends
 inside a string; where the caller makes warnings errors, such a page cannot be
 counted. Counting takes memory with the size of the page's content, up to
@@ -5144,14 +5158,18 @@ What the limits do not hold:
 - An object stream is decoded before `max_objects` is checked, a page's content
   before `max_forms_per_page` is.
 - `deadline_seconds` counts from the start of `open()`. It is checked before a
-  page is loaded or rendered, when a reader begins, and after the forms are
-  counted; a step that runs is not ended.
+  page is loaded or rendered, when a reader begins, during the
+  pre-load walk of `/Annots` and after the forms are counted. A running
+  engine call cannot be interrupted.
 
 So such a service reads each file in a process of its own, and ends it from
 outside beyond a time and a memory.
 
 For annotations, the number of items is the length of the page's `/Annots`,
-checked before any entry is read; the deadline is also checked when
+checked before any entry is read. This `max_items_per_page` check also
+applies when counting forms or decoded content bytes before loading the
+page. That walk checks the deadline before each block of 128 annotation
+entries. The deadline is also checked when
 `widgets()` or `fields()` begins.
 
 `Limits.max_content_bytes_per_page` (`int | None`, `None` by default, #213)

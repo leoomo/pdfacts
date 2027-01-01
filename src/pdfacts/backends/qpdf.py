@@ -2138,7 +2138,12 @@ class QpdfDocument:
         the page used are kept for the next page, and no others (_PageFonts).
         """
         self._check_open()
-        objgen = self._annotated_page(index)
+        try:
+            objgen = self._annotated_page(index)
+        except EngineFailure as failure:
+            if failure.kind is not FailureKind.FORMAT:
+                raise
+            return ContentText((), False, ("unreadable", failure.detail))
         with _translated():
             self.warnings()
             misread = self._misread()
@@ -2342,7 +2347,7 @@ class QpdfDocument:
     def _loses_a_value(self, message: str) -> bool:
         return self._dup_rules_for(None).loses_a_value(message)
 
-    def parsed_streams(self, index: int) -> int | None:
+    def parsed_streams(self, index: int, check: Callable[[int], bool] | None = None) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
 
         _ParsedStreams counts every drawing of a form down to _FORM_DEPTH,
@@ -2365,7 +2370,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed()).page(page, self._written_names)
+            found = _ParsedStreams(self._compressed()).page(page, self._written_names, check)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -2389,7 +2394,13 @@ class QpdfDocument:
                 )
             return found
 
-    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+    def parsed_content(
+        self,
+        index: int,
+        max_forms: int | None,
+        max_bytes: int,
+        check: Callable[[int], bool] | None = None,
+    ) -> ContentWalk:
         """One pre-load walk of page `index` for max_forms (None for none)
         and `max_bytes` of decoded content bytes.
 
@@ -2403,7 +2414,7 @@ class QpdfDocument:
         with _translated():
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = walker.page(page, self._written_names)
+            found = walker.page(page, self._written_names, check)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -11514,6 +11525,8 @@ class _TreeWalk:
         self.arrays_active: set[tuple[int, int]] = set()
         self.array_nodes: dict[tuple[int, int], list[int]] = {}
         self.array_marked: set[tuple[int, int]] = set()
+        self.active_nodes: set[int] = set()
+        self.kids_loop = False
         # Nodes whose /Kids is an array still being walked: their kids are that
         # array's, filled in when its walk ends.
         self.array_waiting: dict[tuple[int, int], list[int]] = {}
@@ -11533,6 +11546,8 @@ def _tree_entry(
         key = entry.objgen
     if key in walk.index_of:
         index = walk.index_of[key]
+        if index in walk.active_nodes:
+            walk.kids_loop = True
         walk.reached[index] = True
         return index
     index = len(walk.entries)
@@ -11548,7 +11563,9 @@ def _tree_entry(
         if level >= 32:
             walk.cut = True
         else:
+            walk.active_nodes.add(index)
             walk.kids[index] = _walk_kids(kids_value, key, index, level, walk)
+            walk.active_nodes.remove(index)
     else:
         walk.kids[index] = ()
     return index
@@ -11579,6 +11596,7 @@ def _walk_kids(
                 walk.reached[held] = True
         return walk.arrays_done[key]
     if key in walk.arrays_active:
+        walk.kids_loop = True
         # A loop through the array: it is not walked again. The node gets its
         # kids when the walk of the array ends, and they count as met again.
         walk.array_waiting.setdefault(key, []).append(node_index)
@@ -11633,7 +11651,7 @@ def _field_tree(pdf: pikepdf.Pdf, kept: _Kept) -> FieldTree | None:
             walk.entries, walk.kids, walk.parents, walk.matches, walk.reached, strict=True
         )
     )
-    return FieldTree(nodes, tuple(roots), invalid, walk.cut)
+    return FieldTree(nodes, tuple(roots), invalid, walk.cut, kids_loop=walk.kids_loop)
 
 
 def _inherited(page: pikepdf.Dictionary, key: str) -> object:
@@ -13744,7 +13762,12 @@ class _ParsedStreams:
         self._last_inner_bytes = 0
         self.outcome: ContentWalk | None = None
 
-    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | str | None:
+    def page(
+        self,
+        page: pikepdf.Dictionary,
+        written: _WrittenNames,
+        check: Callable[[int], bool] | None = None,
+    ) -> int | str | None:
         """The count, the reason for refusing a non-name operand, or None.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
@@ -13764,7 +13787,13 @@ class _ParsedStreams:
                 self._page_content_bytes(page)
             total = self._content(self._page_content(page), None, top, 0)
             annots = page.get("/Annots")
-            for annot in annots if isinstance(annots, pikepdf.Array) else ():
+            # Index only after the length check. Iteration can materialize
+            # every array member before yielding the first one.
+            size = len(annots) if isinstance(annots, pikepdf.Array) else 0
+            for position in range(size):
+                if check is not None and position % 128 == 0 and not check(size):
+                    return None
+                annot = annots[position]
                 self._names(annot)
                 ap = _dict_of(annot.get("/AP")) if isinstance(annot, pikepdf.Dictionary) else None
                 self._names(ap)

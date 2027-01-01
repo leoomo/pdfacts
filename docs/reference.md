@@ -612,6 +612,10 @@ such a name keeps its own `invalid-in-file` rule ("Text strings and
 names"); nor does a duplicated key that "Limits" relaxes (#195), whose
 last value is read.
 
+`Unknown` with reason `invalid-in-file` for the whole call where the
+field tree is otherwise readable and uncut but loops through `/Kids`.
+Reaching a field again after finishing its descendants is not a loop.
+
 Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
 and EngineError (docs/conventions.md, "Errors").
 
@@ -2371,14 +2375,16 @@ None means no limit. Each is checked as early as it can be.
   dictionary, and does not check it after it has begun; recover()
   checks it once the file is rebuilt and once the result is checked. Later
   it is checked before a page is loaded or rendered, when a reader begins,
-  and after the forms are counted, also for a page already given. A step
-  that runs is not ended.
+  during the pre-load annotation walk and after counting forms. Readers
+  check even on a page already given. A running engine call cannot be
+  interrupted.
 - `max_render_pixels`: Pixels of one rendering, counted from the region
   and the scale; checked before the engine is called. Memory grows with
   the square of the scale, and a running engine call cannot be stopped.
 - `max_items_per_page`: What one reader reads of one page. For
   `annotations()` and `widgets()` the entries of /Annots, checked before
-  any is read. For `glyphs()`, `words()` and `lines()` what the content
+  any is read. The same check applies before walking /Annots to count
+  forms or decoded content bytes. For `glyphs()`, `words()` and `lines()` what the content
   shows, white space among it: the characters PDFium makes of it with
   `TextRules.V1`, of which one glyph can hold several, the codes with
   `V2` and `V3`. For `paths()` and `images()` the entries of /Annots, and
@@ -2388,7 +2394,7 @@ None means no limit. Each is checked as early as it can be.
 - `max_forms_per_page`: Content streams PDFium parses for one page: each
   form each time it is drawn, patterns, soft masks, the glyph procedures
   of Type 3 fonts, the normal appearances of each annotation, whose
-  /Annots is read whole for it. Counted by QPDF before PDFium loads the
+  /Annots is subject to the item limit. Counted by QPDF before PDFium loads the
   page, since the parsing is one engine call that cannot be stopped. The
   count is an estimate from QPDF's reading: where the engines read a file
   differently it can differ from what PDFium parses. Drawings in another

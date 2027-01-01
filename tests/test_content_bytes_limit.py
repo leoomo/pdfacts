@@ -717,9 +717,9 @@ def test_page_walked_once_and_failures_not_cached(monkeypatch):
     calls = []
     real = QpdfDocument.parsed_content
 
-    def counting(self, index, max_forms, max_bytes):
+    def counting(self, index, max_forms, max_bytes, check):
         calls.append((index, max_forms, max_bytes))
-        return real(self, index, max_forms, max_bytes)
+        return real(self, index, max_forms, max_bytes, check)
 
     monkeypatch.setattr(QpdfDocument, "parsed_content", counting)
     data = page_pdf([raw])
@@ -758,9 +758,9 @@ def test_deadline_checked_after_walk(monkeypatch, clock):
     now = [0.0]
     real = QpdfDocument.parsed_content
 
-    def slow(self, index, max_forms, max_bytes):
+    def slow(self, index, max_forms, max_bytes, check):
         now[0] = 10.0
-        return real(self, index, max_forms, max_bytes)
+        return real(self, index, max_forms, max_bytes, check)
 
     monkeypatch.setattr(QpdfDocument, "parsed_content", slow)
     clock(lambda: now[0])
