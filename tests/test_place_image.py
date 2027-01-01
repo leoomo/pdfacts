@@ -483,3 +483,37 @@ def test_binding_cannot_reverse_image_identities(monkeypatch):
     monkeypatch.setattr(overlay, "_bind_images", reversed_binding)
     with pytest.raises(p.OverlayFailedError, match="binding order"):
         _sandwich().apply()
+
+
+@pytest.mark.parametrize("fault", ["input", "output", "short", "copy"])
+def test_image_batch_association(monkeypatch, fault):
+    from pdfacts import overlay
+
+    bind = overlay._bind_images
+
+    def changed(items, *args):
+        if fault == "input":
+            return bind(items[::-1], *args)
+        if fault == "copy":
+            return bind([replace(item) for item in items], *args)
+        result = bind(items, *args)
+        return result[::-1] if fault == "output" else result[:-1]
+
+    monkeypatch.setattr(overlay, "_bind_images", changed)
+    with pytest.raises(p.OverlayFailedError, match="binding order"):
+        _sandwich().apply()
+
+
+def test_mapping_order_is_not_image_order(monkeypatch):
+    from pdfacts import overlay
+
+    checked = overlay.checked_bindings
+
+    def backwards(*args):
+        return dict(reversed(checked(*args).items()))
+
+    monkeypatch.setattr(overlay, "checked_bindings", backwards)
+    with pikepdf.open(io.BytesIO(_sandwich().apply().data)) as pdf:
+        objects = pdf.pages[0].Resources.XObject
+        assert objects.PdfactsIm2.read_bytes() == bytes([255, 0, 0]) * 6
+        assert objects.PdfactsIm3.read_bytes() == bytes([0, 0, 255]) * 6
