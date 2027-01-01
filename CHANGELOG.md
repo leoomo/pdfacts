@@ -6,6 +6,12 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Fixed
+
+- A loop through field `/Kids` now makes `fields()` unknown instead of
+  returning an empty or incomplete list. A widget naming a non-terminal
+  field reports that broken link accurately (#686).
+
 ### Changed
 
 - Upgrade pikepdf from 10.19.0 to 10.21.0 (#684). QPDF remains at 12.4.4.

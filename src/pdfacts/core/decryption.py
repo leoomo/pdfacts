@@ -396,7 +396,7 @@ class _Fields:
         """The field tree from /AcroForm /Fields as FieldTree gives it, each
         node by node(), with the nodes its /Kids name, its parent, and whether
         its /Parent names that and it is reached twice; the nodes /Fields
-        names, and whether the tree is valid and was cut. None without
+        names, and whether the tree is valid, was cut or loops. None without
         /AcroForm."""
         with self._document._access() as access:
             found = access.field_tree()
@@ -414,7 +414,7 @@ class _Fields:
             )
             for node in found.nodes
         )
-        return found.roots, found.invalid, found.cut, nodes
+        return found.roots, found.invalid, found.cut, found.kids_loop, nodes
 
     def page(self, index: int) -> object:
         """Whether the page's /Annots is no array, and each widget QPDF reads
