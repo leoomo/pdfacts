@@ -10,6 +10,7 @@ given by name.
 - [Values and what is unknown](#values-and-what-is-unknown)
 - [Text](#text)
 - [Forms](#forms)
+- [Navigation](#navigation)
 - [Annotations](#annotations)
 - [Paths and images](#paths-and-images)
 - [Inspection](#inspection)
@@ -857,6 +858,16 @@ A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
 
 - `components`: One for grey, three for red, green and blue, four for cyan,
   magenta, yellow and black; an empty tuple for transparent.
+
+## Navigation
+
+### page_labels
+
+```python
+page_labels(document: Document) -> tuple[str | Unknown, ...] | None | Unknown
+```
+
+One printed label per page, or None if the catalog omits /PageLabels.
 
 ## Annotations
 

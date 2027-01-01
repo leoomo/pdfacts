@@ -8,6 +8,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `page_labels` reads printed labels without fallback numbering (#726).
 - `find_text` searches a page for a literal phrase and returns `TextMatch`
   values with glyph indices and one highlight quad per line (#715).
 - `Page.render(widgets=True)` previews form fields for display on a separate

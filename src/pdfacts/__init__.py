@@ -95,6 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
+from pdfacts.navigation.labels import page_labels
 from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
@@ -221,6 +222,7 @@ __all__ = [
     "inspect",
     "lines",
     "open",
+    "page_labels",
     "paths",
     "recover",
     "require",

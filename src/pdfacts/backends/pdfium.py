@@ -550,6 +550,17 @@ class PdfiumDocument:
             copy.import_pages(self._document, pages=[index])
             return _bounded_copy(copy)
 
+    def page_label(self, index):
+        self._check_open()
+        with _translated():
+            doc = self._document.raw
+            size = pdfium_c.FPDF_GetPageLabel(doc, index, None, 0)
+            if size >= 2:
+                buffer = ctypes.create_string_buffer(size)
+                if pdfium_c.FPDF_GetPageLabel(doc, index, buffer, size) == size:
+                    return buffer.raw[:-2].decode("utf-16-le", "replace")
+        return None
+
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]:
         """What PDFium reads in each annotation dictionary of the page's /Annots.
 

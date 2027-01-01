@@ -5618,3 +5618,21 @@ The second row is the measurement of the M1 gate. This section had laid down
 beforehand what it would decide: unrounded digests identical on all three
 platforms mean that exact values are hashed; had they differed, platforms would
 be compared fact by fact with a tolerance, not by hash.
+
+## Navigation
+
+### Page labels
+
+`page_labels` gives None when the catalog has no /PageLabels. The caller
+chooses any fallback numbering. QPDF reads the number tree in file order.
+Keys must be page indices ascending strictly from zero. A cycle, shared
+child, inconsistent /Limits, invalid tree, depth above 64 (root zero) or
+more than 65,536 nodes and entries combined makes the answer unknown.
+
+Each range starts at /St (default 1, minimum 1). The text prefix /P stands
+alone without /S. D appends a decimal number, R or r a Roman numeral from
+1 through 3999, A or a repeated letters (A through Z, AA through ZZ, then
+AAA and so on). Letter suffixes longer than 4096 characters and larger
+Roman numbers give Unknown(not-read) for the page. Invalid range values
+leave the affected labels unknown. PDFium checks each readable label.
+A different string gives Unknown(engines-disagree) for that page.

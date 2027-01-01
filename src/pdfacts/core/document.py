@@ -429,6 +429,12 @@ class FeatureAccess:
         """The objects QPDF and PDFium decrypt otherwise, where QPDF reads encryption."""
         return _qpdf_call(self._qpdf_ready().decrypted_otherwise)
 
+    def label_ranges(self, count):
+        return _qpdf_call(lambda: self._qpdf_ready().label_ranges(count))
+
+    def page_label(self, index):
+        return _pdfium_call(lambda: self._pdfium_ready().page_label(index))
+
     def annotation_count(self, index: int) -> int | None:
         """QPDF's number of entries of the page's /Annots; None if no array."""
         return _qpdf_call(lambda: self._qpdf_ready().annotation_count(index))

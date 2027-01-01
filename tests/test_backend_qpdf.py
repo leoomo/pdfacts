@@ -748,6 +748,7 @@ def test_it_implements_the_object_reader():
     members = typing.get_protocol_members(ObjectReader)
     assert members == {
         "annotation_count",
+        "label_ranges",
         "annotations",
         "annotations_other",
         "annotation_quiet",
