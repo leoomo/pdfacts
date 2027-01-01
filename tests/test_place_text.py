@@ -472,3 +472,27 @@ def test_faulty_mirrored_line_plan(monkeypatch):
     monkeypatch.setattr(text, "_plan", mirrored)
     with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
         _apply(_text("A", x=0, y=700, size=100))
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_empty_composite_space_with_borrowed_metrics(subset):
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+
+    from test_fill_font_subsets import _fill, _input
+
+    out = io.BytesIO()
+    with TTFont(io.BytesIO(_font())) as font:
+        glyf = font["glyf"]
+        glyf["digit"] = TTGlyphPen(None).glyph()
+        pen = TTGlyphPen(glyf)
+        pen.addComponent("digit", (1, 0, 0, 1, 0, 0))
+        glyf["space"] = pen.glyph()
+        # Both advances are 500. The empty composite still borrows its metrics.
+        glyf["space"].components[0].flags |= 0x0200
+        font.save(out)
+    program = out.getvalue()
+    _fill(_input(), program, value="A A", subset=subset)
+    _apply(_text("A A", font=_font(), size=100, subset=subset))
+    with pytest.raises(p.OverlayFailedError, match="unproved TrueType glyph origin"):
+        _apply(_text("A A", font=program, size=100, subset=subset))

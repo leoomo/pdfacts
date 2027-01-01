@@ -269,13 +269,13 @@ def _placement_ink(
     glyph, bounds, bearing: int, scale: float
 ) -> tuple[float, float, float, float] | None:
     """Keep both outline and origin-relative extents, without changing Fill metrics."""
-    if bounds is None:
-        return (0, 0, 0, 0)
-    x0, y0, x1, y1 = bounds
     # A component with USE_MY_METRICS supplies the composite's phantom
     # points. Its origin cannot be proved from the composite hmtx entry.
     if glyph.isComposite() and any(c.flags & 0x0200 for c in glyph.components):
         return None
+    if bounds is None:
+        return (0, 0, 0, 0)
+    x0, y0, x1, y1 = bounds
     if glyph.xMin != x0:
         return None
     # The left phantom point is xMin - lsb, not necessarily zero.
