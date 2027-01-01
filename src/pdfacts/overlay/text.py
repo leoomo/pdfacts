@@ -128,9 +128,34 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
     )
 
 
+def _requested_run(op: PlaceText, fonts: dict[bytes, EmbeddedFont]) -> PageTextRun:
+    """Bind the saved commands to the caller, independent of _plan."""
+    font = fonts[op.font] if isinstance(op.font, bytes) else op.font
+    if isinstance(font, str):
+        codes = op.text.encode("cp1252")
+    else:
+        identities = {char: cid for cid, char in enumerate(font.characters, 1)}
+        codes = b"".join(identities[char].to_bytes(2) for char in op.text)
+    colour = op.colour.components
+    paint = {1: b"g", 3: b"rg", 4: b"k"}[len(colour)]
+    expected = (
+        numbers(op.size)
+        + b" Tf "
+        + numbers(*colour)
+        + b" "
+        + paint
+        + b" 1 0 0 1 "
+        + numbers(op.at.x, op.at.y)
+        + b" Tm <"
+        + codes.hex().encode()
+        + b"> Tj"
+    )
+    return PageTextRun(font, expected, op.size, colour)
+
+
 def plan_lines(
     doc: Document, operations: list[PlaceText], deadline: Callable[[], None]
-) -> list[LinePlan]:
+) -> list[tuple[LinePlan, PageTextRun]]:
     try:
         fonts = programs_for_text(
             doc,
@@ -145,7 +170,8 @@ def plan_lines(
         plans = []
         for op in operations:
             deadline()
-            plans.append(_plan(op, fonts, doc.pages[op.page_index].geometry.visible_box))
+            line = _plan(op, fonts, doc.pages[op.page_index].geometry.visible_box)
+            plans.append((line, _requested_run(op, fonts)))
         return plans
     except FillFailedError as error:
         raise OverlayFailedError(detail=error.detail) from error

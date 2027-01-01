@@ -381,3 +381,20 @@ def test_missing_box_is_not_an_empty_space(monkeypatch):
     monkeypatch.setitem(WIN_ANSI_BOXES, "Helvetica", tuple(boxes))
     with pytest.raises(p.OverlayFailedError, match="glyph bounds"):
         _apply(_text("A B"))
+
+
+def test_faulty_line_plan(monkeypatch):
+    from dataclasses import replace
+
+    from pdfacts.overlay import text
+
+    plan = text._plan
+
+    def altered(*args):
+        line = plan(*args)
+        run = replace(line.run, operators=line.run.operators.replace(b"0 g", b"0 g 1 g 0 g"))
+        return replace(line, run=run)
+
+    monkeypatch.setattr(text, "_plan", altered)
+    with pytest.raises(p.OverlayFailedError):
+        _apply(_text("A"))

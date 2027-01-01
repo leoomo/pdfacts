@@ -244,10 +244,10 @@ def placed(
                     runs.append(_operators(op))
                     proof.append(_expected_mark(op))
                 else:
-                    line = next(plans)
+                    line, requested_run = next(plans)
                     lines.setdefault(i, []).append(line)
                     runs.append(line.run)
-                    proof.append(line.run)
+                    proof.append(requested_run)
             additions[i] = tuple(runs)
             requested[i] = tuple(proof)
         with source._access() as access:
