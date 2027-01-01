@@ -177,7 +177,9 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
     return True
 
 
-def _verify(before: tuple[Path, ...], after: tuple[Path, ...], marks: list[PlaceMark]) -> None:
+def _verify(
+    before: tuple[Path, ...], after: tuple[Path, ...], marks: tuple[PlaceMark, ...]
+) -> None:
     # GraphicRef counts annotation appearances after the page content.
     # A full rewrite can renumber their objects.
     at = next((i for i, path in enumerate(before) if path.ref.annotation is not None), len(before))
@@ -208,7 +210,7 @@ def placed(
     deadline: Callable[[], None],
     operations: tuple[PlaceMark | PlaceText, ...],
 ) -> tuple[bytes, int]:
-    groups: dict[int, list[PlaceMark | PlaceText]] = {}
+    by_page: dict[int, list[PlaceMark | PlaceText]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
@@ -223,11 +225,13 @@ def placed(
             if isinstance(op, PlaceMark) and not inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
             geometries[i] = page.geometry
-            groups.setdefault(i, []).append(op)
+            by_page.setdefault(i, []).append(op)
+        # Keep caller order independent of mutable planning inputs.
+        groups = {i: tuple(items) for i, items in by_page.items()}
         plans = iter(
             plan_lines(
                 source,
-                [op for ops in groups.values() for op in ops if isinstance(op, PlaceText)],
+                tuple(op for ops in groups.values() for op in ops if isinstance(op, PlaceText)),
                 deadline,
             )
         )
@@ -278,7 +282,7 @@ def placed(
             for i in groups:
                 deadline()
                 if i in marks:
-                    _verify(original[i], _read(result, i), marks[i])
+                    _verify(original[i], _read(result, i), tuple(marks[i]))
                 if i in lines:
                     verify_text(result, i, texts[i], lines[i])
     except (LimitError, OverlayFailedError):

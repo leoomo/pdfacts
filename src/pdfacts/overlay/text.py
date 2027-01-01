@@ -156,7 +156,7 @@ def _requested_run(op: PlaceText, fonts: dict[bytes, EmbeddedFont]) -> PageTextR
 
 
 def plan_lines(
-    doc: Document, operations: list[PlaceText], deadline: Callable[[], None]
+    doc: Document, operations: tuple[PlaceText, ...], deadline: Callable[[], None]
 ) -> list[tuple[LinePlan, PageTextRun]]:
     try:
         fonts = programs_for_text(
