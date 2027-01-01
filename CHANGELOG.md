@@ -1,7 +1,7 @@
 # Changelog
 
 Every change to the public interface or to a convention is recorded here.
-Before 1.0 the interface may change in ways that break callers.
+Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
@@ -16,6 +16,20 @@ From 1.0 onward a breaking change requires a new major version.
   (#703). An edit session accepts marks in drawing order across pages,
   checks the rewritten copy and raises `OverlayFailedError` for a mixed
   session or an unverifiable placement. Choose the shape with `MarkKind`.
+
+## 1.0.0 (2027-01-01)
+
+The first stable release. The code is that of 0.8.0; nothing a caller
+reads or writes changes. From this version on, a change that breaks
+callers needs a new major version (rule 7 of docs/architecture.md). A
+minor version may add names, fields, members of an enumeration and
+reasons of `Unknown`, may correct a fact or change it with a newer engine,
+and may need a newer Python or system.
+
+The default cross-platform pixel comparison fails on the two known
+damaged JPEG cases (#347), as it did for 0.8.0. Pillow's advisory
+GHSA-rr9w-vmjp-9cg9 still has no patched release (#248); pdfacts does not
+call `ImageMath`.
 
 ## 0.8.0 (2027-01-01)
 
