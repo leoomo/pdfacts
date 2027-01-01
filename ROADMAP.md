@@ -34,8 +34,8 @@ The checks of every change run on all three with `tools/checks.py`.
 
 Python 3.13 or newer may install it; the checks of every change run on
 Python 3.13.5. The wheels of the pinned dependencies set the oldest
-systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.19.0) and glibc
-2.27 (Pillow 13.0.0, and pikepdf on x86_64). Nothing was run on these.
+systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.21.0) and glibc
+2.28 (pikepdf on both Linux architectures). Nothing was run on these.
 
 ## Versions
 
