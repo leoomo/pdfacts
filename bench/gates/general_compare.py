@@ -92,6 +92,7 @@ ERRORS = frozenset(
         "LimitUncheckedError",
         "NotEncryptedError",
         "NotPdfError",
+        "OverlayFailedError",
         "PasswordRequiredError",
         "PdfactsError",
         "RecoveryFailedError",
