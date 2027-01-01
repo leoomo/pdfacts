@@ -437,6 +437,44 @@ Raises TypeError, ValueError for `rules`, the errors of `pages[i]`, and
 LimitExceededError for deadline_seconds and max_items_per_page
 (docs/conventions.md, "Errors").
 
+### find_text
+
+```python
+find_text(
+    document: Document,
+    page_index: int,
+    text: str,
+    *,
+    rules: pdfacts.core.text_rules.TextRules | str = TextRules.V2,
+    join_hyphens: bool = False,
+) -> tuple[pdfacts.text.search.TextMatch, ...] | pdfacts.core.values.Unknown
+```
+
+Leftmost non-overlapping literal matches in page lines, or why unknown.
+
+White space in the query separates words. A line break contributes one
+space unless join_hyphens removes a line-end hyphen and the break.
+Raises ValueError for empty or blank text, more than 4096 characters
+or a control character. The page readers' errors and limits apply.
+
+### TextMatch
+
+```python
+class TextMatch:
+    _: KW_ONLY
+    page_index: int
+    rules: TextRules
+    glyphs: tuple
+    quads: tuple
+```
+
+One literal occurrence in the chosen layout.
+
+- `page_index`: Page from zero.
+- `rules`: Rule set that counted the glyphs.
+- `glyphs`: Non-space glyph indices in content order.
+- `quads`: One user-space quadrilateral per contributing line, in line order.
+
 ### TextRules
 
 ```python

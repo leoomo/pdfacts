@@ -8,6 +8,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `find_text` searches a page for a literal phrase and returns `TextMatch`
+  values with glyph indices and one highlight quad per line (#715).
 - `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
   (#705). Images, marks and text share a session in drawing order. The session
   checks each image and any soft mask after reopening the file. It
