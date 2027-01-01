@@ -462,3 +462,34 @@ def test_verify_read_geometry_after_correct_save(monkeypatch, wrong):
     monkeypatch.setattr(overlay, "paths", misread)
     with pytest.raises(p.OverlayFailedError, match="paths"):
         p.EditSession(document()).add(mark()).apply()
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        (b"0 0 5 5 re W",),
+        (b"0 0 5 5 re W*",),
+        (b"q 0 0 5 5 re W Q",),
+        (b"BX 0 0 5 5 re W EX",),
+        (b"q 0 0 5 5 re W", b"Q"),
+        (b"0 0 5 5 re W W* n",),
+    ],
+)
+def test_pending_clip_refused_before_save(parts, monkeypatch):
+    from pdfacts.backends import qpdf
+
+    def unexpected_save(*args):
+        pytest.fail("saved a page with an unresolved clip")
+
+    monkeypatch.setattr(qpdf, "_write_preserving_streams", unexpected_save)
+    with pytest.raises(p.OverlayFailedError, match="clip"):
+        p.EditSession(document(*parts)).add(mark()).apply()
+
+
+@pytest.mark.parametrize("clip", [b"W", b"W*"])
+@pytest.mark.parametrize("end", b"n S s f F f* B B* b b*".split())
+def test_completed_clip_across_streams(clip, end):
+    original = document(b"0 0 5 5 re " + clip, end)
+    written = p.EditSession(original).add(mark()).apply().data
+    # The inset solid rectangle covers the entire 10 by 10 inner region.
+    assert _black(written, p.Rect(15, 15, 25, 25)) == 100
