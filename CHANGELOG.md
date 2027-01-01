@@ -14,6 +14,9 @@ From 1.0 onward a breaking change requires a new major version.
 - A loop through field `/Kids` now makes `fields()` unknown instead of
   returning an empty or incomplete list. A widget naming a non-terminal
   field reports that broken link accurately (#686).
+- When the page tree lists one page twice, V2 and V3 glyphs, words and
+  lines now report `Unknown(unreadable)` for the ambiguous page identity
+  instead of raising `EngineError` (#688).
 
 ### Changed
 
