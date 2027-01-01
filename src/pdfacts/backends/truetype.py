@@ -293,7 +293,7 @@ def _read(font, program: bytes, characters: str) -> EmbeddedFont:
     if not cmap:
         raise EngineFailure(FailureKind.FORMAT, "missing Unicode character map")
     glyf = font["glyf"]
-    ids, widths = [], []
+    ids, widths, ink = [], [], []
     overhang = 0
     for char in characters:
         glyph = cmap.get(ord(char))
@@ -312,6 +312,7 @@ def _read(font, program: bytes, characters: str) -> EmbeddedFont:
             if not head.xMin <= x0 < x1 <= head.xMax or not head.yMin <= y0 < y1 <= head.yMax:
                 raise EngineFailure(FailureKind.FORMAT, "unusable glyph bounds")
             overhang = max(overhang, -bearing, bearing + x1 - x0 - advance)
+        ink.append((0, 0, 0, 0) if bounds is None else tuple(value * scale for value in bounds))
         ids.append(font.getGlyphID(glyph))
         widths.append(width)
     cap = getattr(os2, "sCapHeight", 0)
@@ -334,4 +335,5 @@ def _read(font, program: bytes, characters: str) -> EmbeddedFont:
         font["post"].italicAngle,
         os2.usWeightClass,
         math.ceil(overhang * scale),
+        tuple(ink),
     )

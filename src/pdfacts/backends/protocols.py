@@ -133,6 +133,7 @@ class EmbeddedFont:
     italic_angle: float
     weight: int
     overhang: int
+    ink: tuple[tuple[float, float, float, float], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,6 +392,8 @@ class PageTextRun:
 
     font: str | EmbeddedFont
     operators: bytes
+    size: float
+    colour: tuple[float, ...]
 
 
 type PageAdditions = dict[int, tuple[bytes | PageTextRun, ...]]

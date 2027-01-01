@@ -13,14 +13,17 @@ from test_fill_fonts import _font
 
 def _page(*, rotation=0, contents=b""):
     # Two pages share the inherited fonts. The first font name is already in use.
+    split = isinstance(contents, tuple)
+    refs = b"[5 0 R 8 0 R]" if split else b"5 0 R"
     return build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 600 800]"
             b" /Resources << /Font 6 0 R >> >>",
-            3: b"<< /Type /Page /Parent 2 0 R /Rotate %d /Contents 5 0 R >>" % rotation,
+            3: b"<< /Type /Page /Parent 2 0 R /Rotate %d /Contents %s >>" % (rotation, refs),
             4: b"<< /Type /Page /Parent 2 0 R >>",
-            5: stream(contents),
+            5: stream(contents[0] if split else contents),
+            **({8: stream(contents[1])} if split else {}),
             6: b"<< /PdfactsF1 7 0 R >>",
             7: b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
         },
@@ -246,3 +249,135 @@ def test_verify_the_original_text_plan(monkeypatch, fault):
     monkeypatch.setattr(QpdfDocument, "write_pages", changed)
     with pytest.raises(p.OverlayFailedError):
         _apply(_text(), p.PlaceMark(0, p.Rect(10, 10, 30, 30), p.MarkKind.CHECK))
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"0 0 5 5 re W",
+        b"0 0 5 5 re W*",
+        b"q 0 0 5 5 re W Q",
+        b"BX 0 0 5 5 re W EX",
+        (b"q 0 0 5 5 re W", b"Q"),
+    ],
+)
+def test_unfinished_clip(contents):
+    with pytest.raises(p.OverlayFailedError, match="clip"):
+        _apply(_text(), data=_page(contents=contents))
+
+
+@pytest.mark.parametrize("clip", [b"W", b"W*"])
+def test_completed_clip(clip):
+    data = _apply(_text(), data=_page(contents=(b"0 0 5 5 re " + clip, b"n")))
+    with p.open(data) as doc:
+        bitmap = doc.pages[0].render(region=p.Rect(100, 695, 120, 715))
+        assert any(value < 255 for value in bitmap.data)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"0 g", b"0 g 3 Tr"),
+        (b"0 g", b"0 g 7 Tr"),
+        (b"0 g", b"1 g"),
+        (b"12 Tf", b"20 Tf"),
+        (b"0 Tc", b"1 Tc"),
+        (b"ET Q\n", b"ET Q\nq Q\n"),
+        (b"/PdfactsF2", b"/PdfactsF1"),
+    ],
+)
+def test_shared_serializer(monkeypatch, old, new):
+    from pdfacts.backends import qpdf
+
+    serialize = qpdf._page_commands
+
+    def changed(*args):
+        data = serialize(*args)
+        assert old in data
+        return data.replace(old, new)
+
+    monkeypatch.setattr(qpdf, "_page_commands", changed)
+    with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
+        _apply(_text("A"))
+
+
+def test_each_run_resets_state_and_keeps_requested_white():
+    data = _apply(_text("A", colour=p.DeviceColour((1.0,))), _text("B", y=660))
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        suffix = pdf.pages[0].Contents[-1].read_bytes()
+        assert suffix.count(b"0 Tc 0 Tw 100 Tz 0 TL 0 Ts 0 Tr") == 2
+        assert b"1 g" in suffix
+
+
+def test_standard_ink_at_top():
+    # Adobe Helvetica AFM. Ascender 718, Eacute top 929, A and B top 718.
+    with pytest.raises(p.OverlayFailedError, match="visible"):
+        _apply(_text("É", size=100, y=728))
+    _apply(_text("AB", size=100, y=728))
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_outline_above_false_ascent(subset):
+    from fontTools.ttLib import TTFont
+
+    out = io.BytesIO()
+    with TTFont(io.BytesIO(_font())) as font:
+        font["hhea"].ascent = 1
+        font.save(out)
+    # The constructed rectangle rises 800 units even with a false ascent.
+    with pytest.raises(p.OverlayFailedError, match="visible"):
+        _apply(_text("张", font=out.getvalue(), subset=subset, size=100, y=799))
+
+
+@pytest.mark.parametrize("x", [14, 558])
+def test_italic_overhang(x):
+    # Times-Italic AFM f advances 278, but ink runs from -147 to 424.
+    with pytest.raises(p.OverlayFailedError, match="visible"):
+        _apply(_text("f", font="Times-Italic", size=100, x=x))
+
+
+def test_space_has_advance_without_ink():
+    for font in ("Helvetica", _font()):
+        _apply(_text("A A", font=font))
+
+
+def test_device_cmyk_kept():
+    data = _apply(_text("A", colour=p.DeviceColour((0.0, 1.0, 0.0, 0.0))))
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        assert b"0 1 0 0 k " in pdf.pages[0].Contents[-1].read_bytes()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(size=20),
+        dict(render_mode=4),
+        dict(fill_alpha=0.5),
+        dict(fill_colour=p.DisplayColour(255, 255, 255, 255)),
+        dict(fill_colour=p.DisplayColour(0, 0, 0, 0)),
+    ],
+)
+def test_mismatched_glyph_paint(monkeypatch, change):
+    from dataclasses import replace
+
+    from pdfacts.overlay import text
+
+    def changed(document, index, *, rules):
+        result = p.glyphs(document, index, rules=rules)
+        if rules == p.TextRules.V2 and result:
+            return (replace(result[0], **change),)
+        return result
+
+    monkeypatch.setattr(text, "glyphs", changed)
+    with pytest.raises(p.OverlayFailedError):
+        _apply(_text("A"))
+
+
+def test_missing_box_is_not_an_empty_space(monkeypatch):
+    from pdfacts.overlay.text import WIN_ANSI_BOXES
+
+    boxes = list(WIN_ANSI_BOXES["Helvetica"])
+    boxes[32] = None
+    monkeypatch.setitem(WIN_ANSI_BOXES, "Helvetica", tuple(boxes))
+    with pytest.raises(p.OverlayFailedError, match="glyph bounds"):
+        _apply(_text("A B"))

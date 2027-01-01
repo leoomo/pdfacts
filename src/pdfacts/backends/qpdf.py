@@ -1367,18 +1367,13 @@ class QpdfDocument:
                     names = _verify_page_fonts(
                         page, additions[index], proof.font_names[index], verified
                     )
-                    suffix = (
-                        b"\n"
-                        + b"Q\n" * (proof.depths[index] + 1)
-                        + b"n\n"
-                        + _page_commands(additions[index], names)
-                    )
+                    prefix = b"\n" + b"Q\n" * (proof.depths[index] + 1) + b"n\n"
                     parts = page.get("/Contents")
                     if (
                         not isinstance(parts, pikepdf.Array)
                         or len(parts) < 2
                         or not _overlay_stream(parts[0], b"q\n")
-                        or not _overlay_stream(parts[-1], suffix)
+                        or not _matches_suffix(parts[-1], prefix, additions[index], names)
                     ):
                         raise EngineFailure(
                             FailureKind.FORMAT, "written paths differ from the ordered overlay plan"
@@ -3393,9 +3388,47 @@ def _page_commands(runs, names) -> bytes:
     return b"".join(
         run
         if isinstance(run, bytes)
-        else b"q BT " + names[run.font].encode("ascii") + b" " + run.operators + b" ET Q\n"
+        else b"q BT 0 Tc 0 Tw 100 Tz 0 TL 0 Ts 0 Tr "
+        + names[run.font].encode("ascii")
+        + b" "
+        + run.operators
+        + b" ET Q\n"
         for run in runs
     )
+
+
+def _matches_suffix(stream, prefix: bytes, runs, names) -> bool:
+    """Consume the saved commands without calling the writer's serializer."""
+    if not isinstance(stream, pikepdf.Stream) or set(stream.keys()) != {"/Length"}:
+        return False
+    data = stream.read_raw_bytes()
+    if _integer(stream.Length) != len(data) or not data.startswith(prefix):
+        return False
+    cursor = len(prefix)
+    for run in runs:
+        if isinstance(run, bytes):
+            parts = (run,)
+        else:
+            # Check the retained request as well as the ordered run bytes.
+            values = (run.size, *run.colour)
+            size, *components = (
+                f"{value:.9f}".rstrip("0").rstrip(".").encode() for value in values
+            )
+            paint = {1: b"g", 3: b"rg", 4: b"k"}[len(components)]
+            if not run.operators.startswith(b" ".join((size, b"Tf", *components, paint, b""))):
+                return False
+            parts = (
+                b"q BT 0 Tc 0 Tw 100 Tz 0 TL 0 Ts 0 Tr ",
+                names[run.font].encode("ascii"),
+                b" ",
+                run.operators,
+                b" ET Q\n",
+            )
+        for part in parts:
+            if not data.startswith(part, cursor):
+                return False
+            cursor += len(part)
+    return cursor == len(data)
 
 
 def _overlay_stream(stream, expected: bytes) -> bool:

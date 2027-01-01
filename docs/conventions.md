@@ -4663,9 +4663,14 @@ each of the input and output batches. A session uses one character map
 per distinct program across its pages. Only font bytes allow
 `subset=True`. All uses of the same program must agree on subsetting.
 
-The text box extends from the origin to the right by the sum of the
-advances. Its bottom and top are the baseline plus the scaled descent
-and ascent. The whole box must fit in the visible area. An unsupported
+The text box is the union of the line metrics box and each placed
+glyph's outline box. The metrics box extends right from the origin by
+the sum of the advances, from the scaled descent below the baseline to
+the scaled ascent above it. For each glyph, scale its bounds by the font
+size and position them at its own origin. Standard Latin faces use the
+Adobe Core 14 AFM `B` values. TrueType uses the outline coordinates in
+`glyf`. An empty space contributes only its advance. Missing bounds
+prevent placement. The whole union must fit in the visible area. An unsupported
 character, unavailable font metrics or failed embedding prevents the
 write. Existing font names keep their meanings. The page gets a private
 font dictionary with new names starting at `/PdfactsF1`, skipping names
@@ -4703,6 +4708,16 @@ Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
 nodes and depth 32). The checked batch of embedded programs has its
 own byte allowance in addition to those 8 MiB.
+
+Each text object resets character and word spacing, leading and rise
+to zero, horizontal scaling to 100 percent and render mode to 0 (fill).
+The session checks the saved commands against each ordered run through
+the end of the stream, including the resets, font name, size and exact
+device colour. Both glyph readers check render mode 0. V2 checks size
+within a relative tolerance of 1e-6 and an opaque fill. It also checks
+the display channels for grey and RGB to within 0.501 of one 8-bit step.
+For CMYK the session checks the device components without predicting a
+display conversion.
 
 On each page receiving text, both `TextRules.V2` and `TextRules.V1` must
 give the original glyphs followed by exactly the placed characters in

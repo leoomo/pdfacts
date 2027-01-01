@@ -2,14 +2,14 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from math import isfinite
+from math import isclose, isfinite
 
-from pdfacts.backends.adobe_fonts import STANDARD_FONTS
+from pdfacts.backends.adobe_fonts import STANDARD_FONTS, WIN_ANSI_BOXES
 from pdfacts.backends.protocols import EmbeddedFont, PageTextRun
 from pdfacts.core.document import Document
 from pdfacts.core.errors import FillFailedError, OverlayFailedError
 from pdfacts.core.font_programs import encoded, programs_for_text
-from pdfacts.core.geometry import DeviceColour, Point, Rect
+from pdfacts.core.geometry import DeviceColour, DisplayColour, Point, Rect
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 from pdfacts.overlay.common import check_placement, inside, numbers
@@ -81,14 +81,33 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
     codes, widths, *_ = encoded(op.text, face, embedded)
     x, y = op.at.x, op.at.y
     scale = op.size / 1000
-    box = Rect(x, y + descent * scale, x + sum(widths) * scale, y + ascent * scale)
-    if not inside(box, area):
-        raise OverlayFailedError(detail="text outside the visible box")
+    left, bottom, right, top = x, y + descent * scale, x + sum(widths) * scale, y + ascent * scale
     origins = []
     offset = 0
-    for width in widths:
-        origins.append(Point(x + offset * scale, y))
+    for i, (char, width) in enumerate(zip(op.text, widths, strict=True)):
+        start = x + offset * scale
+        origins.append(Point(start, y))
+        if embedded is None:
+            bounds = WIN_ANSI_BOXES[face][codes[i]]
+        else:
+            # Identity-H CIDs are one-based indices into this batch.
+            cid = int.from_bytes(codes[2 * i : 2 * i + 2], "big")
+            bounds = embedded.ink[cid - 1]
+        if bounds is None:
+            raise OverlayFailedError(detail="unavailable glyph bounds")
+        if bounds == (0, 0, 0, 0):
+            if char != " ":
+                raise OverlayFailedError(detail="unavailable glyph bounds")
+        else:
+            x0, y0, x1, y1 = bounds
+            left = min(left, start + x0 * scale)
+            bottom = min(bottom, y + y0 * scale)
+            right = max(right, start + x1 * scale)
+            top = max(top, y + y1 * scale)
         offset += width
+    box = Rect(left, bottom, right, top)
+    if not inside(box, area):
+        raise OverlayFailedError(detail="text outside the visible box")
     components = op.colour.components
     colour = {1: b"g", 3: b"rg", 4: b"k"}[len(components)]
     operators = b" ".join(
@@ -104,7 +123,9 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
             b"Tj",
         )
     )
-    return LinePlan(PageTextRun(embedded or face, operators), op.text, tuple(origins), box)
+    return LinePlan(
+        PageTextRun(embedded or face, operators, op.size, components), op.text, tuple(origins), box
+    )
 
 
 def plan_lines(
@@ -150,11 +171,33 @@ def verify_text(doc: Document, index: int, before: TextFacts, lines: list[LinePl
         chars = after[rules]
         if chars[: len(old)] != old or len(chars) != len(old) + len(text):
             raise OverlayFailedError(detail=f"{rules.name} original glyphs or glyph count changed")
-        origins = (pt for line in lines for pt in line.origins)
-        for glyph, char, at in zip(chars[len(old) :], text, origins, strict=True):
+        origins = ((pt, line.run) for line in lines for pt in line.origins)
+        for glyph, char, (at, run) in zip(chars[len(old) :], text, origins, strict=True):
             if glyph.text != char:
                 raise OverlayFailedError(detail=f"{rules.name} placed characters differ")
-            if rules is TextRules.V2 and (
+            if glyph.render_mode != 0:
+                raise OverlayFailedError(detail="placed glyph render mode differs")
+            if rules is not TextRules.V2:
+                continue
+            if (
+                isinstance(glyph.size, Unknown)
+                or not isclose(glyph.size, run.size, rel_tol=1e-6)
+                or glyph.fill_alpha != 1
+                or not isinstance(glyph.fill_colour, DisplayColour)
+                or glyph.fill_colour.alpha != 255
+            ):
+                raise OverlayFailedError(detail="V2 placed size or opaque fill differs")
+            # The saved device operator is exact. A CMYK display conversion
+            # is engine-dependent and cannot be inferred from its components.
+            if len(run.colour) != 4:
+                rgb = run.colour * 3 if len(run.colour) == 1 else run.colour
+                actual = glyph.fill_colour
+                if any(
+                    abs(c * 255 - v) > 0.501
+                    for c, v in zip(rgb, (actual.red, actual.green, actual.blue), strict=True)
+                ):
+                    raise OverlayFailedError(detail="V2 placed colour differs")
+            if (
                 isinstance(glyph.origin, Unknown)
                 or abs(glyph.origin.x - at.x) > 0.01
                 or abs(glyph.origin.y - at.y) > 0.01
