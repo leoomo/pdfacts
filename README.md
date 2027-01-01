@@ -838,7 +838,7 @@ with pdfacts.open(data) as document:
     words = pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)
     if isinstance(words, pdfacts.Unknown):
         raise ValueError(words.detail)
-    label, = (word for word in words if word.text == "all")
+    (label,) = (word for word in words if word.text == "all")
 
 at = pdfacts.Point(label.box.x1 + 4, label.box.y0)
 value = pdfacts.PlaceText(0, at, "Ada", font="Helvetica", size=10)
