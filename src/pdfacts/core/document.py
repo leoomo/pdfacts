@@ -440,6 +440,15 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.page_text(index, cap))
 
+    def long_text_string(self, index: int) -> int | None:
+        """Positive evidence only, as for the V1 font check."""
+        if self._closed:
+            raise ClosedError()
+        if self._qpdf is not None:
+            with suppress(EngineFailure):
+                return self._qpdf.long_text_string(index)
+        return None
+
     def font_conflict(self, index: int) -> str | None:
         """A confirmed conflict on the page just read for V1, if any."""
         self._pdfium_ready()

@@ -1634,6 +1634,24 @@ class QpdfDocument:
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written form")
 
+    def long_text_string(self, index: int) -> int | None:
+        """Length of a shown string beyond PDFium's per-string limit, if seen."""
+        if index >= len(self._pages):
+            return None
+
+        def scan(view):
+            page = view.get_object(self._pages[index])
+            resources = _inherited(page, "/Resources")
+            context = _Context(resources, ("page",), resources, ("page",))
+            joined = _ParsedStreams(self._compressed())
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _long_text_string(joined._page_content(page), context)
+
+        with _translated():
+            result = self._font_hints.read(("string", index), scan)
+            return result if isinstance(result, int) else None
+
     def suspect_font(self, index: int) -> bool:
         """A cheap reason to ask PDFium for *its* page. No stream data here.
 
@@ -14709,6 +14727,47 @@ _COLOUR_OPERATORS = frozenset(("cs", "CS", "scn", "SCN"))
 # The operators _read_text's callback is called for; the others end in the
 # parser, one that is not UTF-8 as its fault.
 _TEXT_OPS_MAP = {k.encode("ascii"): k for k in (*_TEXT_OPERATORS, "gs", *_COLOUR_OPERATORS)}
+
+
+def _long_text_string(owner, context: _Context) -> int | None:
+    """Check decoded operands, independently of whether we understand the font.
+
+    A form can be drawn repeatedly. Visit it once per resource context,
+    breadth first so the first visit has the most depth left.
+    """
+    pending = [(owner, context, 0)]
+    seen = set()
+    length = None
+    ops = {op: _TEXT_OPS_MAP[op] for op in (b"Tj", b"TJ", b"'", b'"', b"Do")}
+
+    def read(op, operands, count):
+        nonlocal length
+        if length is not None or not operands or op is None:
+            return
+        last = operands[-1]
+        if op == "Do":
+            if depth >= _FORM_DEPTH or not isinstance(last, pikepdf.Name):
+                return
+            form, _ = current.lookup("/XObject", last)
+            if isinstance(form, pikepdf.Stream) and _subtype_is(form.get("/Subtype"), b"Form"):
+                inner = current.drawing(form)
+                key = (form.objgen, inner.key)
+                if key not in seen:
+                    seen.add(key)
+                    pending.append((form, inner, depth + 1))
+            return
+        items = last if op == "TJ" and isinstance(last, pikepdf.Array) else (last,)
+        for item in items:
+            if isinstance(item, pikepdf.String) and (size := len(bytes(item))) > 32767:
+                length = size
+                return
+
+    for step in pending:
+        stream, current, depth = step
+        _parse_content(stream, read, ops, strict=True)
+        if length is not None:
+            return length
+    return None
 
 
 def _read_text(

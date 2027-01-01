@@ -119,11 +119,17 @@ def _read(
         else:
             content = None
             characters = access.page_text(page_index, cap)
-            conflict = (
-                None
-                if characters.stopped or characters.too_deep
-                else access.font_conflict(page_index)
-            )
+            conflict = None
+            if not characters.stopped and not characters.too_deep:
+                if size := access.long_text_string(page_index):
+                    # PDFium already dropped the tail. Count codes with the
+                    # content reader before reporting the incomplete page.
+                    if cap is not None and access.qpdf_unknown is None:
+                        if access.page_content_text(page_index, cap).stopped:
+                            raise _stopped(cap)
+                    conflict = f"a text string of {size} bytes exceeds PDFium's 32767-byte limit"
+                else:
+                    conflict = access.font_conflict(page_index)
     if rules is not TextRules.V1:
         read = (
             unknown

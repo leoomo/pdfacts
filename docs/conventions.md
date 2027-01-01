@@ -125,6 +125,14 @@ limit and one, though PDFium has made the whole text page by then. PDFium loads
 the page after the pre-load limits are checked. Where QPDF's values for the
 input are unknown, V1 still reads PDFium's text ("Object identity").
 
+Where a text-showing operand contains a string longer than 32,767 bytes,
+V1 gives `Unknown(unreadable)` for the page's glyphs, words and lines.
+PDFium can stop at that length without a warning. A separate QPDF token
+read checks the byte length after PDF string decoding, including in drawn
+forms. Each string in a `TJ` array counts separately. Where the content
+reader can count the codes, exceeding `max_items_per_page` still raises
+`LimitExceededError` before that unknown answer.
+
 Where a text object of the page, including one in a form, demonstrably uses
 an embedded TrueType program under a contradictory font subtype, V1 gives
 `unknown`, `unreadable`, for the page's glyphs, words and lines together

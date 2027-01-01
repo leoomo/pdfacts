@@ -6,6 +6,11 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Fixed
+
+- V1 reports unreadable page text when a shown string exceeds 32,767
+  bytes and PDFium may omit its tail. V2 and V3 are unchanged (#690).
+
 ### Changed
 
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
