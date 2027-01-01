@@ -213,3 +213,36 @@ def test_height_and_width_of_embedded_font():
     for x, y in [(576.1, 700), (100, 2.3), (100, 790.5)]:
         with pytest.raises(p.OverlayFailedError, match="visible"):
             _apply(_text("张三", font=font, x=x, y=y))
+
+
+def test_winansi_colour_and_face():
+    data = _apply(_text("Müller", font="Times-Roman", colour=p.DeviceColour((1.0, 0.0, 0.0))))
+    with p.open(data) as doc:
+        chars = p.glyphs(doc, 0, rules=p.TextRules.V2)
+        assert "".join(g.text for g in chars) == "Müller"
+        assert all(g.fill_colour == p.DisplayColour(255, 0, 0, 255) for g in chars)
+        assert all(g.font_name.raw == b"Times-Roman" for g in chars)
+
+
+@pytest.mark.parametrize("fault", ["paint", "face", "order"])
+def test_verify_the_original_text_plan(monkeypatch, fault):
+    from dataclasses import replace
+
+    from pdfacts.backends.qpdf import QpdfDocument
+
+    write = QpdfDocument.write_pages
+
+    def changed(self, additions):
+        text, mark = additions[0]
+        if fault == "paint":
+            wrong = replace(text, operators=text.operators.replace(b"0 g", b"1 g"))
+        elif fault == "face":
+            wrong = replace(text, font="Helvetica-Bold")
+        else:
+            return write(self, {0: (mark, text)})
+        assert wrong != text
+        return write(self, {0: (wrong, mark)})
+
+    monkeypatch.setattr(QpdfDocument, "write_pages", changed)
+    with pytest.raises(p.OverlayFailedError):
+        _apply(_text(), p.PlaceMark(0, p.Rect(10, 10, 30, 30), p.MarkKind.CHECK))

@@ -4647,8 +4647,8 @@ above the original page content. Viewers draw annotations, including
 widgets, above that content. Placing a mark does not change a field value.
 
 `PlaceText(page_index, at, text, *, font, size, subset=False,
-colour=DeviceColour((0.0,)))` places one line. The `Point` at `at` is the
-first glyph's baseline origin. The line runs along the user-space x axis
+colour=DeviceColour((0.0,)))` places one line. Give the first glyph's baseline origin
+as a `Point` in `at`. The line runs along the user-space x axis
 and turns with the page on display. The page index and colour rules are
 the same as for marks. Give 1 to 4096 characters without CR or LF and
 a finite size from 1 to 1000 inclusive. Violating these bounds raises
@@ -4672,8 +4672,8 @@ font dictionary with new names starting at `/PdfactsF1`, skipping names
 already in use.
 
 Use marks and text together in an `EditSession`, on as many pages as needed.
-They paint in the order added. Chain
-sessions on the saved bytes for other operations. Opening, reading and
+They paint in the order added. For other operations, chain sessions on
+the saved bytes. Opening, reading and
 limit errors still apply. After input classification, `apply()` raises
 `OverlayFailedError` for a mixed session, a page or rectangle out of
 range, signed or encrypted input, or a write it cannot verify.
@@ -4695,8 +4695,8 @@ paths and each new path's geometry, opaque paint and absence of dashes
 through `paths()`. The saved suffix must match the planned operators in
 order, including the device colours. Reopening must establish page
 identity again, with unchanged geometry and each requested rectangle
-inside the visible box. Annotation paths
-follow the new paths. Verification compares resource graphs across object
+inside the visible box. Annotation paths follow the new paths.
+Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
 nodes and depth 32). The checked batch of embedded programs has its
 own byte allowance in addition to those 8 MiB.
