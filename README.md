@@ -822,7 +822,7 @@ with pdfacts.open(data) as document:
     words = pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)
     if isinstance(words, pdfacts.Unknown):
         raise ValueError(words.detail)
-    label, = (word for word in words if word.text == "all")
+    (label,) = (word for word in words if word.text == "all")
 
 x = label.box.x1 + 4
 box = pdfacts.Rect(x, label.box.y0, x + 10, label.box.y0 + 10)
