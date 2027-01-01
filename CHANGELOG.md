@@ -4,6 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `find_text` searches a page for a literal phrase and returns `TextMatch`
+  values with glyph indices and one highlight quad per line (#715).
+
 ## 1.1.0 (2027-01-01)
 
 A minor release: it adds placing content on any page and changes nothing
@@ -19,8 +26,6 @@ call `ImageMath`. The maintainer accepted both for 1.1.0 only.
 
 ### Added
 
-- `find_text` searches a page for a literal phrase and returns `TextMatch`
-  values with glyph indices and one highlight quad per line (#715).
 - `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
   (#705). Images, marks and text share a session in drawing order. The session
   checks each image and any soft mask after reopening the file. It
