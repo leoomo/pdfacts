@@ -513,3 +513,16 @@ def test_repeated_operation_slots_are_distinct():
     assert first.source is second.source is op
     assert first.index == 0 and second.index == 1
     assert len({first, second}) == 2
+
+
+def test_reversed_batch_of_the_same_operation():
+    from pdfacts.overlay.slots import Slot, checked_bindings
+
+    op = mark()
+    operations = (op, op)
+    slots = tuple(Slot(i, item) for i, item in enumerate(operations))
+    pairs = tuple((slot, slot.index) for slot in slots)
+    with pytest.raises(p.OverlayFailedError, match="binding order"):
+        checked_bindings(slots, pairs[::-1], operations)
+    checked = checked_bindings(slots, pairs, operations)
+    assert (checked[slots[0]], checked[slots[1]]) == (0, 1)
