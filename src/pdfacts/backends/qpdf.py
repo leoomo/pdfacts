@@ -11502,6 +11502,8 @@ class _TreeWalk:
         self.arrays_active: set[tuple[int, int]] = set()
         self.array_nodes: dict[tuple[int, int], list[int]] = {}
         self.array_marked: set[tuple[int, int]] = set()
+        self.active_nodes: set[int] = set()
+        self.kids_loop = False
         # Nodes whose /Kids is an array still being walked: their kids are that
         # array's, filled in when its walk ends.
         self.array_waiting: dict[tuple[int, int], list[int]] = {}
@@ -11521,6 +11523,8 @@ def _tree_entry(
         key = entry.objgen
     if key in walk.index_of:
         index = walk.index_of[key]
+        if index in walk.active_nodes:
+            walk.kids_loop = True
         walk.reached[index] = True
         return index
     index = len(walk.entries)
@@ -11536,7 +11540,9 @@ def _tree_entry(
         if level >= 32:
             walk.cut = True
         else:
+            walk.active_nodes.add(index)
             walk.kids[index] = _walk_kids(kids_value, key, index, level, walk)
+            walk.active_nodes.remove(index)
     else:
         walk.kids[index] = ()
     return index
@@ -11567,6 +11573,7 @@ def _walk_kids(
                 walk.reached[held] = True
         return walk.arrays_done[key]
     if key in walk.arrays_active:
+        walk.kids_loop = True
         # A loop through the array: it is not walked again. The node gets its
         # kids when the walk of the array ends, and they count as met again.
         walk.array_waiting.setdefault(key, []).append(node_index)
@@ -11621,7 +11628,7 @@ def _field_tree(pdf: pikepdf.Pdf, kept: _Kept) -> FieldTree | None:
             walk.entries, walk.kids, walk.parents, walk.matches, walk.reached, strict=True
         )
     )
-    return FieldTree(nodes, tuple(roots), invalid, walk.cut)
+    return FieldTree(nodes, tuple(roots), invalid, walk.cut, kids_loop=walk.kids_loop)
 
 
 def _inherited(page: pikepdf.Dictionary, key: str) -> object:
