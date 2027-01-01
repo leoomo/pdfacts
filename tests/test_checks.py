@@ -404,6 +404,7 @@ def test_a_container_runs_the_same_script(architecture):
     assert inside.index("tar -x") < inside.index("apt-get") < inside.index("pip install")
     assert f"uv=={checks.UV_VERSION}" in inside
     assert "--require-hashes" in inside
+    assert "--only-binary=:all:" in inside
     assert f"--hash=sha256:{checks.UV_SHA256[architecture]}" in inside
     # The tests of the copy build a git repository; the image has no git.
     assert " git " in inside
