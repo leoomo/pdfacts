@@ -3419,8 +3419,10 @@ def _record_page(signature: _FormResources, page, placed: bool) -> None:
     signature.add(resources)
 
 
+_PATH_ENDS = frozenset("n S s f F f* B B* b b*".split())
 _OVERLAY_CONTEXTS = {
-    op.encode(): op for op in ("q", "Q", "BMC", "BDC", "EMC", "BT", "ET", "BX", "EX")
+    op.encode(): op
+    for op in ("q", "Q", "BMC", "BDC", "EMC", "BT", "ET", "BX", "EX", "W", "W*", *_PATH_ENDS)
 }
 
 
@@ -3436,8 +3438,12 @@ def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
     closing = {"BMC": "EMC", "BDC": "EMC", "BT": "ET", "BX": "EX"}
     text = False
 
+    # The pending clip belongs to the current path. Q restores the
+    # graphics state but the suffix's n would still apply this clip.
+    pending_clip = False
+
     def read(op, operands, count):
-        nonlocal depth, text
+        nonlocal depth, text, pending_clip
         if op is None:  # inline data, checked separately below
             return
         if op in ("BMC", "BDC"):
@@ -3453,7 +3459,13 @@ def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
                     raise _CannotCount(f"invalid name for {op}")
         elif count:
             raise _CannotCount(f"unexpected operands for {op}")
-        if op in ("q", "Q"):
+        if op in ("W", "W*"):
+            if pending_clip:
+                raise _CannotCount("ambiguous repeated clipping instruction")
+            pending_clip = True
+        elif op in _PATH_ENDS:
+            pending_clip = False
+        elif op in ("q", "Q"):
             depth += 1 if op == "q" else -1
             if depth < 0:
                 raise _CannotCount("Q without a saved graphics state")
@@ -3488,6 +3500,8 @@ def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
         raise _CannotCount(fault)
     if caught:
         raise _CannotCount(str(caught[0].message))
+    if pending_clip:
+        raise _CannotCount("unfinished clipping instruction")
     if scopes:
         raise _CannotCount(f"missing {scopes[-1]} at end of page")
     if end != [0] or len(spans) != len(images):

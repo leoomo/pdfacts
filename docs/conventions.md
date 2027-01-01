@@ -4682,7 +4682,10 @@ The writer reads a page's original streams as one sequence. It counts
 top-level graphics state saves (`q`) and restores (`Q`) without counting
 those inside form XObjects. An uncertain walk or a restore without a
 save prevents placement. Inline image headers, data spans and endings
-must agree. An unmatched marked-content, text or compatibility delimiter
+must agree. A clipping instruction (`W` or `W*`) must end with a path
+painting or ending operator before another clip or the end of the page.
+A restore, scope ending or stream boundary does not complete it.
+An unmatched marked-content, text or compatibility delimiter
 also prevents placement. The writer puts a new `q` stream before the
 original streams. If `d` saves remain open, the last stream restores
 `d + 1` states, ends any pending path and draws the overlays. An inherited
