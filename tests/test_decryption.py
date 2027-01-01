@@ -1485,7 +1485,7 @@ def test_what_the_checks_read_of_the_backend():
     """Each structure the backend gives for the fields, and what of it the
     checks compare: a new attribute has to be taken, or left out here."""
     compared = {
-        FieldTree: {"nodes", "roots", "invalid", "cut"},
+        FieldTree: {"nodes", "roots", "invalid", "cut", "kids_loop"},
         FieldNode: {"entry", "kids", "parent", "parent_matches", "reached_twice"},
         FieldEntry: {
             "object_number",
