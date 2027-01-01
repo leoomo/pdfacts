@@ -398,6 +398,17 @@ class _WalkScope:
         self.raw_objs = None
 
 
+class StringScan(NamedTuple):
+    """Complete, overlong (the byte length), or indeterminate."""
+
+    complete: bool
+    overlong: int | None = None
+
+
+_COMPLETE = StringScan(True)
+_INDETERMINATE = StringScan(False)
+
+
 class QpdfDocument:
     """A document opened by QPDF with recovery switched off: an ObjectReader, an
     AppearanceReader, a StructureReader and an ActiveContentReader.
@@ -495,6 +506,7 @@ class QpdfDocument:
         self._colour_view = _QuietView(data, password)
         # A hint to inspect a PDFium page, never a source of facts (#344).
         # Its warnings cannot decide the result or spend later pages' views.
+        self._string_checks = _QuietView(data, password)
         self._font_hints = _QuietView(data, password, lambda _: False)
         # One more for the annotations, so that neither spends the views of the
         # other. A name QPDF warns of and keeps is no reason to doubt a value,
@@ -1634,23 +1646,30 @@ class QpdfDocument:
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written form")
 
-    def long_text_string(self, index: int) -> int | None:
-        """Length of a shown string beyond PDFium's per-string limit, if seen."""
-        if index >= len(self._pages):
-            return None
+    def long_text_string(
+        self, index: int, *, max_bytes: int | None = None, max_forms: int | None = None
+    ) -> StringScan:
+        """Check only pages with a verified position in the page tree."""
+        if not self._pages_as_written or index >= len(self._pages):
+            return _INDETERMINATE
 
         def scan(view):
             page = view.get_object(self._pages[index])
             resources = _inherited(page, "/Resources")
             context = _Context(resources, ("page",), resources, ("page",))
-            joined = _ParsedStreams(self._compressed())
+            joined = _ParsedStreams(self._compressed(), max_bytes=max_bytes, max_forms=max_forms)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                return _long_text_string(joined._page_content(page), context)
+                try:
+                    if max_bytes is not None:
+                        joined._page_content_bytes(page)
+                    return _long_text_string(joined._page_content(page), context, joined)
+                except (_CannotCount, _ByteWalkStop):
+                    return _INDETERMINATE
 
         with _translated():
-            result = self._font_hints.read(("string", index), scan)
-            return result if isinstance(result, int) else None
+            result = self._string_checks.read((index, max_bytes, max_forms), scan)
+            return result if isinstance(result, StringScan) else _INDETERMINATE
 
     def suspect_font(self, index: int) -> bool:
         """A cheap reason to ask PDFium for *its* page. No stream data here.
@@ -2679,6 +2698,7 @@ class QpdfDocument:
                     self._unwalked,
                     self._quiet_view,
                     self._colour_view,
+                    self._string_checks,
                     self._font_hints,
                     self._annotation_view,
                     *self._text_unclosed,
@@ -2699,6 +2719,7 @@ class QpdfDocument:
             self._fonts.clear()
             self._quiet_view.forget()
             self._colour_view.forget()
+            self._string_checks.forget()
             self._font_hints.forget()
             self._annotation_view.forget()
             self._dup_rules_cache = None
@@ -12695,6 +12716,7 @@ class _ContentParser(pikepdf.StreamParser):
 
     __slots__ = (
         "_read",
+        "last_span",
         "_source",
         "_data",
         "_ops_map",
@@ -12733,6 +12755,7 @@ class _ContentParser(pikepdf.StreamParser):
         source=None,
     ) -> None:
         super().__init__()
+        self.last_span = None
         self._read = read
         self._image = image
         # The operands since a BI, while no other operator has come; and
@@ -12899,6 +12922,8 @@ class _ContentParser(pikepdf.StreamParser):
                 self.fault = _HIDDEN_BY_OPERAND
                 self._stopped = True
                 return
+        if self.last_span is not None:
+            self.last_span[:] = [offset, offset + length]
         self._count += 1
         if length > _PDFIUM_NAME and kind == _NAME:
             self._long = True
@@ -12943,6 +12968,7 @@ def _parse_content(
     read,
     ops_map=None,
     *,
+    last_span: list[int] | None = None,
     strict: bool = False,
     replay_operands: bool = False,
     image=None,
@@ -12951,7 +12977,8 @@ def _parse_content(
     long_flag: list[bool] | None = None,
     lookups: frozenset[str] = frozenset(),
 ) -> str | None:
-    """Read `owner` to its end with _ContentParser, then raise what `read`
+    """With `last_span`, retain the last operand’s source bounds for `read`.
+    Read `owner` to its end with _ContentParser, then raise what `read`
     or `image` raised, if either did. A failure of the read itself comes first. Gives
     the parser's `fault`. With `inline` given, each inline image is also added
     to it as (offset of its BI token, offset of its data, length of data).
@@ -12984,6 +13011,7 @@ def _parse_content(
     # for a stream that is neither a page's nor a form, as the joined content of
     # a page or a Type 3 procedure is. pikepdf is pinned exactly, and a test
     # guards this.
+    parser.last_span = last_span
     raised = None
     before = qpdf_limit_errors()
     try:
@@ -14758,45 +14786,102 @@ _COLOUR_OPERATORS = frozenset(("cs", "CS", "scn", "SCN"))
 _TEXT_OPS_MAP = {k.encode("ascii"): k for k in (*_TEXT_OPERATORS, "gs", *_COLOUR_OPERATORS)}
 
 
-def _long_text_string(owner, context: _Context) -> int | None:
-    """Check decoded operands, independently of whether we understand the font.
+def _shown_size(data: bytes, start: int, end: int) -> int:
+    """PDFium retains raw CR and LF separately. A backslash continuation
+    contributes nothing, and an escape or up to three octal digits one byte.
+    Parentheses inside the outer pair count like ordinary string data."""
+    if data[start] == 60:
+        return (sum(c in b"0123456789abcdefABCDEF" for c in data[start + 1 : end - 1]) + 1) // 2
+    pos = start + 1
+    size = 0
+    while pos < end - 1:
+        ch = data[pos]
+        pos += 1
+        if ch == 92:
+            ch = data[pos]
+            pos += 1
+            if ch in b"\r\n":
+                if ch == 13 and data[pos : pos + 1] == b"\n":
+                    pos += 1
+                continue
+            if ch in b"01234567":
+                for _ in range(2):
+                    if pos >= end - 1 or data[pos] not in b"01234567":
+                        break
+                    pos += 1
+        size += 1
+    return size
 
-    A form can be drawn repeatedly. Visit it once per resource context,
-    breadth first so the first visit has the most depth left.
-    """
+
+def _long_text_string(owner, context: _Context, joined: _ParsedStreams) -> StringScan:
+    """Visit forms breadth first, once per resource context."""
     pending = [(owner, context, 0)]
     seen = set()
     length = None
+    span = []
     ops = {op: _TEXT_OPS_MAP[op] for op in (b"Tj", b"TJ", b"'", b'"', b"Do")}
 
     def read(op, operands, count):
         nonlocal length
-        if length is not None or not operands or op is None:
+        if op is None or length is not None:
             return
+        if not operands or not _operands_groupable(operands):
+            raise _CannotCount("unresolved text or form operand")
         last = operands[-1]
         if op == "Do":
             if depth >= _FORM_DEPTH or not isinstance(last, pikepdf.Name):
-                return
-            form, _ = current.lookup("/XObject", last)
+                raise _CannotCount("unresolved Do")
+            name = _content_name(last)
+            start, end = span
+            if end - start > _PDFIUM_NAME:
+                # PDFium cuts the written token before decoding #xx (#291).
+                raw = data[start : start + _PDFIUM_NAME]
+                if not raw.startswith(b"/") or re.search(rb"#(?![0-9A-Fa-f]{2})", raw):
+                    raise _CannotCount("ambiguous truncated form name")
+                name = _content_name(_name_of(b"/" + _qpdf_name(raw[1:])))
+            form, _ = current.lookup("/XObject", name)
+            _read_otherwise(form, joined._compressed)
             if isinstance(form, pikepdf.Stream) and _subtype_is(form.get("/Subtype"), b"Form"):
                 inner = current.drawing(form)
                 key = (form.objgen, inner.key)
                 if key not in seen:
+                    if joined._max_bytes is not None:
+                        joined._add_forms(1)
+                        joined._spend(joined._own_bytes(form))
                     seen.add(key)
                     pending.append((form, inner, depth + 1))
             return
-        items = last if op == "TJ" and isinstance(last, pikepdf.Array) else (last,)
-        for item in items:
-            if isinstance(item, pikepdf.String) and (size := len(bytes(item))) > 32767:
-                length = size
-                return
+        start, end = span
+        if end - start <= 32767:
+            return
+        for _, left, right in _syntax_tokens(data, start, end):
+            if right - left > 32767 and data[left] in b"(<":
+                size = _shown_size(data, left, right)
+                if size > 32767:
+                    length = size
+                    return
 
     for step in pending:
         stream, current, depth = step
-        _parse_content(stream, read, ops, strict=True)
+        data = stream.read_bytes()
+        # Even a parser stopping early cannot hide a long string here.
+        if len(data) <= 32767 and b"Do" not in data:
+            continue
+        images = []
+        ending = []
+        fault = _parse_content(
+            joined._as_pdfium_reads(stream, data),
+            read,
+            ops,
+            last_span=span,
+            image=lambda *args, target=images: target.append(args),
+            end_state=ending,
+        )
+        if fault or ending != [0] or _images_unsure(data, images):
+            return _INDETERMINATE
         if length is not None:
-            return length
-    return None
+            return StringScan(False, length)
+    return _COMPLETE
 
 
 def _read_text(

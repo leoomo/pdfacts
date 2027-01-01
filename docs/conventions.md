@@ -123,15 +123,25 @@ content count against `max_items_per_page`, white space among them; above
 the limit the page is refused, and no more characters are read than the
 limit and one, though PDFium has made the whole text page by then. PDFium loads
 the page after the pre-load limits are checked. Where QPDF's values for the
-input are unknown, V1 still reads PDFium's text ("Object identity").
+input are unknown, V1 can still read PDFium's text ("Object identity")
+if the string check below succeeds.
 
-Where a text-showing operand contains a string longer than 32,767 bytes,
-V1 gives `Unknown(unreadable)` for the page's glyphs, words and lines.
-PDFium can stop at that length without a warning. A separate QPDF token
-read checks the byte length after PDF string decoding, including in drawn
-forms. Each string in a `TJ` array counts separately. Where the content
-reader can count the codes, exceeding `max_items_per_page` still raises
-`LimitExceededError` before that unknown answer.
+PDFium can stop at 32,767 bytes of a shown string without a warning.
+V1 checks strings in page content and drawn forms, each entry of a
+`TJ` array separately. It counts bytes as PDFium consumes them. In a
+literal string raw CR LF counts as two bytes, an escaped line ending as
+none and an octal escape as one. A string of exactly 32,767 bytes passes.
+
+If a shown string exceeds that length, or neither a check of the original
+page nor a bounded check of the page selected by PDFium can establish
+completeness, V1 gives `Unknown(unreadable)` for the page's glyphs, words
+and lines (maintainer consent, 2027-01-01, #690). An incomplete token
+walk can leave the result undecided, as can an unavailable page copy.
+The fallback collects at most 8 MiB of the single-page export and checks
+at most 8 MiB of decoded page and form content, counting each form
+once per resource context, subject to any smaller configured budget. Where the original content
+reader can count the codes of an overlong string, exceeding
+`max_items_per_page` still raises `LimitExceededError` first.
 
 Where a text object of the page, including one in a form, demonstrably uses
 an embedded TrueType program under a contradictory font subtype, V1 gives
@@ -180,7 +190,7 @@ codes as shown (measured, PDFium 161.0.8216.0):
 | shows several spaces one after another on a line, the first where the glyph before it ends | one glyph, of the first |
 | sets a space apart from the end of the glyph before it: in Helvetica by 0.15 of the size, not by 0.12 | no glyph for that space, and one word where the step from the glyph before it to the one after it is less than 0.15 of the size |
 | shows a ligature that `/ToUnicode` maps to one character | for some, U+FB01 among them, the letters: `fi` |
-| selects a font with `/Tf` that the resources do not hold (for example `/Absent 14 Tf`) | PDFium draws the text with its fallback font at the size `/Tf` gives: a glyph of text `A` at size 14 with render mode 0, known, with no warning. `V2` and `V3` give the page's text unknown, `invalid-in-file` (`Tf names a font the resources do not hold`). V1 cannot report this limit from pdfacts's own reading because V1 reads through PDFium alone and pdfacts does not read V1's content operands |
+| selects a font with `/Tf` that the resources do not hold (for example `/Absent 14 Tf`) | PDFium draws the text with its fallback font at the size `/Tf` gives: a glyph of text `A` at size 14 with render mode 0, known, with no warning. `V2` and `V3` give the page's text unknown, `invalid-in-file` (`Tf names a font the resources do not hold`). V1 uses PDFium's choice of font and does not validate the resource named by `Tf` |
 | sets an integer `Tr` outside 0 to 7 (for example `19 Tr` after `3 Tr`) | PDFium passes over the setting without a word: glyphs shown after it keep PDFium's previous render mode (`3` after `3 Tr`, or `0` where none was set), known, with no warning. `V2` and `V3` give `render mode` of those glyphs unknown, `invalid-in-file` (`Tr sets a render mode ISO 32000-1 does not allow`) |
 | writes a `Tr` operand that is not an integer (for example `(3) Tr` after `3 Tr`) | PDFium sets its render mode back to 0 without a word: a glyph after `(3) Tr` has render mode `0` in `V1` even after `3 Tr`, known, with no warning. `V2` and `V3` give the page's text unknown, `invalid-in-file` (`Tr with operands ISO 32000-1 does not allow`) |
 

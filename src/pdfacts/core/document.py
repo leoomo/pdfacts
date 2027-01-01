@@ -56,7 +56,12 @@ from pdfacts.backends.protocols import (
     TextStyle,
     WalkedPath,
 )
-from pdfacts.backends.qpdf import QpdfDocument, contradictory_font, revision_part_follows
+from pdfacts.backends.qpdf import (
+    QpdfDocument,
+    StringScan,
+    contradictory_font,
+    revision_part_follows,
+)
 from pdfacts.backends.truetype import read_font
 from pdfacts.core import runtime
 from pdfacts.core.bitmap import Bitmap, PixelFormat, checked_scale
@@ -253,6 +258,7 @@ class FeatureAccess:
         max_items_per_page: int | None,
         check_forms: Callable[[int], None],
         font_conflict: Callable[[int], str | None],
+        string_scan: Callable[[PageRef], StringScan],
     ) -> None:
         self._qpdf = qpdf
         self._pdfium = pdfium
@@ -261,6 +267,7 @@ class FeatureAccess:
         # Document._check_forms: what PDFium would parse, before it loads a page.
         self._check_forms = check_forms
         self._font_conflict = font_conflict
+        self._string_scan = string_scan
         self._closed = False
 
     @property
@@ -440,14 +447,9 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.page_text(index, cap))
 
-    def long_text_string(self, index: int) -> int | None:
-        """Positive evidence only, as for the V1 font check."""
-        if self._closed:
-            raise ClosedError()
-        if self._qpdf is not None:
-            with suppress(EngineFailure):
-                return self._qpdf.long_text_string(index)
-        return None
+    def long_text_string(self, ref: PageRef) -> StringScan:
+        self._pdfium_ready()
+        return self._string_scan(ref)
 
     def font_conflict(self, index: int) -> str | None:
         """A confirmed conflict on the page just read for V1, if any."""
@@ -724,6 +726,7 @@ class Document(_InThisProcess):
                 self._max_items_per_page,
                 self._check_forms,
                 self._font_conflict,
+                self._string_scan,
             )
             # The wait for the lock may have taken this thread past the deadline.
             self._deadline()
@@ -811,6 +814,49 @@ class Document(_InThisProcess):
             if detail := self._font_conflict(index):
                 raise EngineError(engine="pdfium", detail=detail)
             return _pdfium_call(lambda: self._pdfium.render(index, scale=scale, crop=crop, rgb=rgb))
+
+    def _string_scan(self, ref: PageRef) -> StringScan:
+        """Use the verified page or check a bounded copy of PDFium's selection."""
+        index = ref.page_index
+        self._deadline()
+        original = self._qpdf
+        if original is not None and isinstance(ref.object_number, int):
+            result = _qpdf_call(lambda: original.long_text_string(index))
+            self._deadline()
+            if result.complete or result.overlong is not None:
+                return result
+        try:
+            data = self._pdfium.selected_page(index)
+        except EngineFailure as failure:
+            if failure.kind is FailureKind.FORMAT:
+                return StringScan(False)
+            error = EngineError(engine="pdfium", detail=failure.detail)
+        else:
+            error = None
+        if error is not None:
+            raise error
+        self._deadline()
+        if data is None:
+            return StringScan(False)
+        try:
+            copy = QpdfDocument.open(data, None)
+            try:
+                bound = self._max_content_bytes_per_page
+                self._deadline()
+                result = copy.long_text_string(
+                    0,
+                    max_forms=self._max_forms_per_page,
+                    max_bytes=min(8 * 1024 * 1024, bound) if bound is not None else 8 * 1024 * 1024,
+                )
+                self._deadline()
+                return result
+            finally:
+                copy.close()
+        except EngineFailure as failure:
+            if failure.kind is FailureKind.FORMAT:
+                return StringScan(False)
+            error = EngineError(engine="qpdf", detail=failure.detail)
+        raise error
 
     def _font_conflict(self, index: int) -> str | None:
         """With the engine held and the page's pre-load limits checked.

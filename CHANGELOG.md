@@ -8,8 +8,9 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Fixed
 
-- V1 reports unreadable page text when a shown string exceeds 32,767
-  bytes and PDFium may omit its tail. V2 and V3 are unchanged (#690).
+- V1 reports unreadable page text if a shown string exceeds 32,767 bytes
+  as PDFium consumes them or if the original and bounded selected-page
+  checks cannot establish completeness. V2 and V3 are unchanged (#690).
 - When counting forms or decoded content bytes before loading a page,
   check the annotation count against `max_items_per_page` before reading
   entries and poll the deadline during the walk (#692).

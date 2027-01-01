@@ -113,3 +113,45 @@ def test_unavailable_selected_copy(monkeypatch):
 
     monkeypatch.setattr(pdfium, "_bounded_copy", lambda copy: None)
     refused(b"x" * 1024 + page(b"(AB) Tj"))
+
+
+def test_real_engine_error_is_not_a_completed_scan(monkeypatch):
+    from pdfacts.backends.protocols import EngineFailure, FailureKind
+    from pdfacts.backends.qpdf import QpdfDocument
+
+    def fail(self, index):
+        raise EngineFailure(FailureKind.OTHER, "scan failed")
+
+    monkeypatch.setattr(QpdfDocument, "long_text_string", fail)
+    with p.open(page(b"(AB) Tj")) as doc:
+        with pytest.raises(p.EngineError, match="scan failed"):
+            p.glyphs(doc, 0)
+
+
+def test_selected_copy_deadline(monkeypatch, clock):
+    from pdfacts.backends.pdfium import PdfiumDocument
+
+    now = [0.0]
+    clock(lambda: now[0])
+    original = PdfiumDocument.selected_page
+
+    def slow(self, index):
+        data = original(self, index)
+        now[0] = 2.0
+        return data
+
+    monkeypatch.setattr(PdfiumDocument, "selected_page", slow)
+    with p.open(b"x" * 1024 + page(b"(AB) Tj"), limits=p.Limits(deadline_seconds=1)) as doc:
+        with pytest.raises(p.LimitExceededError) as error:
+            p.words(doc, 0)
+        assert error.value.limit == "deadline_seconds"
+
+
+def test_spent_original_scan_uses_selected_copy():
+    with p.open(page(b"(" + b"A" * 32768 + b") Tj")) as doc:
+        scan = doc._qpdf._string_checks
+        scan.openings = scan.BOUND
+        answer = p.glyphs(doc, 0)
+        assert isinstance(answer, p.Unknown)
+        assert answer.reason == p.UnknownReason.UNREADABLE
+        assert "32768" in answer.detail
