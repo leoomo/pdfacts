@@ -101,6 +101,8 @@ def document(data: bytes) -> None:
 
 def edit(data: bytes) -> None:
     session = pdfacts.EditSession(data, password=None)
+    mark = pdfacts.PlaceMark(0, pdfacts.Rect(0, 0, 20, 20), pdfacts.MarkKind.CHECK)
+    assert_type(pdfacts.EditSession(data).add(mark), pdfacts.EditSession)
     assert_type(session.add(pdfacts.Rewrite()), pdfacts.EditSession)
     assert_type(session.add(pdfacts.Decrypt()), pdfacts.EditSession)
     edited = session.apply(limits=pdfacts.Limits())

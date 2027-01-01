@@ -385,6 +385,16 @@ class Flattened:
     normalized: tuple[AppearanceBinding, ...] = ()
 
 
+class PageWriter(Protocol):
+    """A full rewrite and a fingerprint of the expected page contents and resources."""
+
+    incremental_save: bool
+
+    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]: ...
+
+    def page_signature(self, placed: frozenset[int]) -> bytes: ...
+
+
 class FormWriter(Protocol):
     """Write all changes together. Check the links and declarations in each file."""
 

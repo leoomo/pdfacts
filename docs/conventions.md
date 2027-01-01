@@ -1890,6 +1890,7 @@ and are readable under the same names.
 | `NotEncryptedError` | `PdfactsError` | - | `decrypt()` was given a file both engines read as not encrypted |
 | `DecryptionFailedError` | `PdfactsError` | `detail` | `decrypt()` refused the file, or its result failed a check |
 | `FillFailedError` | `PdfactsError` | `detail` | a field fill is refused or fails verification |
+| `OverlayFailedError` | `PdfactsError` | `detail` | page placement is refused or fails verification |
 | `FlattenFailedError` | `PdfactsError` | `detail` | form flattening is refused or fails verification |
 | `UnsupportedError` | `PdfactsError` | `capability` | a feature was asked for that this version does not have; every capability of this version is available, so it does not occur |
 | `ClosedError` | `PdfactsError` | - | a document or page was used after it was closed |
@@ -1921,6 +1922,11 @@ In 0.4.0, `add()` also accepts `Fill` and
   [radio groups](#filling-radio-buttons) and [choices](#filling-combo-boxes-and-lists)
   together. In a session without `FlattenForms`, combining a fill with
   `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
+
+From 1.1, the two session rows below describe calls without marks.
+`add()` also accepts `PlaceMark`. After input classification, a mark
+selects [placement](#placing-content) before any form operation.
+Mixing the two raises `OverlayFailedError`.
 
 What each entry raises (measured, 2026-10-06):
 
@@ -2123,6 +2129,9 @@ operation types immediately. `apply(*, limits=None)` validates the password
 and limits, then checks for empty input, excess input bytes and a missing
 PDF header, in that order. This classification precedes conflict checks
 and does not require opening the document.
+
+The next paragraphs cover sessions containing only `Rewrite`, `Decrypt`,
+`Fill` and `FlattenForms`. For marks see [Placing content](#placing-content).
 
 For all four operations, neither the order of the operations nor naming
 one twice changes the result. Conflicting requests fail in either order.
@@ -4612,6 +4621,52 @@ Keep the index through widget replacement. On reopening, verify its
 ownership and targets against the planned structure after renumbering.
 No identifier bytes enter the receipt. The default, strict and compatible
 rules are unchanged.
+
+## Placing content
+
+`PlaceMark(page_index, rect, kind, *, colour=DeviceColour((0.0,)))`
+draws on a page, whether or not it has form fields. Give a zero-based
+integer page index, a positive-width, positive-height `Rect` in user
+space and a `MarkKind`. The whole rectangle must fit in the page's
+`visible_box`. Marks turn with the page on display. The colour is device
+grey, RGB or CMYK. A transparent colour or zero dimension raises
+`ValueError` at construction. Wrong argument types, including a boolean
+page index, raise `TypeError`.
+
+Measure each pair from the lower left corner as fractions of width and
+height. Let `s` be the shorter side.
+
+- `CHECK` runs from (0.15, 0.55) through (0.40, 0.25) to (0.85, 0.80).
+- `CROSS` runs from (0.15, 0.15) to (0.85, 0.85) and from
+  (0.15, 0.85) to (0.85, 0.15).
+- `FILL` fills the rectangle inset by 0.15 times `s` on all four sides.
+
+Both stroked marks use round caps and joins and a width of 0.12 times
+`s`. A session paints each mark in the order added, including repetitions,
+above the original page content. Viewers draw annotations, including
+widgets, above that content. Placing a mark does not change a field value.
+
+Use marks alone in an `EditSession`, on as many pages as needed. Chain
+sessions on the saved bytes for other operations. Opening, reading and
+limit errors still apply. After input classification, `apply()` raises
+`OverlayFailedError` for a mixed session, a page or rectangle out of
+range, signed or encrypted input, or a write it cannot verify.
+
+The writer reads a page's original streams as one sequence. It counts
+top-level graphics state saves (`q`) and restores (`Q`) without counting
+those inside form XObjects. An uncertain walk or a restore without a
+save prevents placement. The writer puts a new `q` stream before the
+original streams. If `d` saves remain open, the last stream restores
+`d + 1` states, ends any pending path and draws the marks. An inherited
+resource dictionary is copied onto the marked page.
+
+The session reopens the full rewrite. It checks the page count, every
+page's content and resources, including the original stored stream bytes
+in order, and the added streams. On marked pages it checks the original
+paths and each new path's geometry through `paths()`. Annotation paths
+follow the new paths. Verification compares resource graphs across object
+renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
+nodes and depth 32). A failed check returns no file.
 
 ## Decryption
 

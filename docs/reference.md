@@ -1954,7 +1954,9 @@ Operations on one file, applied and checked when apply() is called.
 `Rewrite` is what recover() does and `Decrypt` what decrypt() does: the
 session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
-rebuilds it first. The order of the operations changes nothing.
+rebuilds it first. The order of Rewrite and Decrypt changes nothing.
+
+Use PlaceMark operations together in their own session, in painting order.
 
 One or more `Fill` operations set checkboxes, radio groups, plain
 text, combo boxes and list boxes in one verified rewrite of an
@@ -1965,10 +1967,12 @@ paint the selected appearances into ordinary page content.
 #### EditSession.add
 
 ```python
-EditSession.add(operation: Rewrite | Decrypt | Fill | FlattenForms) -> EditSession
+EditSession.add(
+    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark,
+) -> EditSession
 ```
 
-One more operation; the order in which they are added changes nothing.
+One more operation; marks are painted in the order added.
 
 #### EditSession.apply
 
@@ -1989,6 +1993,9 @@ including combining Fill with Rewrite or Decrypt. See
 docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling multiline text", "Filling radio buttons" and
 "Filling combo boxes and lists".
+
+For `PlaceMark`, a mixed session, unsupported input or failed
+verification raises OverlayFailedError.
 
 For `FlattenForms`, opening, reading and limit errors still apply.
 Identical modes collapse. Raises FlattenFailedError on conflicting
@@ -2060,6 +2067,39 @@ Set one AcroForm button, plain text field, combo box or list in an EditSession.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
+
+### PlaceMark
+
+```python
+class PlaceMark:
+    page_index: int
+    rect: Rect
+    kind: MarkKind
+    _: KW_ONLY
+    colour: DeviceColour = DeviceColour(components=(0.0,))
+```
+
+Paint a mark above page content, below annotations.
+
+- `page_index`: Page from zero.
+- `rect`: A positive area in user space inside the visible box.
+- `kind`: The shape to draw.
+- `colour`: Opaque device grey, RGB or CMYK. Defaults to black.
+
+### MarkKind
+
+```python
+class MarkKind(StrEnum):
+    CHECK = "check"
+    CROSS = "cross"
+    FILL = "fill"
+```
+
+The shape painted by PlaceMark.
+
+- `CHECK`: A two-stroke tick with a round join.
+- `CROSS`: Two diagonals.
+- `FILL`: An inset solid rectangle.
 
 ### FlattenForms
 
@@ -2567,6 +2607,17 @@ class FillFailedError(PdfactsError):
 The session cannot safely fill the requested fields or verify its result.
 
 - `detail`: What prevented the fill, for people.
+
+### OverlayFailedError
+
+```python
+class OverlayFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot place content or verify the written pages.
+
+- `detail`: What prevented the placement, for people.
 
 ### FlattenFailedError
 

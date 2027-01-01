@@ -4,6 +4,15 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface may change in ways that break callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `PlaceMark` paints a check, cross or inset rectangle in user space
+  (#703). An edit session accepts marks in drawing order across pages,
+  checks the rewritten copy and raises `OverlayFailedError` for a mixed
+  session or an unverifiable placement. Choose the shape with `MarkKind`.
+
 ## 0.8.0 (2027-01-01)
 
 This release upgrades pikepdf and fixes four cases where reading a PDF

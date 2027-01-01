@@ -32,6 +32,7 @@ FEATURE_PACKAGES = {
     "graphics",
     "annotations",
     "forms",
+    "overlay",
     "inspection",
     "edit",
     "render",

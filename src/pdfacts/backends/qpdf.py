@@ -1288,6 +1288,65 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
+    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]:
+        """Bracket original streams without modifying shared arrays or streams."""
+        with self._own_view() as pdf, pikepdf.Pdf.new() as scratch:
+            if pdf.is_encrypted or _lost_encryption(pdf):
+                raise EngineFailure(FailureKind.FORMAT, "the input is encrypted")
+            form = pdf.Root.get("/AcroForm")
+            _check_signatures(pdf, form if isinstance(form, pikepdf.Dictionary) else {})
+            compressed = self._compressed()
+            raw = _RawObjects(pdf, self._data, compressed)
+            raw.precheck_objstm_containers()
+            signature = _FormResources("page")
+            for index, item in enumerate(pdf.pages):
+                page = item.obj
+                if index not in additions:
+                    _record_page(signature, page, False)
+                    continue
+                try:
+                    depth = _overlay_depth(pdf, page, compressed, raw, scratch)
+                except _WALK_REFUSAL_ERRORS as exc:
+                    raise EngineFailure(
+                        FailureKind.FORMAT, f"uncertain content walk on page {index}: {exc}"
+                    ) from exc
+                original = page.get("/Contents")
+                parts = (
+                    [original]
+                    if isinstance(original, pikepdf.Stream)
+                    else ([] if original is None else list(original))
+                )
+                # Start with a newline so a trailing comment ends. The current
+                # path is not part of the graphics state restored by Q.
+                suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + additions[index]
+                contents = pikepdf.Array([pdf.make_stream(b"q\n"), *parts, pdf.make_stream(suffix)])
+                resources, owner = _resources_of(page)
+                if resources is None:
+                    resources = pikepdf.Dictionary()
+                if not isinstance(resources, pikepdf.Dictionary):
+                    raise EngineFailure(FailureKind.FORMAT, "invalid page resources")
+                signature.add(contents)
+                signature.add(pikepdf.Dictionary(resources))
+                page.Contents = contents
+                if owner is not page or "/Resources" not in page:
+                    page.Resources = pikepdf.Dictionary(resources)
+            written = io.BytesIO()
+            _write_preserving_streams(pdf, written)
+            if notices := pdf.get_warnings() + scratch.get_warnings():
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"uncertain content walk or save: {notices[0]}"
+                )
+            return written.getvalue(), signature.digest.digest()
+
+    def page_signature(self, placed: frozenset[int]) -> bytes:
+        with self._own_view() as pdf:
+            signature = _FormResources("page")
+            for index, item in enumerate(pdf.pages):
+                _record_page(signature, item.obj, index in placed)
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written pages")
+            return signature.digest.digest()
+
     # FormWriter. A new private view keeps mutations and save-time
     # warnings out of the reader, even if a later check fails.
     incremental_save = False
@@ -1617,13 +1676,7 @@ class QpdfDocument:
             written = io.BytesIO()
             # Keep existing streams encoded as supplied, including the two
             # appearances. Leave XMP alone, as in rewrite_decrypted.
-            pdf._save(
-                written,
-                deterministic_id=True,
-                fix_metadata_version=False,
-                compress_streams=False,
-                stream_decode_level=pikepdf.StreamDecodeLevel.none,
-            )
+            _write_preserving_streams(pdf, written)
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned while filling the form")
             return written.getvalue()
@@ -3050,6 +3103,16 @@ def _opening_obstacle(obj):
     return None
 
 
+def _write_preserving_streams(pdf: pikepdf.Pdf, written: io.BytesIO) -> None:
+    pdf._save(
+        written,
+        deterministic_id=True,
+        fix_metadata_version=False,
+        compress_streams=False,
+        stream_decode_level=pikepdf.StreamDecodeLevel.none,
+    )
+
+
 def _check_form_write(
     pdf: pikepdf.Pdf, *, tags: set[str] | None = None, local_view: bool = False
 ) -> None:
@@ -3067,6 +3130,11 @@ def _check_form_write(
         raise EngineFailure(FailureKind.FORMAT, "XFA forms cannot be filled")
     if form.get("/NeedAppearances", False) is not False:
         raise EngineFailure(FailureKind.FORMAT, "the form requests /NeedAppearances")
+    _check_signatures(pdf, form, tags=tags, local_view=local_view)
+
+
+def _check_signatures(pdf, form, *, tags=None, local_view=False):
+    """Refuse signatures even outside /Fields, including direct dictionaries."""
     signed = "a full rewrite cannot preserve a signature"
     if "/Perms" in pdf.Root or _integer(form.get("/SigFlags", 0)) != 0:
         raise EngineFailure(FailureKind.FORMAT, signed)
@@ -3114,7 +3182,7 @@ def _button_entries(field, widgets, change: ButtonChange):
 
 
 class _FormResources:
-    """Compare the original and saved appearance graphs across object renumbering.
+    """Compare page or appearance graphs across object renumbering.
 
     The decoded pairs are checked by the form reader. Also cover nested
     resources, stored streams, the /Kids permutation and exact export bytes.
@@ -3219,6 +3287,59 @@ class _FormResources:
             self._bytes(b"V", str(obj).encode())
         else:
             raise EngineFailure(FailureKind.FORMAT, f"unsupported {self.kind} resource")
+
+
+def _record_page(signature: _FormResources, page, placed: bool) -> None:
+    signature.add(page.get("/Contents"))
+    resources = _resources_of(page)[0]
+    if placed:
+        if "/Resources" not in page or not isinstance(resources, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, "missing local page resources")
+        # A local copy can replace an indirect dictionary. Compare its
+        # entries, including the graph of indirect objects below them.
+        resources = pikepdf.Dictionary(resources)
+    signature.add(resources)
+
+
+def _overlay_depth(pdf, page, compressed, raw, scratch) -> int:
+    """Only top-level saves survive a Do. Treat /Contents as one program."""
+    _check_written_contents(raw.dict_at(page.objgen), page, raw)
+    owner = _page_content_for_walk(page, compressed, scratch, raw)
+    if owner is None:
+        raise _CannotCount("unreadable /Contents")
+    depth = 0
+
+    def read(op, operands, count):
+        nonlocal depth
+        if op in ("q", "Q"):
+            if count:
+                raise _CannotCount(f"unexpected operands for {op}")
+            depth += 1 if op == "q" else -1
+            if depth < 0:
+                raise _CannotCount("Q without a saved graphics state")
+
+    images: list[tuple[int, int, int]] = []
+    end: list[int] = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fault = _parse_content(
+            owner,
+            read,
+            {b"q": "q", b"Q": "Q"},
+            strict=True,
+            replay_operands=True,
+            inline=images,
+            end_state=end,
+        )
+    if fault:
+        raise _CannotCount(fault)
+    if caught:
+        raise _CannotCount(str(caught[0].message))
+    if end != [0]:
+        raise _CannotCount("unfinished inline image")
+    if not _read_alike(pdf, page.objgen, [(start, length) for _, start, length in images]):
+        raise _CannotCount("ambiguous token or image boundary")
+    return depth
 
 
 def _opening_check(condition, reason=""):

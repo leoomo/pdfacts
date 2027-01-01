@@ -46,6 +46,7 @@ from pdfacts.backends.protocols import (
     PageAnnotations,
     PageObject,
     PageText,
+    PageWriter,
     Painted,
     PathOperandFinding,
     QuietAnnotation,
@@ -76,6 +77,7 @@ from pdfacts.core.errors import (
     LimitExceededError,
     LimitUncheckedError,
     NotPdfError,
+    OverlayFailedError,
     PasswordRequiredError,
 )
 from pdfacts.core.geometry import Matrix, PageGeometry, Rect
@@ -298,6 +300,25 @@ class FeatureAccess:
     def lost_encryption(self) -> bool:
         """Whether QPDF finds an encryption dictionary where it reads no encryption."""
         return _qpdf_call(self._qpdf_ready().lost_encryption)
+
+    def _page_writer(self) -> PageWriter:
+        if (why := self.qpdf_unknown) is not None:
+            raise OverlayFailedError(detail=why.detail)
+        return self._qpdf_ready()
+
+    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, bytes]:
+        writer = self._page_writer()
+        return _translated(
+            lambda: writer.write_pages(additions),
+            lambda failure: OverlayFailedError(detail=failure.detail),
+        )
+
+    def page_signature(self, placed: frozenset[int]) -> bytes:
+        writer = self._page_writer()
+        return _translated(
+            lambda: writer.page_signature(placed),
+            lambda failure: OverlayFailedError(detail=failure.detail),
+        )
 
     def write_flattened(self, pages: tuple[FlatPage, ...], mode: str) -> Flattened:
         writer: FormWriter = self._qpdf_ready()

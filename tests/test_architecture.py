@@ -81,6 +81,11 @@ def test_engine_owners_may_import_their_engine(tmp_path):
         ),
         (
             "core/document.py",
+            "from pdfacts.overlay import PlaceMark\n",
+            ("core-isolation", "core/document.py", "pdfacts.overlay"),
+        ),
+        (
+            "core/document.py",
             "from ..forms import model\n",
             ("core-isolation", "core/document.py", "pdfacts.forms"),
         ),
