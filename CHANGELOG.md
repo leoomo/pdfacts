@@ -8,6 +8,9 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Fixed
 
+- When counting forms or decoded content bytes before loading a page,
+  check the annotation count against `max_items_per_page` before reading
+  entries and poll the deadline during the walk (#692).
 - A loop through field `/Kids` now makes `fields()` unknown instead of
   returning an empty or incomplete list. A widget naming a non-terminal
   field reports that broken link accurately (#686).
