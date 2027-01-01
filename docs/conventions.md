@@ -451,6 +451,11 @@ count against `max_items_per_page`, white space among them, and
 `max_forms_per_page` is checked first, as for the first rule set. No value
 takes the C library's trigonometry.
 
+Where the pages QPDF found are not the objects the file's page tree lists,
+a page object listed twice among them, the glyphs, words and lines of
+`TextRules.V2` and `TextRules.V3` are unknown as a whole, reason
+`unreadable`, as the other readers of QPDF's view are (#688).
+
 Reason: PDFium's text interface leaves out the white space after a label,
 which shapes the line it is on, and its advance boxes reach to the ink. The
 text probe of M4b measured the second rule set's glyphs against the first's
