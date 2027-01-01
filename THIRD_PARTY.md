@@ -9,7 +9,8 @@ notices.
 License identifiers are taken from the metadata and license files of the
 wheels named here (macOS arm64, read on 2026-09-27 for the original versions
 and re-read on 2026-12-24 for pypdfium2, pikepdf, Pillow, lxml and packaging
-from this repository's locked environment; for pypdfium2, Pillow and pikepdf
+from this repository's locked environment, pikepdf again on 2027-01-01 for
+10.21.0; for pypdfium2, Pillow and pikepdf
 some rows also record a 2026-12-23 read of all three platforms' wheels, as
 stated in each section). Other platforms ship the same projects but may
 vendor different system libraries. Check the wheel you actually deploy.
@@ -140,8 +141,8 @@ in the macOS wheel here):
 | --- | --- | --- |
 | QPDF (`libqpdf`, version 12.4.4 in `pikepdf.__libqpdf_version__`) | Apache-2.0, plus the separate sphlib MIT notice in QPDF's upstream `NOTICE.md` (below) | all platforms, a shared library (`pikepdf/.dylibs/libqpdf.30.4.4.dylib` on macOS, linked by `_core`, with sphlib sha2 code compiled in); license text `third-party-licenses/qpdf.txt` (Apache-2.0 only). QPDF's upstream `NOTICE.md` is not shipped in the wheel (below) |
 | libjpeg-turbo | IJG, BSD-3-Clause and Zlib | all platforms (on macOS `pikepdf/.dylibs/libjpeg.8.3.2.dylib`, linked by `libqpdf.30.4.4.dylib`; statically inside `qpdf30.dll` on Windows); texts `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt` |
-| hayro-jbig2 0.5.0 and hayro-ccitt 0.6.0 | MIT or Apache-2.0 | statically linked into `pikepdf/_core`, notice in `hayro.txt` |
-| Rust standard library | MIT or Apache-2.0 | statically linked into `pikepdf/_core`, notice in `rust-std.txt` |
+| hayro-jbig2 0.5.0 and hayro-ccitt 0.6.0 | MIT in this wheel (upstream also offers Apache-2.0) | statically linked into `pikepdf/_core`, notice in `hayro.txt` |
+| Rust standard library | MIT in this wheel (upstream also offers Apache-2.0) | statically linked into `pikepdf/_core`, notice in `rust-std.txt` |
 | GCC runtime libraries | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | musllinux wheels only (per the README); texts `GPL-3.0.txt` and `GCC-exception-3.1.txt` |
 | OpenSSL, zlib, Microsoft Visual C++ runtime | Apache-2.0, Zlib, Microsoft terms | Windows wheels only (per the README); texts `openssl.txt`, `zlib.txt`, `microsoft-visual-cpp-runtime.txt` |
 | sRGB ICC profile (`pikepdf/pdfa/data/sRGB.icc`) | Zlib | data file in all wheels; text `sRGB-icc-profile.txt` |
@@ -249,7 +250,7 @@ is stated in its section below.
   which includes `qpdf.txt` (QPDF's Apache-2.0 license text),
   `libjpeg-turbo.txt` and `libjpeg-turbo-README.ijg.txt`,
   `CC-BY-4.0-veraPDF.txt`, `README.md`, `sRGB-icc-profile.txt`,
-  `pdfminer.six.txt`, and the OpenSSL/zlib/MSVC or GPL/GCC-exception texts
+  `pdfminer.six.txt`, `hayro.txt`, `rust-std.txt`, and the OpenSSL/zlib/MSVC or GPL/GCC-exception texts
   for the platforms whose wheels you redistribute. Under Apache-2.0 §4(a)
   give recipients a copy of the Apache-2.0 license; under §4(c)–(d) retain
   copyright/patent/trademark/attribution notices from distributed derivative

@@ -10,7 +10,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 - Upgrade pikepdf from 10.19.0 to 10.21.0 (#684). QPDF remains at 12.4.4.
   The CPython 3.13 Linux wheels now require glibc 2.28 on both architectures.
-
+  The gates on the corpus found no change to a measured fact.
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
 - Clarify the coordinate spaces of `AppearanceStream.bbox`,
   `AnnotationAppearance.bbox`, `Path.written_line_width` and

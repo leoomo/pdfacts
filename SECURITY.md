@@ -47,7 +47,7 @@ allow more than that. For files from untrusted sources:
 
 The versions are pinned exactly, so a fix in an engine reaches an ordinary
 installation only with a release of pdfacts. What is published about the
-pinned versions, as of 2026-12-23:
+pinned versions; each section gives the date of its check:
 
 ### QPDF 12.4.4 (pikepdf 10.21.0)
 
@@ -63,6 +63,12 @@ helpers (GHSA-292m-fjqq-p7m2) and two issues in `pikepdf.sanitize`
 GHSA-f22x-5qjr-fxwg in `PdfImage` extraction with Pillow before 12.3.0.
 These paths are not reachable through pdfacts as far as checked. The backend
 reads raw PDF objects and calls none of those APIs.
+
+The 10.21.0 wheels also bring a native JBIG2 decoder (hayro-jbig2, written in
+Rust) that QPDF can select when a stream is decoded at the specialized level,
+for example while it parses page content or writes document metadata. The
+check above does not cover that decoder. On 2027-01-01 neither OSV nor the
+RustSec database listed an advisory for hayro-jbig2 0.5.0 or hayro-ccitt 0.6.0.
 
 The releases 0.1.0 and 0.2.0 of pdfacts have QPDF 12.4.1, which five of them
 concern in the way pdfacts calls QPDF; the worst is
