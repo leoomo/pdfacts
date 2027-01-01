@@ -4,6 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `Page.render(widgets=True)` previews form fields for display on a separate
+  PDFium document (#714). Ordinary renders still omit widgets.
+
 ## 1.1.0 (2027-01-01)
 
 A minor release: it adds placing content on any page and changes nothing
