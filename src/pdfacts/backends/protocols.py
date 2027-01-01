@@ -1102,7 +1102,13 @@ class Renderer(Protocol):
     """
 
     def render(
-        self, index: int, *, scale: float, crop: tuple[float, float, float, float], rgb: bool
+        self,
+        index: int,
+        *,
+        scale: float,
+        crop: tuple[float, float, float, float],
+        rgb: bool,
+        widgets: bool = False,
     ) -> RawBitmap: ...
 
 

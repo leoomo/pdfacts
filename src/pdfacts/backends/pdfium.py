@@ -354,8 +354,7 @@ class PdfiumDocument:
     A GeometryReader, a Renderer, an AnnotationViewer, a DrawingReader and a
     TextReader. It holds the native handles; no method returns a pypdfium2
     object. A page is opened for one call and closed before the call returns.
-    No form environment is ever made: the document that renders must draw as
-    M1 recorded.
+    Only a third, preview-only document gets a form environment.
 
     Pages are rendered through a second document, opened from the same bytes
     and password when a page is first rendered: drawing an annotation of some
@@ -373,6 +372,7 @@ class PdfiumDocument:
         self._secret = secret
         # The document that renders, once a page was rendered.
         self._drawing: pypdfium2.PdfDocument | None = None
+        self._preview: pypdfium2.PdfDocument | None = None
         self._closed = False
 
     @classmethod
@@ -457,21 +457,29 @@ class PdfiumDocument:
         return self._read_page(index, lambda page: int(page.get_rotation()))
 
     def render(
-        self, index: int, *, scale: float, crop: tuple[float, float, float, float], rgb: bool
+        self,
+        index: int,
+        *,
+        scale: float,
+        crop: tuple[float, float, float, float],
+        rgb: bool,
+        widgets: bool = False,
     ) -> RawBitmap:
         """The page at `scale` pixels per unit, without what `crop` cuts off.
 
         `scale` is finite and above 0, and `crop` is not negative; the core
         makes sure. The page's own rotation is applied, and the annotations'
-        appearances are drawn as PDFium draws them by default; no form
-        environment is set up, so no widget is drawn ("Rendering"). Width and
+        appearances are drawn as PDFium draws them by default. Only previews draw
+        the widgets ("Rendering"). Width and
         height are what pypdfium2 makes of the page size, the scale and the
         crop. The pixels are copied out of PDFium's bitmap before it is freed.
 
         ValueError when the page at this scale is more pixels than PDFium
         addresses, or when less than one pixel is left after the crop.
         """
-        rendered = self._read_drawn_page(index, lambda page: _rendered(page, scale, crop, rgb))
+        rendered = self._read_drawn_page(
+            index, lambda page: _rendered(page, scale, crop, rgb), widgets
+        )
         if isinstance(rendered, str):
             raise ValueError(rendered)
         return rendered
@@ -566,14 +574,16 @@ class PdfiumDocument:
         documents = [self._document]
         if self._drawing is not None:
             documents.insert(0, self._drawing)
+        if self._preview is not None:
+            documents.insert(0, self._preview)
         try:
             with _translated():
                 close_each(*documents)
         finally:
             self._secret = None
-            # PDFium may read from the bytes until both documents are closed.
+            # PDFium may read from the bytes until all documents are closed.
             if not any(document.raw for document in documents):
-                self._drawing = None
+                self._drawing = self._preview = None
                 self._data = b""
 
     def _check_open(self) -> None:
@@ -593,12 +603,19 @@ class PdfiumDocument:
             finally:
                 page.close()
 
-    def _read_drawn_page(self, index: int, read: Callable[[pypdfium2.PdfPage], T]) -> T:
+    def _read_drawn_page(
+        self, index: int, read: Callable[[pypdfium2.PdfPage], T], widgets: bool
+    ) -> T:
         """As _read_page, the page taken from the document that renders."""
         count = self.page_count()
         _check_index(index, count)
         with _translated():
-            if self._drawing is None:
+            if widgets and versions().flags:
+                raise EngineFailure(
+                    FailureKind.OTHER, "widget preview requires PDFium without optional features"
+                )
+            drawing = self._preview if widgets else self._drawing
+            if drawing is None:
                 # The same bytes opened as open() opened them, which they were.
                 raw = pdfium_c.FPDF_LoadMemDocument64(self._data, len(self._data), self._secret)
                 if not raw:
@@ -608,9 +625,21 @@ class PdfiumDocument:
                         f"PDFium could not load the document to render: "
                         f"{_ERROR_NAMES.get(code, 'error')} (code {code})",
                     )
-                self._drawing = pypdfium2.PdfDocument(raw)
+                drawing = pypdfium2.PdfDocument(raw)
+                if widgets:
+                    try:
+                        # Version 2, all callbacks and the JavaScript platform null.
+                        config = pdfium_c.FPDF_FORMFILLINFO()
+                        config.version = 2
+                        drawing.init_forms(config)
+                    except BaseException:
+                        drawing.close()
+                        raise
+                    self._preview = drawing
+                else:
+                    self._drawing = drawing
             _settle_substitutes()
-            page = self._drawing[index]
+            page = drawing[index]
             try:
                 return read(page)
             finally:

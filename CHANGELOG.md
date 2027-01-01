@@ -10,6 +10,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 - `find_text` searches a page for a literal phrase and returns `TextMatch`
   values with glyph indices and one highlight quad per line (#715).
+- `Page.render(widgets=True)` previews form fields for display on a separate
+  PDFium document (#714). Ordinary renders still omit widgets.
 
 ## 1.1.0 (2027-01-01)
 

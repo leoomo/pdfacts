@@ -5559,6 +5559,17 @@ drawn are an annotation flagged hidden (`/F` bit 2) or not to be viewed (bit
 6), a pop-up, and every widget, so form fields are not drawn (measured,
 2026-10-06).
 
+With `Page.render(widgets=True)`, PDFium draws the form layer for display
+after the page, with the same scale and clip. The first preview opens a
+third document from the same bytes and password, used only for previews.
+Its form environment has no active callbacks. Preview requires a PDFium
+build with no optional flags, including no V8 or XFA. On the synthetic
+forms measured on 2027-01-01, `/AS /Yes` drew the black square supplied
+for that state. An empty `/Off` appearance and a hidden widget (`/F 2`)
+left the area white. A missing state name drew a border with a white
+centre. A text field with a value and no appearance drew ink with
+`/NeedAppearances` both true and false.
+
 Rendering changes no fact. PDFium adds an appearance to an annotation of some
 kinds that has none as it draws it: a square, a circle, ink, a highlight, an
 underline, a squiggly or struck-out line, a text note, free text (measured,
