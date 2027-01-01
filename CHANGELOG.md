@@ -8,6 +8,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `outline` reads bookmarks and their targets in pre-order (#725).
 - `links` reports inert actions and written and resolved destinations (#724).
 - `find_text` searches a page for a literal phrase and returns `TextMatch`
   values with glyph indices and one highlight quad per line (#715).

@@ -749,6 +749,7 @@ def test_it_implements_the_object_reader():
     assert members == {
         "annotation_count",
         "link_data",
+        "bookmark_data",
         "annotations",
         "annotations_other",
         "annotation_quiet",

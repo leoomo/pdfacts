@@ -836,6 +836,13 @@ with pdfacts.open(data) as document:
         print(link.rect)
 ```
 
+### Bookmarks
+
+```python
+with pdfacts.open(data) as document:
+    print(pdfacts.outline(document))
+```
+
 ## Writing on a page
 
 A printed form can have a label without a form field. To put a check

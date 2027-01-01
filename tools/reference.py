@@ -51,6 +51,8 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "DeviceColour",
     ),
     "Navigation": (
+        "outline",
+        "OutlineItem",
         "links",
         "Link",
         "LinkAction",

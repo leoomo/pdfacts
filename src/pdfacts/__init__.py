@@ -96,6 +96,7 @@ from pdfacts.inspection.report import (
 )
 from pdfacts.inspection.scripts import Script, scripts
 from pdfacts.navigation.links import Destination, DestinationView, Link, LinkAction, links
+from pdfacts.navigation.outline import OutlineItem, outline
 from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
@@ -176,6 +177,7 @@ __all__ = [
     "NotPdfError",
     "ObjectCounts",
     "ObjectRef",
+    "OutlineItem",
     "OverlayFailedError",
     "Page",
     "PageContents",
@@ -227,6 +229,7 @@ __all__ = [
     "lines",
     "links",
     "open",
+    "outline",
     "paths",
     "recover",
     "require",

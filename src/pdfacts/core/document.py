@@ -429,6 +429,12 @@ class FeatureAccess:
         """The objects QPDF and PDFium decrypt otherwise, where QPDF reads encryption."""
         return _qpdf_call(self._qpdf_ready().decrypted_otherwise)
 
+    def bookmark_data(self):
+        return _qpdf_call(self._qpdf_ready().bookmark_data)
+
+    def bookmark_checks(self, requested):
+        return _pdfium_call(lambda: self._pdfium_ready().bookmark_checks(requested))
+
     def link_data(self, index, positions):
         return _qpdf_call(lambda: self._qpdf_ready().link_data(index, positions))
 

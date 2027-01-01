@@ -23,6 +23,7 @@ from pdfacts.backends.protocols import (
     FONT_BYTES,
     AnnotationView,
     AppearanceDrawing,
+    BookmarkCheck,
     Box,
     CheckedTarget,
     Drawing,
@@ -550,6 +551,11 @@ class PdfiumDocument:
         with _translated(), pypdfium2.PdfDocument.new() as copy:
             copy.import_pages(self._document, pages=[index])
             return _bounded_copy(copy)
+
+    def bookmark_checks(self, requested):
+        self._check_open()
+        with _translated():
+            return _bookmark_checks(self._document.raw, requested)
 
     def link_checks(self, index, requests):
         return self._read_page(
@@ -1311,3 +1317,31 @@ def _link_check(doc, page, position, check_target):
         return target, tuple(points)
     finally:
         pdfium_c.FPDFPage_CloseAnnot(annot)
+
+
+def _bookmark_checks(doc, requested):
+    # The validated QPDF count bounds even a cyclic PDFium traversal.
+    result = []
+    stack = [(None, pdfium_c.FPDFBookmark_GetFirstChild(doc, None))]
+    while stack:
+        parent, item = stack.pop()
+        if not item:
+            continue
+        index = len(result)
+        if index >= len(requested):
+            return None
+        stack.append((parent, pdfium_c.FPDFBookmark_GetNextSibling(doc, item)))
+        stack.append((index, pdfium_c.FPDFBookmark_GetFirstChild(doc, item)))
+        size = pdfium_c.FPDFBookmark_GetTitle(item, None, 0)
+        title = None
+        if size >= 2:
+            buffer = ctypes.create_string_buffer(size)
+            if pdfium_c.FPDFBookmark_GetTitle(item, buffer, size) == size:
+                title = buffer.raw[:-2].decode("utf-16-le", "replace")
+        check = None
+        if requested[index]:
+            check = _checked_destination(
+                doc, pdfium_c.FPDFBookmark_GetDest(doc, item), pdfium_c.FPDFBookmark_GetAction(item)
+            )
+        result.append(BookmarkCheck(parent, title, check))
+    return tuple(result)

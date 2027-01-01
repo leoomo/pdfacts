@@ -52,6 +52,7 @@ from pdfacts.backends.protocols import (
     AnnotationEntry,
     AppearanceBinding,
     AppearanceStreamRow,
+    Bookmark,
     Box,
     ButtonChange,
     ColoursUsed,
@@ -835,6 +836,11 @@ class QpdfDocument:
         """
         self._check_open()
         return self._cross_reference
+
+    def bookmark_data(self):
+        self._check_open()
+        with _translated():
+            return _bookmarks(self._unwalked.Root, self._pages if self._pages_as_written else ())
 
     def link_data(self, index, positions):
         with _translated():
@@ -20373,3 +20379,62 @@ def _link_points(item):
     ):
         return "invalid or oversized /QuadPoints"
     return tuple(map(float, points))
+
+
+def _bookmark_ref(value):
+    if isinstance(value, pikepdf.Dictionary) and value.is_indirect:
+        return value.objgen
+    return None
+
+
+def _bookmarks(root, pages):
+    tree = root.get("/Outlines")
+    if tree is None:
+        return ()
+    if not isinstance(tree, pikepdf.Dictionary):
+        return "invalid /Outlines"
+    if tree.get("/First") is None:
+        return ()
+    targets = _Targets(root, pages)
+    result = []
+    seen = {tree.objgen}
+    # Each frame holds one sibling list's next item and its expected neighbours.
+    stack = [(tree, tree.First, None, None, 0)]
+    while stack:
+        owner, item, previous, parent, depth = stack.pop()
+        if depth > 64 or len(result) >= 65536:
+            return "outline exceeds depth 64 or 65536 items"
+        ref = _bookmark_ref(item)
+        if ref is None or ref in seen:
+            return "invalid, cyclic or shared outline item"
+        seen.add(ref)
+        if _bookmark_ref(item.get("/Parent")) != owner.objgen:
+            return "inconsistent outline /Parent"
+        prev = item.get("/Prev")
+        if (previous is None and prev is not None) or _bookmark_ref(prev) != previous:
+            return "inconsistent outline /Prev"
+        sibling = item.get("/Next")
+        if sibling is not None:
+            stack.append((owner, sibling, ref, parent, depth))
+        elif _bookmark_ref(owner.get("/Last")) != ref:
+            return "inconsistent outline /Last"
+        child = item.get("/First")
+        if child is not None:
+            stack.append((item, child, None, len(result), depth + 1))
+        elif item.get("/Last") is not None:
+            return "outline /Last without /First"
+        title = item.get("/Title")
+        count = item.get("/Count")
+        target = targets.read(item) if "/Dest" in item or "/A" in item else None
+        result.append(
+            Bookmark(
+                ref,
+                parent,
+                depth,
+                bytes(title) if isinstance(title, pikepdf.String) else None,
+                child is not None,
+                count if type(count) is int else None,
+                target,
+            )
+        )
+    return tuple(result)

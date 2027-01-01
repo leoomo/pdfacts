@@ -347,7 +347,7 @@ The maintainer authorized version 1.1.0 on 2027-01-01 (#712).
 
 ## 1.3 Navigation
 
-Read destinations and links in document order. Compare resolved targets
+Read destinations, links and bookmarks in document order. Compare resolved targets
 with PDFium and report ambiguity without following any action.
 
 

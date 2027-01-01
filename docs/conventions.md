@@ -5648,3 +5648,19 @@ PDFium checks the resolved page, view, URI bytes and quad points where
 available. Differences give Unknown(engines-disagree) for that value.
 Numeric comparisons allow relative error 1e-6 or absolute error 1e-7
 for PDFium's single precision.
+
+### Bookmarks
+
+`outline` returns the /Outlines items in pre-order, including descendants
+of closed items. No /Outlines or no /First gives an empty tuple. QPDF
+follows /First and /Next and checks /Parent, /Prev and /Last. A cycle,
+shared child, inconsistent chain, depth above 64 (top level zero) or
+more than 65,536 items makes the whole outline unknown.
+
+QPDF supplies object references and the sign of /Count. A leaf has no
+open state. With children, positive means open and negative means closed.
+A missing, zero or invalid count leaves this state unknown. Targets follow
+the rules for links, except that no target gives None. Conflicting /Dest
+and /A affect only that item's target. PDFium checks the structure, decoded
+titles and resolved destinations. Different structure makes the whole
+outline unknown. A title or destination disagreement affects that value.
