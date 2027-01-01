@@ -11,7 +11,7 @@ does not decide what is unknown; the core does.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
@@ -1416,11 +1416,17 @@ class ObjectReader(Protocol):
 
     def page_object(self, index: int) -> PageObject: ...
 
-    def parsed_streams(self, index: int) -> int | None:
+    def parsed_streams(self, index: int, check: Callable[[int], bool] | None = None) -> int | None:
         """The content streams PDFium parses for the page; None when one cannot be read."""
         ...
 
-    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+    def parsed_content(
+        self,
+        index: int,
+        max_forms: int | None,
+        max_bytes: int,
+        check: Callable[[int], bool] | None = None,
+    ) -> ContentWalk:
         """One pre-load walk of page `index` for max_forms (None for none)
         and `max_bytes` decoded content bytes; a `ContentWalk` outcome."""
         ...

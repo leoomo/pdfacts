@@ -403,9 +403,9 @@ def test_each_page_is_counted_once(monkeypatch):
     calls = []
     real = QpdfDocument.parsed_streams
 
-    def counting(self, index):
+    def counting(self, index, check):
         calls.append(index)
-        return real(self, index)
+        return real(self, index, check)
 
     monkeypatch.setattr(QpdfDocument, "parsed_streams", counting)
     data, _ = exact()["one form drawn three times"]
@@ -579,9 +579,9 @@ def test_the_deadline_is_checked_after_the_count(monkeypatch, clock):
     now = [0.0]
     real = QpdfDocument.parsed_streams
 
-    def slow(self, index):
+    def slow(self, index, check):
         now[0] = 6.0
-        return real(self, index)
+        return real(self, index, check)
 
     monkeypatch.setattr(QpdfDocument, "parsed_streams", slow)
     data, _ = exact()["one form drawn three times"]
@@ -1425,9 +1425,9 @@ def recording(monkeypatch) -> list:
     made: list = []
     real = qpdf_backend._ParsedStreams.page
 
-    def page(self, page, written):
+    def page(self, page, written, check):
         made.append(self)
-        return real(self, page, written)
+        return real(self, page, written, check)
 
     monkeypatch.setattr(qpdf_backend._ParsedStreams, "page", page)
     return made

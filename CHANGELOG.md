@@ -6,6 +6,12 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Fixed
+
+- When counting forms or decoded content bytes before loading a page,
+  check the annotation count against `max_items_per_page` before reading
+  entries and poll the deadline during the walk (#692).
+
 ### Changed
 
 - Upgrade pikepdf from 10.19.0 to 10.21.0 (#684). QPDF remains at 12.4.4.
