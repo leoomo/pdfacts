@@ -1382,7 +1382,7 @@ class QpdfDocument:
                         b"\n"
                         + b"Q\n" * (proof.depths[index] + 1)
                         + b"n\n"
-                        + _page_operators(additions[index])
+                        + (plan if isinstance(plan, bytes) else plan.operators)
                     )
                     parts = page.get("/Contents")
                     if (

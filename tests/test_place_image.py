@@ -404,3 +404,82 @@ def test_multi_block_inflate():
         assert (
             pdf.pages[0].Resources.XObject.PdfactsIm2.read_bytes() == bytes([255, 0, 0]) * 256 * 128
         )
+
+
+def _sandwich():
+    session = p.EditSession(document())
+    for colour, x in [("red", 10), ("blue", 90)]:
+        out = io.BytesIO()
+        Image.new("RGB", (3, 2), colour).save(out, "PNG")
+        session.add(p.PlaceImage(0, p.Rect(x, 20, x + 60, 50), out.getvalue()))
+        if x == 10:
+            session.add(p.PlaceMark(0, BOX, p.MarkKind.FILL))
+    return session
+
+
+def test_in_place_planner_sort(monkeypatch):
+    from pdfacts import overlay
+
+    plan = overlay._plan
+
+    def sorted_plan(items, *args):
+        items.sort(key=lambda op: isinstance(op, p.PlaceImage))
+        return plan(items, *args)
+
+    monkeypatch.setattr(overlay, "_plan", sorted_plan)
+    with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
+        _sandwich().apply()
+
+
+def test_binding_cannot_reorder_placements(monkeypatch):
+    from pdfacts import overlay
+
+    bind = overlay._bind_images
+
+    def sorted_binding(items, *args):
+        items.sort(key=lambda op: isinstance(op, p.PlaceImage))
+        return bind(items, *args)
+
+    monkeypatch.setattr(overlay, "_bind_images", sorted_binding)
+    with p.open(_sandwich().apply().data) as doc:
+        red, blue = p.images(doc, 0)[1:]
+        (fill,) = p.paths(doc, 0)
+        assert red.ref.drawing_index < fill.ref.drawing_index < blue.ref.drawing_index
+
+
+@pytest.mark.parametrize("fault", ["swap", "invisible", "order", "extra", "colour"])
+def test_writer_accessor_is_not_the_verifier(monkeypatch, fault):
+    from pdfacts.backends import qpdf
+
+    emit = qpdf._page_operators
+
+    def changed(plan):
+        data = emit(plan)
+        first, mark, last = data.splitlines(keepends=True)
+        wrong = {
+            "swap": first.replace(b"Im2", b"Im3") + mark + last.replace(b"Im3", b"Im2"),
+            "invisible": first + mark + last.replace(b" cm ", b" cm /Invisible gs "),
+            "order": mark + first + last,
+            "extra": data + b"q Q\n",
+            "colour": first + mark.replace(b"0 g", b"1 g") + last,
+        }[fault]
+        assert wrong != data
+        return wrong
+
+    monkeypatch.setattr(qpdf, "_page_operators", changed)
+    with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
+        _sandwich().apply()
+
+
+def test_binding_cannot_reverse_image_identities(monkeypatch):
+    from pdfacts import overlay
+
+    bind = overlay._bind_images
+
+    def reversed_binding(items, *args):
+        items.reverse()
+        return bind(items, *args)
+
+    monkeypatch.setattr(overlay, "_bind_images", reversed_binding)
+    with pytest.raises(p.OverlayFailedError, match="binding order"):
+        _sandwich().apply()

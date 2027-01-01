@@ -243,16 +243,15 @@ def _inserted[T: (Path, Image)](
 
 
 def _bind_images(
-    ops: list[PlaceMark | PlaceImage], names: set[str], deadline: Callable[[], None]
+    ops: list[PlaceImage], names: set[str], deadline: Callable[[], None]
 ) -> tuple[PageImage, ...]:
     bound = []
     number = 0
     for op in ops:
-        if isinstance(op, PlaceImage):
+        number += 1
+        while (name := f"/PdfactsIm{number}") in names:
             number += 1
-            while (name := f"/PdfactsIm{number}") in names:
-                number += 1
-            bound.append(prepare(op.image, name, deadline))
+        bound.append(prepare(op.image, name, deadline))
     return tuple(bound)
 
 
@@ -274,7 +273,7 @@ def _plan(
 
 
 def _requested_page(
-    ops: list[PlaceMark | PlaceImage], bound: tuple[PageImage, ...]
+    ops: tuple[PlaceMark | PlaceImage, ...], bound: tuple[PageImage, ...]
 ) -> bytes | ImagePlacement:
     """Bind the reopened suffix to each caller rectangle and its assigned identity."""
     expected = bytearray()
@@ -309,7 +308,7 @@ def placed(
     deadline: Callable[[], None],
     operations: tuple[PlaceMark | PlaceImage, ...],
 ) -> tuple[bytes, int]:
-    groups: dict[int, list[PlaceMark | PlaceImage]] = {}
+    by_page: dict[int, list[PlaceMark | PlaceImage]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
@@ -324,15 +323,21 @@ def placed(
             if not _inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="placement outside the visible box")
             geometries[i] = page.geometry
-            groups.setdefault(i, []).append(op)
+            by_page.setdefault(i, []).append(op)
+        # Keep caller order independent of mutable planning inputs.
+        groups = {i: tuple(items) for i, items in by_page.items()}
         image_pages = {op.page_index for op in operations if isinstance(op, PlaceImage)}
         with source._access() as access:
             names = access.image_names(image_pages) if image_pages else {}
-            bindings = {
-                i: _bind_images(items, names.get(i, set()), deadline) for i, items in groups.items()
-            }
+            bindings = {}
+            for i, items in groups.items():
+                ordered = tuple(op for op in items if isinstance(op, PlaceImage))
+                candidates = list(ordered)
+                bindings[i] = _bind_images(candidates, names.get(i, set()), deadline)
+                if tuple(candidates) != ordered:
+                    raise OverlayFailedError(detail="image binding order changed")
             additions: PageAdditions = {
-                i: _plan(items, bindings[i], deadline) for i, items in groups.items()
+                i: _plan(list(items), bindings[i], deadline) for i, items in groups.items()
             }
             written, expected = access.write_pages(additions.copy())
         deadline()
