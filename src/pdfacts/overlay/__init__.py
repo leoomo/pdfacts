@@ -99,6 +99,40 @@ def _operators(mark: PlaceMark) -> bytes:
     return start + op.upper() + b" " + _numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
 
 
+def _expected_mark(mark: PlaceMark) -> bytes:
+    """Rebuild the allowed tokens from the request, independent of _operators."""
+    components = mark.colour.components
+    points = _geometry(mark)
+    tokens = [b"q", _numbers(*components)]
+    if mark.kind is MarkKind.FILL:
+        x, y = points[0][0]
+        right, top = points[0][2]
+        tokens.extend(
+            (
+                {1: b"g", 3: b"rg", 4: b"k"}[len(components)],
+                _numbers(x, y, right - x, top - y),
+                b"re",
+                b"f",
+            )
+        )
+    else:
+        tokens.extend(
+            (
+                {1: b"G", 3: b"RG", 4: b"K"}[len(components)],
+                _numbers(min(mark.rect.width, mark.rect.height) * 0.12),
+                b"w",
+                b"1 J",
+                b"1 j",
+            )
+        )
+        for first, *rest in points:
+            tokens.extend((_numbers(*first), b"m"))
+            for end in rest:
+                tokens.extend((_numbers(*end), b"l"))
+        tokens.append(b"S")
+    return b" ".join([*tokens, b"Q\n"])
+
+
 def _read(doc: Document, index: int) -> tuple[Path, ...]:
     found = paths(doc, index)
     if isinstance(found, Unknown):
@@ -218,7 +252,8 @@ def placed(
                 ):
                     raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                access.verify_pages(additions, expected)
+                requested = {i: b"".join(map(_expected_mark, items)) for i, items in groups.items()}
+                access.verify_pages(requested, expected)
             for i, marks in groups.items():
                 deadline()
                 _verify(original[i], _read(result, i), marks)
