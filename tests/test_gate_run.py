@@ -68,6 +68,9 @@ def test_the_container_reads_the_corpus_read_only(architecture, name):
     assert "/host/out:/out" in command
     assert checks.CONTAINER_IMAGES[architecture] in command
     inside = command[-1]
+    assert "--require-hashes" in inside
+    assert "--only-binary=:all:" in inside
+    assert f"--hash=sha256:{checks.UV_SHA256[architecture]}" in inside
     found_at = [
         inside.find("tar -x"),
         inside.find(f"uv=={checks.UV_VERSION}"),
