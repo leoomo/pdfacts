@@ -15,7 +15,8 @@ From 1.0 onward a breaking change requires a new major version.
 - `PlaceText` writes one line at a user-space baseline origin with a
   standard Latin face or supplied TrueType bytes (#704). It can share
   a session with marks. The line metrics and glyph outlines must fit
-  inside the visible box. Both text readers check the added glyphs.
+  inside the visible box. Placement accounts for TrueType side bearings
+  and refuses unproved glyph origins. Both text readers check the added glyphs.
 
 ## 0.8.0 (2027-01-01)
 

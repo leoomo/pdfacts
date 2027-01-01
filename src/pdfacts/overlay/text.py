@@ -89,12 +89,14 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
         origins.append(Point(start, y))
         if embedded is None:
             bounds = WIN_ANSI_BOXES[face][codes[i]]
+            if bounds is None:
+                raise OverlayFailedError(detail="unavailable glyph bounds")
         else:
             # Identity-H CIDs are one-based indices into this batch.
             cid = int.from_bytes(codes[2 * i : 2 * i + 2], "big")
             bounds = embedded.ink[cid - 1]
-        if bounds is None:
-            raise OverlayFailedError(detail="unavailable glyph bounds")
+            if bounds is None:
+                raise OverlayFailedError(detail="unproved TrueType glyph origin")
         if bounds == (0, 0, 0, 0):
             if char != " ":
                 raise OverlayFailedError(detail="unavailable glyph bounds")

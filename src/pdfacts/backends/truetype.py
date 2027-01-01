@@ -265,6 +265,23 @@ def _check_ranges(data: bytes) -> None:
             raise EngineFailure(FailureKind.FORMAT, bad)
 
 
+def _placement_ink(
+    glyph, bounds, bearing: int, scale: float
+) -> tuple[float, float, float, float] | None:
+    """Keep both outline and origin-relative extents, without changing Fill metrics."""
+    if bounds is None:
+        return (0, 0, 0, 0)
+    x0, y0, x1, y1 = bounds
+    # A component with USE_MY_METRICS supplies the composite's phantom
+    # points. Its origin cannot be proved from the composite hmtx entry.
+    if glyph.isComposite() and any(c.flags & 0x0200 for c in glyph.components):
+        return None
+    if glyph.xMin != x0:
+        return None
+    # The left phantom point is xMin - lsb, not necessarily zero.
+    return (min(x0, bearing) * scale, y0 * scale, max(x1, bearing + x1 - x0) * scale, y1 * scale)
+
+
 def _read(font, program: bytes, characters: str) -> EmbeddedFont:
     if "glyf" not in font or any(tag.decode("ascii") in font for tag in _UNSUPPORTED_TABLES):
         raise EngineFailure(FailureKind.FORMAT, "expected a static monochrome TrueType font")
@@ -312,7 +329,7 @@ def _read(font, program: bytes, characters: str) -> EmbeddedFont:
             if not head.xMin <= x0 < x1 <= head.xMax or not head.yMin <= y0 < y1 <= head.yMax:
                 raise EngineFailure(FailureKind.FORMAT, "unusable glyph bounds")
             overhang = max(overhang, -bearing, bearing + x1 - x0 - advance)
-        ink.append((0, 0, 0, 0) if bounds is None else tuple(value * scale for value in bounds))
+        ink.append(_placement_ink(glyf[glyph], bounds, bearing, scale))
         ids.append(font.getGlyphID(glyph))
         widths.append(width)
     cap = getattr(os2, "sCapHeight", 0)

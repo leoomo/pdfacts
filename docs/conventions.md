@@ -4669,9 +4669,13 @@ the sum of the advances, from the scaled descent below the baseline to
 the scaled ascent above it. For each glyph, scale its bounds by the font
 size and position them at its own origin. Standard Latin faces use the
 Adobe Core 14 AFM `B` values. TrueType uses the outline coordinates in
-`glyf`. An empty space contributes only its advance. Missing bounds
-prevent placement. The whole union must fit in the visible area. An unsupported
-character, unavailable font metrics or failed embedding prevents the
+`glyf`. For horizontal placement include both the outline's x range
+and the range of the same width starting at the left side bearing in
+`hmtx`. Placement refuses an unproved origin, including a composite
+that takes its metrics from a component. An empty space contributes
+only its advance. Missing bounds prevent placement. The whole union
+must fit in the visible area. An unsupported character, unavailable
+font metrics or failed embedding prevents the
 write. Existing font names keep their meanings. The page gets a private
 font dictionary with new names starting at `/PdfactsF1`, skipping names
 already in use.

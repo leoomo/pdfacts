@@ -398,3 +398,77 @@ def test_faulty_line_plan(monkeypatch):
     monkeypatch.setattr(text, "_plan", altered)
     with pytest.raises(p.OverlayFailedError):
         _apply(_text("A"))
+
+
+def _bearing_font(bearing):
+    from fontTools.ttLib import TTFont
+
+    out = io.BytesIO()
+    with TTFont(io.BytesIO(_font())) as font:
+        font["head"].flags &= ~2
+        font["hmtx"]["first"] = (1000, bearing)
+        font["hhea"].recalc(font)
+        font.save(out)
+    with TTFont(io.BytesIO(out.getvalue())) as saved:
+        assert not saved["head"].flags & 2
+        assert saved["hmtx"]["first"] == (1000, bearing)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("bearing,edge", [(-100, 0), (900, 500)])
+def test_glyph_origin_at_edge(subset, bearing, edge):
+    # The 200-unit rectangle spans [-10,10] or [590,610] after placement.
+    font = _bearing_font(bearing)
+    with pytest.raises(p.OverlayFailedError, match="visible"):
+        _apply(_text("张", font=font, subset=subset, x=edge, y=200, size=100))
+
+
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("bearing", [-100, 900])
+def test_glyph_origin_inside(subset, bearing):
+    data = _apply(_text("张", font=_bearing_font(bearing), subset=subset, x=100, y=200, size=100))
+    x = 100 + bearing // 10
+    with p.open(data) as doc:
+        bitmap = doc.pages[0].render(region=p.Rect(x + 1, 201, x + 19, 279))
+        assert all(
+            bitmap.data[row * bitmap.row_length : row * bitmap.row_length + bitmap.width]
+            == bytes(bitmap.width)
+            for row in range(bitmap.height)
+        )
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_inherited_component_metrics_only_block_placement(subset):
+    from fontTools.ttLib import TTFont
+
+    from test_fill_font_subsets import _composite_font, _fill, _input
+
+    out = io.BytesIO()
+    with TTFont(io.BytesIO(_composite_font())) as font:
+        # USE_MY_METRICS on the translated accent.
+        font["glyf"]["word"].components[1].flags |= 0x0200
+        font.save(out)
+    program = out.getvalue()
+    _fill(_input(), program, subset=subset)
+    _apply(_text("张", font=_composite_font(), subset=subset))
+    with pytest.raises(p.OverlayFailedError, match="origin"):
+        _apply(_text("张", font=program, subset=subset))
+
+
+def test_faulty_mirrored_line_plan(monkeypatch):
+    from dataclasses import replace
+
+    from pdfacts.overlay import text
+
+    plan = text._plan
+
+    def mirrored(*args):
+        line = plan(*args)
+        operators = line.run.operators.replace(b"1 0 0 1", b"-1 0 0 1")
+        assert operators != line.run.operators
+        return replace(line, run=replace(line.run, operators=operators))
+
+    monkeypatch.setattr(text, "_plan", mirrored)
+    with pytest.raises(p.OverlayFailedError, match="ordered overlay plan"):
+        _apply(_text("A", x=0, y=700, size=100))

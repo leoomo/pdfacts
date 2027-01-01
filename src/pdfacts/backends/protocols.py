@@ -133,7 +133,8 @@ class EmbeddedFont:
     italic_angle: float
     weight: int
     overhang: int
-    ink: tuple[tuple[float, float, float, float], ...]
+    # None means the horizontal origin is unproved for placement.
+    ink: tuple[tuple[float, float, float, float] | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
