@@ -371,7 +371,7 @@ def tree_archive(checkout: Path) -> bytes:
 
 # SHA-256 of the corresponding Linux wheels in the PyPI release metadata.
 UV_SHA256 = {
-    "arm64": "8e0f49f43a6b8dffa1101e53543e751f8ef2b89e2554b820dfd556bc4a4ae3c3",
+    "arm64": "48006965143d897c13ea391911db5611305bddbfb87cd3703ee5ffe72515a471",
     "amd64": "db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66",
 }
 
