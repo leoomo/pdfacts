@@ -163,7 +163,12 @@ def find_text(
         index = glyph.ref.glyph_index
         if index in covered or (isinstance(glyph.text, str) and glyph.text.isspace()):
             continue
-        if chosen is not TextRules.V3 and glyph.upright is False:
+        if (
+            chosen is not TextRules.V3
+            and glyph.upright is False
+            and isinstance(glyph.text, str)
+            and isinstance(glyph.quad, Quad)
+        ):
             continue
         causes = [
             f"{name}: {value.detail or value.reason.value}"

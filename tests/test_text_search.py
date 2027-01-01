@@ -248,3 +248,46 @@ def test_zero_advance():
         (hit,) = p.find_text(doc, 0, "\u200b")
         assert hit.glyphs == (0,)
         _check(hit.quads[0], 20, 100, 0)
+
+
+@pytest.mark.parametrize("rules", ["v1", "v2", "v3"])
+@pytest.mark.parametrize("needle", ["X", "Q"])
+def test_turned_unknown_text(rules, needle):
+    font = HELVETICA.replace(b">>", b"/ToUnicode 7 0 R >>")
+    cmap = stream(b"1 beginbfchar <42> <D800> endbfchar")
+    show = b"(X) Tj 0 1 -1 0 50 50 Tm (B) Tj"
+    with p.open(_page(show, font=font, objects={7: cmap})) as doc:
+        result = p.find_text(doc, 0, needle, rules=rules)
+        assert isinstance(result, p.Unknown)
+        assert result.reason is p.UnknownReason.UNREADABLE
+        if rules == "v3":
+            assert "line 1" in result.detail
+        else:
+            assert "glyph 1: text:" in result.detail
+
+
+@pytest.mark.parametrize("needle", ["X", "A"])
+def test_turned_unknown_quad(needle):
+    from test_text_heights_v2 import SIMPLE, descriptor, page
+
+    objects = {10: SIMPLE, 11: descriptor(b"/Ascent 0 /Descent -200")}
+    show = b"BT /F1 10 Tf 20 100 Td (X) Tj 0 1 -1 0 50 50 Tm /F2 10 Tf (A) Tj ET"
+    with p.open(page(objects, show)) as doc:
+        result = p.find_text(doc, 0, needle)
+        assert isinstance(result, p.Unknown)
+        assert result.reason is p.UnknownReason.UNREADABLE
+        assert "glyph 1: quad:" in result.detail
+
+
+@pytest.mark.parametrize("rules", ["v2", "v3"])
+def test_space_without_quad_is_exempt(rules):
+    from test_text_heights_v2 import SIMPLE, descriptor, page
+
+    font = SIMPLE.replace(b"65", b"32")
+    objects = {10: font, 11: descriptor(b"/Ascent 0 /Descent -200")}
+    show = b"BT /F1 10 Tf 20 100 Td (X) Tj /F2 10 Tf ( ) Tj /F1 10 Tf (Y) Tj ET"
+    with p.open(page(objects, show)) as doc:
+        space = p.glyphs(doc, 0, rules=rules)[1]
+        assert space.text == " " and isinstance(space.quad, p.Unknown)
+        (hit,) = p.find_text(doc, 0, "X Y", rules=rules)
+        assert hit.glyphs == (0, 2)

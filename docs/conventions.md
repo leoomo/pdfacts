@@ -517,9 +517,10 @@ glyphs. A zero advance is allowed.
 An unknown lines result passes through. If any line has unknown text,
 return `Unknown(unreadable)` naming the first such line, counted from
 zero. Before joining hyphens, check that every glyph belongs to a word
-on a line. Exempt known white space and glyphs known to be turned under
-V1 or V2, which deliberately omit them. Any other omission makes the
-whole answer `Unknown(unreadable)`, naming the glyph index and cause.
+on a line. Exempt proven white space even when its quad is unknown.
+V1 and V2 also exempt a glyph known to be turned only when both its
+text and its quad are known. Any other omission makes the whole answer
+`Unknown(unreadable)`, naming the glyph index and cause.
 An unknown matched quad likewise makes the whole answer unknown.
 The readers' limits and deadline checks apply.
 
