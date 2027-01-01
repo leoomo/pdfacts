@@ -11,8 +11,8 @@ def form(kids, roots=b"[6 0 R]", extra=None):
     return build(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields " + roots + b" >> >>",
-            2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-            3: b"<< /Type /Page /Parent 2 0 R /Resources <<>> "
+            2: b"<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
+            4: b"<< /Type /Page /Parent 2 0 R /Resources <<>> "
             b"/MediaBox [0 0 200 200] /Annots [5 0 R] >>",
             5: widget(b"/Parent 6 0 R"),
             6: b"<< /T (a) /FT /Tx /Kids " + kids + b" >>",

@@ -1009,6 +1009,10 @@ def fields(document: Document) -> tuple[Field, ...] | Unknown:
     names"); nor does a duplicated key that "Limits" relaxes (#195), whose
     last value is read.
 
+    `Unknown` with reason `invalid-in-file` for the whole call where the
+    field tree is otherwise readable and uncut but loops through `/Kids`.
+    Reaching a field again after finishing its descendants is not a loop.
+
     Raises TypeError, ClosedError, LimitExceededError for deadline_seconds,
     and EngineError (docs/conventions.md, "Errors").
     """
