@@ -1924,7 +1924,8 @@ In 0.4.0, `add()` also accepts `Fill` and
   `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
 From 1.1, the two session rows below describe calls without overlays.
-`add()` also accepts `PlaceMark` and `PlaceText`. After input classification, an overlay
+`add()` also accepts `PlaceImage`, `PlaceMark` and `PlaceText`. After input
+classification, an overlay
 selects [placement](#placing-content) before any form operation.
 Mixing the two raises `OverlayFailedError`.
 
@@ -4646,6 +4647,28 @@ Both stroked marks use round caps and joins and a width of 0.12 times
 above the original page content. Viewers draw annotations, including
 widgets, above that content. Placing a mark does not change a field value.
 
+`PlaceImage(page_index, rect, image)` takes the same page index and
+rectangle as a mark. It stretches the image to fill that rectangle in user
+space. Choose its proportions to preserve the aspect ratio. The image
+turns with the page. Give PNG or JPEG bytes. The session checks the
+32 MiB input limit and the 40,000,000 pixel limit before decoding. It
+treats a Pillow decompression bomb warning as an error and checks the
+deadline before and after decoding.
+
+An 8-bit grey or RGB JPEG keeps its original bytes under `/DCTDecode`.
+CMYK and Adobe-inverted JPEGs are refused. PNG samples, including palette
+entries, become 8-bit grey or RGB under `/FlateDecode`. Alpha becomes a
+grey soft mask. For greyscale transparency the key and samples are
+compared at the same precision. The writer checks PNG chunk order and
+CRCs through IEND. The compressed data must end cleanly and yield exactly
+the scanline bytes required by the header, including the filter byte on
+each row of each nonempty interlace pass.
+
+A 16-bit PNG, animated PNG (APNG, even with a separate default image),
+fully transparent image or unsupported format raises `OverlayFailedError`
+on application. Placement also refuses PNG and JPEG input if Pillow's
+`ImageFile.LOAD_TRUNCATED_IMAGES` is enabled. It leaves that setting alone.
+
 `PlaceText(page_index, at, text, *, font, size, subset=False,
 colour=DeviceColour((0.0,)))` places one line. Give the first glyph's baseline origin
 as a `Point` in `at`. The line runs along the user-space x axis
@@ -4680,12 +4703,12 @@ write. Existing font names keep their meanings. The page gets a private
 font dictionary with new names starting at `/PdfactsF1`, skipping names
 already in use.
 
-Use marks and text together in an `EditSession`, on as many pages as needed.
+Use marks, images and text together in an `EditSession` across pages.
 They paint in the order added. For other operations, chain sessions on
 the saved bytes. Opening, reading and
 limit errors still apply. After input classification, `apply()` raises
-`OverlayFailedError` for a mixed session, a page or rectangle out of
-range, signed or encrypted input, or a write it cannot verify.
+`OverlayFailedError` for mixing overlays with other operations, a page
+or rectangle out of range, signed or encrypted input, or a write it cannot verify.
 
 The writer reads a page's original streams as one sequence. It counts
 top-level graphics state saves (`q`) and restores (`Q`) without counting
@@ -4697,8 +4720,10 @@ A restore, scope ending or stream boundary does not complete it.
 An unmatched marked-content, text or compatibility delimiter
 also prevents placement. The writer puts a new `q` stream before the
 original streams. If `d` saves remain open, the last stream restores
-`d + 1` states, ends any pending path and draws the overlays. An inherited
-resource dictionary is copied onto the edited page.
+`d + 1` states, ends any pending path and draws the placements. An
+inherited resource dictionary is copied onto the page. Image names start
+at `/PdfactsIm1` and skip existing XObjects. The page gets its own copy
+of the XObject dictionary.
 
 The session reopens the full rewrite. It checks the page count, every
 page's content and resources, including the original stored stream bytes
@@ -4710,8 +4735,16 @@ identity again, with unchanged geometry and each requested rectangle
 inside the visible box. Annotation paths follow the new paths.
 Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
-nodes and depth 32). The checked batch of embedded programs has its
-own byte allowance in addition to those 8 MiB.
+nodes and depth 32). New image and mask stream bytes and the checked
+batch of embedded font programs have separate byte allowances.
+
+For images the session reconstructs the expected commands from the
+requested rectangles, assigned image names and any intervening marks or text.
+It checks the saved commands, image and mask dictionaries and stored
+bytes against that request. Through `images()` it checks the original images
+and one additional image per placement, before annotation appearances.
+Pixel dimensions and colour space must agree and each corner must match
+the rectangle within a relative tolerance of 1e-6.
 
 Each text object resets character and word spacing, leading and rise
 to zero, horizontal scaling to 100 percent and render mode to 0 (fill).

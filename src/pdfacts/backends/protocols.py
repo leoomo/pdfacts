@@ -388,6 +388,23 @@ class Flattened:
 
 
 @dataclass(frozen=True, slots=True)
+class PageImage:
+    name: str
+    width: int
+    height: int
+    grey: bool
+    jpeg: bool
+    pixels: bytes
+    alpha: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImagePlacement:
+    operators: bytes
+    image: PageImage
+
+
+@dataclass(frozen=True, slots=True)
 class PageTextRun:
     """The writer assigns the resource name immediately before these Tf operands."""
 
@@ -397,7 +414,8 @@ class PageTextRun:
     colour: tuple[float, ...]
 
 
-type PageAdditions = dict[int, tuple[bytes | PageTextRun, ...]]
+type PageRun = bytes | PageTextRun | ImagePlacement
+type PageAdditions = dict[int, tuple[PageRun, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +431,8 @@ class PageWriter(Protocol):
     """A full rewrite and a fingerprint of the expected page contents and resources."""
 
     incremental_save: bool
+
+    def image_names(self, pages: set[int]) -> dict[int, set[str]]: ...
 
     def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]: ...
 

@@ -1,23 +1,31 @@
-"""Plan page marks and check them on the reopened file."""
+"""Plan page marks, text and images and check them on the reopened file."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from math import isclose
 
-from pdfacts.backends.protocols import PageAdditions
+from pdfacts.backends.protocols import (
+    ImagePlacement,
+    PageAdditions,
+    PageImage,
+    PageRun,
+    PageTextRun,
+)
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import LimitError, OverlayFailedError, PdfactsError
 from pdfacts.core.geometry import DeviceColour, DisplayColour, Rect
 from pdfacts.core.limits import Limits
 from pdfacts.core.values import Unknown
+from pdfacts.graphics.images import ColourSpace, Image
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
-from pdfacts.graphics.reader import paths
+from pdfacts.graphics.reader import images, paths
 from pdfacts.overlay.common import check_placement, inside, numbers
+from pdfacts.overlay.image import PlaceImage, prepare
 from pdfacts.overlay.slots import Slot, checked_bindings
 from pdfacts.overlay.text import LinePlan, PlaceText, plan_lines, read_text, verify_text
 
-__all__ = ["PlaceText", "MarkKind", "OverlayFailedError", "PlaceMark"]
+__all__ = ["MarkKind", "OverlayFailedError", "PlaceImage", "PlaceMark", "PlaceText"]
 
 
 class MarkKind(StrEnum):
@@ -178,19 +186,43 @@ def _matches(path: Path, mark: PlaceMark) -> bool:
     return True
 
 
-def _verify(
-    before: tuple[Path, ...], after: tuple[Path, ...], marks: tuple[PlaceMark, ...]
-) -> None:
+def _read_images(doc: Document, index: int) -> tuple[Image, ...]:
+    found = images(doc, index)
+    if isinstance(found, Unknown):
+        raise OverlayFailedError(detail=f"cannot verify images on page {index}: {found.detail}")
+    return found
+
+
+def _image_matches(found: Image, rect: Rect, image: PageImage) -> bool:
+    corners = found.corners
+    if isinstance(corners, Unknown):
+        return False
+    return (
+        found.ref.annotation is None
+        and (found.pixel_width, found.pixel_height) == (image.width, image.height)
+        and found.colour_space
+        == (ColourSpace.DEVICE_GRAY if image.grey else ColourSpace.DEVICE_RGB)
+        and all(
+            isclose(point.x, x, rel_tol=1e-6) and isclose(point.y, y, rel_tol=1e-6)
+            for point, x, y in (
+                (corners.p1, rect.x0, rect.y0),
+                (corners.p2, rect.x1, rect.y0),
+                (corners.p3, rect.x1, rect.y1),
+                (corners.p4, rect.x0, rect.y1),
+            )
+        )
+    )
+
+
+def _inserted[T: (Path, Image)](
+    before: tuple[T, ...], after: tuple[T, ...], count: int, shift: int
+) -> tuple[T, ...]:
     # GraphicRef counts annotation appearances after the page content.
     # A full rewrite can renumber their objects.
     at = next((i for i, path in enumerate(before) if path.ref.annotation is not None), len(before))
-    end = at + len(marks)
-    if (
-        len(after) != len(before) + len(marks)
-        or before[:at] != after[:at]
-        or not all(_matches(path, mark) for path, mark in zip(after[at:end], marks, strict=True))
-    ):
-        raise OverlayFailedError(detail="written paths do not match the placement")
+    end = at + count
+    if len(after) != len(before) + count or before[:at] != after[:at]:
+        raise OverlayFailedError(detail="written drawings do not match the placement")
     for old, new in zip(before[at:], after[end:], strict=True):
         a, b = old.ref.annotation, new.ref.annotation
         if (
@@ -198,10 +230,81 @@ def _verify(
             or b is None
             or a.annotation_index != b.annotation_index
             or a.kind != b.kind
-            or new.ref.drawing_index != old.ref.drawing_index + len(marks)
+            or new.ref.drawing_index != old.ref.drawing_index + shift
             or replace(old, ref=new.ref) != new
         ):
-            raise OverlayFailedError(detail="an annotation path changed")
+            raise OverlayFailedError(detail="an annotation drawing changed")
+
+    return after[at:end]
+
+
+def _bind_images(
+    ops: list[Slot[PlaceImage]], names: set[str], deadline: Callable[[], None]
+) -> tuple[tuple[Slot[PlaceImage], PageImage], ...]:
+    bound = []
+    number = 0
+    for slot in ops:
+        number += 1
+        while (name := f"/PdfactsIm{number}") in names:
+            number += 1
+        bound.append((slot, prepare(slot.source.image, name, deadline)))
+    return tuple(bound)
+
+
+type _Placement = Slot[PlaceMark] | Slot[PlaceImage] | Slot[PlaceText]
+type _Lines = Mapping[Slot[PlaceText], tuple[LinePlan, PageTextRun]]
+type _Images = Mapping[Slot[PlaceImage], PageImage]
+
+
+def _plan(
+    ops: list[_Placement], bound: _Images, lines: _Lines, deadline: Callable[[], None]
+) -> tuple[PageRun, ...]:
+    runs: list[PageRun] = []
+    for slot in ops:
+        deadline()
+        op = slot.source
+        if isinstance(op, PlaceMark):
+            runs.append(_operators(op))
+        elif isinstance(op, PlaceText):
+            runs.append(lines[slot][0].run)
+        else:
+            image = bound[slot]
+            r = op.rect
+            matrix = numbers(r.width, 0, 0, r.height, r.x0, r.y0)
+            runs.append(
+                ImagePlacement(b"q " + matrix + b" cm " + image.name.encode() + b" Do Q\n", image)
+            )
+    return tuple(runs)
+
+
+def _requested_page(
+    ops: tuple[_Placement, ...], bound: _Images, lines: _Lines
+) -> tuple[PageRun, ...]:
+    """Build the proof from the frozen caller order and the checked slot identities."""
+    expected: list[PageRun] = []
+    for slot in ops:
+        op = slot.source
+        if isinstance(op, PlaceMark):
+            expected.append(_expected_mark(op))
+        elif isinstance(op, PlaceText):
+            expected.append(lines[slot][1])
+        else:
+            box = op.rect
+            image = bound[slot]
+            command = b" ".join(
+                (
+                    b"q",
+                    numbers(box.x1 - box.x0),
+                    b"0 0",
+                    numbers(box.y1 - box.y0),
+                    numbers(box.x0, box.y0),
+                    b"cm",
+                    image.name.encode("ascii"),
+                    b"Do Q\n",
+                )
+            )
+            expected.append(ImagePlacement(command, image))
+    return tuple(expected)
 
 
 def placed(
@@ -209,9 +312,9 @@ def placed(
     password: str | None,
     limits: Limits,
     deadline: Callable[[], None],
-    operations: tuple[PlaceMark | PlaceText, ...],
+    operations: tuple[PlaceMark | PlaceImage | PlaceText, ...],
 ) -> tuple[bytes, int]:
-    by_page: dict[int, list[Slot[PlaceMark] | Slot[PlaceText]]] = {}
+    by_page: dict[int, list[_Placement]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
@@ -223,8 +326,8 @@ def placed(
             page = source.pages[i]
             if isinstance(page.ref.object_number, Unknown):
                 raise OverlayFailedError(detail="cannot establish page identity")
-            if isinstance(op, PlaceMark) and not inside(op.rect, page.geometry.visible_box):
-                raise OverlayFailedError(detail="mark outside the visible box")
+            if not isinstance(op, PlaceText) and not inside(op.rect, page.geometry.visible_box):
+                raise OverlayFailedError(detail="placement outside the visible box")
             geometries[i] = page.geometry
             by_page.setdefault(i, []).append(Slot(index, op))
         # Keep caller order independent of mutable planning inputs.
@@ -236,31 +339,31 @@ def placed(
             if isinstance(slot.source, PlaceText)
         )
         plans = checked_bindings(text_slots, plan_lines(source, text_slots, deadline), operations)
-        additions: PageAdditions = {}
-        requested: PageAdditions = {}
+        image_pages = {op.page_index for op in operations if isinstance(op, PlaceImage)}
         lines: dict[int, list[LinePlan]] = {}
-        marks: dict[int, list[PlaceMark]] = {}
-        for i, group in groups.items():
-            runs = []
-            proof = []
-            for slot in group:
-                op = slot.source
-                if isinstance(op, PlaceMark):
-                    marks.setdefault(i, []).append(op)
-                    runs.append(_operators(op))
-                    proof.append(_expected_mark(op))
-                else:
-                    line, requested_run = plans[slot]
-                    lines.setdefault(i, []).append(line)
-                    runs.append(line.run)
-                    proof.append(requested_run)
-            additions[i] = tuple(runs)
-            requested[i] = tuple(proof)
+        for slot in text_slots:
+            lines.setdefault(slot.source.page_index, []).append(plans[slot][0])
+        requested: PageAdditions = {}
         with source._access() as access:
+            names = access.image_names(image_pages) if image_pages else {}
+            bindings = {}
+            additions: PageAdditions = {}
+            for i, items in groups.items():
+                slots = tuple(slot for slot in items if isinstance(slot.source, PlaceImage))
+                pairs = _bind_images(list(slots), names.get(i, set()), deadline)
+                bound = checked_bindings(slots, pairs, operations)
+                bindings[i] = bound
+                requested[i] = _requested_page(items, bound, plans)
+                additions[i] = _plan(list(items), bound, plans, deadline)
             written, expected = access.write_pages(additions.copy())
         deadline()
-        original = {i: _read(source, i) for i in marks}
+        original = {
+            i: _read(source, i)
+            for i, items in groups.items()
+            if any(isinstance(item.source, PlaceMark) for item in items)
+        }
         texts = {i: read_text(source, i) for i in lines}
+        prior_images = {i: _read_images(source, i) for i in image_pages}
     try:
         with _open(written, None, limits, deadline) as result:
             if result.page_count != count:
@@ -271,8 +374,9 @@ def placed(
                     isinstance(page.ref.object_number, Unknown)
                     or page.geometry != geometries[i]
                     or any(
-                        not inside(mark.rect, page.geometry.visible_box)
-                        for mark in marks.get(i, ())
+                        not inside(slot.source.rect, page.geometry.visible_box)
+                        for slot in groups[i]
+                        if not isinstance(slot.source, PlaceText)
                     )
                     or any(
                         not inside(line.box, page.geometry.visible_box) for line in lines.get(i, ())
@@ -283,10 +387,27 @@ def placed(
                 access.verify_pages(requested, expected)
             for i in groups:
                 deadline()
-                if i in marks:
-                    _verify(original[i], _read(result, i), tuple(marks[i]))
+                items = groups[i]
+                # Only paths and images occupy drawing indices before annotations.
+                shift = len(items) - len(lines.get(i, ()))
                 if i in lines:
                     verify_text(result, i, texts[i], lines[i])
+                if i in original:
+                    expected_marks = [s.source for s in items if isinstance(s.source, PlaceMark)]
+                    added = _inserted(original[i], _read(result, i), len(expected_marks), shift)
+                    if not all(
+                        _matches(path, mark)
+                        for path, mark in zip(added, expected_marks, strict=True)
+                    ):
+                        raise OverlayFailedError(detail="written paths do not match the placement")
+                if i in image_pages:
+                    slots = tuple(slot for slot in items if isinstance(slot.source, PlaceImage))
+                    found = _inserted(prior_images[i], _read_images(result, i), len(slots), shift)
+                    if not all(
+                        _image_matches(img, slot.source.rect, bindings[i][slot])
+                        for img, slot in zip(found, slots, strict=True)
+                    ):
+                        raise OverlayFailedError(detail="written images do not match the placement")
     except (LimitError, OverlayFailedError):
         raise
     except PdfactsError as error:

@@ -845,9 +845,13 @@ value = pdfacts.PlaceText(0, at, "Ada", font="Helvetica", size=10)
 written = pdfacts.EditSession(data).add(value).apply().data
 ```
 
-Text runs along the user-space x axis. Both text and marks turn with
+To add a stamp, pass PNG or JPEG bytes to
+`pdfacts.PlaceImage(0, box, image_bytes)`. Choose the box proportions
+yourself. The image stretches to fill it.
+
+Text runs along the user-space x axis. Text, marks and images turn with
 the page. A viewer can draw annotations, including widgets, over them.
-Use marks and text together in drawing order, separately from form edits.
+Use all three together in drawing order, separately from form edits.
 A placement that cannot be verified raises `OverlayFailedError` and
 returns no copy. For characters outside WinAnsi, install `pdfacts[fonts]`
 and supply the bytes of a supported TrueType font you may embed.

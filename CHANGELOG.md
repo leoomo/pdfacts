@@ -8,13 +8,17 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
+  (#705). Images, marks and text share a session in drawing order. The session
+  checks each image and any soft mask after reopening the file. It
+  refuses APNG, incomplete PNG data and permissive truncated-image loading.
 - `PlaceMark` paints a check, cross or inset rectangle in user space
   (#703). An edit session accepts marks in drawing order across pages,
-  checks the rewritten copy and raises `OverlayFailedError` for a mixed
-  session or an unverifiable placement. Choose the shape with `MarkKind`.
+  checks the rewritten copy and raises `OverlayFailedError` for mixing placements
+  with other edits or for an unverifiable placement. Choose the shape with `MarkKind`.
 - `PlaceText` writes one line at a user-space baseline origin with a
   standard Latin face or supplied TrueType bytes (#704). It can share
-  a session with marks. The line metrics and glyph outlines must fit
+  a session with marks and images. The line metrics and glyph outlines must fit
   inside the visible box. Placement accounts for TrueType side bearings
   and refuses unproved glyph origins. Both text readers check the added glyphs.
 

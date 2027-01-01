@@ -338,10 +338,11 @@ part adds a verified page writer and check, cross and solid marks
 (#703). The second adds single-line text (#704). Its acceptance run
 places "pdfacts 1.1" in Helvetica 10 and "张三" in the synthetic TrueType
 font on page 0, inset 36 units from the lower left of the visible box.
-Images follow separately. The mark acceptance run places
+The third adds PNG and JPEG support (#705). The mark acceptance run places
 a cross in a 20 by 20 user-space box centred on the first visible page
 area of each form and general document on all three platforms. Record
-both verified copies and refusals by reason.
+both verified copies and refusals by reason. For images, repeat the run
+with a constructed 64 by 32 RGB PNG in a centred 64 by 32 box.
 
 ## After 1.0
 

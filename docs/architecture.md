@@ -80,7 +80,7 @@ src/pdfacts/
   forms/        model, reader
                 edit/        fill planning, text, choices and flattening
   inspection/   report, active_content, scripts
-  overlay/      page marks and text, checked through paths() and glyphs()
+  overlay/      plan marks, text and images, verify through paths(), glyphs() and images()
   edit/         session
 ```
 
@@ -241,7 +241,10 @@ future work.
 Page placement also rewrites the whole file. Through `PageWriter`, the
 QPDF backend checks the graphics state stack and fingerprints the expected
 content and resources. The overlay package checks that fingerprint on
-reopening and compares paths and glyphs through the public readers.
+reopening and compares paths, glyphs and images through the public readers.
+Pillow checks the image header and decodes the input in the overlay
+package. The QPDF backend writes image XObjects and checks their saved
+bytes and soft masks against the plan.
 The page and form writers share font preparation, encoding and the
 QPDF code that constructs embedded fonts.
 
@@ -253,7 +256,7 @@ QPDF code that constructs embedded fonts.
 | Form filling and flattening | M2 | set value, build appearance, embed fonts in 0.4.0 | references, edit session, QPDF |
 | Merge, split, rotate pages | M1 | page operations | edit session |
 | Outlines, links, attachments, metadata | new reader packages | new operations | object backend |
-| Placing content | page geometry, paths and glyphs | add marks and text above existing content | edit session, PageWriter in the QPDF backend |
+| Placing content | page geometry, paths, glyphs and images | add marks, text and images in streams around existing content | edit session, PageWriter in the QPDF backend |
 | Redaction, watermarks | content-stream interpretation, which exists for text | content-stream rewriting | a protocol of its own in `backends/` |
 | Signatures | read signature fields | no signing; incremental save keeps existing signatures | incremental save |
 

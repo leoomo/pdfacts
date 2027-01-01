@@ -1956,7 +1956,7 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
-Use PlaceMark and PlaceText operations together in their own session, in painting order.
+Use PlaceImage, PlaceMark and PlaceText in their own session, in painting order.
 
 One or more `Fill` operations set checkboxes, radio groups, plain
 text, combo boxes and list boxes in one verified rewrite of an
@@ -1968,7 +1968,7 @@ paint the selected appearances into ordinary page content.
 
 ```python
 EditSession.add(
-    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark | PlaceText,
+    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText,
 ) -> EditSession
 ```
 
@@ -1994,8 +1994,8 @@ docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling multiline text", "Filling radio buttons" and
 "Filling combo boxes and lists".
 
-For `PlaceMark` and `PlaceText`, a mixed session, unsupported input or failed
-verification raises OverlayFailedError.
+For `PlaceImage`, `PlaceMark` and `PlaceText`, mixing with other edits,
+unsupported input or failed verification raises OverlayFailedError.
 
 For `FlattenForms`, opening, reading and limit errors still apply.
 Identical modes collapse. Raises FlattenFailedError on conflicting
@@ -2067,6 +2067,21 @@ Set one AcroForm button, plain text field, combo box or list in an EditSession.
 
 The session sets the field and all its widgets together. Re-read the
 written file for its references. A full rewrite can renumber objects.
+
+### PlaceImage
+
+```python
+class PlaceImage:
+    page_index: int
+    rect: Rect
+    image: bytes
+```
+
+Stretch an image over a rectangle above page content, below annotations.
+
+- `page_index`: Page from zero.
+- `rect`: A positive area in user space inside the visible box.
+- `image`: PNG or JPEG bytes, at most 32 MiB and 40,000,000 pixels.
 
 ### PlaceMark
 

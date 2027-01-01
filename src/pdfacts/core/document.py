@@ -308,6 +308,13 @@ class FeatureAccess:
             raise OverlayFailedError(detail=why.detail)
         return self._qpdf_ready()
 
+    def image_names(self, pages: set[int]) -> dict[int, set[str]]:
+        writer = self._page_writer()
+        return _translated(
+            lambda: writer.image_names(pages),
+            lambda failure: OverlayFailedError(detail=failure.detail),
+        )
+
     def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]:
         writer = self._page_writer()
         return _translated(
