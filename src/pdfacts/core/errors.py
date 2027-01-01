@@ -198,6 +198,18 @@ class FillFailedError(PdfactsError):
         super().__init__(_with_detail("the form could not be filled", detail), detail=detail)
 
 
+class OverlayFailedError(PdfactsError):
+    """The session cannot place content or verify the written pages.
+
+    - `detail`: What prevented the placement, for people.
+    """
+
+    detail: str
+
+    def __init__(self, *, detail: str) -> None:
+        super().__init__(_with_detail("content could not be placed", detail), detail=detail)
+
+
 class FlattenFailedError(PdfactsError):
     """The session cannot flatten a whole form or verify the resulting copy.
 

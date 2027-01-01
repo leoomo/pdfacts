@@ -44,6 +44,7 @@ revisions where a check needs them.
   [inspection](#inspection), [recovery](#recovery), [decryption](#decryption),
   [the edit session](#the-edit-session),
   [filling forms](#filling-forms), [flattening forms](#flattening-forms)
+- [Writing on a page](#writing-on-a-page)
 - [Two engines, one answer](#two-engines-one-answer)
 - [Nothing is made up](#nothing-is-made-up)
 - [Limits](#limits)
@@ -809,6 +810,30 @@ in a viewer that shows form widgets with actions disabled.
 stored value disagree, resolve the discrepancy in the source before
 sharing the copy. To save the copy without overwriting an existing
 file, use Python's `open(path, "xb")` and write `result.data`.
+
+## Writing on a page
+
+A printed form can have a label without a form field. To put a check
+beside the word "all" on page 0, use its right edge in user space.
+This example assumes one such label and room for the check.
+
+```python
+with pdfacts.open(data) as document:
+    words = pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)
+    if isinstance(words, pdfacts.Unknown):
+        raise ValueError(words.detail)
+    (label,) = (word for word in words if word.text == "all")
+
+x = label.box.x1 + 4
+box = pdfacts.Rect(x, label.box.y0, x + 10, label.box.y0 + 10)
+check = pdfacts.PlaceMark(0, box, pdfacts.MarkKind.CHECK)
+marked = pdfacts.EditSession(data).add(check).apply().data
+```
+
+The check turns with the page. A viewer can draw annotations, including
+widgets, over it. Use a separate session for marks. They paint in the
+order added. A placement that cannot be verified raises
+`OverlayFailedError` and returns no copy.
 
 ## Two engines, one answer
 

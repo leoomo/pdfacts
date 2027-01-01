@@ -10,7 +10,7 @@ callers
    |
 public interface      pdfacts/__init__.py: every name a caller may use
    |
-feature packages      text, graphics, annotation, forms, inspection, edit
+feature packages      text, graphics, annotation, forms, inspection, overlay, edit
 core                  open, the document and its pages, rendering, geometry,
                       object references, errors, limits, runtime
    |
@@ -79,6 +79,7 @@ src/pdfacts/
   forms/        model, reader
                 edit/        fill planning, text, choices and flattening
   inspection/   report, active_content, scripts
+  overlay/      page mark planning and verification through paths()
   edit/         session
 ```
 
@@ -236,6 +237,11 @@ backend through `FormWriter` in `backends/protocols.py`. Its
 into a new copy. Reopen it for new references. Incremental saving remains
 future work.
 
+Page placement also rewrites the whole file. Through `PageWriter`, the
+QPDF backend checks the graphics state stack and fingerprints the expected
+content and resources. The overlay package checks that fingerprint on
+reopening and compares paths through the public reader.
+
 ## Planned features and the rules they rely on
 
 | Feature | Reading | Writing | Relies on |
@@ -244,6 +250,7 @@ future work.
 | Form filling and flattening | M2 | set value, build appearance, embed fonts in 0.4.0 | references, edit session, QPDF |
 | Merge, split, rotate pages | M1 | page operations | edit session |
 | Outlines, links, attachments, metadata | new reader packages | new operations | object backend |
+| Placing content | page geometry and paths | add mark streams around existing content | edit session, PageWriter in the QPDF backend |
 | Redaction, watermarks | content-stream interpretation, which exists for text | content-stream rewriting | a protocol of its own in `backends/` |
 | Signatures | read signature fields | no signing; incremental save keeps existing signatures | incremental save |
 

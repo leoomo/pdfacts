@@ -13,7 +13,13 @@ from dataclasses import dataclass, field
 
 from pdfacts.core.decryption import _decrypted
 from pdfacts.core.document import _deadline, _open, _start, classified
-from pdfacts.core.errors import DamagedFileError, FillFailedError, FlattenFailedError, PdfactsError
+from pdfacts.core.errors import (
+    DamagedFileError,
+    FillFailedError,
+    FlattenFailedError,
+    OverlayFailedError,
+    PdfactsError,
+)
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.refs import AnnotationRef
@@ -27,6 +33,7 @@ from pdfacts.forms.edit.flatten import (
     StaticLoss,
     flattened,
 )
+from pdfacts.overlay import PlaceMark, placed
 
 __all__ = [
     "Decrypt",
@@ -190,7 +197,9 @@ class EditSession:
     `Rewrite` is what recover() does and `Decrypt` what decrypt() does: the
     session runs their code. An empty session is one `Rewrite`. A damaged
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
-    rebuilds it first. The order of the operations changes nothing.
+    rebuilds it first. The order of Rewrite and Decrypt changes nothing.
+
+    Use PlaceMark operations together in their own session, in painting order.
 
     One or more `Fill` operations set checkboxes, radio groups, plain
     text, combo boxes and list boxes in one verified rewrite of an
@@ -204,13 +213,14 @@ class EditSession:
             raise TypeError(f"data must be bytes, not {type(data).__name__}")
         self._data = data
         self._password = password
-        self._operations: list[Rewrite | Decrypt | Fill | FlattenForms] = []
+        self._operations: list[Rewrite | Decrypt | Fill | FlattenForms | PlaceMark] = []
 
-    def add(self, operation: Rewrite | Decrypt | Fill | FlattenForms) -> EditSession:
-        """One more operation; the order in which they are added changes nothing."""
-        if not isinstance(operation, (Rewrite, Decrypt, Fill, FlattenForms)):
+    def add(self, operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark) -> EditSession:
+        """One more operation; marks are painted in the order added."""
+        if not isinstance(operation, (Rewrite, Decrypt, Fill, FlattenForms, PlaceMark)):
             raise TypeError(
-                f"expected Rewrite, Decrypt, Fill or FlattenForms, got {type(operation).__name__}"
+                "expected Rewrite, Decrypt, Fill, FlattenForms or PlaceMark, "
+                f"got {type(operation).__name__}"
             )
         self._operations.append(operation)
         return self
@@ -234,6 +244,9 @@ class EditSession:
         "Filling multiline text", "Filling radio buttons" and
         "Filling combo boxes and lists".
 
+        For `PlaceMark`, a mixed session, unsupported input or failed
+        verification raises OverlayFailedError.
+
         For `FlattenForms`, opening, reading and limit errors still apply.
         Identical modes collapse. Raises FlattenFailedError on conflicting
         modes, a mixed session, an unsupported form or
@@ -243,6 +256,13 @@ class EditSession:
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
+        marks = tuple(op for op in operations if isinstance(op, PlaceMark))
+        if marks:
+            if len(marks) != len(operations):
+                raise OverlayFailedError(detail="PlaceMark requires its own session")
+            data, pages = placed(self._data, self._password, limits, deadline, marks)
+            deadline()
+            return Edited(data=data, page_count=pages, warnings=())
         if any(isinstance(op, FlattenForms) for op in operations):
             if not all(isinstance(op, FlattenForms) for op in operations):
                 raise FlattenFailedError(detail="FlattenForms requires its own session")

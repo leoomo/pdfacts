@@ -160,7 +160,7 @@ QUICK_START = 'data = Path("form.pdf").read_bytes()'
 # prints, asked for after it ran.
 READING = [
     (QUICK_START, quick_start),
-    ("pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
+    ("for word in pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
     ("pdfacts.widgets(document, 0)", fields),
     ("pdfacts.paths(document, 0)", drawings),
     (
@@ -185,6 +185,7 @@ READING = [
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
+MARKING = "pdfacts.PlaceMark("
 EDITING = "edited = pdfacts.EditSession(data)"
 FILLING = 'pdfacts.Fill(name.ref, "Müller")'
 CHINESE = 'pdfacts.Fill(name.ref, "张三", font=ttf_bytes, subset=True)'
@@ -219,6 +220,7 @@ def test_every_block_has_its_test():
         *(line for line, _ in READING),
         RECOVERY,
         DECRYPTION,
+        MARKING,
         EDITING,
         FILLING,
         CHINESE,
@@ -286,6 +288,15 @@ def test_the_block_on_the_edit_session(capsys):
     assert capsys.readouterr().out == f"1 {len(edited.data)}\n"
     with pdfacts.open(edited.data) as document:
         assert [w.field.value for w in pdfacts.widgets(document, 0)][0] == "Ada"
+
+
+def test_mark_to_the_right_of_a_word():
+    names = continued(block_with(MARKING), DATA)
+    with pdfacts.open(names["marked"]) as doc:
+        original, check = pdfacts.paths(doc, 0)
+        assert original.subpaths[0].rect == Rect(60, 45, 100, 55)
+        # "all" ends at 20 + 6 * 5. Its box is 10 units high.
+        assert check.subpaths[0].segments[0].end == Point(55.5, 63.5)
 
 
 def _form_input():

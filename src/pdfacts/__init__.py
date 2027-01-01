@@ -25,6 +25,7 @@ from pdfacts.core.errors import (
     LimitUncheckedError,
     NotEncryptedError,
     NotPdfError,
+    OverlayFailedError,
     PasswordRequiredError,
     PdfactsError,
     RecoveryFailedError,
@@ -94,6 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
+from pdfacts.overlay import MarkKind, PlaceMark
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
@@ -160,6 +162,7 @@ __all__ = [
     "Line",
     "LineCap",
     "LineJoin",
+    "MarkKind",
     "Matrix",
     "Name",
     "NameEncoding",
@@ -167,6 +170,7 @@ __all__ = [
     "NotPdfError",
     "ObjectCounts",
     "ObjectRef",
+    "OverlayFailedError",
     "Page",
     "PageContents",
     "PageGeometry",
@@ -177,6 +181,7 @@ __all__ = [
     "PdfactsError",
     "Permissions",
     "PixelFormat",
+    "PlaceMark",
     "Point",
     "Quad",
     "Recovery",
