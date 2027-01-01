@@ -8,12 +8,18 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Fixed
 
+- A loop through field `/Kids` now makes `fields()` unknown instead of
+  returning an empty or incomplete list. A widget naming a non-terminal
+  field reports that broken link accurately (#686).
 - When the page tree lists one page twice, V2 and V3 glyphs, words and
   lines now report `Unknown(unreadable)` for the ambiguous page identity
   instead of raising `EngineError` (#688).
 
 ### Changed
 
+- Upgrade pikepdf from 10.19.0 to 10.21.0 (#684). QPDF remains at 12.4.4.
+  The CPython 3.13 Linux wheels now require glibc 2.28 on both architectures.
+  The gates on the corpus found no change to a measured fact.
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
 - Clarify the coordinate spaces of `AppearanceStream.bbox`,
   `AnnotationAppearance.bbox`, `Path.written_line_width` and
