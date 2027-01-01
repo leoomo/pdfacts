@@ -1348,7 +1348,11 @@ class QpdfDocument:
                 signature.add(contents)
                 signature.add(pikepdf.Dictionary(resources))
                 page.Contents = contents
-                if isinstance(plan, ImagePlacement) or owner is not page or "/Resources" not in page:
+                if (
+                    isinstance(plan, ImagePlacement)
+                    or owner is not page
+                    or "/Resources" not in page
+                ):
                     page.Resources = pikepdf.Dictionary(resources)
             written = io.BytesIO()
             _write_preserving_streams(pdf, written)
