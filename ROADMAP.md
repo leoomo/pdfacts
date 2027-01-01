@@ -334,10 +334,11 @@ record the supported forms and their limits. Version 1.0 remains a separate deci
 
 The maintainer chose page placement on 2027-01-01 (#702). The first
 part adds a verified page writer and check, cross and solid marks
-(#703). Text and images follow separately. The acceptance run places
+(#703). Image placement adds PNG and JPEG support (#705). The acceptance run places
 a cross in a 20 by 20 user-space box centred on the first visible page
 area of each form and general document on all three platforms. Record
-both verified copies and refusals by reason.
+both verified copies and refusals by reason. For images, repeat the run
+with a constructed 64 by 32 RGB PNG in a centred 64 by 32 box.
 
 ## After 1.0
 

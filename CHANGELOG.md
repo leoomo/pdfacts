@@ -8,6 +8,9 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `PlaceImage` stretches PNG or JPEG bytes into a user-space rectangle
+  (#705). Images and marks share a session in drawing order. The session
+  checks each image and any soft mask after reopening the file.
 - `PlaceMark` paints a check, cross or inset rectangle in user space
   (#703). An edit session accepts marks in drawing order across pages,
   checks the rewritten copy and raises `OverlayFailedError` for a mixed

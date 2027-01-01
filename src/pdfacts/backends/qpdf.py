@@ -76,13 +76,16 @@ from pdfacts.backends.protocols import (
     Flattened,
     FlatWidget,
     HairlineBinding,
+    ImagePlacement,
     KidEntry,
     Kids,
     NavigationAction,
     ObjectCounts,
     OtherAnnotation,
+    PageAdditions,
     PageAnnotations,
     PageContents,
+    PageImage,
     PageObject,
     PageProof,
     Painted,
@@ -1289,7 +1292,17 @@ class QpdfDocument:
             for source in sources:
                 source.close()
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]:
+    def image_names(self, pages: set[int]) -> dict[int, set[str]]:
+        with self._own_view() as pdf:
+            result = {}
+            for i in pages:
+                resources = _resources_of(pdf.pages[i].obj)[0]
+                result[i] = set(_image_resources(resources).keys())
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "cannot establish page image names")
+            return result
+
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]:
         """Bracket original streams without modifying shared arrays or streams."""
         with self._own_view() as pdf, pikepdf.Pdf.new() as scratch:
             if pdf.is_encrypted or _lost_encryption(pdf):
@@ -1300,7 +1313,7 @@ class QpdfDocument:
             raw = _RawObjects(pdf, self._data, compressed)
             raw.precheck_objstm_containers()
             depths = {}
-            signature = _FormResources("page")
+            signature = _page_graph(additions)
             for index, item in enumerate(pdf.pages):
                 page = item.obj
                 if index not in additions:
@@ -1321,17 +1334,21 @@ class QpdfDocument:
                 )
                 # Start with a newline so a trailing comment ends. The current
                 # path is not part of the graphics state restored by Q.
-                suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + additions[index]
+                suffix = b"\n" + b"Q\n" * (depth + 1) + b"n\n" + _page_operators(additions[index])
                 contents = pikepdf.Array([pdf.make_stream(b"q\n"), *parts, pdf.make_stream(suffix)])
                 resources, owner = _resources_of(page)
                 if resources is None:
                     resources = pikepdf.Dictionary()
                 if not isinstance(resources, pikepdf.Dictionary):
                     raise EngineFailure(FailureKind.FORMAT, "invalid page resources")
+                plan = additions[index]
+                if not isinstance(plan, bytes):
+                    resources = pikepdf.Dictionary(resources)
+                    _install_images(pdf, resources, plan.images)
                 signature.add(contents)
                 signature.add(pikepdf.Dictionary(resources))
                 page.Contents = contents
-                if owner is not page or "/Resources" not in page:
+                if isinstance(plan, ImagePlacement) or owner is not page or "/Resources" not in page:
                     page.Resources = pikepdf.Dictionary(resources)
             written = io.BytesIO()
             _write_preserving_streams(pdf, written)
@@ -1341,18 +1358,28 @@ class QpdfDocument:
                 )
             return written.getvalue(), PageProof(signature.digest.digest(), depths)
 
-    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None:
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None:
         with self._own_view() as pdf:
-            signature = _FormResources("page")
+            signature = _page_graph(additions)
             if additions.keys() != proof.depths.keys():
                 raise EngineFailure(FailureKind.FORMAT, "different overlay pages")
             for index, item in enumerate(pdf.pages):
                 page = item.obj
                 _record_page(signature, page, index in additions)
                 if index in additions:
+                    plan = additions[index]
+                    if not isinstance(plan, bytes):
+                        objects = _image_resources(page.Resources)
+                        for image in plan.images:
+                            _verify_image(objects.get(image.name), image)
                     # Reconstruct the entire suffix from the input depth and
                     # the caller's plan, independent of the writer's digest.
-                    suffix = b"\n" + b"Q\n" * (proof.depths[index] + 1) + b"n\n" + additions[index]
+                    suffix = (
+                        b"\n"
+                        + b"Q\n" * (proof.depths[index] + 1)
+                        + b"n\n"
+                        + _page_operators(additions[index])
+                    )
                     parts = page.get("/Contents")
                     if (
                         not isinstance(parts, pikepdf.Array)
@@ -1361,7 +1388,8 @@ class QpdfDocument:
                         or not _overlay_stream(parts[-1], suffix)
                     ):
                         raise EngineFailure(
-                            FailureKind.FORMAT, "written paths differ from the ordered overlay plan"
+                            FailureKind.FORMAT,
+                            "written paths or images differ from the ordered overlay plan",
                         )
             if pdf.get_warnings():
                 raise EngineFailure(FailureKind.FORMAT, "QPDF warned checking the written pages")
@@ -3319,6 +3347,89 @@ def _overlay_stream(stream, expected: bytes) -> bool:
         and _integer(stream.Length) == len(expected)
         and stream.read_raw_bytes() == expected
     )
+
+
+def _page_graph(additions: PageAdditions) -> _FormResources:
+    graph = _FormResources("page")
+    # Account for the separately bounded new streams, preserving the
+    # allowance for the original resources.
+    for plan in additions.values():
+        if isinstance(plan, ImagePlacement):
+            for image in plan.images:
+                graph.remaining += len(image.pixels) + len(image.alpha or b"")
+    return graph
+
+
+def _page_operators(plan: bytes | ImagePlacement) -> bytes:
+    return plan if isinstance(plan, bytes) else plan.operators
+
+
+def _image_resources(resources):
+    if resources is None:
+        return pikepdf.Dictionary()
+    if isinstance(resources, pikepdf.Dictionary):
+        objects = resources.get("/XObject", pikepdf.Dictionary())
+        if isinstance(objects, pikepdf.Dictionary):
+            return objects
+    raise EngineFailure(FailureKind.FORMAT, "invalid image resources")
+
+
+def _image_stream(pdf, image: PageImage, data: bytes, *, mask: bool = False):
+    obj = pdf.make_stream(data)
+    obj.Type = pikepdf.Name.XObject
+    obj.Subtype = pikepdf.Name.Image
+    obj.Width = image.width
+    obj.Height = image.height
+    obj.BitsPerComponent = 8
+    obj.ColorSpace = pikepdf.Name.DeviceGray if mask or image.grey else pikepdf.Name.DeviceRGB
+    obj.Filter = pikepdf.Name.DCTDecode if image.jpeg else pikepdf.Name.FlateDecode
+    return obj
+
+
+def _install_images(pdf, resources, images: tuple[PageImage, ...]) -> None:
+    objects = pikepdf.Dictionary(_image_resources(resources))
+    for image in images:
+        if image.name in objects:
+            raise EngineFailure(FailureKind.FORMAT, "occupied image name")
+        obj = _image_stream(pdf, image, image.pixels)
+        if image.alpha is not None:
+            obj.SMask = _image_stream(pdf, image, image.alpha, mask=True)
+        objects[image.name] = obj
+    resources.XObject = objects
+
+
+def _verify_image(obj, image: PageImage, *, mask: bool = False) -> None:
+    data = image.alpha if mask else image.pixels
+    keys = {
+        "/Type",
+        "/Subtype",
+        "/Width",
+        "/Height",
+        "/BitsPerComponent",
+        "/ColorSpace",
+        "/Filter",
+        "/Length",
+    }
+    if not mask and image.alpha is not None:
+        keys.add("/SMask")
+    if (
+        data is None
+        or not isinstance(obj, pikepdf.Stream)
+        or set(obj.keys()) != keys
+        or obj.Type != pikepdf.Name.XObject
+        or obj.Subtype != pikepdf.Name.Image
+        or obj.Width != image.width
+        or obj.Height != image.height
+        or obj.BitsPerComponent != 8
+        or obj.ColorSpace
+        != (pikepdf.Name.DeviceGray if mask or image.grey else pikepdf.Name.DeviceRGB)
+        or obj.Filter != (pikepdf.Name.DCTDecode if image.jpeg else pikepdf.Name.FlateDecode)
+        or obj.Length != len(data)
+        or obj.read_raw_bytes() != data
+    ):
+        raise EngineFailure(FailureKind.FORMAT, "saved image or soft mask differs from plan")
+    if "/SMask" in keys:
+        _verify_image(obj.SMask, image, mask=True)
 
 
 def _record_page(signature: _FormResources, page, placed: bool) -> None:

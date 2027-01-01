@@ -95,7 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
-from pdfacts.overlay import MarkKind, PlaceMark
+from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
 from pdfacts.text.reader import glyphs, lines, words
@@ -181,6 +181,7 @@ __all__ = [
     "PdfactsError",
     "Permissions",
     "PixelFormat",
+    "PlaceImage",
     "PlaceMark",
     "Point",
     "Quad",

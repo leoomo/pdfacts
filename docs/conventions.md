@@ -1924,7 +1924,7 @@ In 0.4.0, `add()` also accepts `Fill` and
   `Rewrite` or `Decrypt` raises `FillFailedError` on `apply()`.
 
 From 1.1, the two session rows below describe calls without marks.
-`add()` also accepts `PlaceMark`. After input classification, a mark
+`add()` also accepts `PlaceImage` and `PlaceMark`. After input classification, either
 selects [placement](#placing-content) before any form operation.
 Mixing the two raises `OverlayFailedError`.
 
@@ -2131,7 +2131,7 @@ PDF header, in that order. This classification precedes conflict checks
 and does not require opening the document.
 
 The next paragraphs cover sessions containing only `Rewrite`, `Decrypt`,
-`Fill` and `FlattenForms`. For marks see [Placing content](#placing-content).
+`Fill` and `FlattenForms`. For images and marks see [Placing content](#placing-content).
 
 For all four operations, neither the order of the operations nor naming
 one twice changes the result. Conflicting requests fail in either order.
@@ -4646,7 +4646,22 @@ Both stroked marks use round caps and joins and a width of 0.12 times
 above the original page content. Viewers draw annotations, including
 widgets, above that content. Placing a mark does not change a field value.
 
-Use marks alone in an `EditSession`, on as many pages as needed. Chain
+`PlaceImage(page_index, rect, image)` takes the same page index and
+rectangle as a mark. It stretches the image to fill that rectangle in user
+space. Choose its proportions to preserve the aspect ratio. The image
+turns with the page. Give PNG or JPEG bytes. The session checks the
+32 MiB input limit and the 40,000,000 pixel limit before decoding. It
+treats a Pillow decompression bomb warning as an error and checks the
+deadline before and after decoding.
+
+An 8-bit grey or RGB JPEG keeps its original bytes under `/DCTDecode`.
+CMYK and Adobe-inverted JPEGs are refused. PNG samples, including palette
+entries, become 8-bit grey or RGB under `/FlateDecode`. Alpha becomes a
+grey soft mask. A 16-bit PNG, a fully transparent image or an unsupported
+format raises `OverlayFailedError` on application.
+
+Use images and marks together in an `EditSession`, on as many pages as
+needed. They paint in the order added, below annotations. Chain
 sessions on the saved bytes for other operations. Opening, reading and
 limit errors still apply. After input classification, `apply()` raises
 `OverlayFailedError` for a mixed session, a page or rectangle out of
@@ -4659,8 +4674,10 @@ save prevents placement. Inline image headers, data spans and endings
 must agree. An unmatched marked-content, text or compatibility delimiter
 also prevents placement. The writer puts a new `q` stream before the
 original streams. If `d` saves remain open, the last stream restores
-`d + 1` states, ends any pending path and draws the marks. An inherited
-resource dictionary is copied onto the marked page.
+`d + 1` states, ends any pending path and draws the placements. An
+inherited resource dictionary is copied onto the page. Image names start
+at `/PdfactsIm1` and skip existing XObjects. The page gets its own copy
+of the XObject dictionary.
 
 The session reopens the full rewrite. It checks the page count, every
 page's content and resources, including the original stored stream bytes
@@ -4672,7 +4689,15 @@ identity again, with unchanged geometry and each requested rectangle
 inside the visible box. Annotation paths
 follow the new paths. Verification compares resource graphs across object
 renumbering and refuses graphs beyond its bounds (8 MiB of values, 65,536
-nodes and depth 32). A failed check returns no file.
+nodes and depth 32). New image and mask stream bytes are counted
+separately. A failed check returns no file.
+
+For images the session compares the saved matrix and resource name in
+the ordered operators, the image and mask dictionaries and the stored
+bytes with the plan. Through `images()` it checks the original images
+and one additional image per placement, before annotation appearances.
+Pixel dimensions and colour space must agree and each corner must match
+the rectangle within a relative tolerance of 1e-6.
 
 ## Decryption
 

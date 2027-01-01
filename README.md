@@ -831,8 +831,10 @@ marked = pdfacts.EditSession(data).add(check).apply().data
 ```
 
 The check turns with the page. A viewer can draw annotations, including
-widgets, over it. Use a separate session for marks. They paint in the
-order added. A placement that cannot be verified raises
+widgets, over it. To add a stamp, pass PNG or JPEG bytes to
+`pdfacts.PlaceImage(0, box, image_bytes)`. Choose the box proportions
+yourself. The image stretches to fill it. Images and marks paint in the
+order added. Keep them in a separate session from form edits. A placement that cannot be verified raises
 `OverlayFailedError` and returns no copy.
 
 ## Two engines, one answer

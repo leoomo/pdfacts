@@ -386,6 +386,26 @@ class Flattened:
 
 
 @dataclass(frozen=True, slots=True)
+class PageImage:
+    name: str
+    width: int
+    height: int
+    grey: bool
+    jpeg: bool
+    pixels: bytes
+    alpha: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImagePlacement:
+    operators: bytes
+    images: tuple[PageImage, ...]
+
+
+type PageAdditions = dict[int, bytes | ImagePlacement]
+
+
+@dataclass(frozen=True, slots=True)
 class PageProof:
     """Expected graph digest and save depths measured on the input pages."""
 
@@ -398,9 +418,11 @@ class PageWriter(Protocol):
 
     incremental_save: bool
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]: ...
+    def image_names(self, pages: set[int]) -> dict[int, set[str]]: ...
 
-    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None: ...
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]: ...
+
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None: ...
 
 
 class FormWriter(Protocol):
