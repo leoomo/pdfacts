@@ -55,3 +55,61 @@ def test_v1_limit_before_unknown():
 def test_boundary_applies_to_one_string_only():
     with p.open(page(b"[(" + b"A" * 32767 + b")(A)] TJ")) as doc:
         assert len(p.glyphs(doc, 0, rules=p.TextRules.V1)) == 32768
+
+
+def refused(data):
+    with p.open(data) as doc:
+        for reader in (p.glyphs, p.words, p.lines):
+            result = reader(doc, 0, rules=p.TextRules.V1)
+            assert isinstance(result, p.Unknown)
+            assert result.reason == p.UnknownReason.UNREADABLE
+
+
+@pytest.mark.parametrize("size", [32768, 60000])
+def test_pdfium_only_selected_page(size):
+    refused(b"x" * 1024 + page(b"(" + b"A" * size + b") Tj"))
+
+
+@pytest.mark.parametrize("long_page", [4, 12])
+def test_only_the_selected_page_can_veto_text(long_page):
+    from test_page_tree_names import _split_tree
+
+    objects = _split_tree()
+    objects[long_page] = stream(b"BT /F1 0.01 Tf 10 10 Td (" + b"A" * 32768 + b") Tj ET")
+    data = build(objects, 1)
+    if long_page == 12:
+        refused(data)
+    else:
+        with p.open(data) as doc:
+            assert [g.text for g in p.glyphs(doc, 0)] == ["R"]
+
+
+@pytest.mark.parametrize(
+    "before,after", [(b">> " * 15, b""), (b"<< 1 ", b" >>"), (b"[ [1] n ", b" ]")]
+)
+def test_incomplete_walk(before, after):
+    refused(page(before + b"(" + b"A" * 32768 + b") Tj" + after))
+
+
+def test_string_form_operand():
+    refused(page(b"(" + b"A" * 32768 + b") Tj", True).replace(b"/X Do", b"(X)Do"))
+
+
+@pytest.mark.parametrize("array", [False, True])
+def test_raw_crlf_consumes_both_bytes(array):
+    operand = b"(" + b"A" * 32765 + b"\r\nB)"
+    refused(page(b"[" + operand + b"] TJ" if array else operand + b" Tj"))
+
+
+@pytest.mark.parametrize("middle", [b"\r", b"\n", b"\\\r\n", b"\\101", b"\\(", b"()"])
+def test_boundary_retains_final_b(middle):
+    n = 32766 - (0 if middle == b"\\\r\n" else 2 if middle == b"()" else 1)
+    with p.open(page(b"(" + b"A" * n + middle + b"B) Tj")) as doc:
+        assert p.glyphs(doc, 0)[-1].text == "B"
+
+
+def test_unavailable_selected_copy(monkeypatch):
+    from pdfacts.backends import pdfium
+
+    monkeypatch.setattr(pdfium, "_bounded_copy", lambda copy: None)
+    refused(b"x" * 1024 + page(b"(AB) Tj"))
