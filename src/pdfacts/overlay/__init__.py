@@ -89,6 +89,40 @@ def _operators(mark: PlaceMark) -> bytes:
     return start + op.upper() + b" " + numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
 
 
+def _expected_mark(mark: PlaceMark) -> bytes:
+    """Rebuild the allowed tokens from the request, independent of _operators."""
+    components = mark.colour.components
+    points = _geometry(mark)
+    tokens = [b"q", numbers(*components)]
+    if mark.kind is MarkKind.FILL:
+        x, y = points[0][0]
+        right, top = points[0][2]
+        tokens.extend(
+            (
+                {1: b"g", 3: b"rg", 4: b"k"}[len(components)],
+                numbers(x, y, right - x, top - y),
+                b"re",
+                b"f",
+            )
+        )
+    else:
+        tokens.extend(
+            (
+                {1: b"G", 3: b"RG", 4: b"K"}[len(components)],
+                numbers(min(mark.rect.width, mark.rect.height) * 0.12),
+                b"w",
+                b"1 J",
+                b"1 j",
+            )
+        )
+        for first, *rest in points:
+            tokens.extend((numbers(*first), b"m"))
+            for end in rest:
+                tokens.extend((numbers(*end), b"l"))
+        tokens.append(b"S")
+    return b" ".join([*tokens, b"Q\n"])
+
+
 def _read(doc: Document, index: int) -> tuple[Path, ...]:
     found = paths(doc, index)
     if isinstance(found, Unknown):
@@ -198,19 +232,24 @@ def placed(
             )
         )
         additions: PageAdditions = {}
+        requested: PageAdditions = {}
         lines: dict[int, list[LinePlan]] = {}
         marks: dict[int, list[PlaceMark]] = {}
         for i, group in groups.items():
             runs = []
+            proof = []
             for op in group:
                 if isinstance(op, PlaceMark):
                     marks.setdefault(i, []).append(op)
                     runs.append(_operators(op))
+                    proof.append(_expected_mark(op))
                 else:
                     line = next(plans)
                     lines.setdefault(i, []).append(line)
                     runs.append(line.run)
+                    proof.append(line.run)
             additions[i] = tuple(runs)
+            requested[i] = tuple(proof)
         with source._access() as access:
             written, expected = access.write_pages(additions.copy())
         deadline()
@@ -235,7 +274,7 @@ def placed(
                 ):
                     raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                access.verify_pages(additions, expected)
+                access.verify_pages(requested, expected)
             for i in groups:
                 deadline()
                 if i in marks:

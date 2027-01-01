@@ -493,3 +493,13 @@ def test_completed_clip_across_streams(clip, end):
     written = p.EditSession(original).add(mark()).apply().data
     # The inset solid rectangle covers the entire 10 by 10 inner region.
     assert _black(written, p.Rect(15, 15, 25, 25)) == 100
+
+
+@pytest.mark.parametrize("kind", ["FILL", "CHECK"])
+def test_faulty_mark_plan(monkeypatch, kind):
+    from pdfacts import overlay
+
+    emit = overlay._operators
+    monkeypatch.setattr(overlay, "_operators", lambda op: b"q 1 g Q " + emit(op))
+    with pytest.raises(p.OverlayFailedError):
+        p.EditSession(document()).add(mark(kind=kind)).apply()
