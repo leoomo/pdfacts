@@ -2223,6 +2223,23 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 0.8.0 checks
+
+The preflight at `6c51699` used pikepdf 10.21.0 on macOS arm64, Linux
+arm64 and Linux x86_64. M1 through M5b passed on the 104 forms, and all
+67 general documents agreed across platforms. The separate host timing
+run measured a V2 ratio of medians of 1.332 against the limit of 1.5.
+For each platform the four flattening modes matched the earlier run
+on all 416 calls (111 copies and 305 refusals). The eight visual findings
+on each platform were unchanged.
+
+The default damage comparison failed on pixels (124/126). The generated
+files and read results matched in 126/126 cases. On each platform all
+pixel digests matched that platform's 0.4.0 run. With scalar JPEG decoding,
+all three comparisons matched in 126/126 cases. The maintainer accepted
+only the two known damaged JPEG differences (#347) for 0.8.0, conditional
+on the same result and all other checks passing on the release candidate.
+
 ## Release 0.7.0 checks
 
 Version 0.7.0 holds the fixes of the review before 1.0: #665, #666, #667,

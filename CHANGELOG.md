@@ -4,7 +4,17 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface may change in ways that break callers.
 From 1.0 onward a breaking change requires a new major version.
 
-## Unreleased
+## 0.8.0 (2027-01-01)
+
+This release upgrades pikepdf and fixes four cases where reading a PDF
+could lose information, raise an error or exceed a configured limit.
+Linux wheel users need glibc 2.28 or later. Read the attributes of
+`EngineInfo` directly if you previously used `__dict__`. Handle unknown
+results for incomplete V1 text, cyclic fields and ambiguous V2/V3 pages.
+
+The default cross-platform pixel comparison failed on the two known
+damaged JPEG cases (#347). All 126 file and reading results agreed.
+With scalar JPEG decoding all 126 pixel results agreed too.
 
 ### Documentation
 
