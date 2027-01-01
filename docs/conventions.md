@@ -5618,3 +5618,33 @@ The second row is the measurement of the M1 gate. This section had laid down
 beforehand what it would decide: unrounded digests identical on all three
 platforms mean that exact values are hashed; had they differed, platforms would
 be compared fact by fact with a tolerance, not by hash.
+
+## Navigation
+
+### Destinations and links
+
+`links` selects Link annotations in /Annots order. Its page checks and item
+limit are those of `annotations`. Rectangles and /QuadPoints are in page
+user space, in written order even on a rotated page. A missing /QuadPoints
+gives None. An invalid array or more than 65,536 quadrilaterals gives Unknown.
+
+QPDF supplies the written destination, either an array (page reference,
+view name and numbers or None), a Name or raw string bytes. Resolution
+uses the actual pages of this file. The parameters of XYZ, Fit, FitH,
+FitV, FitR, FitB, FitBH and FitBV stay in target user space and array
+order. A null means unchanged. PDFium reports it numerically as zero,
+so QPDF alone distinguishes null from zero.
+
+A key is looked up by bytes in both /Names /Dests and the catalog /Dests.
+Neither takes precedence. Conflicting definitions, missing names, cycles,
+shared nodes and non-page targets leave the resolution unknown. The walk
+allows depth 64 (root zero) and 65,536 nodes and entries combined, including
+legacy entries. Exceeding either bound leaves resolution unknown.
+
+A link with both /Dest and /A has an invalid target. QPDF supplies the
+action kind and the data for GoTo (a destination) and URI (a string).
+Other actions give only their kind. Nothing is executed, visited or opened.
+PDFium checks the resolved page, view, URI bytes and quad points where
+available. Differences give Unknown(engines-disagree) for that value.
+Numeric comparisons allow relative error 1e-6 or absolute error 1e-7
+for PDFium's single precision.

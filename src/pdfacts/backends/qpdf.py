@@ -67,6 +67,7 @@ from pdfacts.backends.protocols import (
     EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
+    ExplicitDestination,
     FailureKind,
     FieldEntry,
     FieldNode,
@@ -80,6 +81,7 @@ from pdfacts.backends.protocols import (
     KidEntry,
     Kids,
     NavigationAction,
+    NavigationTarget,
     ObjectCounts,
     OtherAnnotation,
     PageAdditions,
@@ -833,6 +835,12 @@ class QpdfDocument:
         """
         self._check_open()
         return self._cross_reference
+
+    def link_data(self, index, positions):
+        with _translated():
+            annots = self._unwalked.get_object(self._annotated_page(index)).Annots
+            targets = _Targets(self._unwalked.Root, self._pages)
+            return tuple((targets.read(annots[i]), _link_points(annots[i])) for i in positions)
 
     def annotation_count(self, index: int) -> int | None:
         """The number of entries of the page's /Annots; None when it is no array."""
@@ -20225,3 +20233,143 @@ def _user_unit(value: object) -> tuple[float | None, bool]:
     if number is None or number <= 0:
         return None, True
     return number, False
+
+
+def _navigation_number(value):
+    return type(value) is int or (isinstance(value, Decimal) and math.isfinite(value))
+
+
+class _Targets:
+    """Resolve named destinations once per read, without following actions."""
+
+    def __init__(self, root, pages):
+        self.root = root
+        self.indices = {ref: i for i, ref in enumerate(pages)}
+        self.names = None
+        self.error = None
+
+    def _explicit(self, array):
+        if not isinstance(array, pikepdf.Array) or not 2 <= len(array) <= 6:
+            return None
+        page, mode = array[0], array[1]
+        if (
+            not isinstance(page, pikepdf.Object)
+            or not page.is_indirect
+            or not isinstance(mode, pikepdf.Name)
+        ):
+            return None
+        raw = _name_bytes(mode)
+        params = []
+        for i in range(2, len(array)):
+            n = array[i]
+            if n is not None and not _navigation_number(n):
+                return None
+            params.append(float(n) if isinstance(n, Decimal) else n)
+        if raw:
+            return ExplicitDestination(
+                page.objgen, self.indices.get(page.objgen), raw, tuple(params)
+            )
+        return None
+
+    def _add(self, key, value):
+        if isinstance(value, pikepdf.Dictionary):
+            value = value.get("/D")
+        dest = self._explicit(value)
+        if self.names.setdefault(key, dest) != dest:
+            self.names[key] = None
+
+    def _collect(self):
+        self.names = {}
+        legacy = self.root.get("/Dests")
+        remaining = 65536
+        if legacy is not None:
+            if not isinstance(legacy, pikepdf.Dictionary) or len(legacy) > remaining:
+                return "invalid or oversized /Dests"
+            remaining -= len(legacy)
+            for key, value in legacy.items():
+                self._add(_key_bytes(key), value)
+        names = self.root.get("/Names")
+        if names is None:
+            return None
+        if not isinstance(names, pikepdf.Dictionary):
+            return "invalid /Names"
+        tree = names.get("/Dests")
+        stack = [] if tree is None else [(tree, 0)]
+        seen = set()
+        while stack:
+            node, depth = stack.pop()
+            remaining -= 1
+            if depth > 64 or remaining < 0:
+                return "destination name tree exceeds the navigation bound"
+            if not isinstance(node, pikepdf.Dictionary) or node.objgen in seen:
+                return "invalid, cyclic or shared destination tree node"
+            if node.is_indirect:
+                seen.add(node.objgen)
+            kids = node.get("/Kids")
+            pairs = node.get("/Names")
+            if isinstance(kids, pikepdf.Array) and pairs is None:
+                if len(kids) + len(stack) > remaining:
+                    return "too many name tree nodes"
+                stack.extend((kid, depth + 1) for kid in kids)
+            elif isinstance(pairs, pikepdf.Array) and kids is None and len(pairs) % 2 == 0:
+                remaining -= len(pairs) // 2
+                if remaining < 0:
+                    return "too many destinations"
+                for i in range(0, len(pairs), 2):
+                    if not isinstance(pairs[i], pikepdf.String):
+                        return "invalid destination name"
+                    self._add(bytes(pairs[i]), pairs[i + 1])
+            else:
+                return "invalid destination name tree"
+        return None
+
+    def read(self, item):
+        dest = item.get("/Dest")
+        action = item.get("/A")
+        kind = None
+        if action is not None:
+            if dest is not None or not isinstance(action, pikepdf.Dictionary):
+                return NavigationTarget(error="conflicting /Dest and /A or malformed action")
+            s = action.get("/S")
+            kind = _name_bytes(s) if isinstance(s, pikepdf.Name) else None
+            if not kind:
+                return NavigationTarget(error="invalid action /S")
+            if kind != b"GoTo":
+                uri = action.get("/URI") if kind == b"URI" else None
+                return NavigationTarget(
+                    kind, bytes(uri) if isinstance(uri, pikepdf.String) else None
+                )
+            dest = action.get("/D")
+        if isinstance(dest, (pikepdf.String, pikepdf.Name)):
+            name = isinstance(dest, pikepdf.Name)
+            key = _name_bytes(dest) if name else bytes(dest)
+            if self.names is None:
+                self.error = self._collect()
+            found = self.names.get(key) if self.error is None and key is not None else None
+            return NavigationTarget(
+                kind,
+                key=key,
+                name=name,
+                explicit=found,
+                error=None
+                if found
+                else self.error or "missing, ambiguous or invalid named destination",
+            )
+        found = self._explicit(dest)
+        return NavigationTarget(
+            kind, explicit=found, error=None if found else "missing or invalid destination"
+        )
+
+
+def _link_points(item):
+    points = item.get("/QuadPoints")
+    if points is None:
+        return None
+    if (
+        not isinstance(points, pikepdf.Array)
+        or not 0 < len(points) <= 8 * 65536
+        or len(points) % 8
+        or not all(_navigation_number(n) for n in points)
+    ):
+        return "invalid or oversized /QuadPoints"
+    return tuple(map(float, points))

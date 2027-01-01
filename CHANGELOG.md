@@ -8,6 +8,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `links` reports inert actions and written and resolved destinations (#724).
 - `find_text` searches a page for a literal phrase and returns `TextMatch`
   values with glyph indices and one highlight quad per line (#715).
 - `Page.render(widgets=True)` previews form fields for display on a separate

@@ -345,6 +345,12 @@ both verified copies and refusals by reason. For images, repeat the run
 with a constructed 64 by 32 RGB PNG in a centred 64 by 32 box.
 The maintainer authorized version 1.1.0 on 2027-01-01 (#712).
 
+## 1.3 Navigation
+
+Read destinations and links in document order. Compare resolved targets
+with PDFium and report ambiguity without following any action.
+
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,

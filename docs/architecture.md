@@ -10,7 +10,7 @@ callers
    |
 public interface      pdfacts/__init__.py: every name a caller may use
    |
-feature packages      text, graphics, annotation, forms, inspection, overlay, edit
+feature packages      text, graphics, annotation, navigation, forms, inspection, overlay, edit
 core                  open, the document and its pages, rendering, geometry,
                       object references, errors, limits, runtime
    |
@@ -77,6 +77,7 @@ src/pdfacts/
   text/         glyphs, layout, angles, reader
   graphics/     paths, images, reader
   annotation/   model, reader, appearances
+  navigation/   destinations and links
   forms/        model, reader
                 edit/        fill planning, text, choices and flattening
   inspection/   report, active_content, scripts

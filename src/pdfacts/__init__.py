@@ -95,6 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
+from pdfacts.navigation.links import Destination, DestinationView, Link, LinkAction, links
 from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import Line, Word
@@ -131,6 +132,8 @@ __all__ = [
     "Decrypt",
     "Decryption",
     "DecryptionFailedError",
+    "Destination",
+    "DestinationView",
     "DeviceColour",
     "DisplayColour",
     "Document",
@@ -163,6 +166,8 @@ __all__ = [
     "Line",
     "LineCap",
     "LineJoin",
+    "Link",
+    "LinkAction",
     "MarkKind",
     "Matrix",
     "Name",
@@ -220,6 +225,7 @@ __all__ = [
     "images",
     "inspect",
     "lines",
+    "links",
     "open",
     "paths",
     "recover",
