@@ -226,3 +226,134 @@ def test_deadline_after_decode(monkeypatch):
     with pytest.raises(Expired):
         prepare(data, "/PdfactsIm1", deadline)
     assert seen[0] is False and seen[-1] is True
+
+
+def _chunk(kind, body):
+    return len(body).to_bytes(4,"big")+kind+body+zlib.crc32(kind+body).to_bytes(4,"big")
+
+
+def _png(w,h,depth,kind,raw,*,extra=b"",interlace=0,cut=0):
+    header=w.to_bytes(4,"big")+h.to_bytes(4,"big")+bytes([depth,kind,0,0,interlace])
+    compressed=zlib.compress(raw)
+    return (b"\x89PNG\r\n\x1a\n"+_chunk(b"IHDR",header)+extra+
+            _chunk(b"IDAT",compressed[:len(compressed)-cut])+_chunk(b"IEND",b""))
+
+
+def _place(data):
+    return p.EditSession(document()).add(p.PlaceImage(0,BOX,data)).apply().data
+
+
+@pytest.mark.parametrize("depth",[1,2,4,8])
+@pytest.mark.parametrize("clear",[False,True])
+def test_grey_key(depth,clear):
+    maximum=(1<<depth)-1
+    samples=[1]*4 if clear else [0,1,min(2,maximum),maximum]
+    bits="".join(format(v,f"0{depth}b") for v in samples)
+    packed=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
+    data=_png(4,1,depth,0,b"\0"+packed,extra=_chunk(b"tRNS",b"\0\1"))
+    if clear:
+        with pytest.raises(p.OverlayFailedError,match="transparent"):
+            _place(data)
+        return
+    with pikepdf.open(io.BytesIO(_place(data))) as pdf:
+        image=pdf.pages[0].Resources.XObject.PdfactsIm2
+        assert image.read_bytes()==bytes(v*255//maximum for v in samples)
+        assert image.SMask.read_bytes()==bytes(0 if v==1 else 255 for v in samples)
+
+
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_palette_alpha_table():
+    palette=bytes([255,0,0,0,255,0,0,0,255])
+    table=bytes([0,127,255])
+    data=_png(3,1,8,3,b"\0\0\1\2",extra=_chunk(b"PLTE",palette)+_chunk(b"tRNS",table))
+    with pikepdf.open(io.BytesIO(_place(data))) as pdf:
+        image=pdf.pages[0].Resources.XObject.PdfactsIm2
+        assert image.read_bytes()==palette and image.SMask.read_bytes()==table
+
+
+_ROWS=b"\0"+bytes([255,0,0])*3+b"\0"+bytes([0,0,255])*3
+
+
+@pytest.mark.parametrize("h",[1,3])
+def test_wrong_row_count(h):
+    with pytest.raises(p.OverlayFailedError):
+        _place(_png(3,h,8,2,_ROWS))
+
+
+@pytest.mark.parametrize("cut",[12,16,20])
+def test_incomplete_png(cut):
+    with pytest.raises(p.OverlayFailedError):
+        _place(picture()[:-cut])
+
+
+def test_zlib_end():
+    with pytest.raises(p.OverlayFailedError):
+        _place(_png(3,2,8,2,_ROWS,cut=1))
+
+
+def test_bad_end_crc():
+    data=picture()
+    with pytest.raises(p.OverlayFailedError):
+        _place(data[:-1]+bytes([data[-1]^1]))
+
+
+def test_adam7():
+    # 3x2 reduced images are (0,0), (2,0), (1,0) then the second row.
+    row=b"\0\xff\0\0"
+    raw=row*3+_ROWS[10:]
+    with pikepdf.open(io.BytesIO(_place(_png(3,2,8,2,raw,interlace=1)))) as pdf:
+        assert pdf.pages[0].Resources.XObject.PdfactsIm2.read_bytes()==_ROWS[1:10]+_ROWS[11:]
+    with pytest.raises(p.OverlayFailedError):
+        _place(_png(3,2,8,2,raw+row,interlace=1))
+
+
+@pytest.mark.parametrize("fmt,cut",[("JPEG",10),("PNG",26)])
+def test_permissive_loader(monkeypatch,fmt,cut):
+    from PIL import ImageFile
+    monkeypatch.setattr(ImageFile,"LOAD_TRUNCATED_IMAGES",True)
+    with pytest.raises(p.OverlayFailedError,match="LOAD_TRUNCATED_IMAGES"):
+        _place(picture(fmt=fmt)[:-cut])
+    assert ImageFile.LOAD_TRUNCATED_IMAGES
+
+
+@pytest.mark.parametrize("default",[False,True])
+def test_apng(default):
+    out=io.BytesIO()
+    red=Image.new("RGB",(3,2),"red")
+    blue=Image.new("RGB",(3,2),"blue")
+    red.save(out,"PNG",save_all=True,append_images=[blue],default_image=default)
+    with pytest.raises(p.OverlayFailedError,match="APNG"):
+        _place(out.getvalue())
+
+
+@pytest.mark.parametrize("fault",["swap","invisible","order"])
+def test_faulty_image_plan(monkeypatch,fault):
+    from pdfacts import overlay
+    plan=overlay._plan
+    def changed(*args):
+        made=plan(*args)
+        commands=made.operators
+        if fault=="swap":
+            commands=commands.replace(b"Im2",b"tmp").replace(b"Im3",b"Im2").replace(b"tmp",b"Im3")
+        elif fault=="invisible":
+            commands=b"/Invisible gs "+commands
+        else:
+            a,b,c=commands.splitlines(keepends=True)
+            commands=b+a+c
+        return replace(made,operators=commands)
+    monkeypatch.setattr(overlay,"_plan",changed)
+    session=p.EditSession(document())
+    for colour,x in [("red",10),("blue",100)]:
+        out=io.BytesIO()
+        Image.new("RGB",(3,2),colour).save(out,"PNG")
+        session.add(p.PlaceImage(0,p.Rect(x,20,x+60,50),out.getvalue()))
+        if fault=="order" and x==10:
+            session.add(p.PlaceMark(0,BOX,p.MarkKind.CHECK))
+    with pytest.raises(p.OverlayFailedError):
+        session.apply()
+
+
+def test_lazy_pillow():
+    import subprocess
+    import sys
+    subprocess.run([sys.executable,"-c","import pdfacts, sys; assert 'PIL' not in sys.modules"],check=True)

@@ -102,6 +102,40 @@ def _operators(mark: PlaceMark) -> bytes:
     return start + op.upper() + b" " + _numbers(width) + b" w 1 J 1 j " + segments + b" S Q\n"
 
 
+def _expected_mark(mark: PlaceMark) -> bytes:
+    """Rebuild the allowed tokens from the request, independent of _operators."""
+    components = mark.colour.components
+    points = _geometry(mark)
+    tokens = [b"q", _numbers(*components)]
+    if mark.kind is MarkKind.FILL:
+        x, y = points[0][0]
+        right, top = points[0][2]
+        tokens.extend(
+            (
+                {1: b"g", 3: b"rg", 4: b"k"}[len(components)],
+                _numbers(x, y, right - x, top - y),
+                b"re",
+                b"f",
+            )
+        )
+    else:
+        tokens.extend(
+            (
+                {1: b"G", 3: b"RG", 4: b"K"}[len(components)],
+                _numbers(min(mark.rect.width, mark.rect.height) * 0.12),
+                b"w",
+                b"1 J",
+                b"1 j",
+            )
+        )
+        for first, *rest in points:
+            tokens.extend((_numbers(*first), b"m"))
+            for end in rest:
+                tokens.extend((_numbers(*end), b"l"))
+        tokens.append(b"S")
+    return b" ".join([*tokens, b"Q\n"])
+
+
 def _read(doc: Document, index: int) -> tuple[Path, ...]:
     found = paths(doc, index)
     if isinstance(found, Unknown):
@@ -208,25 +242,64 @@ def _inserted[T: (Path, Image)](
     return after[at:end]
 
 
-def _plan(
+def _bind_images(
     ops: list[PlaceMark | PlaceImage], names: set[str], deadline: Callable[[], None]
-) -> bytes | ImagePlacement:
-    chunks = []
-    planned = []
+) -> tuple[PageImage, ...]:
+    bound = []
     number = 0
     for op in ops:
+        if isinstance(op, PlaceImage):
+            number += 1
+            while (name := f"/PdfactsIm{number}") in names:
+                number += 1
+            bound.append(prepare(op.image, name, deadline))
+    return tuple(bound)
+
+
+def _plan(
+    ops: list[PlaceMark | PlaceImage], bound: tuple[PageImage, ...], deadline: Callable[[], None]
+) -> bytes | ImagePlacement:
+    chunks = []
+    resources = iter(bound)
+    for op in ops:
+        deadline()
         if isinstance(op, PlaceMark):
             chunks.append(_operators(op))
             continue
-        number += 1
-        while (name := f"/PdfactsIm{number}") in names:
-            number += 1
-        planned.append(prepare(op.image, name, deadline))
         r = op.rect
         matrix = _numbers(r.width, 0, 0, r.height, r.x0, r.y0)
-        chunks.append(b"q " + matrix + b" cm " + name.encode() + b" Do Q\n")
+        chunks.append(b"q " + matrix + b" cm " + next(resources).name.encode() + b" Do Q\n")
     operators = b"".join(chunks)
-    return ImagePlacement(operators, tuple(planned)) if planned else operators
+    return ImagePlacement(operators, bound) if bound else operators
+
+
+def _requested_page(
+    ops: list[PlaceMark | PlaceImage], bound: tuple[PageImage, ...]
+) -> bytes | ImagePlacement:
+    """Bind the reopened suffix to each caller rectangle and its assigned identity."""
+    expected = bytearray()
+    index = 0
+    for op in ops:
+        if isinstance(op, PlaceMark):
+            expected.extend(_expected_mark(op))
+        else:
+            box = op.rect
+            expected.extend(
+                b" ".join(
+                    (
+                        b"q",
+                        _numbers(box.x1 - box.x0),
+                        b"0 0",
+                        _numbers(box.y1 - box.y0),
+                        _numbers(box.x0, box.y0),
+                        b"cm",
+                        bound[index].name.encode("ascii"),
+                        b"Do Q\n",
+                    )
+                )
+            )
+            index += 1
+    return ImagePlacement(bytes(expected), bound) if bound else bytes(expected)
 
 
 def placed(
@@ -255,8 +328,11 @@ def placed(
         image_pages = {op.page_index for op in operations if isinstance(op, PlaceImage)}
         with source._access() as access:
             names = access.image_names(image_pages) if image_pages else {}
+            bindings = {
+                i: _bind_images(items, names.get(i, set()), deadline) for i, items in groups.items()
+            }
             additions: PageAdditions = {
-                i: _plan(items, names.get(i, set()), deadline) for i, items in groups.items()
+                i: _plan(items, bindings[i], deadline) for i, items in groups.items()
             }
             written, expected = access.write_pages(additions.copy())
         deadline()
@@ -279,7 +355,10 @@ def placed(
                 ):
                     raise OverlayFailedError(detail=f"cannot confirm geometry of written page {i}")
             with result._access() as access:
-                access.verify_pages(additions, expected)
+                requested: PageAdditions = {
+                    i: _requested_page(items, bindings[i]) for i, items in groups.items()
+                }
+                access.verify_pages(requested, expected)
             for i, items in groups.items():
                 deadline()
                 if i in original:
@@ -292,7 +371,7 @@ def placed(
                         for path, mark in zip(added, expected_marks, strict=True)
                     ):
                         raise OverlayFailedError(detail="written paths do not match the placement")
-                plan = additions[i]
+                plan = requested[i]
                 if isinstance(plan, ImagePlacement):
                     found = _inserted(
                         prior_images[i], _read_images(result, i), len(plan.images), len(items)
