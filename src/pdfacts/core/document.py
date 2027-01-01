@@ -839,9 +839,38 @@ class Document(_InThisProcess):
         if self._qpdf is None or self._qpdf_unknown is not None:
             # Raised, not asserted: python -O removes an assert.
             raise AssertionError("open() lets no document without QPDF's values take this limit")
+        # The backend translates exceptions inside a walk. Signal a stop
+        # there and raise the public error here, outside the engine call.
+        stopped = None
+
+        def check(size: int) -> bool:
+            nonlocal stopped
+            limit = self._max_items_per_page
+            if limit is not None and size > limit:
+                stopped = LimitExceededError(limit="max_items_per_page", allowed=limit, found=size)
+                return False
+            try:
+                self._deadline()
+            except LimitExceededError as error:
+                stopped = error.with_traceback(None)
+                return False
+            return True
+
         if bytes_limit is None:
             assert forms_limit is not None
-            self._check_form_count_only(index, forms_limit)
+            walk = self._form_count(index, check)
+            if stopped is not None:
+                raise stopped
+            if isinstance(walk, Unknown):
+                raise LimitUncheckedError(
+                    limit="max_forms_per_page", allowed=forms_limit, reason=walk
+                )
+            if walk > forms_limit:
+                raise LimitExceededError(
+                    limit="max_forms_per_page", allowed=forms_limit, found=walk
+                )
+            self._deadline()
+            self._forms_passed.add(index)
             return
         unreadable_page = (
             f"QPDF cannot read a content stream of page {index}, or warns that it"
@@ -850,13 +879,15 @@ class Document(_InThisProcess):
         refused = None
         walk = None
         try:
-            walk = self._qpdf.parsed_content(index, forms_limit, bytes_limit)
+            walk = self._qpdf.parsed_content(index, forms_limit, bytes_limit, check)
         except EngineFailure as failure:
             if failure.kind is not FailureKind.FORMAT:
                 refused = EngineError(engine="qpdf", detail=failure.detail)
         if refused is not None:
             # Raised once the handler has ended (#272).
             raise refused
+        if stopped is not None:
+            raise stopped
         if walk is not None and walk.exceeded == "max_content_bytes_per_page":
             raise LimitExceededError(
                 limit="max_content_bytes_per_page", allowed=bytes_limit, found=bytes_limit + 1
@@ -886,11 +917,11 @@ class Document(_InThisProcess):
         self._deadline()
         self._forms_passed.add(index)
 
-    def _check_form_count_only(self, index: int, limit: int) -> None:
+    def _form_count(self, index: int, check: Callable[[int], bool]) -> int | Unknown:
         assert self._qpdf is not None
         refused = None
         try:
-            found = self._qpdf.parsed_streams(index)
+            found = self._qpdf.parsed_streams(index, check)
         except EngineFailure as failure:
             if failure.kind is not FailureKind.FORMAT:
                 refused = EngineError(engine="qpdf", detail=failure.detail)
@@ -904,14 +935,7 @@ class Document(_InThisProcess):
                 f"QPDF cannot read a content stream of page {index}, or warns that it"
                 " misread an object of the file, or reads a name without bytes in one",
             )
-        if isinstance(found, Unknown):
-            raise LimitUncheckedError(limit="max_forms_per_page", allowed=limit, reason=found)
-        if found > limit:
-            raise LimitExceededError(limit="max_forms_per_page", allowed=limit, found=found)
-        # Counting takes time with the size of the content and the places a
-        # stream without /Resources is drawn; the deadline is checked after it.
-        self._deadline()
-        self._forms_passed.add(index)
+        return found
 
 
 class _Opened:

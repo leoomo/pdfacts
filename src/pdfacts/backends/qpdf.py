@@ -2329,7 +2329,7 @@ class QpdfDocument:
     def _loses_a_value(self, message: str) -> bool:
         return self._dup_rules_for(None).loses_a_value(message)
 
-    def parsed_streams(self, index: int) -> int | None:
+    def parsed_streams(self, index: int, check: Callable[[int], bool] | None = None) -> int | None:
         """The content streams PDFium parses for page `index` and its annotations.
 
         _ParsedStreams counts every drawing of a form down to _FORM_DEPTH,
@@ -2352,7 +2352,7 @@ class QpdfDocument:
             # queue read after the count holds only what it raised.
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = _ParsedStreams(self._compressed()).page(page, self._written_names)
+            found = _ParsedStreams(self._compressed()).page(page, self._written_names, check)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -2376,7 +2376,13 @@ class QpdfDocument:
                 )
             return found
 
-    def parsed_content(self, index: int, max_forms: int | None, max_bytes: int) -> ContentWalk:
+    def parsed_content(
+        self,
+        index: int,
+        max_forms: int | None,
+        max_bytes: int,
+        check: Callable[[int], bool] | None = None,
+    ) -> ContentWalk:
         """One pre-load walk of page `index` for max_forms (None for none)
         and `max_bytes` of decoded content bytes.
 
@@ -2390,7 +2396,7 @@ class QpdfDocument:
         with _translated():
             self.warnings()
             page = self._unwalked.get_object(objgen)
-            found = walker.page(page, self._written_names)
+            found = walker.page(page, self._written_names, check)
             fresh = [str(message) for message in self._unwalked.get_warnings()]
             for message in fresh:
                 if message not in self._known_warnings:
@@ -13738,7 +13744,12 @@ class _ParsedStreams:
         self._last_inner_bytes = 0
         self.outcome: ContentWalk | None = None
 
-    def page(self, page: pikepdf.Dictionary, written: _WrittenNames) -> int | str | None:
+    def page(
+        self,
+        page: pikepdf.Dictionary,
+        written: _WrittenNames,
+        check: Callable[[int], bool] | None = None,
+    ) -> int | str | None:
         """The count, the reason for refusing a non-name operand, or None.
 
         A stream QPDF decodes only in part, with a warning, is counted as far
@@ -13758,7 +13769,13 @@ class _ParsedStreams:
                 self._page_content_bytes(page)
             total = self._content(self._page_content(page), None, top, 0)
             annots = page.get("/Annots")
-            for annot in annots if isinstance(annots, pikepdf.Array) else ():
+            # Index only after the length check. Iteration can materialize
+            # every array member before yielding the first one.
+            size = len(annots) if isinstance(annots, pikepdf.Array) else 0
+            for position in range(size):
+                if check is not None and position % 128 == 0 and not check(size):
+                    return None
+                annot = annots[position]
                 self._names(annot)
                 ap = _dict_of(annot.get("/AP")) if isinstance(annot, pikepdf.Dictionary) else None
                 self._names(ap)
