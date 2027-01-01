@@ -2225,9 +2225,9 @@ Seconds are the time the gate script took over the corpus.
 
 ## Release 1.0.0 checks
 
-1.0.0 has the code of 0.8.0: since `c52fb7b` only the version and the
-texts of this release changed. The gates ran again on the last commit of
-the release pull request (#700), with pikepdf 10.21.0 and PDFium
+1.0.0 has the code of 0.8.0: since `c52fb7b` only release metadata (the
+version and the classifier) and documentation changed. The gates ran again
+on the last commit of the release pull request (#701, for #700), with pikepdf 10.21.0 and PDFium
 161.0.8216.0, on macOS arm64, Linux arm64 and Linux x86_64. Their receipts
 name that commit and version 1.0.0, and the pull request records them: M1
 through M5b on the 104 forms, the 67 general documents, the damage gate
