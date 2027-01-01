@@ -85,7 +85,10 @@ def test_unknown_line():
         assert found.reason is p.UnknownReason.UNREADABLE and "line 1" in found.detail
 
 
-@pytest.mark.parametrize("needle", ["", "  ", "A" * 4097, "a\x00b", "A\nB"])
+@pytest.mark.parametrize(
+    "needle",
+    ["", "  ", "A" * 4097, "a\x00b", "\x00", "\x85", "A\x85B", "A\x0bB", "A\x0cB", "A\x1cB"],
+)
 def test_errors(needle):
     with p.open(_page(b"(A) Tj")) as doc, pytest.raises(ValueError):
         p.find_text(doc, 0, needle)
@@ -162,3 +165,17 @@ def test_unknown_layout():
         result = p.find_text(doc, 0, "absent")
         assert isinstance(result, p.Unknown)
         assert result.reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize("separator", ["\t", "\n", "\r", "\r\n", " \t\r\n "])
+def test_pasted_whitespace(separator):
+    with p.open(_page(b"(Hello world) Tj")) as doc:
+        (hit,) = p.find_text(doc, 0, "Hello" + separator + "world")
+        assert hit.glyphs == (0, 1, 2, 3, 4, 6, 7, 8, 9, 10)
+
+
+def test_pasted_break_keeps_the_hyphen():
+    with p.open(_page(b"(exam-) Tj 0 -20 Td (ple) Tj")) as doc:
+        assert p.find_text(doc, 0, "exam\nple", join_hyphens=False) == ()
+        (hit,) = p.find_text(doc, 0, "exam-\nple", join_hyphens=False)
+        assert hit.glyphs == tuple(range(8))

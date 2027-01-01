@@ -488,9 +488,10 @@ line contributes its `Line.text`, with one space between words. One space
 separates adjacent lines. V1 leaves out turned words, so a phrase absent
 under V1 may be found under V3, which includes rotated lines.
 
-The query may contain at most 4096 code points before stripping. A control
-character (Unicode category Cc, including a tab or newline) raises
-`ValueError`. Strip leading and trailing white space and replace each
+The query may contain at most 4096 code points before stripping. Tabs, line
+feeds and carriage returns count as white space. Every other control
+character (Unicode category Cc) raises `ValueError`. Strip leading and
+trailing white space and replace each
 remaining run of white space by one space. An empty result raises
 `ValueError`. Compare code points exactly, without case folding, Unicode
 normalisation, ligature expansion or diacritic folding. Take the leftmost

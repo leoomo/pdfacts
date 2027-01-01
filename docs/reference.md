@@ -455,7 +455,8 @@ Leftmost non-overlapping literal matches in page lines, or why unknown.
 White space in the query separates words. A line break contributes one
 space unless join_hyphens removes a line-end hyphen and the break.
 Raises ValueError for empty or blank text, more than 4096 characters
-or a control character. The page readers' errors and limits apply.
+or a control character other than tab, LF or CR. The page readers'
+errors and limits apply.
 
 ### TextMatch
 

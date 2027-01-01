@@ -90,14 +90,15 @@ def find_text(
     White space in the query separates words. A line break contributes one
     space unless join_hyphens removes a line-end hyphen and the break.
     Raises ValueError for empty or blank text, more than 4096 characters
-    or a control character. The page readers' errors and limits apply.
+    or a control character other than tab, LF or CR. The page readers'
+    errors and limits apply.
     """
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     if not isinstance(join_hyphens, bool):
         raise TypeError("join_hyphens must be a bool")
-    if len(text) > 4096 or any(category(c) == "Cc" for c in text):
-        raise ValueError("search text exceeds 4096 characters or contains a control character")
+    if len(text) > 4096 or any(category(c) == "Cc" and c not in "\t\n\r" for c in text):
+        raise ValueError("search text exceeds 4096 characters or contains a forbidden control")
     needle = " ".join(text.split())
     if not needle:
         raise ValueError("search text is empty")
