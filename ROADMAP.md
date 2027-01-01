@@ -39,8 +39,8 @@ systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.21.0) and glibc
 
 ## Versions
 
-Version 1.0 is a separate release decision. Before 1.0 the interface may
-change in ways that break callers. Every such change is recorded in
+The maintainer authorized version 1.0.0 on 2027-01-01 (#700). Before 1.0
+the interface changed in ways that broke callers. Every such change is recorded in
 [CHANGELOG.md](CHANGELOG.md).
 From 1.0 on, fact structures only grow (rule 7 in
 [docs/architecture.md](docs/architecture.md)), and a change that breaks
@@ -328,7 +328,8 @@ items then still open.
 
 The maintainer approved shipping form filling and flattening in 0.4.0
 on 2026-12-30 (#647). The [form checks](docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
-record the supported forms and their limits. Version 1.0 remains a separate decision.
+record the supported forms and their limits. Version 1.0.0 was authorized
+on 2027-01-01 (#700).
 
 ## After 1.0
 

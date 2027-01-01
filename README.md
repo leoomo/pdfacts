@@ -27,10 +27,10 @@ for example `/ToUnicode` CMaps, Type 1 encodings and the headers of object
 streams; and from the input itself, for example the trailers of earlier
 revisions where a check needs them.
 
-> **Status: public, pre-1.0.** The reading side is complete through
+> **Status: 1.0.** The reading side is complete through
 > milestone M5b and proven on a corpus of 104 real documents on three
-> platforms; the edit session can fill and flatten forms. Before 1.0 the
-> interface may change in ways that break callers — see
+> platforms; the edit session can fill and flatten forms. A change that
+> breaks callers now needs a new major version — see
 > [Versioning](#versioning) and [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md) for what is
 > planned and how each step is accepted.
 
@@ -105,7 +105,7 @@ The package is not on a public index yet. From 0.3.0 on, each version is a
 wheel to a project:
 
 ```bash
-uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v0.8.0/pdfacts-0.8.0-py3-none-any.whl"
+uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v1.0.0/pdfacts-1.0.0-py3-none-any.whl"
 ```
 
 `pip install` takes the same address in quotes. A checkout of the repository is
@@ -942,9 +942,9 @@ written for people, not to be parsed.
 
 ## Versioning
 
-Before version 1.0 the interface may change in ways that break callers;
-every such change is recorded in [CHANGELOG.md](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). From 1.0
-on, a change that breaks callers needs a new major version. A minor version
+From version 1.0.0 on, a change that breaks callers needs a new major
+version. Before 1.0 the interface changed in ways that broke callers; every
+such change is recorded in [CHANGELOG.md](https://github.com/leoomo/pdfacts/blob/main/CHANGELOG.md). A minor version
 may add names, fields, members of an enumeration and reasons of `Unknown`,
 may correct a fact or change it with a newer engine, and may need a newer
 Python or system; the changelog says where. [Architecture, rule 7](https://github.com/leoomo/pdfacts/blob/main/docs/architecture.md#7-structures-only-grow)
