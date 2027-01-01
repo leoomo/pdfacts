@@ -1,8 +1,9 @@
 """One horizontal line and the two independent text reads that check it."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from math import isclose, isfinite
+from types import MappingProxyType
 
 from pdfacts.backends.adobe_fonts import STANDARD_FONTS, WIN_ANSI_BOXES
 from pdfacts.backends.protocols import EmbeddedFont, PageTextRun
@@ -13,6 +14,7 @@ from pdfacts.core.geometry import DeviceColour, DisplayColour, Point, Rect
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown
 from pdfacts.overlay.common import check_placement, inside, numbers
+from pdfacts.overlay.slots import Slot
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.reader import glyphs
 
@@ -65,7 +67,7 @@ class LinePlan:
     box: Rect
 
 
-def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePlan:
+def _plan(op: PlaceText, fonts: Mapping[bytes, EmbeddedFont], area: Rect) -> LinePlan:
     if isinstance(op.font, bytes):
         embedded = fonts[op.font]
         face = embedded.name
@@ -130,7 +132,7 @@ def _plan(op: PlaceText, fonts: dict[bytes, EmbeddedFont], area: Rect) -> LinePl
     )
 
 
-def _requested_run(op: PlaceText, fonts: dict[bytes, EmbeddedFont]) -> PageTextRun:
+def _requested_run(op: PlaceText, fonts: Mapping[bytes, EmbeddedFont]) -> PageTextRun:
     """Bind the saved commands to the caller, independent of _plan."""
     font = fonts[op.font] if isinstance(op.font, bytes) else op.font
     if isinstance(font, str):
@@ -156,25 +158,28 @@ def _requested_run(op: PlaceText, fonts: dict[bytes, EmbeddedFont]) -> PageTextR
 
 
 def plan_lines(
-    doc: Document, operations: tuple[PlaceText, ...], deadline: Callable[[], None]
-) -> list[tuple[LinePlan, PageTextRun]]:
+    doc: Document, operations: tuple[Slot[PlaceText], ...], deadline: Callable[[], None]
+) -> tuple[tuple[Slot[PlaceText], tuple[LinePlan, PageTextRun]], ...]:
     try:
-        fonts = programs_for_text(
-            doc,
-            (
-                (op.font, op.subset, op.text, False)
-                for op in operations
-                if isinstance(op.font, bytes)
-            ),
-            deadline,
-            overlay=True,
+        fonts = MappingProxyType(
+            programs_for_text(
+                doc,
+                (
+                    (op.font, op.subset, op.text, False)
+                    for op in (slot.source for slot in operations)
+                    if isinstance(op.font, bytes)
+                ),
+                deadline,
+                overlay=True,
+            )
         )
         plans = []
-        for op in operations:
+        for slot in operations:
+            op = slot.source
             deadline()
             line = _plan(op, fonts, doc.pages[op.page_index].geometry.visible_box)
-            plans.append((line, _requested_run(op, fonts)))
-        return plans
+            plans.append((slot, (line, _requested_run(op, fonts))))
+        return tuple(plans)
     except FillFailedError as error:
         raise OverlayFailedError(detail=error.detail) from error
 

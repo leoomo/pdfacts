@@ -406,7 +406,7 @@ class PageProof:
 
     digest: bytes
     depths: Mapping[int, int]
-    font_names: Mapping[int, tuple[str, ...]]
+    font_names: Mapping[int, Mapping[str | EmbeddedFont, str]]
 
 
 class PageWriter(Protocol):

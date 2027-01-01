@@ -496,3 +496,63 @@ def test_empty_composite_space_with_borrowed_metrics(subset):
     _apply(_text("A A", font=_font(), size=100, subset=subset))
     with pytest.raises(p.OverlayFailedError, match="unproved TrueType glyph origin"):
         _apply(_text("A A", font=program, size=100, subset=subset))
+
+
+@pytest.mark.parametrize("fault", ["input", "output", "short", "copy"])
+def test_text_batch_association(monkeypatch, fault):
+    from dataclasses import replace
+
+    from pdfacts import overlay
+
+    plan = overlay.plan_lines
+
+    def changed(doc, items, deadline):
+        if fault == "input":
+            return plan(doc, items[::-1], deadline)
+        if fault == "copy":
+            return plan(doc, tuple(replace(item) for item in items), deadline)
+        result = plan(doc, items, deadline)
+        return result[::-1] if fault == "output" else result[:-1]
+
+    monkeypatch.setattr(overlay, "plan_lines", changed)
+    with pytest.raises(p.OverlayFailedError, match="binding order"):
+        _apply(_text("A"), replace(_text("B"), page_index=1))
+
+
+def test_font_binding_uses_face_keys(monkeypatch):
+    from pdfacts.backends import qpdf
+
+    allocate = qpdf._page_fonts
+
+    def reversed_entries(*args):
+        resources, names = allocate(*args)
+        return resources, dict(reversed(names.items()))
+
+    monkeypatch.setattr(qpdf, "_page_fonts", reversed_entries)
+    _apply(_text("A"), _text("B", font="Courier", y=600))
+
+
+@pytest.mark.parametrize(
+    "helper",
+    ["programs_for_text", "_page_faces", "_font_bodies", "_verify_page_fonts", "checked_bindings"],
+)
+def test_mapping_order_is_not_text_order(monkeypatch, helper):
+    from pdfacts import overlay
+    from pdfacts.backends import qpdf
+    from pdfacts.overlay import text
+
+    module = {"programs_for_text": text, "checked_bindings": overlay}.get(helper, qpdf)
+    original = getattr(module, helper)
+    reversed_batch = False
+
+    def backwards(*args, **kwargs):
+        nonlocal reversed_batch
+        result = original(*args, **kwargs)
+        reversed_batch |= len(result) > 1
+        return dict(reversed(result.items()))
+
+    monkeypatch.setattr(module, helper, backwards)
+    data = _apply(_text("张", font=_font()), _text("三", font=_font(width=900), y=600))
+    assert reversed_batch
+    with p.open(data) as doc:
+        assert [g.text for g in p.glyphs(doc, 0, rules=p.TextRules.V2)] == ["张", "三"]

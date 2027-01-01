@@ -503,3 +503,13 @@ def test_faulty_mark_plan(monkeypatch, kind):
     monkeypatch.setattr(overlay, "_operators", lambda op: b"q 1 g Q " + emit(op))
     with pytest.raises(p.OverlayFailedError):
         p.EditSession(document()).add(mark(kind=kind)).apply()
+
+
+def test_repeated_operation_slots_are_distinct():
+    from pdfacts.overlay.slots import Slot
+
+    op = mark()
+    first, second = Slot(0, op), Slot(1, op)
+    assert first.source is second.source is op
+    assert first.index == 0 and second.index == 1
+    assert len({first, second}) == 2

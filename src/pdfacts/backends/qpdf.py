@@ -1330,7 +1330,7 @@ class QpdfDocument:
                 if not isinstance(resources, pikepdf.Dictionary):
                     raise EngineFailure(FailureKind.FORMAT, "invalid page resources")
                 resources, names = _page_fonts(resources, additions[index], bodies)
-                font_names[index] = tuple(names.values())
+                font_names[index] = MappingProxyType(dict(names))
                 operators = _page_commands(additions[index], names)
                 # Start with a newline so a trailing comment ends. The current
                 # path is not part of the graphics state restored by Q.
@@ -1347,7 +1347,9 @@ class QpdfDocument:
                 raise EngineFailure(
                     FailureKind.FORMAT, f"uncertain content walk or save: {notices[0]}"
                 )
-            return written.getvalue(), PageProof(signature.digest.digest(), depths, font_names)
+            return written.getvalue(), PageProof(
+                signature.digest.digest(), depths, MappingProxyType(font_names)
+            )
 
     def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None:
         with self._own_view() as pdf:
@@ -3370,11 +3372,10 @@ def _page_fonts(resources, runs: tuple[bytes | PageTextRun, ...], bodies):
     return resources, names
 
 
-def _verify_page_fonts(page, runs, keys, verified):
+def _verify_page_fonts(page, runs, names, verified):
     faces = dict.fromkeys(run.font for run in runs if isinstance(run, PageTextRun))
-    if len(faces) != len(keys) or len(set(keys)) != len(keys):
+    if faces.keys() != names.keys() or len(set(names.values())) != len(faces):
         raise EngineFailure(FailureKind.FORMAT, "wrong overlay font count")
-    names = dict(zip(faces, keys, strict=True))
     for face, key in names.items():
         body = page.Resources.Font[key]
         if isinstance(face, EmbeddedFont):

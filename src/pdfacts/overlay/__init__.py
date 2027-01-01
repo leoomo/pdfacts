@@ -14,6 +14,7 @@ from pdfacts.core.values import Unknown
 from pdfacts.graphics.paths import FillRule, LineCap, LineJoin, Path
 from pdfacts.graphics.reader import paths
 from pdfacts.overlay.common import check_placement, inside, numbers
+from pdfacts.overlay.slots import Slot, checked_bindings
 from pdfacts.overlay.text import LinePlan, PlaceText, plan_lines, read_text, verify_text
 
 __all__ = ["PlaceText", "MarkKind", "OverlayFailedError", "PlaceMark"]
@@ -210,11 +211,11 @@ def placed(
     deadline: Callable[[], None],
     operations: tuple[PlaceMark | PlaceText, ...],
 ) -> tuple[bytes, int]:
-    by_page: dict[int, list[PlaceMark | PlaceText]] = {}
+    by_page: dict[int, list[Slot[PlaceMark] | Slot[PlaceText]]] = {}
     with _open(data, password, limits, deadline) as source:
         count = source.page_count
         geometries = {}
-        for op in operations:
+        for index, op in enumerate(operations):
             deadline()
             i = op.page_index
             if not 0 <= i < count:
@@ -225,16 +226,16 @@ def placed(
             if isinstance(op, PlaceMark) and not inside(op.rect, page.geometry.visible_box):
                 raise OverlayFailedError(detail="mark outside the visible box")
             geometries[i] = page.geometry
-            by_page.setdefault(i, []).append(op)
+            by_page.setdefault(i, []).append(Slot(index, op))
         # Keep caller order independent of mutable planning inputs.
         groups = {i: tuple(items) for i, items in by_page.items()}
-        plans = iter(
-            plan_lines(
-                source,
-                tuple(op for ops in groups.values() for op in ops if isinstance(op, PlaceText)),
-                deadline,
-            )
+        text_slots = tuple(
+            slot
+            for items in groups.values()
+            for slot in items
+            if isinstance(slot.source, PlaceText)
         )
+        plans = checked_bindings(text_slots, plan_lines(source, text_slots, deadline), operations)
         additions: PageAdditions = {}
         requested: PageAdditions = {}
         lines: dict[int, list[LinePlan]] = {}
@@ -242,13 +243,14 @@ def placed(
         for i, group in groups.items():
             runs = []
             proof = []
-            for op in group:
+            for slot in group:
+                op = slot.source
                 if isinstance(op, PlaceMark):
                     marks.setdefault(i, []).append(op)
                     runs.append(_operators(op))
                     proof.append(_expected_mark(op))
                 else:
-                    line, requested_run = next(plans)
+                    line, requested_run = plans[slot]
                     lines.setdefault(i, []).append(line)
                     runs.append(line.run)
                     proof.append(requested_run)
