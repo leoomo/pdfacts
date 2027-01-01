@@ -11,6 +11,7 @@ from PIL import Image
 import pdfacts as p
 from pdfacts.backends.qpdf import QpdfDocument
 from synthetic.builder import build, stream
+from test_fill_fonts import _font
 
 BOX = p.Rect(10, 20, 70, 50)
 
@@ -515,34 +516,52 @@ def test_mapping_order_is_not_image_order(monkeypatch):
         assert objects.PdfactsIm3.read_bytes() == bytes([0, 0, 255]) * 6
 
 
-def _mixed(pages):
-    """Synthetic batch with two images and two faces per page."""
+_PNG_COLOURS = ((255, 0, 0), (0, 0, 255))
+
+
+def _mixed(pages, order="ITM"):
+    """Synthetic batch with two images and three faces per page."""
     session = p.EditSession(document())
+    font = _font()
     for i, face in enumerate(("Helvetica", "Courier")):
         out = io.BytesIO()
-        Image.new("RGB", (3, 2), "white").save(out, "PNG")
+        Image.new("RGB", (3, 2), _PNG_COLOURS[i]).save(out, "PNG")
         for page in range(pages):
             box = p.Rect(10 + 80 * i, 20, 70 + 80 * i, 50)
             text = p.PlaceText(page, p.Point(box.x0, 100), "AB"[page ^ i], font=face, size=12)
             image = p.PlaceImage(page, box, out.getvalue())
             mark = p.PlaceMark(page, box, p.MarkKind.FILL)
-            session.add(mark if i else image).add(text).add(image if i else mark)
+            # At size 30, the 200 by 800 outline in a 1000-unit em covers
+            # six by 24 units, centred on the image and the black fill.
+            glyph = p.PlaceText(
+                page,
+                p.Point(box.x0 + 27, 23),
+                "张",
+                font=font,
+                size=30,
+                colour=p.DeviceColour((0, 1, 0)),
+            )
+            session.add(text)
+            paints = {"I": image, "T": glyph, "M": mark}
+            for kind in order:
+                session.add(paints[kind])
     return session
 
 
 @pytest.mark.parametrize("pages", [1, 2])
-def test_mixed_placements(pages):
-    with p.open(_mixed(pages).apply().data) as doc:
+@pytest.mark.parametrize("order", ["ITM", "IMT", "TIM", "TMI", "MIT", "MTI"])
+def test_mixed_placements(pages, order):
+    with p.open(_mixed(pages, order).apply().data) as doc:
         for page in range(pages):
             assert "".join(g.text for g in p.glyphs(doc, page, rules=p.TextRules.V2)) == (
-                "BA" if page else "AB"
+                "B张A张" if page else "A张B张"
             )
             assert len(p.images(doc, page)) == 3
             assert len(p.paths(doc, page)) == 2
-            # The last paint wins at each centre, black on the left and white on the right.
-            for x, expected in [(40, 0), (120, 255)]:
-                bitmap = doc.pages[page].render(region=p.Rect(x - 2, 33, x + 2, 37))
-                assert bitmap.data[0] == expected
+            for x, rgb in zip((40, 120), _PNG_COLOURS, strict=True):
+                expected = {"I": rgb, "T": (0, 255, 0), "M": (0, 0, 0)}[order[-1]]
+                bitmap = doc.pages[page].render(region=p.Rect(x, 35, x + 1, 36), pixel_format="rgb")
+                assert bitmap.data[:3] == bytes(expected)
 
 
 @pytest.mark.parametrize("helper", ["_plan", "_bind_images", "plan_lines", "extra_paint"])

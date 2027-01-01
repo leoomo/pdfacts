@@ -343,6 +343,7 @@ a cross in a 20 by 20 user-space box centred on the first visible page
 area of each form and general document on all three platforms. Record
 both verified copies and refusals by reason. For images, repeat the run
 with a constructed 64 by 32 RGB PNG in a centred 64 by 32 box.
+The maintainer authorized version 1.1.0 on 2027-01-01 (#712).
 
 ## After 1.0
 
