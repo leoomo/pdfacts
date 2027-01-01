@@ -17,7 +17,7 @@ for those documents was completed on 0.6.0 (#106).
 | 7 | M4b | text probe, then text in full | done 2026-10-09 |
 | 8 | M6 | integration for documents with form fields | done 2026-12-31, on 0.6.0 (#106) |
 | 9 | M5b | what was left out on the way: edit session, annotations, rotated text | done 2026-10-10 |
-| - | M7 | checks before going public | public since 2026-10-11 (#148, #162); corpus and comparison merged 2026-12-24 (#194, #200); the rerun of the comparison (#279) is open |
+| - | M7 | checks before going public | public since 2026-10-11 (#148, #162); corpus and comparison merged 2026-12-24 (#194, #200); the comparison was rerun on 2026-12-31 (#279, #681) |
 
 The original plan limited work before M6 to what integration needed.
 On 2026-10-06 the maintainer moved M4b ahead of integration and 1.0.
@@ -39,8 +39,8 @@ systems, by their tags for CPython 3.13: macOS 15 (pikepdf 10.21.0) and glibc
 
 ## Versions
 
-Version 1.0 is a separate release decision. Before 1.0 the interface may
-change in ways that break callers. Every such change is recorded in
+The maintainer authorized version 1.0.0 on 2027-01-01 (#700). Before 1.0
+the interface changed in ways that broke callers. Every such change is recorded in
 [CHANGELOG.md](CHANGELOG.md).
 From 1.0 on, fact structures only grow (rule 7 in
 [docs/architecture.md](docs/architecture.md)), and a change that breaks
@@ -305,8 +305,8 @@ contact, the platforms statement, and the license once the maintainer
 confirms the choice — are prepared in the sub-issues of #148. The
 comparison with other libraries and the corpus beyond official German
 forms were left for M7 itself. The corpus was merged on 2026-12-24 (#194,
-#249), the comparison on 2026-12-24 (#200); a rerun on an idle machine is
-open (#279). The
+#249), the comparison on 2026-12-24 (#200); it was rerun on 2026-12-31
+(#279, #681). The
 repository became public on 2026-10-11, under MIT (#162), with those two
 items then still open.
 
@@ -319,7 +319,7 @@ items then still open.
 - documentation, examples, versioning and deprecation policy, security contact (2026-10-11, #158: the policy and examples of the README, the contact GitHub's private vulnerability reporting in SECURITY.md)
 - contribution policy (written 2026-10-11, #154)
 - a comparison with other libraries on the same files (merged 2026-12-24,
-  #200; to be rerun on an idle machine before 1.0, #279)
+  #200; rerun 2026-12-31, #279, #681)
 - a corpus that goes beyond official German forms (67 public files in nine
   categories, merged 2026-12-24, #194, #249)
 - Windows and musl are either verified or stated as unsupported (stated unsupported 2026-10-11, #156)
@@ -328,7 +328,8 @@ items then still open.
 
 The maintainer approved shipping form filling and flattening in 0.4.0
 on 2026-12-30 (#647). The [form checks](docs/capabilities.md#form-copy-coverage-on-the-fixed-corpus)
-record the supported forms and their limits. Version 1.0 remains a separate decision.
+record the supported forms and their limits. Version 1.0.0 was authorized
+on 2027-01-01 (#700).
 
 ## 1.1 Placing content
 

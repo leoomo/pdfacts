@@ -598,7 +598,7 @@ wheels = [
 
 [[package]]
 name = "pdfacts"
-version = "0.9.0.dev0"
+version = "1.1.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "pikepdf" },
