@@ -171,6 +171,7 @@ class Page(_InThisProcess):
         region (docs/conventions.md, "Glyphs, words and lines").
 
         With widgets=True, draw the form fields for display on top of the page.
+        A non-boolean widgets argument raises TypeError.
 
         Each call checks deadline_seconds after acquiring the engine lock,
         even if the page was rendered before. The deadline does not interrupt
@@ -182,6 +183,8 @@ class Page(_InThisProcess):
         other memory limits.
         """
         self._document._check_open()
+        if not isinstance(widgets, bool):
+            raise TypeError("widgets must be a bool")
         scale = checked_scale(scale)
         pixel_format = PixelFormat(pixel_format)
         width, height = self._geometry.width, self._geometry.height

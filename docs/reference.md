@@ -184,6 +184,7 @@ TrueType program under a contradictory font subtype, even for a
 region (docs/conventions.md, "Glyphs, words and lines").
 
 With widgets=True, draw the form fields for display on top of the page.
+A non-boolean widgets argument raises TypeError.
 
 Each call checks deadline_seconds after acquiring the engine lock,
 even if the page was rendered before. The deadline does not interrupt

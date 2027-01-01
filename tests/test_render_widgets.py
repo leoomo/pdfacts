@@ -11,7 +11,7 @@ from synthetic.builder import build, stream
 from test_fill_checkboxes import BOX, _objects, _ref
 
 
-def _form(state=b"Yes", flags=0, rotation=0, grey=True, need=False):
+def _form(state=b"Yes", flags=0, rotation=0, grey=True, need=False, value=b"Kept"):
     objects = _objects(on=b"Yes")
     objects[1] = objects[1].replace(
         b"/Fields",
@@ -26,6 +26,7 @@ def _form(state=b"Yes", flags=0, rotation=0, grey=True, need=False):
     objects[40] = stream(b"", BOX)
     objects[41] = stream(b"0 g 0 0 20 20 re f", BOX)
     objects[50] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    objects[30] = objects[30].replace(b"(Kept)", b"(" + value + b")")
     if grey:
         objects[30] = objects[30][:-2] + b"/AP << /N 42 0 R >> >>"
         objects[42] = stream(b"0.4 g 0 0 20 20 re f", BOX)
@@ -79,9 +80,14 @@ def test_cut():
 
 @pytest.mark.parametrize("need", [False, True])
 def test_value_without_appearance(need):
-    with p.open(_form(grey=False, need=need)) as doc:
-        bitmap = doc.pages[0].render(region=p.Rect(40, 10, 70, 30), widgets=True)
-        assert min(bitmap.data) < 255
+    # Exclude two units on each side so a border alone cannot pass.
+    interior = p.Rect(42, 12, 68, 28)
+    with p.open(_form(grey=False, need=need, value=b"")) as empty:
+        blank = empty.pages[0].render(region=interior, widgets=True)
+        assert blank.data == bytes([255]) * (26 * 16)
+    with p.open(_form(grey=False, need=need, value=b"Kept")) as filled:
+        ink = filled.pages[0].render(region=interior, widgets=True)
+        assert min(ink.data) < 255
 
 
 def test_fill():
@@ -134,3 +140,13 @@ def test_separate_preview_lifetime(monkeypatch):
         page.render()
         assert len(handles.loaded) == opened + 2
     assert sorted(handles.loaded) == sorted(handles.freed)
+
+
+@pytest.mark.parametrize("value", ["False", 0, 1, None])
+def test_widgets_requires_bool(value):
+    with p.open(_form()) as doc:
+        page = doc.pages[0]
+        with pytest.raises(TypeError, match="widgets"):
+            page.render(widgets=value)
+    with pytest.raises(p.ClosedError):
+        page.render(widgets=value)
