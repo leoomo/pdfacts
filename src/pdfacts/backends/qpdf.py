@@ -2120,7 +2120,12 @@ class QpdfDocument:
         the page used are kept for the next page, and no others (_PageFonts).
         """
         self._check_open()
-        objgen = self._annotated_page(index)
+        try:
+            objgen = self._annotated_page(index)
+        except EngineFailure as failure:
+            if failure.kind is not FailureKind.FORMAT:
+                raise
+            return ContentText((), False, ("unreadable", failure.detail))
         with _translated():
             self.warnings()
             misread = self._misread()

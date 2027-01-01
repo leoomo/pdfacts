@@ -6,6 +6,12 @@ From 1.0 onward a breaking change requires a new major version.
 
 ## Unreleased
 
+### Fixed
+
+- When the page tree lists one page twice, V2 and V3 glyphs, words and
+  lines now report `Unknown(unreadable)` for the ambiguous page identity
+  instead of raising `EngineError` (#688).
+
 ### Changed
 
 - `EngineInfo` instances now use slots and no longer have a `__dict__` (#679).
