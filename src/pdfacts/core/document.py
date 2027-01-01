@@ -43,6 +43,7 @@ from pdfacts.backends.protocols import (
     Flattened,
     FormWriter,
     OtherAnnotation,
+    PageAdditions,
     PageAnnotations,
     PageObject,
     PageProof,
@@ -307,14 +308,14 @@ class FeatureAccess:
             raise OverlayFailedError(detail=why.detail)
         return self._qpdf_ready()
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]:
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]:
         writer = self._page_writer()
         return _translated(
             lambda: writer.write_pages(additions),
             lambda failure: OverlayFailedError(detail=failure.detail),
         )
 
-    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None:
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None:
         writer = self._page_writer()
         return _translated(
             lambda: writer.verify_pages(additions, proof),
@@ -337,11 +338,12 @@ class FeatureAccess:
             lambda failure: FlattenFailedError(detail=failure.detail),
         )
 
-    def subset_tags(self) -> frozenset[str]:
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]:
         """Subset prefixes already in use in the input."""
         writer: FormWriter = self._qpdf_ready()
         return _translated(
-            writer.subset_tags, lambda failure: FillFailedError(detail=failure.detail)
+            lambda: writer.subset_tags(overlay=overlay),
+            lambda failure: FillFailedError(detail=failure.detail),
         )
 
     def embedded_font(self, program: bytes, characters: str, tag: str | None) -> EmbeddedFont:

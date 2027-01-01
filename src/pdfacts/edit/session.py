@@ -33,7 +33,7 @@ from pdfacts.forms.edit.flatten import (
     StaticLoss,
     flattened,
 )
-from pdfacts.overlay import PlaceMark, placed
+from pdfacts.overlay import PlaceMark, PlaceText, placed
 
 __all__ = [
     "Decrypt",
@@ -199,7 +199,7 @@ class EditSession:
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
     rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
-    Use PlaceMark operations together in their own session, in painting order.
+    Use PlaceMark and PlaceText operations together in their own session, in painting order.
 
     One or more `Fill` operations set checkboxes, radio groups, plain
     text, combo boxes and list boxes in one verified rewrite of an
@@ -213,13 +213,15 @@ class EditSession:
             raise TypeError(f"data must be bytes, not {type(data).__name__}")
         self._data = data
         self._password = password
-        self._operations: list[Rewrite | Decrypt | Fill | FlattenForms | PlaceMark] = []
+        self._operations: list[Rewrite | Decrypt | Fill | FlattenForms | PlaceMark | PlaceText] = []
 
-    def add(self, operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark) -> EditSession:
-        """One more operation; marks are painted in the order added."""
-        if not isinstance(operation, (Rewrite, Decrypt, Fill, FlattenForms, PlaceMark)):
+    def add(
+        self, operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceMark | PlaceText
+    ) -> EditSession:
+        """One more operation; overlays are painted in the order added."""
+        if not isinstance(operation, (Rewrite, Decrypt, Fill, FlattenForms, PlaceMark, PlaceText)):
             raise TypeError(
-                "expected Rewrite, Decrypt, Fill, FlattenForms or PlaceMark, "
+                "expected Rewrite, Decrypt, Fill, FlattenForms, PlaceMark or PlaceText, "
                 f"got {type(operation).__name__}"
             )
         self._operations.append(operation)
@@ -244,7 +246,7 @@ class EditSession:
         "Filling multiline text", "Filling radio buttons" and
         "Filling combo boxes and lists".
 
-        For `PlaceMark`, a mixed session, unsupported input or failed
+        For `PlaceMark` and `PlaceText`, a mixed session, unsupported input or failed
         verification raises OverlayFailedError.
 
         For `FlattenForms`, opening, reading and limit errors still apply.
@@ -256,11 +258,11 @@ class EditSession:
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
-        marks = tuple(op for op in operations if isinstance(op, PlaceMark))
-        if marks:
-            if len(marks) != len(operations):
-                raise OverlayFailedError(detail="PlaceMark requires its own session")
-            data, pages = placed(self._data, self._password, limits, deadline, marks)
+        overlays = tuple(op for op in operations if isinstance(op, (PlaceMark, PlaceText)))
+        if overlays:
+            if len(overlays) != len(operations):
+                raise OverlayFailedError(detail="overlays require their own session")
+            data, pages = placed(self._data, self._password, limits, deadline, overlays)
             deadline()
             return Edited(data=data, page_count=pages, warnings=())
         if any(isinstance(op, FlattenForms) for op in operations):

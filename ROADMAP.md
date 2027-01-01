@@ -335,7 +335,10 @@ on 2027-01-01 (#700).
 
 The maintainer chose page placement on 2027-01-01 (#702). The first
 part adds a verified page writer and check, cross and solid marks
-(#703). Text and images follow separately. The acceptance run places
+(#703). The second adds single-line text (#704). Its acceptance run
+places "pdfacts 1.1" in Helvetica 10 and "张三" in the synthetic TrueType
+font on page 0, inset 36 units from the lower left of the visible box.
+Images follow separately. The mark acceptance run places
 a cross in a 20 by 20 user-space box centred on the first visible page
 area of each form and general document on all three platforms. Record
 both verified copies and refusals by reason.

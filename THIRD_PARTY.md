@@ -24,7 +24,7 @@ states what was extracted.
 
 | Source | Version | License | What is extracted |
 | --- | --- | --- | --- |
-| Core 14 AFM files (`Core14_AFMs.zip`, Adobe) | as published, SHA-256 of each file in `tools/adobe_fonts.py` | APAFML: Adobe's notice in their ReadMe (MustRead.html): use, copy and distribute, with or without modification, keeping the copyright notices and this notice, modifications noted | each font's name, Ascender, Descender and FontBBox; each glyph's name, width and code |
+| Core 14 AFM files (`Core14_AFMs.zip`, Adobe) | as published, SHA-256 of each file in `tools/adobe_fonts.py` | APAFML: Adobe's notice in their ReadMe (MustRead.html): use, copy and distribute, with or without modification, keeping the copyright notices and this notice, modifications noted | each font's name, Ascender, Descender and FontBBox; each glyph's name, width and code, plus the WinAnsi glyph boxes of the Latin faces |
 | Adobe Glyph List (`glyphlist.txt`, `zapfdingbats.txt` of `adobe-type-tools/agl-aglfn`) | as published, SHA-256 in `tools/adobe_fonts.py` | BSD-3-Clause | each glyph name and the text it stands for |
 
 Both archives carry pdfacts's own code under MIT (`LICENSE`), the Core 14 AFM

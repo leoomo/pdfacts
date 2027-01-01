@@ -97,6 +97,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "Decrypt",
         "Fill",
         "PlaceMark",
+        "PlaceText",
         "MarkKind",
         "FlattenForms",
         "RemovedAction",

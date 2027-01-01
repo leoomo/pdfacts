@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import math
 import re
-from bisect import bisect_left
 from itertools import accumulate, pairwise
 
 from pdfacts.annotation.appearances import AppearanceStream
 from pdfacts.annotation.model import AnnotationAppearance
-from pdfacts.backends.adobe_fonts import GLYPH_LIST, STANDARD_FONTS, WIN_ANSI_ENCODING
+from pdfacts.backends.adobe_fonts import STANDARD_FONTS
 from pdfacts.backends.protocols import StrokeResources, TextStream, TextStyle
 from pdfacts.core.errors import FillFailedError
+from pdfacts.core.font_programs import encoded
 from pdfacts.core.geometry import DeviceColour, Matrix, Rect
 from pdfacts.core.values import Unknown
 from pdfacts.forms.edit.choices import Selection
@@ -249,30 +249,6 @@ def _frame(widget: Widget, width: float, height: float, border: float) -> bytes:
     return result
 
 
-def _encoded(value: str, style: TextStyle) -> tuple[bytes, list[int], int, int, int]:
-    """Character codes, advances, bottom, top and extra side bearing in 1/1000 em."""
-    font = style.embedded
-    if font is not None:
-        # Characters were checked as a batch. Identity-H maps each
-        # two-byte code to the corresponding one-based CID.
-        indices = [bisect_left(font.characters, char) for char in value]
-        codes = b"".join((index + 1).to_bytes(2) for index in indices)
-        widths = [font.widths[index] for index in indices]
-        return codes, widths, font.bbox[1], font.bbox[3], font.overhang
-    try:
-        codes = value.encode("cp1252")
-    except UnicodeEncodeError as error:
-        raise FillFailedError(detail="text is outside WinAnsi") from error
-    _, _, (left, bottom, _, top), metrics, _ = STANDARD_FONTS[style.font]
-    widths = []
-    for char, code in zip(value, codes, strict=True):
-        glyph = WIN_ANSI_ENCODING[code]
-        if glyph not in metrics or GLYPH_LIST.get(glyph) != char:
-            raise FillFailedError(detail="the font cannot display a requested character")
-        widths.append(metrics[glyph])
-    return codes, widths, bottom, top, -left
-
-
 def _units(value: str) -> list[int | None]:
     """End offsets into the printable characters. None ends a hard line."""
     ends = []
@@ -321,7 +297,7 @@ def _multiline_span(
     ceiling: float = 12,
 ) -> bytes:
     printable = value.replace("\r", "").replace("\n", "")
-    codes, widths, bottom, top, overhang = _encoded(printable, style)
+    codes, widths, bottom, top, overhang = encoded(printable, style.font, style.embedded)
     ends = _units(value)
     offsets = list(accumulate(widths, initial=0))
     widest = max(widths, default=0)
@@ -401,7 +377,7 @@ def _span(
         raise FillFailedError(detail="text exceeds /MaxLen or the 4096-character limit")
     if multiline:
         return _multiline_span(value, style, width, height, border, ceiling)
-    codes, widths, bottom, top, overhang = _encoded(value, style)
+    codes, widths, bottom, top, overhang = encoded(value, style.font, style.embedded)
     advance = sum(widths)
     # The entire font box includes the accents above the ascender. Leave
     # room for side bearings as well as the advances used for alignment.
@@ -449,7 +425,7 @@ def _list_span(
         style.font not in STANDARD_FONTS or style.font in ("Symbol", "ZapfDingbats")
     ):
         raise FillFailedError(detail="unsupported list font")
-    codes, widths, bottom, top, overhang = _encoded(choice.text, style)
+    codes, widths, bottom, top, overhang = encoded(choice.text, style.font, style.embedded)
     padding = max(overhang / 1000, 0.2)
     pitch = max(1.25, (top - bottom) / 1000 + 0.1)
     offsets = list(accumulate((len(s) for s in labels), initial=0))

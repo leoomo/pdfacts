@@ -308,7 +308,19 @@ def test_two_maps_for_identical_program_bytes_do_not_share_a_body_or_verificatio
 
     def change(n, char, gid, width):
         face = EmbeddedFont(
-            font, "Synthetic", char, (gid,), (width,), (0, 0, 800, 800), 800, -200, 500, 0, 400, 0
+            font,
+            "Synthetic",
+            char,
+            (gid,),
+            (width,),
+            (0, 0, 800, 800),
+            800,
+            -200,
+            500,
+            0,
+            400,
+            0,
+            ((0, 0, 200, 800) if char == "张" else (0, 0, 400, 500),),
         )
         style = TextStyle(b"/Body 12 Tf 0 g", "Synthetic", 12, (0,), 0, None, face)
         stream = TextStream(150, 24, b"/Tx BMC BT /Body 12 Tf 3 6 Td <0001> Tj ET EMC")

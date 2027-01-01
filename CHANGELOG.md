@@ -12,6 +12,11 @@ From 1.0 onward a breaking change requires a new major version.
   (#703). An edit session accepts marks in drawing order across pages,
   checks the rewritten copy and raises `OverlayFailedError` for a mixed
   session or an unverifiable placement. Choose the shape with `MarkKind`.
+- `PlaceText` writes one line at a user-space baseline origin with a
+  standard Latin face or supplied TrueType bytes (#704). It can share
+  a session with marks. The line metrics and glyph outlines must fit
+  inside the visible box. Placement accounts for TrueType side bearings
+  and refuses unproved glyph origins. Both text readers check the added glyphs.
 
 ## 1.0.0 (2027-01-01)
 

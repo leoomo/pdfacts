@@ -133,6 +133,8 @@ class EmbeddedFont:
     italic_angle: float
     weight: int
     overhang: int
+    # None means the horizontal origin is unproved for placement.
+    ink: tuple[tuple[float, float, float, float] | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,11 +388,25 @@ class Flattened:
 
 
 @dataclass(frozen=True, slots=True)
+class PageTextRun:
+    """The writer assigns the resource name immediately before these Tf operands."""
+
+    font: str | EmbeddedFont
+    operators: bytes
+    size: float
+    colour: tuple[float, ...]
+
+
+type PageAdditions = dict[int, tuple[bytes | PageTextRun, ...]]
+
+
+@dataclass(frozen=True, slots=True)
 class PageProof:
     """Expected graph digest and save depths measured on the input pages."""
 
     digest: bytes
     depths: Mapping[int, int]
+    font_names: Mapping[int, Mapping[str | EmbeddedFont, str]]
 
 
 class PageWriter(Protocol):
@@ -398,9 +414,9 @@ class PageWriter(Protocol):
 
     incremental_save: bool
 
-    def write_pages(self, additions: dict[int, bytes]) -> tuple[bytes, PageProof]: ...
+    def write_pages(self, additions: PageAdditions) -> tuple[bytes, PageProof]: ...
 
-    def verify_pages(self, additions: dict[int, bytes], proof: PageProof) -> None: ...
+    def verify_pages(self, additions: PageAdditions, proof: PageProof) -> None: ...
 
 
 class FormWriter(Protocol):
@@ -414,7 +430,7 @@ class FormWriter(Protocol):
         self, pages: tuple[tuple[int, int], ...], written: Flattened
     ) -> StaticNavigation | None: ...
 
-    def subset_tags(self) -> frozenset[str]: ...
+    def subset_tags(self, *, overlay: bool = False) -> frozenset[str]: ...
 
     def radio_signature(self, changes: tuple[ButtonChange, ...]) -> bytes: ...
 

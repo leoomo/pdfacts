@@ -14,6 +14,7 @@ from pdfacts.annotation.model import AnnotationAppearance
 from pdfacts.backends.protocols import ButtonChange, EmbeddedFont, TextChange, TextStream
 from pdfacts.core.document import Document, _open
 from pdfacts.core.errors import FillFailedError, InputError, PasswordRequiredError
+from pdfacts.core.font_programs import programs_for_text
 from pdfacts.core.geometry import Rect
 from pdfacts.core.limits import Limits
 from pdfacts.core.refs import AnnotationRef, FieldRef, ObjectRef
@@ -348,24 +349,6 @@ class _Plan:
     choice_signature: bytes | None
 
 
-def _subset_tag(data: bytes, characters: str, used: set[str]) -> str:
-    """Reserve six capital letters, avoiding existing and planned PDF subset tags."""
-    digest = hashlib.sha256(data)
-    digest.update(characters.encode("utf-16-be"))
-    start = int.from_bytes(digest.digest()[:8])
-    for offset in range(len(used) + 1):
-        number = start + offset
-        letters = []
-        for _ in range(6):
-            number, digit = divmod(number, 26)
-            letters.append(chr(65 + digit))
-        tag = "".join(letters)
-        if tag not in used:
-            used.add(tag)
-            return tag
-    raise FillFailedError(detail="no available font subset tag")
-
-
 def _programs(
     document: Document,
     found: tuple[Field, ...],
@@ -373,59 +356,14 @@ def _programs(
     choices: dict[int, Selection],
     deadline: Callable[[], None],
 ) -> dict[bytes, EmbeddedFont]:
-    """Assign one CID space per distinct caller program in this batch."""
-    needed: dict[bytes, set[str]] = {}
-    modes: dict[bytes, bool] = {}
-    remaining = 32 * 1024 * 1024
-    for i, op in requests.items():
-        if not isinstance(op.font, bytes):
-            continue
-        chars = choices[i].text if i in choices else op.value
-        assert isinstance(chars, str)
-        if len(op.font) > 16 * 1024 * 1024:
-            raise FillFailedError(detail="the font exceeds 16 MiB")
-        if modes.setdefault(op.font, op.subset) != op.subset:
-            raise FillFailedError(detail="conflicting subset modes for one font")
-        if op.font not in needed:
-            remaining -= len(op.font)
-            if remaining < 0:
-                raise FillFailedError(detail="the fonts exceed 32 MiB")
-            needed[op.font] = set()
-        if len(chars) > 4096:
-            raise FillFailedError(detail="text exceeds the 4096-character limit")
-        # Hard breaks consume field length and line height, never CIDs.
-        if i not in choices and _multiline(found[i]):
-            chars = chars.replace("\r", "").replace("\n", "")
-        for char in chars:
-            if not (
-                32 <= ord(char) <= 126
-                or 0xA1 <= ord(char) <= 0xFF
-                and char != "\xad"
-                or 0x3400 <= ord(char) <= 0x4DBF
-                or 0x4E00 <= ord(char) <= 0x9FFF
-                or char in "，。、！？：（）《》"
-            ):
-                raise FillFailedError(detail="unsupported character or text layout")
-        needed[op.font].update(chars)
-        if len(needed[op.font]) > 4096:
-            raise FillFailedError(detail="more than 4096 characters for one font")
-    programs = {}
-    used = set()
-    if any(modes.values()):
-        with document._access() as access:
-            used.update(access.subset_tags())
-    output_left = 32 * 1024 * 1024
-    for data, chars in needed.items():
-        deadline()
-        characters = "".join(sorted(chars))
-        tag = _subset_tag(data, characters, used) if modes[data] else None
-        with document._access() as access:
-            programs[data] = access.embedded_font(data, characters, tag)
-        deadline()
-        output_left -= len(programs[data].program)
-        if output_left < 0:
-            raise FillFailedError(detail="the resulting fonts exceed 32 MiB")
-    return programs
+    def needed():
+        for i, op in requests.items():
+            if isinstance(op.font, bytes):
+                value = choices[i].text if i in choices else op.value
+                assert isinstance(value, str)
+                yield op.font, op.subset, value, i not in choices and _multiline(found[i])
+
+    return programs_for_text(document, needed(), deadline)
 
 
 def _plan(
