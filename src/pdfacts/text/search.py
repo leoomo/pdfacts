@@ -1,12 +1,14 @@
 """Literal page search with a source position for each code point."""
 
+import math
 from dataclasses import dataclass
 from unicodedata import category
 
 from pdfacts.core.document import Document
-from pdfacts.core.geometry import Quad
+from pdfacts.core.geometry import Point, Quad
 from pdfacts.core.text_rules import TextRules
 from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.text.angles import unit_of
 from pdfacts.text.glyphs import Glyph
 from pdfacts.text.layout import _indices, _page
 from pdfacts.text.reader import glyphs, lines, words
@@ -50,11 +52,49 @@ def _spelling(glyph: Glyph, rules: TextRules) -> str:
     return text.replace("\x02", "-") if rules is TextRules.V1 else text
 
 
+def _span(line: int, first: Glyph, last: Glyph) -> Quad | Unknown:
+    a, b = first.quad, last.quad
+    assert isinstance(a, Quad) and isinstance(b, Quad)
+    if first is last:
+        return a
+    why = Unknown(
+        UnknownReason.UNREADABLE,
+        f"line {line}, glyphs {first.ref.glyph_index} and {last.ref.glyph_index}: "
+        "cannot pair highlight edges",
+    )
+    if isinstance(first.direction, Unknown):
+        return why
+    ux, uy = unit_of(first.direction)
+
+    def side(p: Point, q: Point) -> float:
+        return ux * (q.y - p.y) - uy * (q.x - p.x)
+
+    start, end = side(a.p1, a.p4), side(b.p2, b.p3)
+    if not start or not end or not math.isfinite(start) or not math.isfinite(end):
+        return why
+    second, third = (b.p2, b.p3) if (start > 0) == (end > 0) else (b.p3, b.p2)
+    corners = (a.p1, second, third, a.p4)
+    # Opposite segments cross strictly when each straddles the other.
+    # Coincident endpoints are allowed for a zero advance.
+    turns = []
+    for i, c in enumerate(corners):
+        p, q = corners[i - 2], corners[i - 1]
+        turn = (q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x)
+        if not math.isfinite(turn):
+            return why
+        turns.append(turn)
+    for i in (0, 1):
+        x, y, z, w = turns[i:] + turns[:i]
+        if (x < 0 < y or y < 0 < x) and (z < 0 < w or w < 0 < z):
+            return why
+    return Quad(*corners)
+
+
 def _match(
     page: int, rules: TextRules, needle: str, positions: list[_Position], chars: tuple[Glyph, ...]
 ) -> TextMatch | Unknown:
     indices = []
-    spans: dict[int, Quad] = {}
+    ends: dict[int, tuple[Glyph, Glyph]] = {}
     spelling = []
     for pos in positions:
         if pos is None:
@@ -69,12 +109,15 @@ def _match(
         box = glyph.quad
         if isinstance(box, Unknown):
             return Unknown(UnknownReason.UNREADABLE, f"line {line}, glyph {index}: {box.detail}")
-        first = spans.get(line, box)
-        spans[line] = Quad(first.p1, box.p2, box.p3, first.p4)
+        ends[line] = (ends[line][0] if line in ends else glyph, glyph)
     assert "".join(spelling) == needle
-    return TextMatch(
-        page_index=page, rules=rules, glyphs=tuple(indices), quads=tuple(spans.values())
-    )
+    spans = []
+    for line, (first, last) in ends.items():
+        span = _span(line, first, last)
+        if isinstance(span, Unknown):
+            return span
+        spans.append(span)
+    return TextMatch(page_index=page, rules=rules, glyphs=tuple(indices), quads=tuple(spans))
 
 
 def find_text(
@@ -115,6 +158,24 @@ def find_text(
     chars = glyphs(document, page_index, rules=chosen)
     if isinstance(chars, Unknown):
         return chars
+    covered = {index for line in layout for word in line.words for index in tokens[word].glyphs}
+    for glyph in chars:
+        index = glyph.ref.glyph_index
+        if index in covered or (isinstance(glyph.text, str) and glyph.text.isspace()):
+            continue
+        if chosen is not TextRules.V3 and glyph.upright is False:
+            continue
+        causes = [
+            f"{name}: {value.detail or value.reason.value}"
+            for name, value in (
+                ("text", glyph.text),
+                ("orientation", glyph.upright),
+                ("quad", glyph.quad),
+            )
+            if isinstance(value, Unknown)
+        ]
+        detail = ", ".join(causes) or "missing from layout"
+        return Unknown(UnknownReason.UNREADABLE, f"glyph {index}: {detail}")
     pieces = []
     positions: list[_Position] = []
     markers = ("\x02",) if chosen is TextRules.V1 else ("-", "\xad")

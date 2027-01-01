@@ -179,3 +179,72 @@ def test_pasted_break_keeps_the_hyphen():
         assert p.find_text(doc, 0, "exam\nple", join_hyphens=False) == ()
         (hit,) = p.find_text(doc, 0, "exam-\nple", join_hyphens=False)
         assert hit.glyphs == tuple(range(8))
+
+
+@pytest.mark.parametrize("rules", ["v2", "v3"])
+@pytest.mark.parametrize("surround", [False, True])
+def test_uncovered_glyph(rules, surround):
+    from test_text_heights_v2 import SIMPLE, descriptor, page
+
+    font = SIMPLE
+    show = b"BT /F2 10 Tf 20 100 Td (A) Tj ET"
+    if surround:
+        font = SIMPLE.replace(
+            b">>", b"/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /Unmapped] >> >>"
+        )
+        show = b"BT /F1 10 Tf 20 100 Td (B) Tj /F2 10 Tf (A) Tj /F1 10 Tf (C) Tj ET"
+    with p.open(page({10: font, 11: descriptor(b"/Ascent 0 /Descent -200")}, show)) as doc:
+        for needle in ("B C", "B", "A"):
+            found = p.find_text(doc, 0, needle, rules=rules)
+            assert isinstance(found, p.Unknown)
+            assert found.reason is p.UnknownReason.UNREADABLE
+            assert f"glyph {int(surround)}" in found.detail
+            assert "quad" in found.detail and "line " not in found.detail
+
+
+@pytest.mark.parametrize("rules", list(p.TextRules))
+def test_degenerate_middle(rules):
+    with p.open(_page(b"(X) Tj 1 0 0 0 26.67 100 Tm (A) Tj 1 0 0 1 26.67 100 Tm (Y) Tj")) as doc:
+        for needle in ("A", "XY"):
+            answer = p.find_text(doc, 0, needle, rules=rules)
+            assert isinstance(answer, p.Unknown)
+            assert answer.reason is p.UnknownReason.UNREADABLE and "glyph 1" in answer.detail
+
+
+@pytest.mark.parametrize("rules", ["v1", "v2"])
+def test_known_turned_exemption(rules):
+    with p.open(_page(b"(X) Tj 0 1 -1 0 50 50 Tm (A) Tj")) as doc:
+        assert p.find_text(doc, 0, "A", rules=rules) == ()
+        assert p.find_text(doc, 0, "X", rules=rules)[0].glyphs == (0,)
+
+
+@pytest.mark.parametrize("rules", ["v2", "v3"])
+@pytest.mark.parametrize("left,right", [(1, -1), (-1, 1), (-1, -1)])
+def test_span_handedness(rules, left, right):
+    show = b"1 0 0 %d 20 100 Tm (A) Tj 1 0 0 %d 26.67 100 Tm (B) Tj" % (left, right)
+    with p.open(_page(show)) as doc:
+        q = p.find_text(doc, 0, "AB", rules=rules)[0].quads[0]
+        low, high = -2070 / 925, 7180 / 925
+        near, far = (low, high) if left == right else (high, low)
+        assert [q.p1.y, q.p2.y, q.p3.y, q.p4.y] == pytest.approx(
+            [100 + left * low, 100 + right * near, 100 + right * far, 100 + left * high]
+        )
+        assert [q.p1.x, q.p2.x, q.p3.x, q.p4.x] == pytest.approx([20, 33.34, 33.34, 20])
+
+
+def test_crossing_transverse_edges():
+    # Two i advances of 2.22. The second ends on the first start edge
+    # at a slight angle, so the two transverse edges cross at the baseline.
+    with p.open(_page(b"(i) Tj 1 0.01 -0.01 1 17.78 99.9778 Tm (i) Tj")) as doc:
+        found = p.find_text(doc, 0, "ii")
+        assert isinstance(found, p.Unknown)
+        assert "line 0" in found.detail and "glyphs 0 and 1" in found.detail
+
+
+def test_zero_advance():
+    font = HELVETICA.replace(b">>", b"/FirstChar 65 /LastChar 65 /Widths [0] /ToUnicode 7 0 R >>")
+    cmap = stream(b"1 beginbfchar <41> <200B> endbfchar")
+    with p.open(_page(b"(A) Tj", font=font, objects={7: cmap})) as doc:
+        (hit,) = p.find_text(doc, 0, "\u200b")
+        assert hit.glyphs == (0,)
+        _check(hit.quads[0], 20, 100, 0)

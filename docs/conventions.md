@@ -508,11 +508,19 @@ V3. Its indices refer to `glyphs()` under those same rules. Inserted
 spaces and removed hyphens contribute no indices. A glyph covering
 several characters contributes once per match even for a partial match.
 Each contributing line gives one user-space quad in line order. Take
-corners 1 and 4 from its first matched glyph and 2 and 3 from its last.
+corners 1 and 4 from its first matched glyph. Use corners 2 and 3 from
+its last, reversing their order if the transverse edges point to opposite
+sides of the baseline. If the edges cannot be paired reliably or the quad
+crosses itself, return `Unknown(unreadable)` naming the line and endpoint
+glyphs. A zero advance is allowed.
 
 An unknown lines result passes through. If any line has unknown text,
 return `Unknown(unreadable)` naming the first such line, counted from
-zero. An unknown matched quad likewise makes the whole answer unknown.
+zero. Before joining hyphens, check that every glyph belongs to a word
+on a line. Exempt known white space and glyphs known to be turned under
+V1 or V2, which deliberately omit them. Any other omission makes the
+whole answer `Unknown(unreadable)`, naming the glyph index and cause.
+An unknown matched quad likewise makes the whole answer unknown.
 The readers' limits and deadline checks apply.
 
 ## Appearance streams
