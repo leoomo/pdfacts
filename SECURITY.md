@@ -49,11 +49,20 @@ The versions are pinned exactly, so a fix in an engine reaches an ordinary
 installation only with a release of pdfacts. What is published about the
 pinned versions, as of 2026-12-23:
 
-### QPDF 12.4.4 (pikepdf 10.19.0)
+### QPDF 12.4.4 (pikepdf 10.21.0)
 
 None of the [advisories of QPDF](https://github.com/qpdf/qpdf/security/advisories)
-concerns 12.4.4 (as of 2026-12-23), the version in pikepdf's wheels. A pikepdf
+concerns 12.4.4 (as of 2027-01-01), the version in pikepdf's wheels. A pikepdf
 built from source uses the QPDF it finds: `pdfacts.engine_info()` says which.
+
+On 2027-01-01 we also checked [pikepdf’s advisories](https://github.com/pikepdf/pikepdf/security/advisories).
+Four published on 2026-12-30 cover the previous pin, 10.19.0.
+Version 10.20.1 fixes a use-after-free in attachment, form and name-tree
+helpers (GHSA-292m-fjqq-p7m2) and two issues in `pikepdf.sanitize`
+(GHSA-2783-7cgh-ff6r and GHSA-5p4h-hm46-vp4p). Version 10.21.0 fixes
+GHSA-f22x-5qjr-fxwg in `PdfImage` extraction with Pillow before 12.3.0.
+These paths are not reachable through pdfacts as far as checked. The backend
+reads raw PDF objects and calls none of those APIs.
 
 The releases 0.1.0 and 0.2.0 of pdfacts have QPDF 12.4.1, which five of them
 concern in the way pdfacts calls QPDF; the worst is
