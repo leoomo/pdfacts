@@ -291,7 +291,7 @@ def _descriptions(root):
                 about = value
             elif name == _BASE or iri in _UNSUPPORTED:
                 raise ValueError("ambiguous RDF document subject")
-        # Legacy XMP permits a bare about alongside an agreeing rdf:about.
+        # For legacy compatibility pdfacts accepts both spellings when their values agree (#734).
         legacy = node.get("about")
         if legacy is not None:
             if about is not None and about != legacy:
