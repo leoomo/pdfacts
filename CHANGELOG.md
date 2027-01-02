@@ -8,6 +8,10 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `xmp_metadata` reads bounded XMP packets, including descriptions with
+  a shared nonempty subject, legacy `about` attributes and inert
+  `adobe-xap-filters` instructions. `compare_metadata` compares nine
+  fields without choosing between stores (#736).
 - `document_info` reads /Info strings and dates with their original bytes (#735).
 
 ## 1.3.0 (2027-01-02)

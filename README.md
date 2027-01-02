@@ -838,6 +838,16 @@ with pdfacts.open(data) as document:
     print(info.title if isinstance(info, pdfacts.DocumentInfo) else info)
 ```
 
+### Comparing XMP and document information
+
+```python
+with pdfacts.open(data) as document:
+    packet = pdfacts.xmp_metadata(document, max_bytes=1_000_000)
+    for pair in pdfacts.compare_metadata(pdfacts.document_info(document), packet):
+        if pair.equal is False:
+            print(pair.field)
+```
+
 ### Link targets
 
 ```python

@@ -168,7 +168,8 @@ QUICK_START = 'data = Path("form.pdf").read_bytes()'
 # The blocks that read the file: a line that only this block has, and what it
 # prints, asked for after it ran.
 READING = [
-    ("pdfacts.document_info(document)", lambda: "None\n"),
+    ("info = pdfacts.document_info(document)", lambda: "None\n"),
+    ("pdfacts.xmp_metadata(document", lambda: ""),
     ("pdfacts.links(document, 0)", lambda: printed((Rect(*LINK),))),
     ("pdfacts.outline(document)", lambda: "()\n"),
     ("pdfacts.page_labels(document)", lambda: "None\n"),

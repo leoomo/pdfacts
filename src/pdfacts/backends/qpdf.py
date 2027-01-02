@@ -849,6 +849,25 @@ class QpdfDocument:
             targets = _Targets(self._unwalked.Root, self._pages)
             return tuple((targets.read(annots[i]), _link_points(annots[i])) for i in positions)
 
+    def xmp_packet(self, bound):
+        self._check_open()
+        with _translated():
+            pdf = self._unwalked
+            value = pdf.Root.get("/Metadata")
+            if value is None:
+                return None
+            if not isinstance(value, pikepdf.Stream) or value.get("/Subtype") != pikepdf.Name(
+                "/XML"
+            ):
+                return None, "invalid-in-file", "expected an XML metadata stream"
+            if pdf.is_encrypted and (
+                _metadata_differs(pdf, value)
+                or _crypt_filter_named(value)
+                or value.get("/Type") == pikepdf.Name("/XRef")
+            ):
+                return None, "engines-disagree", "engines decrypt metadata differently"
+            return _stream_under_bound(value, bound, _Filters(), complete=True)
+
     def info_entries(self):
         self._check_open()
         with _translated():
@@ -10903,10 +10922,19 @@ def _decrypted_otherwise(pdf: pikepdf.Pdf) -> tuple[DecryptedOtherwise, ...]:
             if by_pdfium and not by_qpdf and holds:
                 found.append(DecryptedOtherwise(objgen=holder, kind="signature"))
         stack.extend((value, holder) for value in reversed(_values(node)))
-    encryption = pdf.trailer.get("/Encrypt")
     metadata = pdf.Root.get("/Metadata")
+    if _metadata_differs(pdf, metadata):
+        # A direct one is named by the catalog that holds it.
+        holder = metadata if metadata.is_indirect else pdf.Root
+        objgen = (int(holder.objgen[0]), int(holder.objgen[1])) if holder.is_indirect else None
+        found.append(DecryptedOtherwise(objgen=objgen, kind="metadata"))
+    return tuple(found)
+
+
+def _metadata_differs(pdf, metadata):
+    encryption = pdf.trailer.get("/Encrypt")
     version = encryption.get("/V") if isinstance(encryption, pikepdf.Dictionary) else None
-    if (
+    return (
         isinstance(encryption, pikepdf.Dictionary)
         and encryption.get("/EncryptMetadata") is False
         and isinstance(
@@ -10919,12 +10947,7 @@ def _decrypted_otherwise(pdf: pikepdf.Pdf) -> tuple[DecryptedOtherwise, ...]:
             and metadata.get("/Type") == pikepdf.Name("/Metadata")
             and metadata.get("/Subtype") == pikepdf.Name("/XML")
         )
-    ):
-        # A direct one is named by the catalog that holds it.
-        holder = metadata if metadata.is_indirect else pdf.Root
-        objgen = (int(holder.objgen[0]), int(holder.objgen[1])) if holder.is_indirect else None
-        found.append(DecryptedOtherwise(objgen=objgen, kind="metadata"))
-    return tuple(found)
+    )
 
 
 def _crypt_filter_named(stream: pikepdf.Stream) -> bool:

@@ -372,6 +372,8 @@ maintainer authorized version 1.3.0 on 2027-01-02 (#732).
 
 Read document information and dates without assuming a time zone (#735).
 
+Read XMP and compare the two stores without choosing a winner (#736).
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,
