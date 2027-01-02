@@ -31,6 +31,7 @@ FEATURE_PACKAGES = {
     "text",
     "graphics",
     "annotations",
+    "metadata",
     "navigation",
     "forms",
     "overlay",

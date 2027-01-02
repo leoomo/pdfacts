@@ -10,6 +10,7 @@ given by name.
 - [Values and what is unknown](#values-and-what-is-unknown)
 - [Text](#text)
 - [Forms](#forms)
+- [Metadata](#metadata)
 - [Navigation](#navigation)
 - [Annotations](#annotations)
 - [Paths and images](#paths-and-images)
@@ -858,6 +859,82 @@ A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
 
 - `components`: One for grey, three for red, green and blue, four for cyan,
   magenta, yellow and black; an empty tuple for transparent.
+
+## Metadata
+
+### document_info
+
+```python
+document_info(document: Document) -> DocumentInfo | None | Unknown
+```
+
+Read the trailer's /Info dictionary, or None when absent.
+
+### DocumentInfo
+
+```python
+class DocumentInfo:
+    title: TextValue | None | Unknown
+    author: TextValue | None | Unknown
+    subject: TextValue | None | Unknown
+    keywords: TextValue | None | Unknown
+    creator: TextValue | None | Unknown
+    producer: TextValue | None | Unknown
+    creation_date: PdfDate | None | Unknown
+    modification_date: PdfDate | None | Unknown
+    trapped: Name | None | Unknown
+    other: tuple[tuple[Name, TextValue | Unknown], ...]
+```
+
+The trailer's information dictionary.
+
+- `title`, `author`, `subject`, `keywords`: Descriptive strings.
+- `creator`, `producer`: Creating application and PDF producer.
+- `creation_date`, `modification_date`: Dates as written and parsed.
+- `trapped`: The /Trapped name.
+- `other`: Remaining entries in byte key order.
+
+### TextValue
+
+```python
+class TextValue:
+    written: bytes
+    text: str | Unknown
+```
+
+A PDF text string and its interpretation.
+
+- `written`: String bytes.
+- `text`: Decoded text or the reason decoding failed.
+
+### PdfDate
+
+```python
+class PdfDate:
+    written: bytes
+    year: int
+    month: int | None
+    day: int | None
+    hour: int | None
+    minute: int | None
+    second: int | None
+    utc_offset: timedelta | None
+```
+
+A date with the precision and offset the file gives.
+
+- `written`: Original string bytes.
+- `year`, `month`, `day`: Calendar fields, None for omitted parts.
+- `hour`, `minute`, `second`: Time fields, None for omitted parts.
+- `utc_offset`: Signed time east of UTC, None when unspecified.
+
+#### PdfDate.instant
+
+```python
+PdfDate.instant() -> datetime | Unknown
+```
+
+An aware datetime, using January, day one and zeros for omitted components.
 
 ## Navigation
 

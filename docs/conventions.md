@@ -5695,3 +5695,28 @@ AAA and so on). Letter suffixes longer than 4096 characters and larger
 Roman numbers give Unknown(not-read) for the page. Invalid range values
 leave the affected labels unknown. PDFium checks each readable label.
 A different string gives Unknown(engines-disagree) for that page.
+
+## Metadata
+
+### Document information
+
+`document_info` reads the trailer's /Info dictionary through QPDF. An
+absent dictionary or entry gives None. An invalid dictionary gives
+Unknown(invalid-in-file). TextValue keeps the string bytes. Malformed
+text and replacement characters give invalid-in-file for its text,
+even inside language escapes. Validation precedes escape removal.
+PDFium checks decoded Title, Author, Subject, Keywords, Creator, Producer,
+CreationDate and ModDate when available. A difference makes only that
+field Unknown(engines-disagree). QPDF alone supplies /Trapped (the names
+True, False or Unknown) and the remaining keys, sorted by name bytes.
+Custom values other than strings give Unknown(not-read).
+
+Dates start with four year digits and may add month, day, hour, minute
+and second in order, two digits each. The D: prefix is optional. The
+offset is absent, Z or a sign and HH'mm' with optional last apostrophe.
+Invalid syntax or calendar values give Unknown(invalid-in-file). For a
+date string, even an unknown result retains the bytes as `written`.
+Only reason and detail determine equality and hashing of unknowns.
+Omitted components stay None. Only `instant()` defaults them to January,
+day one and zero time components. Without an offset the instant is
+unknown. Z means zero offset.

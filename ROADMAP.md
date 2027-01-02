@@ -368,6 +368,10 @@ and the 67 general documents, three of which raise the expected
 DamagedFileError on open; the three platforms agreed on every result. The
 maintainer authorized version 1.3.0 on 2027-01-02 (#732).
 
+## 1.4 Metadata
+
+Read document information and dates without assuming a time zone (#735).
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,

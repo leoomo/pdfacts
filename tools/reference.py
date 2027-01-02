@@ -50,6 +50,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "BorderStyle",
         "DeviceColour",
     ),
+    "Metadata": ("document_info", "DocumentInfo", "TextValue", "PdfDate"),
     "Navigation": (
         "outline",
         "OutlineItem",

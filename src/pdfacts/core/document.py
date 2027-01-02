@@ -443,6 +443,12 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.link_checks(index, requests))
 
+    def info_entries(self):
+        return _qpdf_call(self._qpdf_ready().info_entries)
+
+    def meta_text(self, key):
+        return _pdfium_call(lambda: self._pdfium_ready().meta_text(key))
+
     def label_ranges(self, count):
         return _qpdf_call(lambda: self._qpdf_ready().label_ranges(count))
 

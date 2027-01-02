@@ -95,6 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
+from pdfacts.metadata.info import DocumentInfo, PdfDate, TextValue, document_info
 from pdfacts.navigation.labels import page_labels
 from pdfacts.navigation.links import Destination, DestinationView, Link, LinkAction, links
 from pdfacts.navigation.outline import OutlineItem, outline
@@ -139,6 +140,7 @@ __all__ = [
     "DeviceColour",
     "DisplayColour",
     "Document",
+    "DocumentInfo",
     "EditSession",
     "Edited",
     "EmbeddedFile",
@@ -187,6 +189,7 @@ __all__ = [
     "Pages",
     "PasswordRequiredError",
     "Path",
+    "PdfDate",
     "PdfactsError",
     "Permissions",
     "PixelFormat",
@@ -210,6 +213,7 @@ __all__ = [
     "SubpathSource",
     "TextMatch",
     "TextRules",
+    "TextValue",
     "Unknown",
     "UnknownReason",
     "UnsupportedError",
@@ -221,6 +225,7 @@ __all__ = [
     "capabilities",
     "configure",
     "decrypt",
+    "document_info",
     "engine_info",
     "fields",
     "find_text",
