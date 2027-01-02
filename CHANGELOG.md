@@ -9,6 +9,18 @@ From 1.0 onward a breaking change requires a new major version.
 ### Added
 
 - `document_info` reads /Info strings and dates with their original bytes (#735).
+
+## 1.3.0 (2027-01-02)
+
+A minor release: it adds readers for links, bookmarks and page labels, and
+it changes nothing a caller already uses. The readers follow no action and
+open no URI. The default cross-platform pixel comparison fails on the two
+known damaged JPEG cases (#347), as it did for 1.2.0. Pillow's advisory
+GHSA-rr9w-vmjp-9cg9 still has no patched release (#248); pdfacts does not
+call `ImageMath`. The maintainer accepted both for 1.3.0 only.
+
+### Added
+
 - `outline` reads bookmarks and their targets in pre-order (#725).
 - `links` reports inert actions and written and resolved destinations (#724).
 - `page_labels` reads printed labels without fallback numbering (#726).

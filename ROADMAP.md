@@ -361,6 +361,13 @@ Read destinations, links and bookmarks in document order. Compare resolved targe
 with PDFium and report ambiguity without following any action.
 Read page labels without supplying fallback numbers.
 
+The maintainer chose these on 2027-01-02, after the gap audit that followed
+1.1 (#723). `links()` (#724) was measured on every page, and `outline()`
+(#725) and `page_labels()` (#726) on the whole document, of the 104 forms
+and the 67 general documents, three of which raise the expected
+DamagedFileError on open; the three platforms agreed on every result. The
+maintainer authorized version 1.3.0 on 2027-01-02 (#732).
+
 ## 1.4 Metadata
 
 Read document information and dates without assuming a time zone (#735).
