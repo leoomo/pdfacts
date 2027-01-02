@@ -4,7 +4,14 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
-## Unreleased
+## 1.2.0 (2027-01-02)
+
+A minor release: it adds a form preview to rendering and a literal text
+search, and it changes nothing a caller already uses. The default
+cross-platform pixel comparison fails on the two known damaged JPEG cases
+(#347), as it did for 1.1.0. Pillow's advisory GHSA-rr9w-vmjp-9cg9 still
+has no patched release (#248); pdfacts does not call `ImageMath`. The
+maintainer accepted both for 1.2.0 only.
 
 ### Added
 
