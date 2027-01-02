@@ -5752,6 +5752,9 @@ RDF names and properties are identified by the full IRI formed by
 concatenating namespace and local name. Different splits of the same
 IRI denote the same term. A repeated rdf:about invalidates the packet.
 Conflicting values of a mapped property make that property unknown.
+The reader skips unmapped child elements without checking whether they
+are legal RDF predicates. For example, an `rdf:about` child cannot name
+the subject and does not invalidate a separate Producer value.
 
 Dublin Core title and description take the x-default Alt text. Creator
 takes the Seq in order. Attribute forms supply a single text or one creator. PDF
