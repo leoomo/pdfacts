@@ -93,6 +93,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageProof,
     PageRun,
+    PageSettings,
     PageTextRun,
     Painted,
     PathOperandFinding,
@@ -1353,6 +1354,55 @@ class QpdfDocument:
         finally:
             for source in sources:
                 source.close()
+
+    def page_settings(self, index: int) -> PageSettings:
+        with _translated():
+            page = self._unwalked.get_object(self._annotated_page(index))
+            turn = _inherited(page, "/Rotate")
+            rotation = 0 if turn is None else _integer(turn)
+            if rotation is None or rotation % 90:
+                raise EngineFailure(FailureKind.FORMAT, f"invalid /Rotate on page {index}")
+            media = _box(_inherited(page, "/MediaBox"))
+            raw = _inherited(page, "/CropBox")
+            crop = _box(raw)
+            if media is None or (raw is not None and crop is None):
+                raise EngineFailure(FailureKind.FORMAT, f"unreadable page box on page {index}")
+            return PageSettings(media, crop, rotation, "/CropBox" in page, "/Rotate" in page)
+
+    def page_digest(self) -> bytes:
+        """Bind page references to positions, so /P cannot pull in a changed rotation."""
+        with self._own_view() as pdf:
+            graph = _FormResources("page")
+            graph.seen.update({ref: i for i, ref in enumerate(self._pages)})
+            for ref in self._pages:
+                page = pdf.get_object(ref)
+                values = pikepdf.Dictionary(page)
+                for key in ("/Parent", "/Rotate", "/CropBox", "/MediaBox", "/Resources"):
+                    if key in values:
+                        del values[key]
+                graph.add(values)
+                graph.add(_inherited(page, "/Resources"))
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "warning checking page objects")
+            return graph.digest.digest()
+
+    def write_geometry(self, rotations: dict[int, int], crops: dict[int, Box]) -> bytes:
+        with self._own_view() as pdf:
+            if pdf.is_encrypted or _lost_encryption(pdf):
+                raise EngineFailure(FailureKind.FORMAT, "the input is encrypted")
+            form = pdf.Root.get("/AcroForm")
+            _check_signatures(pdf, form if isinstance(form, pikepdf.Dictionary) else {})
+            for index, rotation in rotations.items():
+                pdf.get_object(self._pages[index]).Rotate = rotation
+            for index, crop in crops.items():
+                pdf.get_object(self._pages[index]).CropBox = pikepdf.Array(
+                    Decimal(str(v)) for v in crop
+                )
+            written = io.BytesIO()
+            _write_preserving_streams(pdf, written)
+            if notices := pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, notices[0])
+            return written.getvalue()
 
     def image_names(self, pages: set[int]) -> dict[int, set[str]]:
         with self._own_view() as pdf:

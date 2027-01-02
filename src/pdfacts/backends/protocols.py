@@ -427,6 +427,23 @@ class PageProof:
     font_names: Mapping[int, Mapping[str | EmbeddedFont, str]]
 
 
+@dataclass(frozen=True, slots=True)
+class PageSettings:
+    """Effective geometry and whether the two editable keys are local."""
+
+    media: Box
+    crop: Box | None
+    rotation: int
+    local_crop: bool
+    local_rotation: bool
+
+
+class PageEditor(Protocol):
+    def page_settings(self, index: int) -> PageSettings: ...
+    def page_digest(self) -> bytes: ...
+    def write_geometry(self, rotations: dict[int, int], crops: dict[int, Box]) -> bytes: ...
+
+
 class PageWriter(Protocol):
     """A full rewrite and a fingerprint of the expected page contents and resources."""
 
@@ -1093,6 +1110,8 @@ class GeometryReader(Protocol):
     """Page geometry as an engine that interprets the page sees it."""
 
     def page_count(self) -> int: ...
+
+    def crop_box(self, index: int) -> Box | None: ...
 
     def visible_box(self, index: int) -> Box: ...
 

@@ -18,12 +18,14 @@ from pdfacts.core.errors import (
     FillFailedError,
     FlattenFailedError,
     OverlayFailedError,
+    PageEditFailedError,
     PdfactsError,
 )
 from pdfacts.core.limits import Limits
 from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.refs import AnnotationRef
 from pdfacts.core.values import _check_str_tuple
+from pdfacts.edit.pages import CropPage, RotatePage, geometry_edit
 from pdfacts.forms.edit import Fill, filled
 from pdfacts.forms.edit.flatten import (
     _EVENT_ORDER,
@@ -199,6 +201,7 @@ class EditSession:
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
     rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
+    Use RotatePage and CropPage together in their own session.
     Use PlaceImage, PlaceMark and PlaceText in their own session, in painting order.
 
     One or more `Fill` operations set checkboxes, radio groups, plain
@@ -214,20 +217,47 @@ class EditSession:
         self._data = data
         self._password = password
         self._operations: list[
-            Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText
+            Rewrite
+            | Decrypt
+            | Fill
+            | FlattenForms
+            | PlaceImage
+            | PlaceMark
+            | PlaceText
+            | RotatePage
+            | CropPage
         ] = []
 
     def add(
         self,
-        operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText,
+        operation: Rewrite
+        | Decrypt
+        | Fill
+        | FlattenForms
+        | PlaceImage
+        | PlaceMark
+        | PlaceText
+        | RotatePage
+        | CropPage,
     ) -> EditSession:
         """One more operation; overlays are painted in the order added."""
         if not isinstance(
-            operation, (Rewrite, Decrypt, Fill, FlattenForms, PlaceImage, PlaceMark, PlaceText)
+            operation,
+            (
+                Rewrite,
+                Decrypt,
+                Fill,
+                FlattenForms,
+                PlaceImage,
+                PlaceMark,
+                PlaceText,
+                RotatePage,
+                CropPage,
+            ),
         ):
             raise TypeError(
                 "expected Rewrite, Decrypt, Fill, FlattenForms, PlaceImage, "
-                "PlaceMark or PlaceText, "
+                "PlaceMark, PlaceText, RotatePage or CropPage, "
                 f"got {type(operation).__name__}"
             )
         self._operations.append(operation)
@@ -252,6 +282,9 @@ class EditSession:
         "Filling multiline text", "Filling radio buttons" and
         "Filling combo boxes and lists".
 
+        For page edits, conflicting operations, encrypted or signed inputs
+        and failed verification raise PageEditFailedError.
+
         For `PlaceImage`, `PlaceMark` and `PlaceText`, mixing with other edits,
         unsupported input or failed verification raises OverlayFailedError.
 
@@ -264,6 +297,13 @@ class EditSession:
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
+        changes = tuple(op for op in operations if isinstance(op, (RotatePage, CropPage)))
+        if changes:
+            if len(changes) != len(operations):
+                raise PageEditFailedError(detail="page edits require their own session")
+            data, pages = geometry_edit(self._data, self._password, limits, deadline, changes)
+            deadline()
+            return Edited(data=data, page_count=pages, warnings=())
         overlays = tuple(
             op for op in operations if isinstance(op, (PlaceImage, PlaceMark, PlaceText))
         )

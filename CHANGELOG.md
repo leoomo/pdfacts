@@ -8,6 +8,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `RotatePage` and `CropPage` edit page geometry in a separate session.
+  `PageEditFailedError` reports a refused or unverified change (#745).
 - `xmp_metadata` reads bounded XMP packets, including descriptions with
   a shared nonempty subject, legacy `about` attributes and inert
   `adobe-xap-filters` instructions. `compare_metadata` compares nine

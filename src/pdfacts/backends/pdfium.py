@@ -446,6 +446,10 @@ class PdfiumDocument:
                         "it counts",
                     )
 
+    def crop_box(self, index: int) -> Box | None:
+        """Local crop coordinates, before intersection with the media box."""
+        return self._read_page(index, lambda page: page.get_cropbox(fallback_ok=False))
+
     def visible_box(self, index: int) -> Box:
         """The crop box intersected with the media box, corners in order.
 

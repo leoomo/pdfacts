@@ -83,7 +83,7 @@ src/pdfacts/
                 edit/        fill planning, text, choices and flattening
   inspection/   report, active_content, scripts
   overlay/      plan marks, text and images, verify through paths(), glyphs() and images()
-  edit/         session
+  edit/         session, page edits and verification
 ```
 
 In 0.4.0, `edit/session.py` dispatches form

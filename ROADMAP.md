@@ -374,8 +374,12 @@ Read document information and dates without assuming a time zone (#735).
 
 Read XMP and compare the two stores without choosing a winner (#736).
 
+## 1.5 Page operations
+
+Rotate and crop pages with a verified rewrite (#745).
+
 ## After 1.0
 
-Writing annotations, page operations, outlines,
+Writing annotations, outlines,
 links, attachments, metadata, redaction. The structure for these is described
 in [docs/architecture.md](docs/architecture.md).
