@@ -200,6 +200,7 @@ READING = [
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
+PAGE_EDIT = "pdfacts.RotatePage("
 MARKING = "pdfacts.PlaceMark("
 PLACING_TEXT = "pdfacts.PlaceText("
 EDITING = "edited = pdfacts.EditSession(data)"
@@ -236,6 +237,7 @@ def test_every_block_has_its_test():
         *(line for line, _ in READING),
         RECOVERY,
         DECRYPTION,
+        PAGE_EDIT,
         MARKING,
         PLACING_TEXT,
         EDITING,
@@ -249,6 +251,13 @@ def test_every_block_has_its_test():
         STATIC,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
+
+
+def test_page_edit_example():
+    result = continued(block_with(PAGE_EDIT), DATA)["copy"]
+    with pdfacts.open(result) as doc:
+        assert doc.pages[0].geometry.rotation == 270
+        assert doc.pages[0].geometry.visible_box == Rect(10, 5, 190, 95)
 
 
 def test_the_block_on_the_installation(capsys):

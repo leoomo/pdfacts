@@ -190,6 +190,7 @@ def every_method_refuses(document: PdfiumDocument) -> None:
         document.security_handler_revision,
         document.check_pages,
         lambda: document.visible_box(0),
+        lambda: document.crop_box(0),
         lambda: document.rotation(0),
         lambda: render(document, 0),
     ]
@@ -326,6 +327,12 @@ def test_the_visible_box(make, expected):
     assert all(type(value) is float for value in box)
 
 
+def test_local_crop_without_intersection_or_media_box_fallback():
+    case = cases.crop_box_larger()
+    assert opened(case.data).crop_box(0) == case.crop_box
+    assert opened(cases.plain_page().data).crop_box(0) is None
+
+
 def test_the_visible_box_of_each_page():
     case = cases.three_pages()
     document = opened(case.data)
@@ -372,7 +379,12 @@ def test_a_file_with_only_an_owner_password_opens():
 @pytest.mark.parametrize("index", [-1, 3])
 def test_an_index_outside_the_pages_is_an_index_error(index):
     document = opened(cases.three_pages().data)
-    for method in (document.visible_box, document.rotation, partial(render, document)):
+    for method in (
+        document.visible_box,
+        document.crop_box,
+        document.rotation,
+        partial(render, document),
+    ):
         with pytest.raises(IndexError):
             method(index)
 
@@ -380,7 +392,12 @@ def test_an_index_outside_the_pages_is_an_index_error(index):
 @pytest.mark.parametrize("index", [True, 1.0, "1"])
 def test_an_index_that_is_not_an_int_is_a_type_error(index):
     document = opened(cases.three_pages().data)
-    for method in (document.visible_box, document.rotation, partial(render, document)):
+    for method in (
+        document.visible_box,
+        document.crop_box,
+        document.rotation,
+        partial(render, document),
+    ):
         with pytest.raises(TypeError):
             method(index)
 
@@ -474,14 +491,19 @@ def test_an_exception_while_reading_a_page_is_an_other_failure(monkeypatch):
 def test_no_engine_type_leaves_the_backend():
     case = cases.crop_box_inside_rotated()
     document = opened(case.data)
-    results = [document.page_count(), document.visible_box(0), document.rotation(0)]
+    results = [
+        document.page_count(),
+        document.visible_box(0),
+        document.crop_box(0),
+        document.rotation(0),
+    ]
     assert all(plain(result) for result in results), results
     assert plain(document.close())
 
 
 def test_it_implements_the_geometry_reader():
     members = typing.get_protocol_members(GeometryReader)
-    assert members == {"page_count", "visible_box", "rotation", "close"}
+    assert members == {"page_count", "visible_box", "crop_box", "rotation", "close"}
     assert all(callable(getattr(PdfiumDocument, name)) for name in members)
 
 

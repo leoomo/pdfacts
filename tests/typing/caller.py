@@ -121,6 +121,11 @@ def edit(data: bytes) -> None:
     assert_type(pdfacts.EditSession(data).add(mark), pdfacts.EditSession)
     label = pdfacts.PlaceText(0, pdfacts.Point(0, 20), "AB", font="Helvetica", size=12)
     assert_type(pdfacts.EditSession(data).add(mark).add(label), pdfacts.EditSession)
+    assert_type(pdfacts.EditSession(data).add(pdfacts.RotatePage(0, 1)), pdfacts.EditSession)
+    assert_type(
+        pdfacts.EditSession(data).add(pdfacts.CropPage(0, pdfacts.Rect(0, 0, 1, 1))),
+        pdfacts.EditSession,
+    )
     assert_type(session.add(pdfacts.Rewrite()), pdfacts.EditSession)
     assert_type(session.add(pdfacts.Decrypt()), pdfacts.EditSession)
     edited = session.apply(limits=pdfacts.Limits())

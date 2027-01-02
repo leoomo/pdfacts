@@ -329,6 +329,22 @@ print(edited.page_count, len(edited.data))  # written anew, then checked
 decrypts what was rebuilt — which neither `recover()` nor `decrypt()` can
 do alone.
 
+### Editing pages
+
+For a page whose media box contains the rectangle below, crop in the
+original coordinates and turn clockwise by 90 degrees on display.
+Cropping hides content outside the box. It does not redact it.
+
+```python
+session = pdfacts.EditSession(data)
+session.add(pdfacts.CropPage(0, pdfacts.Rect(10, 5, 190, 95)))
+session.add(pdfacts.RotatePage(0, 1))
+copy = session.apply().data
+```
+
+Use a separate session for page edits. Signed and encrypted files
+are refused. See [Editing pages](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#editing-pages).
+
 ### Filling forms
 
 For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a

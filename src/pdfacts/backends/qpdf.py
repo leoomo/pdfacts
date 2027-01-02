@@ -68,6 +68,7 @@ from pdfacts.backends.protocols import (
     EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
+    ExactBox,
     ExplicitDestination,
     FailureKind,
     FieldEntry,
@@ -93,6 +94,7 @@ from pdfacts.backends.protocols import (
     PageObject,
     PageProof,
     PageRun,
+    PageSettings,
     PageTextRun,
     Painted,
     PathOperandFinding,
@@ -1353,6 +1355,65 @@ class QpdfDocument:
         finally:
             for source in sources:
                 source.close()
+
+    def check_page_tree(self) -> None:
+        with _translated():
+            _check_page_tree(self._unwalked.Root.Pages, self._pages)
+
+    def page_settings(self, index: int) -> PageSettings:
+        with _translated():
+            page = self._unwalked.get_object(self._annotated_page(index))
+            turn = _inherited(page, "/Rotate")
+            rotation = 0 if turn is None else _integer(turn)
+            if rotation is None or rotation % 90:
+                raise EngineFailure(FailureKind.FORMAT, f"invalid /Rotate on page {index}")
+            media = _edit_box(_inherited(page, "/MediaBox"))
+            raw = _inherited(page, "/CropBox")
+            crop = _edit_box(raw)
+            if media is None or (raw is not None and crop is None):
+                raise EngineFailure(FailureKind.FORMAT, f"unreadable page box on page {index}")
+            return PageSettings(media, crop, rotation, "/CropBox" in page, "/Rotate" in page)
+
+    def page_digest(self) -> bytes:
+        """Bind page references to positions, so /P cannot pull in a changed rotation."""
+        with self._own_view() as pdf:
+            graph = _FormResources("page")
+            graph.seen.update({ref: i for i, ref in enumerate(self._pages)})
+            for ref in self._pages:
+                page = pdf.get_object(ref)
+                values = pikepdf.Dictionary(page)
+                for key in ("/Parent", "/Rotate", "/CropBox", "/MediaBox", "/Resources"):
+                    if key in values:
+                        del values[key]
+                graph.add(values)
+                graph.add(_inherited(page, "/Resources"))
+            if pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, "warning checking page objects")
+            return graph.digest.digest()
+
+    def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:
+        with self._own_view() as pdf:
+            if pdf.is_encrypted or _lost_encryption(pdf):
+                raise EngineFailure(FailureKind.FORMAT, "the input is encrypted")
+            form = pdf.Root.get("/AcroForm")
+            _check_signatures(pdf, form if isinstance(form, pikepdf.Dictionary) else {})
+            _check_page_tree(pdf.Root.Pages, self._pages)
+            for index, rotation in rotations.items():
+                pdf.get_object(self._pages[index]).Rotate = rotation
+            for index, crop in crops.items():
+                # Building an array from Decimals rounds them before QPDF
+                # writes them. Parse the four finite coordinates together
+                # so the PDF reals keep every digit without exponent syntax.
+                tokens = [format(value, "f") for value in crop]
+                reals = " ".join(t if "." in t else t + ".0" for t in tokens)
+                pdf.get_object(self._pages[index]).CropBox = pikepdf.Object.parse(
+                    f"[{reals}]".encode("ascii")
+                )
+            written = io.BytesIO()
+            _write_preserving_streams(pdf, written)
+            if notices := pdf.get_warnings():
+                raise EngineFailure(FailureKind.FORMAT, notices[0])
+            return written.getvalue()
 
     def image_names(self, pages: set[int]) -> dict[int, set[str]]:
         with self._own_view() as pdf:
@@ -20600,3 +20661,51 @@ def _number_tree(root, count):
         else:
             return "invalid /Kids or /Nums in page label tree"
     return tuple(result)
+
+
+def _edit_box(value) -> ExactBox | None:
+    """Retain the written numeric bounds, including decimals between adjacent floats."""
+    if not isinstance(value, pikepdf.Array) or len(value) != 4:
+        return None
+    if not all(type(v) in (int, Decimal) for v in value):
+        return None
+    x0, y0, x1, y1 = map(Decimal, value)
+    return x0, y0, x1, y1
+
+
+def _check_page_tree(root, pages):
+    """Prove the ancestry used for inheritance, independently of /Parent."""
+    if not isinstance(root, pikepdf.Dictionary) or not root.is_indirect or "/Parent" in root:
+        raise EngineFailure(FailureKind.FORMAT, "invalid /Pages root or root /Parent")
+    seen = {root.objgen}
+    remaining = 1_000_000
+    leaves = 0
+    stack = [(root, "/Pages", 0)]
+    while stack:
+        node, path, i = stack.pop()
+        kids = node.get("/Kids")
+        if not isinstance(kids, pikepdf.Array):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Kids")
+        if i == 0:
+            remaining -= len(kids)
+            if remaining < 0 or len(stack) > 256:
+                raise EngineFailure(FailureKind.FORMAT, f"page tree exceeds its bound at {path}")
+        if i == len(kids):
+            continue
+        stack.append((node, path, i + 1))
+        kid = kids[i]
+        at = f"{path}/Kids[{i}]"
+        if not isinstance(kid, pikepdf.Dictionary) or not kid.is_indirect or kid.objgen in seen:
+            raise EngineFailure(FailureKind.FORMAT, f"invalid or repeated page object at {at}")
+        seen.add(kid.objgen)
+        parent = kid.get("/Parent")
+        if not isinstance(parent, pikepdf.Dictionary) or parent.objgen != node.objgen:
+            raise EngineFailure(FailureKind.FORMAT, f"inconsistent {at}/Parent")
+        if "/Kids" in kid:
+            stack.append((kid, at, 0))
+        else:
+            if leaves >= len(pages) or pages[leaves] != kid.objgen:
+                raise EngineFailure(FailureKind.FORMAT, f"wrong page identity at {at}")
+            leaves += 1
+    if leaves != len(pages):
+        raise EngineFailure(FailureKind.FORMAT, "inconsistent page tree count")

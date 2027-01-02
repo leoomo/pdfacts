@@ -26,6 +26,7 @@ from pdfacts.core.errors import (
     NotEncryptedError,
     NotPdfError,
     OverlayFailedError,
+    PageEditFailedError,
     PasswordRequiredError,
     PdfactsError,
     RecoveryFailedError,
@@ -49,6 +50,7 @@ from pdfacts.edit import (
     Rewrite,
     StaticLoss,
 )
+from pdfacts.edit.pages import CropPage, RotatePage
 from pdfacts.forms.edit import Fill
 from pdfacts.forms.model import (
     BorderStyle,
@@ -135,6 +137,7 @@ __all__ = [
     "Contents",
     "ContentsForm",
     "ContentsStream",
+    "CropPage",
     "CryptFilter",
     "CryptMethod",
     "DamagedFileError",
@@ -192,6 +195,7 @@ __all__ = [
     "OverlayFailedError",
     "Page",
     "PageContents",
+    "PageEditFailedError",
     "PageGeometry",
     "PageRef",
     "Pages",
@@ -212,6 +216,7 @@ __all__ = [
     "RemovedAction",
     "RemovedFieldAction",
     "Rewrite",
+    "RotatePage",
     "Script",
     "Segment",
     "SegmentKind",

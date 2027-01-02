@@ -381,8 +381,12 @@ forms and the 67 general documents, three of which raise the expected
 DamagedFileError on open; the three platforms agreed on every result. The
 maintainer authorized version 1.4.0 on 2027-01-02 (#743).
 
+## 1.5 Page operations
+
+Rotate and crop pages with a verified rewrite (#745).
+
 ## After 1.0
 
-Writing annotations, page operations, outlines,
+Writing annotations, outlines,
 links, attachments, metadata, redaction. The structure for these is described
 in [docs/architecture.md](docs/architecture.md).

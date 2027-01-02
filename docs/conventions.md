@@ -5792,3 +5792,52 @@ without trimming or folding case. Never split Author. Compare dates by
 instant with the defaults above when both offsets are known. Otherwise
 a difference in components present on both sides gives False and equality
 is unknown. Missing or unknown values leave equality unknown.
+
+## Editing pages
+
+Use a separate edit session on an unsigned, unencrypted input. Mixing
+page edits with any other family, a page index outside the document or
+a failed verification raises `PageEditFailedError`. No bytes are returned
+on failure. The session's input classification and limits still apply.
+
+`RotatePage(page_index, quarter_turns)` adds clockwise turns of 90 degrees
+on display. Use 1, 2 or 3, or their negatives for counterclockwise turns.
+Other integers raise ValueError. Turns accumulate from the effective
+/Rotate, including an inherited value, or zero when absent. A written
+rotation must be a readable integer multiple of 90. The result is a
+local /Rotate of 0, 90, 180 or 270.
+
+`CropPage(page_index, box)` sets a local /CropBox in default user space
+before rotation. The Rect must have positive width and height (ValueError
+otherwise). It may touch the effective /MediaBox but cannot extend past
+it. Outside rectangles and a second crop on the same page are refused.
+Both operations require integer indices starting at zero. Wrong types,
+including booleans for integers, raise TypeError.
+
+Cropping does not remove content. The writer leaves /TrimBox, /BleedBox
+and /ArtBox unchanged. Readers clip them to the crop box under
+ISO 32000-1, 14.11.2.
+
+The session reopens the copy and checks the page count, order and geometry.
+On every page QPDF reads the effective media box, crop box and rotation,
+and whether the crop and rotation are local. Only the requested settings
+may change. PDFium checks rotation and the visible intersection, and reads
+local crop boxes before intersection. Box comparisons between engines
+allow 0.001 user units per coordinate.
+
+Before relying on inheritance on input or output, the session checks
+the page tree. The root must have no /Parent. Each child must be an
+indirect object listed once, with a /Parent pointing back to its actual
+owner. The leaves must match the engine's pages in order. The check
+allows one million child entries and intermediate nodes to depth 256.
+Crop containment uses the exact decimal coordinates sent to the writer
+and the exact media bounds read by QPDF. Both are checked again on
+reopening. The engine comparison tolerance never expands the media box.
+
+A graph digest checks every page's effective resources and other entries,
+including content streams, annotations and print boxes. It excludes the
+parent pointer and the three geometry keys checked separately. It compares
+stored stream bytes, dictionary entries and array order, identifying pages
+by position and shared objects by first occurrence across renumbering.
+The graph check refuses more than 65,536 visits, depth over 32 or more
+than 8 MiB of values and keys.

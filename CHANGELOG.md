@@ -4,6 +4,13 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `RotatePage` and `CropPage` edit page geometry in a separate session.
+  `PageEditFailedError` reports a refused or unverified change (#745).
+
 ## 1.4.0 (2027-01-02)
 
 A minor release: it adds readers for the document information dictionary

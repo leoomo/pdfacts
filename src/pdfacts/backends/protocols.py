@@ -19,6 +19,7 @@ from typing import NamedTuple, Protocol
 
 # x0, y0, x1, y1 in user space.
 Box = tuple[float, float, float, float]
+ExactBox = tuple[Decimal, Decimal, Decimal, Decimal]
 
 
 class FailureKind(StrEnum):
@@ -425,6 +426,24 @@ class PageProof:
     digest: bytes
     depths: Mapping[int, int]
     font_names: Mapping[int, Mapping[str | EmbeddedFont, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class PageSettings:
+    """Effective geometry and whether the two editable keys are local."""
+
+    media: ExactBox
+    crop: ExactBox | None
+    rotation: int
+    local_crop: bool
+    local_rotation: bool
+
+
+class PageEditor(Protocol):
+    def check_page_tree(self) -> None: ...
+    def page_settings(self, index: int) -> PageSettings: ...
+    def page_digest(self) -> bytes: ...
+    def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes: ...
 
 
 class PageWriter(Protocol):
@@ -1093,6 +1112,8 @@ class GeometryReader(Protocol):
     """Page geometry as an engine that interprets the page sees it."""
 
     def page_count(self) -> int: ...
+
+    def crop_box(self, index: int) -> Box | None: ...
 
     def visible_box(self, index: int) -> Box: ...
 

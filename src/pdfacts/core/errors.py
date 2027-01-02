@@ -198,6 +198,18 @@ class FillFailedError(PdfactsError):
         super().__init__(_with_detail("the form could not be filled", detail), detail=detail)
 
 
+class PageEditFailedError(PdfactsError):
+    """The session cannot edit pages or verify the written file.
+
+    - `detail`: What prevented the page edit, for people.
+    """
+
+    detail: str
+
+    def __init__(self, *, detail: str) -> None:
+        super().__init__(_with_detail("pages could not be edited", detail), detail=detail)
+
+
 class OverlayFailedError(PdfactsError):
     """The session cannot place content or verify the written pages.
 

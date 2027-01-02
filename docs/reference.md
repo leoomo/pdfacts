@@ -2269,6 +2269,7 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
+Use RotatePage and CropPage together in their own session.
 Use PlaceImage, PlaceMark and PlaceText in their own session, in painting order.
 
 One or more `Fill` operations set checkboxes, radio groups, plain
@@ -2281,7 +2282,7 @@ paint the selected appearances into ordinary page content.
 
 ```python
 EditSession.add(
-    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText,
+    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText | RotatePage | CropPage,
 ) -> EditSession
 ```
 
@@ -2306,6 +2307,9 @@ including combining Fill with Rewrite or Decrypt. See
 docs/conventions.md, "Filling checkboxes", "Filling text",
 "Filling multiline text", "Filling radio buttons" and
 "Filling combo boxes and lists".
+
+For page edits, conflicting operations, encrypted or signed inputs
+and failed verification raise PageEditFailedError.
 
 For `PlaceImage`, `PlaceMark` and `PlaceText`, mixing with other edits,
 unsupported input or failed verification raises OverlayFailedError.
@@ -2413,6 +2417,34 @@ Paint a mark above page content, below annotations.
 - `rect`: A positive area in user space inside the visible box.
 - `kind`: The shape to draw.
 - `colour`: Opaque device grey, RGB or CMYK. Defaults to black.
+
+### RotatePage
+
+```python
+class RotatePage:
+    page_index: int
+    quarter_turns: int
+```
+
+Turn a page clockwise on display, relative to its effective rotation.
+
+- `page_index`: Zero-based input page.
+- `quarter_turns`: One, two or three turns of 90 degrees, negative for
+  counterclockwise turns. Repeated turns add up.
+
+### CropPage
+
+```python
+class CropPage:
+    page_index: int
+    box: Rect
+```
+
+Set the crop box without deleting content.
+
+- `page_index`: Zero-based input page.
+- `box`: Positive-area rectangle inside the media box in default user
+  space, before rotation.
 
 ### PlaceText
 
@@ -2970,6 +3002,17 @@ class OverlayFailedError(PdfactsError):
 The session cannot place content or verify the written pages.
 
 - `detail`: What prevented the placement, for people.
+
+### PageEditFailedError
+
+```python
+class PageEditFailedError(PdfactsError):
+    detail: str
+```
+
+The session cannot edit pages or verify the written file.
+
+- `detail`: What prevented the page edit, for people.
 
 ### FlattenFailedError
 
