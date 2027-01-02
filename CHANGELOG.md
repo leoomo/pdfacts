@@ -8,6 +8,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `outline` reads bookmarks and their targets in pre-order (#725).
 - `links` reports inert actions and written and resolved destinations (#724).
 
 ## 1.2.0 (2027-01-02)
