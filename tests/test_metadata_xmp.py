@@ -189,8 +189,27 @@ def test_matching_declaration(encoding, codec):
     assert xmp(declared(encoding, codec)).title == "é"
 
 
-@pytest.mark.parametrize("instruction", [b"<?XPACKET ignored?>", b"<?xpAcKEt?>"])
-def test_pi_targets_are_case_sensitive(instruction):
+@pytest.mark.parametrize(
+    "instruction", [b'<?adobe-xap-filters esc="CRLF"?>', b"<?adobe-xap-filters?>"]
+)
+def test_adobe_filters_instruction_is_inert(instruction):
+    raw = instruction + packet(attrs='p:Producer="Y"')
+    value = xmp(raw)
+    assert value.producer == "Y"
+    assert value.packet == raw
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        b"<?XPACKET ignored?>",
+        b"<?xpAcKEt?>",
+        b'<?Adobe-xap-filters esc="CRLF"?>',
+        b"<?adobe-xap-filters-extra?>",
+        b"<?other?>",
+    ],
+)
+def test_pi_targets_must_match_exactly(instruction):
     assert xmp(instruction + packet()).reason is p.UnknownReason.INVALID
 
 
@@ -295,11 +314,26 @@ def test_preflight_validates_declaration_and_pi_before_parser(monkeypatch):
         assert xmp(data).reason is p.UnknownReason.INVALID
 
 
+@pytest.mark.parametrize("subject", ['about=""', 'about="" r:about=""', 'r:about="" about=""'])
+def test_legacy_about_identifies_the_document(subject):
+    data = packet(attrs=f'{subject} p:Producer="Y"').replace(
+        b"</r:RDF>", b'<r:Description r:about="" p:Keywords="K"/></r:RDF>'
+    )
+    value = xmp(data)
+    assert (value.producer, value.keywords) == ("Y", "K")
+
+
+def test_lone_legacy_about_is_the_document():
+    assert xmp(packet(attrs='about="" p:Producer="Y"')).producer == "Y"
+
+
 @pytest.mark.parametrize(
     "attribute",
     [
         'about="urn:other"',
-        'about=""',
+        'about="" ID="other"',
+        'about="" nodeID="other"',
+        'about="" other="Y"',
         'ID="other"',
         'nodeID="other"',
         'resource="urn:other"',
@@ -308,11 +342,17 @@ def test_preflight_validates_declaration_and_pi_before_parser(monkeypatch):
     ],
 )
 @pytest.mark.parametrize("explicit", ["", 'r:about=""'])
-def test_unqualified_subject_is_never_the_document(attribute, explicit):
+def test_ambiguous_or_unsupported_subject_attributes(attribute, explicit):
     value = xmp(packet(attrs=f'{attribute} {explicit} p:Producer="Y"'))
     assert isinstance(value, p.Unknown) and value.reason is p.UnknownReason.INVALID
     pairs = p.compare_metadata(read(b"/Producer (Y)"), value)
     assert isinstance(next(c.equal for c in pairs if c.field == "producer"), p.Unknown)
+
+
+@pytest.mark.parametrize("legacy", ["", "urn:other"])
+def test_legacy_about_cannot_override_a_named_subject(legacy):
+    attrs = f'r:about="urn:other" about="{legacy}" p:Producer="Y"'
+    assert xmp(packet(attrs=attrs)).reason is p.UnknownReason.INVALID
 
 
 def test_anonymous_singleton_still_reads():
