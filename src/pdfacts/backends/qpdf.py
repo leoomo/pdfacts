@@ -20918,48 +20918,110 @@ class _AnnotationScan:
         self.remaining = 8 * 1024 * 1024
         self.owners = set()
         self.listed_fields = set()
-        self.field_targets = {}
+        self.annotations = {}
+        self.retained_annotations = set()
         self.roles = {}
+        self.merged = set()
+        self.bad_declaration = None
+
+    @staticmethod
+    def conflict(first, second):
+        raise EngineFailure(FailureKind.FORMAT, f"conflicting uses at {first} and {second}")
+
+    def annotation(self, obj, page, slot, path):
+        if (ref := _bookmark_ref(obj)) is None:
+            return
+        old_page, old_slot, first = self.annotations.setdefault(ref, (page.ref, slot, path))
+        if (old_page, old_slot) != (page.ref, slot) and _widget_name(obj):
+            self.conflict(first, path)
+        if page.retained:
+            self.retained_annotations.add(ref)
 
     def check_role(self, obj, role, path):
-        """Check each incoming use, even for an already visited dictionary.
-
-        A widget can occupy both a field slot and an annotation slot.
-        No other combination of these structural roles is supported.
-        A declaration can contradict a use, never replace it.
-        """
-        if role in ("field", "listed-field"):
-            use = "field"
-        elif role in (
-            "action",
-            "additional",
-            "annotation",
-            "acroform",
-            "appearances",
-            "resources",
-            "names",
-        ):
-            use = role
-        else:
+        """Record uses before deduplication. References cannot prove ownership."""
+        if role is None:
             return
-        if isinstance(obj, pikepdf.Array) and role == "action":
+        if isinstance(role, _FieldKids):
+            use = "kids"
+        elif isinstance(role, _PageAnnots):
+            use = "annots"
+        elif isinstance(role, _NameMap):
+            use = "name map"
+        elif role == "listed-field":
+            use = "field"
+        else:
+            use = role
+        if obj.is_indirect:
+            ref = obj.objgen
+            uses = self.roles.setdefault(ref, {})
+            if role == "listed-field":
+                # Prefer the proved tree slot to a detour via /Parent.
+                uses[use] = path
+                if _widget_name(obj) and "/Kids" not in obj:
+                    self.merged.add(ref)
+            else:
+                uses.setdefault(use, path)
+        # Name-map entries are user names, even /Type and /Subtype.
+        if use in ("name map", "resources", "appearances", "additional"):
+            if not isinstance(obj, pikepdf.Dictionary):
+                raise EngineFailure(FailureKind.FORMAT, f"invalid {use} at {path}")
+            return
+        if use in (
+            "roots",
+            "kids",
+            "annots",
+            "calculation",
+            "targets",
+            "hide-targets",
+            "name-branches",
+            "name-pairs",
+        ):
+            if not isinstance(obj, pikepdf.Array):
+                raise EngineFailure(FailureKind.FORMAT, f"invalid {use} at {path}")
+            return
+        if use not in ("action", "annotation", "widget", "field", "acroform"):
+            return
+        if use == "action" and isinstance(obj, pikepdf.Array):
             return
         if not isinstance(obj, pikepdf.Dictionary):
             raise EngineFailure(FailureKind.FORMAT, f"invalid {use} at {path}")
         declared = obj.get("/Type")
-        if use != "action" and _subtype_is(declared, b"Action"):
-            raise EngineFailure(FailureKind.FORMAT, f"{path}/Type conflicts with {use} use")
-        if use == "action" and _subtype_is(declared, b"Annot"):
-            raise EngineFailure(FailureKind.FORMAT, f"{path}/Type conflicts with action use")
-        if obj.is_indirect:
-            first = self.roles.setdefault(obj.objgen, use)
-            if first != use and not (
-                {first, use} == {"field", "annotation"}
-                and _subtype_is(obj.get("/Subtype"), b"Widget")
+        if (use != "action" and _subtype_is(declared, b"Action")) or (
+            use == "action" and _subtype_is(declared, b"Annot")
+        ):
+            # Prefer a diagnostic with both paths when there is an alias.
+            if self.bad_declaration is None:
+                self.bad_declaration = f"{path}/Type conflicts with {use} use"
+
+    def finish_roles(self):
+        """Resolve forward references against slots proved in this view."""
+        for ref, uses in self.roles.items():
+            # /CO and action operands are demands on an existing role.
+            # A reference alone never establishes a field or page slot.
+            structural = {
+                role: path
+                for role, path in uses.items()
+                if role not in ("calculation-field", "field-target", "hide-target")
+            }
+            if ref in self.merged and ref in self.annotations:
+                # The page slot and the field slot prove one merged
+                # terminal. Any third use still conflicts with the field.
+                structural.pop("widget", None)
+            if len(structural) > 1:
+                paths = iter(structural.values())
+                self.conflict(next(paths), next(paths))
+            for demand, identities, kind in (
+                ("calculation-field", self.listed_fields, "listed field"),
+                ("field-target", self.listed_fields, "retained field"),
+                ("hide-target", self.retained_annotations, "retained annotation"),
             ):
-                raise EngineFailure(
-                    FailureKind.FORMAT, f"{path} conflicts with an earlier {first} use"
-                )
+                if demand in uses and ref not in identities:
+                    for role, other in uses.items():
+                        if role != demand:
+                            self.conflict(other, uses[demand])
+                    raise EngineFailure(FailureKind.FORMAT, f"{uses[demand]} is not a {kind}")
+        if self.bad_declaration:
+            raise EngineFailure(FailureKind.FORMAT, self.bad_declaration)
 
     def charge(self, size, path):
         self.remaining -= size
@@ -20992,13 +21054,13 @@ class _AnnotationScan:
         # Hide can name ordinary annotations. Field-only references must
         # also occur in this view's actual field tree, which may be
         # visited later. Never identify a dictionary by its name alone.
-        if (ref := _bookmark_ref(item)) is not None:
-            if not hide:
-                names = self.field_names(item, path, require_type="/Kids" not in item)
-                if not names or not names[1]:
-                    raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
-                self.field_targets.setdefault(ref, path)
-            return
+        if _bookmark_ref(item) is not None:
+            if hide:
+                return "hide-target"
+            names = self.field_names(item, path, require_type="/Kids" not in item)
+            if not names or not names[1]:
+                raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
+            return "field-target"
         if not isinstance(item, pikepdf.String):
             raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
         raw = bytes(item)
@@ -21393,6 +21455,7 @@ def _preflight_selection(pdf, pages, plan, decode):
             pdf,
             set(pages),
             form_edges=_form_edges(pdf, pages, forms),
+            retained_pages=kept,
             forms=forms,
             decode=decode if forms.cuts else None,
         )
@@ -21585,6 +21648,22 @@ def _reference_children(obj, catalog):
         yield from obj.items()
 
 
+def _widget_name(obj):
+    if not isinstance(obj, pikepdf.Dictionary):
+        return False
+    subtype = obj.get("/Subtype")
+    return isinstance(subtype, pikepdf.Name) and _name_bytes(subtype) == b"Widget"
+
+
+class _PageAnnots(NamedTuple):
+    ref: tuple[int, int]
+    retained: bool
+
+
+class _NameMap(NamedTuple):
+    value_role: str
+
+
 class _FieldKids(NamedTuple):
     # Including the owner in the visit key makes an aliased indirect
     # array prove its child links separately for every owner.
@@ -21619,7 +21698,7 @@ def _declares_action(obj):
     return isinstance(obj, pikepdf.Dictionary) and _subtype_is(obj.get("/Type"), b"Action")
 
 
-def _selection_role(source, role, step, obj, scan, path, catalog, pages):
+def _selection_role(source, role, step, obj, scan, path, catalog, pages, retained):
     """Get the incoming role from the slot. Check it before deduplication."""
     if isinstance(role, _FieldKids):
         if (
@@ -21630,6 +21709,8 @@ def _selection_role(source, role, step, obj, scan, path, catalog, pages):
                 FailureKind.FORMAT,
                 f"{path}/Parent: cannot exclude a removed field without a reciprocal link",
             )
+        if _widget_name(obj) and "/T" not in obj and "/Kids" not in obj:
+            return "widget"
         if role.listed and obj.is_indirect and ("/T" in obj or "/Kids" in obj):
             scan.listed_fields.add(obj.objgen)
         return "listed-field" if role.listed else "field"
@@ -21639,28 +21720,47 @@ def _selection_role(source, role, step, obj, scan, path, catalog, pages):
         if obj.is_indirect:
             scan.listed_fields.add(obj.objgen)
         return "listed-field"
-    # In an event map each key selects an action. Appearance states
-    # and resources can use the same keys for unrelated objects.
-    if role == "annotations":
-        return "annotation"
+    if isinstance(role, _PageAnnots):
+        scan.annotation(obj, role, step, path)
+        return "widget" if _widget_name(obj) else "annotation"
+    if role == "calculation":
+        if _bookmark_ref(obj) is None:
+            raise EngineFailure(FailureKind.FORMAT, f"{path} is not a listed field")
+        return "calculation-field"
     if role == "additional":
         return "action"
     if role in ("targets", "hide-targets"):
-        scan.action_target(obj, path, hide=role == "hide-targets")
-        return None
-    if role == "names":
-        return None
-    if role == "resources":
-        return "names" if isinstance(obj, pikepdf.Dictionary) else None
-    if role == "appearances" and step in ("/N", "/R", "/D"):
-        return "names" if isinstance(obj, pikepdf.Dictionary) else None
+        return scan.action_target(obj, path, hide=role == "hide-targets")
 
-    if step == "/AcroForm" and source.objgen == catalog:
-        return "acroform"
-    if role == "acroform" and step == "/Fields":
-        return "roots"
+    # A user name is never a structural key. Still visit each value
+    # according to its containing map, even through indirect aliases.
+    if isinstance(role, _NameMap):
+        return role.value_role
+    if role == "resources":
+        return _NameMap("resource") if isinstance(obj, pikepdf.Dictionary) else None
+    if role == "appearances":
+        if step in ("/N", "/R", "/D"):
+            return _NameMap("appearance") if isinstance(obj, pikepdf.Dictionary) else "appearance"
+        return None
+    if role == "name-tree":
+        return {"/Kids": "name-branches", "/Names": "name-pairs"}.get(step)
+    if role == "name-branches":
+        return "name-tree"
+    if role == "name-pairs":
+        return "named-value" if int(step[1:-1]) % 2 else None
+    if step in ("/AcroForm", "/Dests", "/Names") and source.objgen == catalog:
+        if step == "/AcroForm":
+            return "acroform"
+        return _NameMap("named-value" if step == "/Dests" else "name-tree")
+    if role == "acroform":
+        if step == "/Fields":
+            return "roots"
+        if step == "/CO":
+            return "calculation"
     if step == "/Annots" and source.objgen in pages:
-        return "annotations"
+        return _PageAnnots(source.objgen, source.objgen in retained)
+    if role == "resource" and step == "/CharProcs":
+        return _NameMap("char-procedure")
     if step in ("/Resources", "/DR"):
         return "resources"
     if step == "/AP":
@@ -21673,7 +21773,7 @@ def _selection_role(source, role, step, obj, scan, path, catalog, pages):
     ):
         if isinstance(obj, pikepdf.Array):
             return "hide-targets" if step == "/T" else "targets"
-        scan.action_target(obj, path, hide=step == "/T")
+        return scan.action_target(obj, path, hide=step == "/T")
     elif step == "/AA":
         return "additional"
     elif (
@@ -21701,6 +21801,7 @@ def _check_page_references(
     removed_annotations=(),
     forms=None,
     form_edges=None,
+    retained_pages=None,
     decode=None,
     terminals=(),
     isolated=(),
@@ -21720,6 +21821,8 @@ def _check_page_references(
     # A reduction changes the tree too. Only the script refusal depends
     # on loss of a whole field, independently of target validation.
     validate_forms = forms is not None and bool(forms.cuts)
+    if retained_pages is None:
+        retained_pages = kept
     removed_fields = (
         {name for _, raw, text in forms.removed for name in (raw, text)}
         if validate_forms
@@ -21750,8 +21853,10 @@ def _check_page_references(
         # proving isolation on the unfiltered graph.
         if cleared and step in ("/A", "/Dest") and source.objgen in cleared:
             continue
-        if removed_names and (
-            step == "/Dest" or (step == "/D" and _subtype_is(source.get("/S"), b"GoTo"))
+        if (
+            removed_names
+            and not isinstance(role, _NameMap)
+            and (step == "/Dest" or (step == "/D" and _subtype_is(source.get("/S"), b"GoTo")))
         ):
             if isinstance(obj, pikepdf.Name):
                 name = _name_bytes(obj)
@@ -21763,7 +21868,9 @@ def _check_page_references(
                 raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
         child_role = None
         if validate_forms:
-            child_role = _selection_role(source, role, step, obj, scan, path, catalog, kept)
+            child_role = _selection_role(
+                source, role, step, obj, scan, path, catalog, kept, retained_pages
+            )
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
         if validate_forms:
@@ -21771,6 +21878,8 @@ def _check_page_references(
         location = (*holder, step) if form_edges else ()
         if obj.is_indirect:
             if form_edges and obj.objgen in form_edges and location not in form_edges[obj.objgen]:
+                if (catalog, "/AcroForm") in form_edges[obj.objgen]:
+                    _AnnotationScan.conflict("trailer/Root/AcroForm", path)
                 raise EngineFailure(
                     FailureKind.FORMAT, f"{path} aliases a removed field, widget or form array"
                 )
@@ -21789,7 +21898,7 @@ def _check_page_references(
             if obj.objgen in owners and owner_path is None:
                 # Prefer the exact /Kids slot if the walk reaches it.
                 owner_path = path
-            identity = (obj.objgen, child_role) if child_role else obj.objgen
+            identity = (obj.objgen, type(child_role), child_role) if child_role else obj.objgen
             if identity in seen:
                 continue
             seen.add(identity)
@@ -21801,7 +21910,7 @@ def _check_page_references(
                 FailureKind.FORMAT, f"page reference walk exceeds its bound at {parent}"
             )
         stack.append((path, obj, _reference_children(obj, catalog), location, child_role))
-        if isinstance(obj, pikepdf.Array):
+        if isinstance(obj, pikepdf.Array) or isinstance(child_role, _NameMap):
             continue
         if (
             removed_fields
@@ -21842,9 +21951,7 @@ def _check_page_references(
                 scan.charge(len(b"Widget"), path)
                 scan.field_names(obj, path)
     if validate_forms:
-        for ref, path in scan.field_targets.items():
-            if ref not in scan.listed_fields:
-                raise EngineFailure(FailureKind.FORMAT, f"{path} is not a retained field")
+        scan.finish_roles()
     if owner_path is not None:
         raise EngineFailure(FailureKind.FORMAT, f"{owner_path} owns a widget on a removed page")
 
