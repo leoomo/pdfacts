@@ -1435,10 +1435,10 @@ class QpdfDocument:
 
     def write_selection(self, plan: Selection) -> bytes:
         with self._own_view() as pdf:
-            kept, excluded, owners = _selection_exclusions(pdf, self._pages, plan)
+            kept, omitted, annotations, owners = _selection_exclusions(pdf, self._pages, plan)
             _select_page_tree(pdf, self._pages, plan)
             _select_navigation(pdf, self._pages, plan)
-            _check_page_references(pdf, kept, excluded, set(plan.names), owners)
+            _check_page_references(pdf, kept, omitted | annotations, set(plan.names), owners)
             return _save_pages(pdf)
 
     def check_selection(self, removed: tuple[bytes, ...]) -> None:
@@ -20878,23 +20878,24 @@ def _outline_items(root, pages):
 
 def _selection_exclusions(pdf, pages, plan):
     kept = {pages[i] for i in plan.order}
-    excluded = set(pages) - kept
+    omitted = set(pages) - kept
+    annotations = set()
     # Check ownership in both directions. A widget may omit /P
     # and its /Parent need not list it in a reciprocal /Kids.
     owners = set()
-    for ref in tuple(excluded):
-        annotations = pdf.get_object(ref).get("/Annots")
-        if isinstance(annotations, pikepdf.Array):
-            for item in annotations:
+    for ref in omitted:
+        array = pdf.get_object(ref).get("/Annots")
+        if isinstance(array, pikepdf.Array):
+            for item in array:
                 if not isinstance(item, pikepdf.Dictionary):
                     continue
                 if item.is_indirect:
-                    excluded.add(item.objgen)
+                    annotations.add(item.objgen)
                 if _subtype_is(item.get("/Subtype"), b"Widget"):
                     owner = item.get("/Parent")
                     if isinstance(owner, pikepdf.Dictionary) and owner.is_indirect:
                         owners.add(owner.objgen)
-    return kept, excluded, owners
+    return kept, omitted, annotations, owners
 
 
 def _preflight_selection(pdf, pages, plan):
@@ -20921,6 +20922,15 @@ def _preflight_selection(pdf, pages, plan):
                 if (target := _bookmark_ref(owner.get(key))) in isolated:
                     allowed.add((ref, key, target))
     _check_page_references(pdf, set(pages), isolated=isolated, allowed=allowed)
+    kept, omitted, annotations, owners = _selection_exclusions(pdf, pages, plan)
+    if annotations or owners:
+        # A copy of a dictionary has lost its identity. Check every
+        # incoming edge on the original objects first, including tree
+        # nodes and values whose children will be filtered or rebuilt.
+        # Only omitted pages stop descent here. Their own annotations
+        # go with them, but no other path may reach those objects or
+        # their owners. The projection below checks page targets.
+        _check_page_references(pdf, set(pages), annotations, owners=owners, terminals=omitted)
     _selection_labels(root, len(pages))
     if plan.names:
         lost = set(plan.names)
@@ -20937,13 +20947,13 @@ def _preflight_selection(pdf, pages, plan):
         _check_discarded_action(root.OpenAction, "/OpenAction")
     for ref in plan.bookmarks:
         _check_discarded_action(pdf.get_object(ref).get("/A"), f"/Outlines[{ref[0]}]/A")
-    kept, excluded, owners = _selection_exclusions(pdf, pages, plan)
     _check_page_references(
         pdf,
         kept,
-        excluded,
+        omitted | annotations,
         set(plan.names),
         owners,
+        terminals=kept,
         cleared=set(plan.bookmarks),
         extras=_selection_entries(pdf, pages, plan),
     )
@@ -21093,6 +21103,7 @@ def _check_page_references(
     removed_names=(),
     owners=(),
     *,
+    terminals=(),
     isolated=(),
     allowed=(),
     cleared=(),
@@ -21104,9 +21115,9 @@ def _check_page_references(
     objects can form cycles. Retain the path of the first visit.
     """
     budget = 1_000_000
-    # The source projection yields each retained page separately. A back
-    # pointer to one must not take us through its unfiltered /Parent.
-    seen = set() if extras is None else set(kept)
+    # Terminal objects still have their incoming identities checked.
+    # Only descent into their children is suppressed.
+    seen = set(terminals)
     owner_path = None
     catalog = pdf.Root.objgen
     roots = iter([("trailer", pdf.trailer)]) if extras is None else extras
@@ -21151,12 +21162,12 @@ def _check_page_references(
                 raise EngineFailure(
                     FailureKind.FORMAT, f"{path} refers to a removed page or annotation"
                 )
+            if obj.objgen in owners and owner_path is None:
+                # Prefer the exact /Kids slot if the walk reaches it.
+                owner_path = path
             if obj.objgen in seen:
                 continue
             seen.add(obj.objgen)
-            if obj.objgen in owners:
-                # Prefer the exact /Kids slot if the walk reaches it.
-                owner_path = path
         if isinstance(obj, pikepdf.Stream):
             obj = obj.stream_dict
         budget -= len(obj)

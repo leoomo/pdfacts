@@ -5858,7 +5858,10 @@ intermediate nodes or rebuilt navigation trees are refused.
 Reordering keeps the pages named in tags and form fields. Deleting a
 page that those objects still need is refused. This includes a widget on
 a deleted page whose parent field remains reachable, even when the field
-does not list that widget in /Kids.
+does not list that widget in /Kids. The session checks the original
+references to each container before rebuilding it. A name tree or page
+label entry cannot carry a deleted page's widget or its owner into the
+copy, even if the entry would become a direct dictionary.
 
 `Edited.carried` gives a `PageSelectionReport` for every selection. Its
 `page_map` gives the new index of each input page, or None for a deletion.
