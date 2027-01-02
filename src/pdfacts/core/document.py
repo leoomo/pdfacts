@@ -443,6 +443,9 @@ class FeatureAccess:
         self._check_forms(index)
         return _pdfium_call(lambda: pdfium.link_checks(index, requests))
 
+    def xmp_packet(self, bound):
+        return _qpdf_call(lambda: self._qpdf_ready().xmp_packet(bound))
+
     def info_entries(self):
         return _qpdf_call(self._qpdf_ready().info_entries)
 

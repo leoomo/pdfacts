@@ -862,6 +862,89 @@ A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
 
 ## Metadata
 
+### xmp_metadata
+
+```python
+xmp_metadata(document: Document, max_bytes: int) -> XmpMetadata | None | Unknown
+```
+
+Read the catalog XMP packet up to max_bytes decoded bytes.
+
+### compare_metadata
+
+```python
+compare_metadata(
+    info: DocumentInfo | None | Unknown,
+    xmp: XmpMetadata | None | Unknown,
+) -> tuple[MetadataComparison, ...]
+```
+
+Compare corresponding fields without preferring either store.
+
+### XmpMetadata
+
+```python
+class XmpMetadata:
+    packet: bytes
+    title: str | None | Unknown = None
+    creators: tuple[str, ...] | None | Unknown = None
+    description: str | None | Unknown = None
+    keywords: str | None | Unknown = None
+    producer: str | None | Unknown = None
+    creator_tool: str | None | Unknown = None
+    create_date: XmpDate | None | Unknown = None
+    modify_date: XmpDate | None | Unknown = None
+    metadata_date: XmpDate | None | Unknown = None
+    trapped: str | None | Unknown = None
+```
+
+The packet and selected properties, None for absent properties.
+
+- `packet`: Decoded stream bytes.
+- `title`, `description`: The x-default texts.
+- `creators`: Creator names in sequence order.
+- `keywords`, `producer`, `trapped`: PDF namespace properties.
+- `creator_tool`: Creating application.
+- `create_date`, `modify_date`, `metadata_date`: XMP dates.
+
+### XmpDate
+
+```python
+class XmpDate:
+    written: bytes
+    year: int
+    month: int | None
+    day: int | None
+    hour: int | None
+    minute: int | None
+    second: int | None
+    fraction: str | None
+    utc_offset: timedelta | None
+```
+
+An ISO date retaining the precision of the property.
+
+- `written`: The property's text in UTF-8.
+- `year`, `month`, `day`: Calendar fields.
+- `hour`, `minute`, `second`, `fraction`: Time and fractional second digits.
+- `utc_offset`: None when absent.
+
+### MetadataComparison
+
+```python
+class MetadataComparison:
+    field: str
+    info: TextValue | PdfDate | Name | Unknown | None
+    xmp: str | tuple[str, ...] | XmpDate | Unknown | None
+    equal: bool | Unknown
+```
+
+One pair of corresponding properties.
+
+- `field`: The DocumentInfo field name.
+- `info`, `xmp`: The original values.
+- `equal`: Whether equality is established, or why it is unknown.
+
 ### document_info
 
 ```python

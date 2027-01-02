@@ -8,6 +8,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `xmp_metadata` reads bounded XMP packets. `compare_metadata` compares
+  nine fields without choosing between stores (#736).
 - `document_info` reads /Info strings and dates with their original bytes (#735).
 - `outline` reads bookmarks and their targets in pre-order (#725).
 - `links` reports inert actions and written and resolved destinations (#724).

@@ -96,6 +96,13 @@ from pdfacts.inspection.report import (
 )
 from pdfacts.inspection.scripts import Script, scripts
 from pdfacts.metadata.info import DocumentInfo, PdfDate, TextValue, document_info
+from pdfacts.metadata.xmp import (
+    MetadataComparison,
+    XmpDate,
+    XmpMetadata,
+    compare_metadata,
+    xmp_metadata,
+)
 from pdfacts.navigation.labels import page_labels
 from pdfacts.navigation.links import Destination, DestinationView, Link, LinkAction, links
 from pdfacts.navigation.outline import OutlineItem, outline
@@ -174,6 +181,7 @@ __all__ = [
     "LinkAction",
     "MarkKind",
     "Matrix",
+    "MetadataComparison",
     "Name",
     "NameEncoding",
     "NotEncryptedError",
@@ -219,10 +227,13 @@ __all__ = [
     "UnsupportedError",
     "Widget",
     "Word",
+    "XmpDate",
+    "XmpMetadata",
     "__version__",
     "annotations",
     "appearances",
     "capabilities",
+    "compare_metadata",
     "configure",
     "decrypt",
     "document_info",
@@ -243,4 +254,5 @@ __all__ = [
     "scripts",
     "widgets",
     "words",
+    "xmp_metadata",
 ]

@@ -1,0 +1,289 @@
+"""Bounded reading and comparison of the catalog metadata packet."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from unicodedata import normalize
+from xml.etree import ElementTree as ET
+
+from pdfacts.core.document import Document
+from pdfacts.core.refs import _is_int
+from pdfacts.core.strings import Name
+from pdfacts.core.values import Unknown, UnknownReason
+from pdfacts.metadata.info import DocumentInfo, PdfDate, TextValue, invalid
+
+_R = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+_D = "{http://purl.org/dc/elements/1.1/}"
+_P = "{http://ns.adobe.com/pdf/1.3/}"
+_X = "{http://ns.adobe.com/xap/1.0/}"
+_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+_KEYS = {
+    _D + "title": "title",
+    _D + "creator": "creators",
+    _D + "description": "description",
+    _P + "Keywords": "keywords",
+    _P + "Producer": "producer",
+    _P + "Trapped": "trapped",
+    _X + "CreatorTool": "creator_tool",
+    _X + "CreateDate": "create_date",
+    _X + "ModifyDate": "modify_date",
+    _X + "MetadataDate": "metadata_date",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class XmpDate:
+    """An ISO date retaining the precision of the property.
+
+    - `written`: The property's text in UTF-8.
+    - `year`, `month`, `day`: Calendar fields.
+    - `hour`, `minute`, `second`, `fraction`: Time and fractional second digits.
+    - `utc_offset`: None when absent.
+    """
+
+    written: bytes
+    year: int
+    month: int | None
+    day: int | None
+    hour: int | None
+    minute: int | None
+    second: int | None
+    fraction: str | None
+    utc_offset: timedelta | None
+
+
+@dataclass(frozen=True, slots=True)
+class XmpMetadata:
+    """The packet and selected properties, None for absent properties.
+
+    - `packet`: Decoded stream bytes.
+    - `title`, `description`: The x-default texts.
+    - `creators`: Creator names in sequence order.
+    - `keywords`, `producer`, `trapped`: PDF namespace properties.
+    - `creator_tool`: Creating application.
+    - `create_date`, `modify_date`, `metadata_date`: XMP dates.
+    """
+
+    packet: bytes
+    title: str | None | Unknown = None
+    creators: tuple[str, ...] | None | Unknown = None
+    description: str | None | Unknown = None
+    keywords: str | None | Unknown = None
+    producer: str | None | Unknown = None
+    creator_tool: str | None | Unknown = None
+    create_date: XmpDate | None | Unknown = None
+    modify_date: XmpDate | None | Unknown = None
+    metadata_date: XmpDate | None | Unknown = None
+    trapped: str | None | Unknown = None
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataComparison:
+    """One pair of corresponding properties.
+
+    - `field`: The DocumentInfo field name.
+    - `info`, `xmp`: The original values.
+    - `equal`: Whether equality is established, or why it is unknown.
+    """
+
+    field: str
+    info: TextValue | PdfDate | Name | Unknown | None
+    xmp: str | tuple[str, ...] | XmpDate | Unknown | None
+    equal: bool | Unknown
+
+
+_ISO = re.compile(
+    r"(\d{4})(?:-(\d\d)(?:-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(Z|[+-]\d\d:\d\d)?)?)?)?",
+    re.ASCII,
+)
+
+
+def _date(text):
+    raw = text.encode()
+    match = _ISO.fullmatch(text)
+    if not match:
+        return invalid(raw, "invalid ISO date syntax")
+    parts = [int(v) if v else None for v in match.groups()[:6]]
+    try:
+        datetime(
+            *(v if v is not None else d for v, d in zip(parts, (1, 1, 1, 0, 0, 0), strict=True))
+        )
+    except ValueError:
+        return invalid(raw, "invalid calendar date or time")
+    zone = match[8]
+    offset = None
+    if zone == "Z":
+        offset = timedelta()
+    elif zone:
+        h, m = int(zone[1:3]), int(zone[4:])
+        if h > 23 or m > 59:
+            return invalid(raw, "invalid time offset")
+        offset = timedelta(hours=h, minutes=m) * (-1 if zone[0] == "-" else 1)
+    return XmpDate(raw, *parts, match[7], offset)
+
+
+def _bad(detail):
+    return Unknown(UnknownReason.INVALID, detail)
+
+
+class _Tree(ET.TreeBuilder):
+    depth = 0
+
+    def start(self, tag, attrs):
+        self.depth += 1
+        if self.depth > 64:
+            raise ValueError("XMP depth exceeds 64")
+        return super().start(tag, attrs)
+
+    def end(self, tag):
+        self.depth -= 1
+        return super().end(tag)
+
+
+def _parse(packet):
+    if packet.startswith((b"\xfe\xff", b"\xff\xfe")):
+        text = packet.decode("utf-16")
+    else:
+        text = packet.decode("utf-8-sig")
+    # Pass Unicode to the parser, so an encoding declaration cannot change
+    # the meaning of the markup checked here.
+    if "\x00" in text or re.search(
+        r"<!\s*(?:DOCTYPE|ENTITY)|<\?(?!(?:xml|xpacket)(?:\s|\?))|<\s*(?:[^<>\s:]+:)?include\b",
+        text,
+        re.I,
+    ):
+        raise ValueError("forbidden declaration or external reference in XMP")
+    parser = ET.XMLParser(target=_Tree())
+    parser.feed(text)
+    return parser.close()
+
+
+def _scalar(text):
+    if "\ufffd" in text:
+        return _bad("replacement character in XMP text")
+    return text
+
+
+def _element(node, key):
+    if key in ("title", "description", "creators"):
+        seq = key == "creators"
+        if len(node) != 1 or node[0].tag != _R + ("Seq" if seq else "Alt"):
+            return _bad("invalid RDF container")
+        items = []
+        for item in node[0]:
+            if item.tag != _R + "li" or len(item):
+                return _bad("invalid RDF item")
+            if seq or item.get(_LANG) == "x-default":
+                items.append(item.text or "")
+        if seq:
+            if any("\ufffd" in v for v in items):
+                return _bad("invalid creator")
+            return tuple(items)
+        if not items:
+            return None
+        return _scalar(items[0]) if len(set(items)) == 1 else _bad("conflicting defaults")
+    if len(node):
+        return _bad("expected a simple XMP property")
+    return _scalar(node.text or "")
+
+
+def _properties(root):
+    found = {}
+    for description in root.iter(_R + "Description"):
+        entries = []
+        for name, value in description.attrib.items():
+            if name in _KEYS:
+                key = _KEYS[name]
+                text = _scalar(value)
+                entries.append(
+                    (key, (text,) if key == "creators" and isinstance(text, str) else text)
+                )
+        for child in description:
+            if child.tag in _KEYS:
+                key = _KEYS[child.tag]
+                entries.append((key, _element(child, key)))
+        for key, value in entries:
+            if key.endswith("_date") and isinstance(value, str):
+                value = _date(value)
+            if found.setdefault(key, value) != value:
+                found[key] = _bad("conflicting XMP property")
+    return found
+
+
+def xmp_metadata(document: Document, max_bytes: int) -> XmpMetadata | None | Unknown:
+    """Read the catalog XMP packet up to max_bytes decoded bytes."""
+    if not isinstance(document, Document) or not _is_int(max_bytes):
+        raise TypeError("expected a document and an integer max_bytes")
+    if max_bytes < 0:
+        raise ValueError("negative max_bytes")
+    with document._access() as access:
+        if access.qpdf_unknown is not None:
+            return access.qpdf_unknown
+        result = access.xmp_packet(max_bytes)
+        if access.lost_a_value():
+            return Unknown(UnknownReason.UNREADABLE, "QPDF warns while reading XMP")
+    if result is None:
+        return None
+    packet, reason, detail = result
+    if packet is None:
+        return Unknown(reason, detail)
+    try:
+        root = _parse(packet)
+    except (ET.ParseError, ValueError, LookupError) as error:
+        return _bad(str(error))
+    return XmpMetadata(packet, **_properties(root))
+
+
+_PAIRS = {
+    "title": "title",
+    "author": "creators",
+    "subject": "description",
+    "keywords": "keywords",
+    "creator": "creator_tool",
+    "producer": "producer",
+    "creation_date": "create_date",
+    "modification_date": "modify_date",
+    "trapped": "trapped",
+}
+
+
+def _equal(left, right):
+    unknown = Unknown(UnknownReason.UNREADABLE, "incomplete metadata comparison")
+    if isinstance(left, PdfDate) and isinstance(right, XmpDate):
+        fields = (right.year, right.month, right.day, right.hour, right.minute, right.second)
+        if left.utc_offset is None or right.utc_offset is None:
+            for name, b in zip(
+                ("year", "month", "day", "hour", "minute", "second"), fields, strict=True
+            ):
+                a = getattr(left, name)
+                if a is not None and b is not None and a != b:
+                    return False
+            return unknown
+        return left.instant() == PdfDate(
+            right.written, *fields, right.utc_offset
+        ).instant() and not (right.fraction or "").strip("0")
+    if isinstance(left, (TextValue, Name)):
+        left = left.text
+    if isinstance(right, tuple):
+        right = "; ".join(right)
+    if isinstance(left, str) and isinstance(right, str):
+        return normalize("NFC", left) == normalize("NFC", right)
+    return unknown
+
+
+def compare_metadata(
+    info: DocumentInfo | None | Unknown, xmp: XmpMetadata | None | Unknown
+) -> tuple[MetadataComparison, ...]:
+    """Compare corresponding fields without preferring either store."""
+    if not isinstance(info, (DocumentInfo, Unknown, type(None))) or not isinstance(
+        xmp, (XmpMetadata, Unknown, type(None))
+    ):
+        raise TypeError("expected the results of document_info and xmp_metadata")
+    result = []
+    for field, key in _PAIRS.items():
+        a = getattr(info, field, info)
+        b = getattr(xmp, key, xmp)
+        result.append(MetadataComparison(field, a, b, _equal(a, b)))
+    return tuple(result)

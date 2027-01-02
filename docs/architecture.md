@@ -77,7 +77,7 @@ src/pdfacts/
   text/         glyphs, layout, angles, reader
   graphics/     paths, images, reader
   annotation/   model, reader, appearances
-  metadata/     document information and dates
+  metadata/     document information, dates and XMP comparison
   navigation/   destinations, links, bookmarks and page labels
   forms/        model, reader
                 edit/        fill planning, text, choices and flattening

@@ -365,6 +365,8 @@ Read page labels without supplying fallback numbers.
 
 Read document information and dates without assuming a time zone (#735).
 
+Read XMP and compare the two stores without choosing a winner (#736).
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,

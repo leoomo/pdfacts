@@ -5718,3 +5718,38 @@ date string, even an unknown result retains the bytes as `written`.
 Omitted components stay None. Only `instant()` defaults them to January,
 day one and zero time components. Without an offset the instant is
 unknown. Z means zero offset.
+
+### XMP and comparison
+
+`xmp_metadata` returns None for an absent catalog /Metadata. It requires
+an XML stream with /Subtype /XML. QPDF reads the packet under the same
+decryption agreement rules as for metadata in decryption. A disagreement
+gives Unknown(engines-disagree). The decoded bytes must fit the nonnegative
+integer max_bytes. Plain streams and single Flate streams without a
+predictor are supported. An unsupported filter or excess gives not-read.
+
+The packet retains the exact decoded bytes. XML is read as UTF-8 or
+BOM-marked UTF-16. Before parsing, reject NUL, DOCTYPE, entity declarations,
+include tags and processing instructions other than xml and xpacket.
+This conservative check also applies inside comments. The XML parser
+allows 64 nested elements including the root. Unsafe, malformed or deeper
+packets give invalid-in-file. No reference is followed.
+
+Properties use namespace URIs on RDF Description elements. Dublin Core
+title and description take the x-default Alt text. Creator takes the Seq
+in order. Attribute forms supply a single text or one creator. PDF
+Keywords, Producer and Trapped and XMP CreatorTool, CreateDate, ModifyDate
+and MetadataDate take simple values. Conflicting occurrences make only
+that property unknown. Dates retain the UTF-8 bytes of the property text,
+including fractional seconds. Read year, optional month and day, then
+optional T and hour:minute with optional seconds and decimal fraction.
+Z and signed HH:MM are offsets. An absent offset remains None.
+
+`compare_metadata` keeps both values. Title maps to title, Author to
+creators joined with a semicolon and one space, Subject to description,
+Creator to creator tool and the two dates to create and modify dates.
+Keywords, Producer and Trapped map by name. Compare text after NFC only,
+without trimming or folding case. Never split Author. Compare dates by
+instant with the defaults above when both offsets are known. Otherwise
+a difference in components present on both sides gives False and equality
+is unknown. Missing or unknown values leave equality unknown.

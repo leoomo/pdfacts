@@ -58,6 +58,12 @@ def read(data: bytes) -> None:
         assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
         assert_type(pdfacts.document_info(document), pdfacts.DocumentInfo | None | Unknown)
+        metadata = pdfacts.xmp_metadata(document, 100000)
+        assert_type(metadata, pdfacts.XmpMetadata | None | Unknown)
+        assert_type(
+            pdfacts.compare_metadata(pdfacts.document_info(document), metadata),
+            tuple[pdfacts.MetadataComparison, ...],
+        )
         assert_type(pdfacts.links(document, 0), tuple[pdfacts.Link, ...] | Unknown)
         assert_type(pdfacts.outline(document), tuple[pdfacts.OutlineItem, ...] | Unknown)
         assert_type(pdfacts.page_labels(document), tuple[str | Unknown, ...] | None | Unknown)
