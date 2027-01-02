@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import codecs
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from pdfacts.core.document import Document
-from pdfacts.core.strings import Name, _without_language_escapes, decode_name, decode_text_string
+from pdfacts.core.strings import Name, decode_name, strict_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 
 
@@ -130,25 +129,10 @@ def _date(raw, text):
 
 
 def _text(raw: bytes) -> str | Unknown:
-    # Validate the entire payload before discarding language escapes.
-    for bom, encoding in (
-        (codecs.BOM_UTF16_BE, "utf-16-be"),
-        (codecs.BOM_UTF16_LE, "utf-16-le"),
-        (codecs.BOM_UTF8, "utf-8"),
-    ):
-        if raw.startswith(bom):
-            try:
-                text = raw[len(bom) :].decode(encoding)
-            except UnicodeDecodeError:
-                return Unknown(UnknownReason.INVALID, "invalid PDF text string")
-            if "\ufffd" not in text:
-                return _without_language_escapes(text)
-            break
-    else:
-        text = decode_text_string(raw)
-        if "\ufffd" not in text:
-            return text
-    return Unknown(UnknownReason.INVALID, "invalid PDF text string")
+    text = strict_text_string(raw)
+    if text is None:
+        return Unknown(UnknownReason.INVALID, "invalid PDF text string")
+    return text
 
 
 def _standard(entries, key, access):

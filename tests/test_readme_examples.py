@@ -200,6 +200,7 @@ READING = [
 ]
 RECOVERY = "except pdfacts.DamagedFileError:"
 DECRYPTION = "pdfacts.decrypt(data)"
+PAGE_SELECTION = "pdfacts.SelectPages("
 PAGE_EDIT = "pdfacts.RotatePage("
 MARKING = "pdfacts.PlaceMark("
 PLACING_TEXT = "pdfacts.PlaceText("
@@ -238,6 +239,7 @@ def test_every_block_has_its_test():
         RECOVERY,
         DECRYPTION,
         PAGE_EDIT,
+        PAGE_SELECTION,
         MARKING,
         PLACING_TEXT,
         EDITING,
@@ -251,6 +253,25 @@ def test_every_block_has_its_test():
         STATIC,
     ]
     assert sorted(block_with(line) for line in lines) == sorted(BLOCKS)
+
+
+def test_page_selection_example():
+    data = build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 200] >>",
+            3: b"<< /Type /Page /Parent 2 0 R >>",
+            4: b"<< /Type /Page /Parent 2 0 R >>",
+            5: b"<< /Type /Page /Parent 2 0 R >>",
+        },
+        1,
+    )
+    result = continued(block_with(PAGE_SELECTION), data)
+    assert result["shorter"].carried.page_map == (0, None, 1)
+    assert result["reversed_copy"].carried.page_map == (2, 1, 0)
+    assert result["excerpt"].carried.page_map == (None, 0, None)
+    assert result["first"].carried.page_map == (0, None, None)
+    assert result["rest"].carried.page_map == (None, 0, 1)
 
 
 def test_page_edit_example():

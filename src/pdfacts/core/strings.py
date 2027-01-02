@@ -7,6 +7,7 @@ otherwise (docs/conventions.md, "Forms"). Nothing here reads a file.
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -77,6 +78,29 @@ def decode_text_string(data: bytes) -> str:
     if data[:3] == b"\xef\xbb\xbf":
         return _without_language_escapes(data[3:].decode("utf-8", "replace"))
     return "".join(_PDFDOC[byte] for byte in data)
+
+
+def strict_text_string(raw: bytes) -> str | None:
+    """Decode a PDF text string only if every character is known."""
+    # Validate the entire payload before discarding language escapes.
+    for bom, encoding in (
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF8, "utf-8"),
+    ):
+        if raw.startswith(bom):
+            try:
+                text = raw[len(bom) :].decode(encoding)
+            except UnicodeDecodeError:
+                return None
+            if "\ufffd" not in text:
+                return _without_language_escapes(text)
+            break
+    else:
+        text = decode_text_string(raw)
+        if "\ufffd" not in text:
+            return text
+    return None
 
 
 def decode_name(data: bytes) -> Name:

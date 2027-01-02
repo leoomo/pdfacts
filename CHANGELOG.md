@@ -8,6 +8,13 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `SelectPages` extracts, deletes and reorders pages. `Edited.carried`
+  reports the page map and navigation changes in a `PageSelectionReport`
+  (#746). Selection checks unsupported references before writing,
+  including those in overridden resources and shared outlines.
+  It refuses shared annotation arrays and widget ancestors, and
+  checks for matching omitted annotations on reopening, comparing
+  both raw and strictly decoded widget names.
 - `RotatePage` and `CropPage` edit page geometry in a separate session.
   `PageEditFailedError` reports a refused or unverified change (#745).
 

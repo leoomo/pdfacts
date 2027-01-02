@@ -345,6 +345,26 @@ copy = session.apply().data
 Use a separate session for page edits. Signed and encrypted files
 are refused. See [Editing pages](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#editing-pages).
 
+To select pages, give their zero-based input indices in the order you
+want. Each call below starts a new session on the same three-page input.
+
+```python
+def select(*indices):
+    return pdfacts.EditSession(data).add(pdfacts.SelectPages(indices)).apply()
+
+
+shorter = select(0, 2)  # delete the middle page
+reversed_copy = select(2, 1, 0)  # reorder
+excerpt = select(1)  # extract one page
+first, rest = select(0), select(1, 2)  # split
+print(shorter.carried)
+```
+
+Read `carried` before sharing the copy. A deleted target can remove a link,
+a destination name or an opening action, or leave a bookmark without a
+target. A tag or form field still referring to a deleted page prevents
+the edit. Reordering alone keeps those pages available.
+
 ### Filling forms
 
 For an unsigned, unencrypted AcroForm with a checkbox named `agree` and a

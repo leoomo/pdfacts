@@ -439,10 +439,46 @@ class PageSettings:
     local_rotation: bool
 
 
+class AnnotationIdentity(NamedTuple):
+    """Written annotation facts independent of object numbering."""
+
+    subtype: bytes
+    rect: ExactBox
+    field_name: bytes | str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Input slots and identities authorized for removal in a selection."""
+
+    order: tuple[int, ...]
+    links: tuple[tuple[int, int], ...]
+    bookmarks: tuple[tuple[int, int], ...]
+    names: tuple[bytes, ...]
+    opening: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogTargets:
+    destinations: tuple[tuple[bytes, NavigationTarget], ...]
+    opening: NavigationTarget | None
+
+
 class PageEditor(Protocol):
     def check_page_tree(self) -> None: ...
     def page_settings(self, index: int) -> PageSettings: ...
-    def page_digest(self) -> bytes: ...
+    def page_digest(self, plan: Selection | None = None) -> bytes: ...
+    def catalog_targets(self) -> CatalogTargets: ...
+    def check_selection_source(
+        self, plan: Selection, decode: Callable[[bytes], str | None]
+    ) -> frozenset[AnnotationIdentity]: ...
+    def write_selection(self, plan: Selection) -> bytes: ...
+    def check_selection(
+        self,
+        removed: tuple[bytes, ...],
+        annotations: frozenset[AnnotationIdentity],
+        decode: Callable[[bytes], str | None],
+    ) -> None: ...
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes: ...
 
 

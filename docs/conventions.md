@@ -5841,3 +5841,88 @@ stored stream bytes, dictionary entries and array order, identifying pages
 by position and shared objects by first occurrence across renumbering.
 The graph check refuses more than 65,536 visits, depth over 32 or more
 than 8 MiB of values and keys.
+
+### Selecting pages
+
+Use `SelectPages(page_indices)` alone. Its tuple gives the zero-based
+input indices in output order. An empty tuple or a repeated index raises
+ValueError. Repetition would require new page and annotation identities.
+A non-tuple or a non-integer index, including a boolean, raises TypeError.
+
+The writer keeps the selected page objects and places inherited /Resources,
+/MediaBox, /CropBox and /Rotate on them before rebuilding the page tree.
+It never invents a missing crop or rotation. On reopening, all four
+attributes must be local where present. Unsupported entries on discarded
+intermediate nodes or rebuilt navigation trees are refused.
+
+Reordering keeps the pages named in tags and form fields. Deleting a
+page that those objects still need is refused. The session checks the
+original references before rebuilding any container. It refuses a
+retained path to an omitted page's /Annots array (even an empty one),
+any annotation in it or any ancestor of a widget through /Parent.
+A direct entry shares the identity of its slot in the containing object.
+A field need not list the widget in /Kids for this check to apply.
+
+On reopening, the session looks for the omitted annotations throughout
+the graph reachable from the trailer. It compares subtype and rectangle
+with the corners put in order. For a widget it also compares the full
+field name in two forms, raw bytes and decoded text. Each joins the
+nonempty /T parts from the root with periods. The session validates
+each entire string before removing Unicode language escapes. Invalid
+encodings and replacement characters prevent verification. There is
+no case folding or normalization. With matching subtype and rectangle,
+either form of the name suffices to refuse the result, even for two
+distinct widgets. Object numbers can change on rewrite.
+Each scan allows 256 parent levels, one million field visits and 8 MiB
+of subtype and field name bytes. An unreadable identity or a cycle in
+the parent chain prevents verification.
+
+`Edited.carried` gives a `PageSelectionReport` for every selection. Its
+`page_map` gives the new index of each input page, or None for a deletion.
+The remaining entries describe what changed on account of deleted targets.
+
+- A link on a kept page loses its whole annotation if its explicit or
+  named destination was deleted. `removed_links` lists the original
+  AnnotationRefs in input order. Annotations on omitted pages go with
+  their pages and are not listed separately.
+- A bookmark keeps its title, position and children. If it loses its
+  destination or GoTo action, `cleared_bookmarks` lists the title path
+  from the top of the outline. Paths are in outline order and can repeat.
+- `removed_destinations` lists deleted keys in /Dests and the /Names
+  destination tree as bytes without a name's slash, sorted and listed
+  once per key. A remaining name tree has bounds from its retained keys.
+- `removed_open_action` reports a deleted opening destination or GoTo.
+  Other opening actions stay. No action is executed.
+
+A kept page keeps its label. Each run of consecutive input pages from
+one original label range starts a range in the copy, adjusting /St for
+numbered labels. Prefix-only labels keep their prefix. A document without
+/PageLabels stays without it.
+
+An unknown link destination, outline, bookmark title or destination,
+named destination or page label prevents verification. If a bookmark
+loses its target, the catalog's /Outlines must be the only reference
+into the outline from outside it. Within the outline only verified
+parent, child and sibling links may refer to its items or root.
+Label entries allow only /Type, /S, /P and /St, even in discarded ranges.
+A discarded destination dictionary may contain only /D. A discarded
+GoTo action may contain only /Type, /S and /D. This excludes /Next.
+
+The session walks references from the original trailer before writing,
+after rebuilding and again on the reopened bytes. It follows arrays and
+stream dictionaries without decoding stream data. Before writing, it
+checks the planned deletions against the original entries, including
+inherited resources even where every page overrides them. For a link
+being removed, it checks the other entries separately from the lost
+target. A reference to a removed page, an annotation left on one
+or a removed destination in another local GoTo is refused with its path.
+The walk allows one million entries, depth 256 and paths of up to 8,192
+characters.
+
+On reopening, both engines count the pages. The geometry and graph
+checks above use the requested order and allow the reported link losses.
+The graph also checks retained catalog data including the outline,
+opening action and destination entries. The navigation readers check links,
+bookmarks and labels against the input facts mapped to the new indices.
+The session also checks the label range boundaries, styles, prefixes and
+starting numbers.

@@ -26,6 +26,7 @@ from pdfacts.core.recovery import _check_file, _recovered
 from pdfacts.core.refs import AnnotationRef
 from pdfacts.core.values import _check_str_tuple
 from pdfacts.edit.pages import CropPage, RotatePage, geometry_edit
+from pdfacts.edit.selection import PageSelectionReport, SelectPages, select_pages
 from pdfacts.forms.edit import Fill, filled
 from pdfacts.forms.edit.flatten import (
     _EVENT_ORDER,
@@ -73,6 +74,8 @@ class Edited:
       intersecting markers or screen-only artwork.
       Present on every static copy, even without events.
       None for all other operations.
+    - `carried`: Page map and changes to navigation for SelectPages.
+      None for other sessions.
     """
 
     data: bytes = field(repr=False)
@@ -81,9 +84,15 @@ class Edited:
     generated_appearances: tuple[AnnotationRef, ...] = ()
     removed_actions: tuple[RemovedAction, ...] = ()
     static_loss: StaticLoss | None = None
+    carried: PageSelectionReport | None = None
 
     def __post_init__(self) -> None:
         _check_file(self.data, self.page_count)
+        if self.carried is not None:
+            if not isinstance(self.carried, PageSelectionReport):
+                raise TypeError("expected a PageSelectionReport")
+            if sum(i is not None for i in self.carried.page_map) != self.page_count:
+                raise ValueError("the page selection does not match the output count")
         _check_str_tuple("warnings", self.warnings)
         if type(self.generated_appearances) is not tuple:
             raise TypeError("generated_appearances must be a tuple")
@@ -201,6 +210,7 @@ class EditSession:
     file is decrypted only with a `Rewrite` beside the `Decrypt`, which
     rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
+    Use SelectPages alone.
     Use RotatePage and CropPage together in their own session.
     Use PlaceImage, PlaceMark and PlaceText in their own session, in painting order.
 
@@ -226,6 +236,7 @@ class EditSession:
             | PlaceText
             | RotatePage
             | CropPage
+            | SelectPages
         ] = []
 
     def add(
@@ -238,7 +249,8 @@ class EditSession:
         | PlaceMark
         | PlaceText
         | RotatePage
-        | CropPage,
+        | CropPage
+        | SelectPages,
     ) -> EditSession:
         """One more operation; overlays are painted in the order added."""
         if not isinstance(
@@ -253,11 +265,12 @@ class EditSession:
                 PlaceText,
                 RotatePage,
                 CropPage,
+                SelectPages,
             ),
         ):
             raise TypeError(
                 "expected Rewrite, Decrypt, Fill, FlattenForms, PlaceImage, "
-                "PlaceMark, PlaceText, RotatePage or CropPage, "
+                "PlaceMark, PlaceText, RotatePage, CropPage or SelectPages, "
                 f"got {type(operation).__name__}"
             )
         self._operations.append(operation)
@@ -297,6 +310,13 @@ class EditSession:
         started, clock = _start()
         limits = classified(self._data, self._password, limits)
         deadline = _deadline(limits.deadline_seconds, started, clock)
+        if any(isinstance(op, SelectPages) for op in operations):
+            op = operations[0]
+            if len(operations) != 1 or not isinstance(op, SelectPages):
+                raise PageEditFailedError(detail="SelectPages requires its own session")
+            data, report = select_pages(self._data, self._password, limits, deadline, op)
+            deadline()
+            return Edited(data=data, page_count=len(op.page_indices), warnings=(), carried=report)
         changes = tuple(op for op in operations if isinstance(op, (RotatePage, CropPage)))
         if changes:
             if len(changes) != len(operations):

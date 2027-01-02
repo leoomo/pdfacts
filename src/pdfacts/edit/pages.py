@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
@@ -79,14 +80,14 @@ def _settings(doc: Document) -> list[PageSettings]:
     return result
 
 
-def _geometry(
+def geometry_edit(
     data: bytes,
     password: str | None,
     limits: Limits,
     deadline: Callable[[], None],
     operations: tuple[RotatePage | CropPage, ...],
 ) -> tuple[bytes, int]:
-    with _open(data, password, limits, deadline) as source:
+    with page_errors(), _open(data, password, limits, deadline) as source:
         count = source.page_count
         with source._access() as access:
             if access.security_handler_revision() is not None:
@@ -126,7 +127,7 @@ def _geometry(
             proof = access.page_digest()
             written = access.write_geometry({i: expected[i].rotation for i in turns}, crops.copy())
     deadline()
-    with _open(written, None, limits, deadline) as result:
+    with page_errors(), _open(written, None, limits, deadline) as result:
         # Equality includes the exact media and crop numbers for every page,
         # so the containment proved above must still hold after serialization.
         if result.page_count != count or _settings(result) != expected:
@@ -137,15 +138,10 @@ def _geometry(
     return written, count
 
 
-def geometry_edit(
-    data: bytes,
-    password: str | None,
-    limits: Limits,
-    deadline: Callable[[], None],
-    operations: tuple[RotatePage | CropPage, ...],
-) -> tuple[bytes, int]:
+@contextmanager
+def page_errors() -> Iterator[None]:
     try:
-        return _geometry(data, password, limits, deadline, operations)
+        yield
     except (PageEditFailedError, LimitError):
         raise
     except PasswordRequiredError as error:
