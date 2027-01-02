@@ -80,6 +80,8 @@ from pdfacts.backends.protocols import (
     FlatPage,
     Flattened,
     FlatWidget,
+    FormCut,
+    FormSelection,
     HairlineBinding,
     ImagePlacement,
     KidEntry,
@@ -1381,6 +1383,8 @@ class QpdfDocument:
         """Bind page references to positions across renumbering and selection."""
         with self._own_view() as pdf:
             order = range(len(self._pages)) if plan is None else plan.order
+            if plan is not None:
+                _project_forms(pdf, plan.forms)
             graph = _SelectionGraph("page")
             graph.seen.update({self._pages[old]: i for i, old in enumerate(order)})
             if plan is not None:
@@ -1428,7 +1432,7 @@ class QpdfDocument:
 
     def check_selection_source(
         self, plan: Selection, decode: Callable[[bytes], str | None]
-    ) -> frozenset[AnnotationIdentity]:
+    ) -> tuple[frozenset[AnnotationIdentity], FormSelection]:
         # Admission is a property of the original file, independent of
         # which objects the writer retains or the reopened copy exposes.
         with self._own_view() as pdf:
@@ -1439,7 +1443,9 @@ class QpdfDocument:
 
     def write_selection(self, plan: Selection) -> bytes:
         with self._own_view() as pdf:
-            kept, omitted, blocked, owners, _ = _selection_exclusions(pdf, self._pages, plan)
+            kept, omitted, blocked, owners, _, _ = _selection_exclusions(pdf, self._pages, plan)
+            _select_forms(pdf, plan.forms)
+            blocked.update(ref for ref, _, _ in plan.forms.removed)
             _select_page_tree(pdf, self._pages, plan)
             _select_navigation(pdf, self._pages, plan)
             _check_page_references(pdf, kept, omitted | blocked, set(plan.names), owners)
@@ -1449,6 +1455,7 @@ class QpdfDocument:
         self,
         removed: tuple[bytes, ...],
         annotations: frozenset[AnnotationIdentity],
+        forms: FormSelection,
         decode: Callable[[bytes], str | None],
     ) -> None:
         with self._own_view() as pdf:
@@ -1457,6 +1464,7 @@ class QpdfDocument:
                 set(self._pages),
                 removed_names=set(removed),
                 removed_annotations=annotations,
+                removed_fields={name for _, raw, text in forms.removed for name in (raw, text)},
                 decode=decode,
             )
             _check_page_tree(pdf.Root.Pages, self._pages)
@@ -20901,10 +20909,11 @@ def _outline_items(root, pages):
 class _AnnotationScan:
     """Bound the additional work of following field names, including shared parents."""
 
-    def __init__(self, decode: Callable[[bytes], str | None] | None = None):
+    def __init__(self, decode: Callable[[bytes], str | None] | None = None, removed_fields=()):
         # The writer only needs the owner set. Source admission and
         # reopened verification also require the strict core decoder.
         self.decode = decode
+        self.removed_fields = removed_fields
         self.steps = 1_000_000
         self.remaining = 8 * 1024 * 1024
         self.owners = set()
@@ -20973,7 +20982,10 @@ class _AnnotationScan:
                 name = b".".join(reversed(written))
                 if self.decode is None:
                     return (name,)
-                return name, ".".join(reversed(decoded))
+                text = ".".join(reversed(decoded))
+                if name in self.removed_fields or text in self.removed_fields:
+                    raise EngineFailure(FailureKind.FORMAT, f"{path} matches a removed field")
+                return name, text
             if len(path) > 8192 - len("/Parent"):
                 raise EngineFailure(
                     FailureKind.FORMAT, f"field path exceeds its bound at {path[:160]}"
@@ -20983,12 +20995,213 @@ class _AnnotationScan:
         raise EngineFailure(FailureKind.FORMAT, f"excessive {path}/Parent depth")
 
 
+def _has_state_stream(normal, name):
+    return (
+        isinstance(name, pikepdf.Name)
+        and isinstance(normal, pikepdf.Dictionary)
+        and isinstance(normal.get(name), pikepdf.Stream)
+    )
+
+
+def _check_button_appearances(field, lost, path):
+    """The names in /AP/N alone do not prove a state can be shown."""
+    flags = _inherited(field, "/Ff")
+    if type(flags) is int and flags & 65536:  # Pushbutton.
+        return
+    value = _inherited(field, "/V")
+    shown = value is None
+    for i, widget in enumerate(field.Kids):
+        if i in lost:
+            continue
+        ap = widget.get("/AP")
+        normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
+
+        if "/AS" in widget and not _has_state_stream(normal, widget.AS):
+            raise EngineFailure(FailureKind.FORMAT, f"{path}/Kids[{i}]/AS has no /AP/N stream")
+        if not shown and _has_state_stream(normal, value):
+            shown = True
+    if not shown:
+        raise EngineFailure(FailureKind.FORMAT, f"{path}/V has no remaining /AP/N stream")
+
+
+def _selection_forms(pdf, slots, scan):
+    """Prune bottom up, using the same node order and links as fields()."""
+    form = pdf.Root.get("/AcroForm")
+    result = FormSelection(widgets=tuple(slots))
+    if not slots or not isinstance(form, pikepdf.Dictionary):
+        return result
+    tree = _field_tree(pdf, _Kept())
+    wanted = {ref for _, _, ref, _ in slots if ref is not None}
+    refs = [(n.entry.object_number, n.entry.generation) for n in tree.nodes]
+    if not wanted.intersection(refs):
+        # The old ownership walk still rejects a field claiming a widget
+        # through a shared holder or a nonreciprocal /Parent.
+        return result
+    listed = set(refs)
+    for page, slot, ref, _ in slots:
+        if ref not in listed:
+            raise EngineFailure(FailureKind.FORMAT, f"unlisted page {page}/Annots[{slot}]/Parent")
+    root = "/AcroForm/Fields"
+    if tree.invalid or tree.cut or tree.kids_loop:
+        raise EngineFailure(FailureKind.FORMAT, f"invalid {root}")
+    nodes = tree.nodes
+    paths = {}
+    for i, index in enumerate(tree.roots):
+        paths[index] = f"{root}[{i}]"
+    for index, node in enumerate(nodes):
+        path = paths[index]
+        if node.reached_twice or not node.parent_matches or node.entry.kids_invalid:
+            raise EngineFailure(FailureKind.FORMAT, f"ambiguous field at {path}")
+        for i, kid in enumerate(node.kids):
+            if kid is None:
+                raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Kids[{i}]")
+            paths[kid] = f"{path}/Kids[{i}]"
+
+    dropped = set()
+    cuts = []
+    removed = {}
+    reduced = {}
+    for index in reversed(range(len(nodes))):
+        node = nodes[index]
+        ref = refs[index]
+        path = paths[index]
+        is_field = node.parent is None or b"T" in node.entry.entries or node.entry.kids
+        if ref in wanted:
+            if not node.entry.subtype_widget or node.kids:
+                raise EngineFailure(FailureKind.FORMAT, f"ambiguous widget at {path}")
+            dropped.add(index)
+            if not is_field:
+                continue
+        else:
+            lost = tuple(i for i, kid in enumerate(node.kids) if kid in dropped)
+            if not lost:
+                continue
+            if ref[0] is None or node.entry.subtype_widget:
+                raise EngineFailure(FailureKind.FORMAT, f"ambiguous owner at {path}")
+            widget_kids = [
+                nodes[k].entry.subtype_widget and b"T" not in nodes[k].entry.entries
+                for k in node.kids
+            ]
+            if any(widget_kids) and not all(widget_kids):
+                raise EngineFailure(FailureKind.FORMAT, f"mixed {path}/Kids")
+            cuts.append(FormCut(ref, "/Kids", lost))
+            if len(lost) == len(node.kids):
+                dropped.add(index)
+            elif not any(widget_kids):
+                continue
+            else:
+                field = pdf.get_object(ref)
+                _, name = scan.field_names(field, path)
+                reduced[index] = ref, name, len(node.kids) - len(lost)
+                # Button exports are paired with kid slots. Choice options
+                # are properties of the field and stay intact.
+                if _subtype_is(_inherited(field, "/FT"), b"Btn"):
+                    _check_button_appearances(field, set(lost), path)
+                    opt = _inherited(field, "/Opt")
+                    if opt is not None:
+                        if (
+                            "/Opt" not in field
+                            or not isinstance(opt, pikepdf.Array)
+                            or len(opt) != len(node.kids)
+                            or not all(isinstance(item, pikepdf.String) for item in opt)
+                        ):
+                            raise EngineFailure(FailureKind.FORMAT, f"unproved {path}/Opt")
+                        cuts.append(FormCut(ref, "/Opt", lost))
+                continue
+        raw, name = scan.field_names(pdf.get_object(ref), path)
+        removed[index] = ref, raw, name
+
+    roots = tuple(i for i, index in enumerate(tree.roots) if index in dropped)
+    if roots:
+        cuts.append(FormCut(None, "/Fields", roots))
+    order = form.get("/CO")
+    calculation = []
+    if order is not None:
+        if not isinstance(order, pikepdf.Array):
+            raise EngineFailure(FailureKind.FORMAT, "invalid /AcroForm/CO")
+        names = {ref: name for ref, _, name in removed.values()}
+        positions = []
+        for i, item in enumerate(order):
+            if isinstance(item, pikepdf.Dictionary) and item.objgen in names:
+                positions.append(i)
+                calculation.append(names[item.objgen])
+        if positions:
+            cuts.append(FormCut(None, "/CO", tuple(positions)))
+    return FormSelection(
+        tuple(cuts),
+        tuple(slots),
+        tuple(reversed(removed.values())),
+        tuple(reversed(reduced.values())),
+        tuple(calculation),
+    )
+
+
+def _form_edges(pdf, forms):
+    """Only these incoming edges may reach a deletion or a rewritten array.
+
+    A direct array is identified by its slot in the nearest indirect
+    holder. Protect an indirect array itself as well as each cut slot.
+    """
+    if not forms.cuts:
+        return {}
+    form = pdf.Root.AcroForm
+    edges = {}
+    if form.is_indirect:
+        edges[form.objgen] = {(pdf.Root.objgen, "/AcroForm")}
+    removed = {ref for ref, _, _ in forms.removed}
+    for cut in forms.cuts:
+        owner = pdf.get_object(cut.owner) if cut.owner else form
+        base = (owner.objgen,) if owner.is_indirect else (pdf.Root.objgen, "/AcroForm")
+        location = (*base, cut.key)
+        array = owner[cut.key]
+        if array.is_indirect:
+            if array.objgen in edges:
+                raise EngineFailure(FailureKind.FORMAT, f"shared /AcroForm{cut.key}")
+            edges[array.objgen] = {location}
+            location = (array.objgen,)
+        if cut.key == "/Opt":
+            continue
+        for i in cut.indices:
+            ref = array[i].objgen
+            edges.setdefault(ref, set()).add((*location, f"[{i}]"))
+            if cut.owner in removed:
+                edges.setdefault(cut.owner, set()).add((ref, "/Parent"))
+    return edges
+
+
+def _project_forms(pdf, forms):
+    """Derive expected arrays by identity, independently of the slot writer."""
+    if not forms.cuts:
+        return
+    gone = {ref for ref, _, _ in forms.removed}
+    gone.update(ref for _, _, ref, _ in forms.widgets)
+    # Project /Opt while the original /Kids still identifies its entries.
+    for cut in sorted(forms.cuts, key=lambda cut: cut.key != "/Opt"):
+        owner = pdf.get_object(cut.owner) if cut.owner else pdf.Root.AcroForm
+        values = owner[cut.key]
+        refs = owner.Kids if cut.key == "/Opt" else values
+        retained = pikepdf.Array()
+        for i, item in enumerate(refs):
+            if _bookmark_ref(item) not in gone:
+                retained.append(values[i])
+        owner[cut.key] = retained
+
+
+def _select_forms(pdf, forms):
+    for cut in forms.cuts:
+        field = pdf.get_object(cut.owner) if cut.owner else pdf.Root.AcroForm
+        array = field[cut.key]
+        lost = set(cut.indices)
+        field[cut.key] = pikepdf.Array(item for i, item in enumerate(array) if i not in lost)
+
+
 def _selection_exclusions(pdf, pages, plan, decode=None):
     kept = {pages[i] for i in plan.order}
     omitted = set(pages) - kept
     blocked = set()
     scan = _AnnotationScan(decode)
     identities = set()
+    slots = []
     for i, ref in enumerate(pages):
         if ref not in omitted:
             continue
@@ -21003,17 +21216,29 @@ def _selection_exclusions(pdf, pages, plan, decode=None):
         # array in its own right, even if it has no indirect children.
         if array.is_indirect:
             if array.objgen in blocked:
-                continue
+                raise EngineFailure(FailureKind.FORMAT, f"shared {path}")
             blocked.add(array.objgen)
         for slot, item in enumerate(array):
             if isinstance(item, pikepdf.Dictionary) and item.is_indirect:
                 if item.objgen in blocked:
+                    if _subtype_is(item.get("/Subtype"), b"Widget"):
+                        raise EngineFailure(FailureKind.FORMAT, f"shared widget at {path}[{slot}]")
                     continue
                 blocked.add(item.objgen)
             keys = scan.identity(item, f"{path}[{slot}]")
             if decode is not None:
                 identities.update(keys)
-    return kept, omitted, blocked, scan.owners, frozenset(identities)
+                if keys[0].subtype == b"Widget":
+                    if "/P" in item and _bookmark_ref(item.P) != ref:
+                        raise EngineFailure(FailureKind.FORMAT, f"invalid {path}[{slot}]/P")
+                    slots.append((i, slot, _bookmark_ref(item), keys[1].field_name))
+    forms = _selection_forms(pdf, slots, scan) if decode is not None else plan.forms
+    # For a proven form every removed widget has a reciprocal chain to
+    # a root. Only the pruned ancestors are lost, including when a kept
+    # ancestor did not itself need a /Kids edit. Unlisted widgets retain
+    # the original blanket protection for their unproved owner chain.
+    owners = set() if forms.cuts else scan.owners
+    return kept, omitted, blocked, owners, frozenset(identities), forms
 
 
 def _preflight_selection(pdf, pages, plan, decode):
@@ -21040,15 +21265,31 @@ def _preflight_selection(pdf, pages, plan, decode):
                 if (target := _bookmark_ref(owner.get(key))) in isolated:
                     allowed.add((ref, key, target))
     _check_page_references(pdf, set(pages), isolated=isolated, allowed=allowed)
-    kept, omitted, blocked, owners, identities = _selection_exclusions(pdf, pages, plan, decode)
+    form = root.get("/AcroForm")
+    if isinstance(form, pikepdf.Dictionary) and "/XFA" in form:
+        raise EngineFailure(FailureKind.FORMAT, "unsupported /AcroForm/XFA")
+    kept, omitted, blocked, owners, identities, forms = _selection_exclusions(
+        pdf, pages, plan, decode
+    )
+    if forms.removed:
+        names = root.get("/Names")
+        if isinstance(names, pikepdf.Dictionary) and "/JavaScript" in names:
+            raise EngineFailure(FailureKind.FORMAT, "removed field with /Names/JavaScript")
+        _check_page_references(pdf, set(pages), refuse_scripts=True)
     if blocked or owners:
-        # A copy of a dictionary has lost its identity. Check every
-        # incoming edge on the original objects first, including tree
-        # nodes and values whose children will be filtered or rebuilt.
-        # Only omitted pages stop descent here. Their own annotations
-        # go with them, but no other path may reach those objects or
-        # their owners. The projection below checks page targets.
-        _check_page_references(pdf, set(pages), blocked, owners=owners, terminals=omitted)
+        # Check each incoming edge on the untouched graph. Only proven
+        # tree and calculation slots may lead to a removed form object.
+        edges = _form_edges(pdf, forms)
+        _check_page_references(
+            pdf,
+            set(pages),
+            blocked - {ref for _, _, ref, _ in forms.widgets if ref in edges},
+            owners=owners,
+            terminals=omitted,
+            form_edges=edges,
+        )
+        blocked.update(ref for ref, _, _ in forms.removed)
+        _project_forms(pdf, forms)
     _selection_labels(root, len(pages))
     if plan.names:
         lost = set(plan.names)
@@ -21073,13 +21314,28 @@ def _preflight_selection(pdf, pages, plan, decode):
         owners,
         terminals=kept,
         cleared=set(plan.bookmarks),
-        extras=_selection_entries(pdf, pages, plan),
+        extras=_selection_entries(pdf, pages, plan, forms),
     )
-    return identities
+    return identities, forms
 
 
-def _selection_entries(pdf, pages, plan):
+def _selection_entries(pdf, pages, plan, forms):
     """Expose the original edges other than proved structural and target slots."""
+    if forms.cuts:
+        # Keep checking all other keys on discarded dictionaries. The
+        # original /Kids edges were checked before the form projection.
+        discarded = {ref: f"/AcroForm/Fields object {ref[0]}" for ref, _, _ in forms.removed}
+        discarded.update(
+            {ref: f"page {page}/Annots[{slot}]" for page, slot, ref, _ in forms.widgets}
+        )
+        for ref, path in discarded.items():
+            value = pikepdf.Dictionary(pdf.get_object(ref))
+            if "/Parent" in value:
+                del value.Parent
+            if _subtype_is(value.get("/Subtype"), b"Widget") and "/P" in value:
+                del value.P
+            yield path, value
+
     for node, path in _page_tree_nodes(pdf.Root.Pages, pages):
         # Even shadowed resources disappear when the tree is flattened.
         # Check each at its original path, including on omitted branches.
@@ -21223,6 +21479,9 @@ def _check_page_references(
     owners=(),
     *,
     removed_annotations=(),
+    removed_fields=(),
+    form_edges=None,
+    refuse_scripts=False,
     decode=None,
     terminals=(),
     isolated=(),
@@ -21239,13 +21498,13 @@ def _check_page_references(
     # Terminal objects still have their incoming identities checked.
     # Only descent into their children is suppressed.
     seen = set(terminals)
-    scan = _AnnotationScan(decode) if decode is not None else None
+    scan = _AnnotationScan(decode, removed_fields) if decode is not None else None
     owner_path = None
     catalog = pdf.Root.objgen
     roots = iter([("trailer", pdf.trailer)]) if extras is None else extras
-    stack = [("", None, roots)]
+    stack = [("", None, roots, (), None)]
     while stack:
-        parent, source, children = stack[-1]
+        parent, source, children, holder, role = stack[-1]
         try:
             step, obj = next(children)
         except StopIteration:
@@ -21273,7 +21532,25 @@ def _check_page_references(
                 raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
+        # A shared dictionary may have been seen first outside an action.
+        # Follow /Next only in action context, including arrays of actions.
+        child_role = None
+        if refuse_scripts:
+            if step == "/AA":
+                child_role = "additional"
+            elif (
+                step in ("/A", "/OpenAction")
+                or role == "additional"
+                or (role == "action" and (step == "/Next" or isinstance(source, pikepdf.Array)))
+            ):
+                child_role = "action"
+        location = (*holder, step) if form_edges else ()
         if obj.is_indirect:
+            if form_edges and obj.objgen in form_edges and location not in form_edges[obj.objgen]:
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"{path} aliases a removed field, widget or form array"
+                )
+            location = (obj.objgen,)
             if obj.objgen in isolated and (
                 source is None or (source.objgen, step, obj.objgen) not in allowed
             ):
@@ -21288,9 +21565,10 @@ def _check_page_references(
             if obj.objgen in owners and owner_path is None:
                 # Prefer the exact /Kids slot if the walk reaches it.
                 owner_path = path
-            if obj.objgen in seen:
+            identity = (obj.objgen, child_role) if child_role else obj.objgen
+            if identity in seen:
                 continue
-            seen.add(obj.objgen)
+            seen.add(identity)
         if isinstance(obj, pikepdf.Stream):
             obj = obj.stream_dict
         budget -= len(obj)
@@ -21298,9 +21576,19 @@ def _check_page_references(
             raise EngineFailure(
                 FailureKind.FORMAT, f"page reference walk exceeds its bound at {parent}"
             )
-        stack.append((path, obj, _reference_children(obj, catalog)))
+        stack.append((path, obj, _reference_children(obj, catalog), location, child_role))
         if isinstance(obj, pikepdf.Array):
             continue
+        if child_role == "action" and ("/JS" in obj or _subtype_is(obj.get("/S"), b"JavaScript")):
+            key = "/JS" if "/JS" in obj else "/S"
+            raise EngineFailure(FailureKind.FORMAT, f"removed field with JavaScript at {path}{key}")
+        # Widget names are checked once, in the annotation scan below.
+        if (
+            removed_fields
+            and not _subtype_is(obj.get("/Subtype"), b"Widget")
+            and ("/FT" in obj or ("/T" in obj and ("/Subtype" not in obj or "/Kids" in obj)))
+        ):
+            scan.field_names(obj, path)
         if scan is not None and "/Subtype" in obj:
             if removed_annotations and "/Rect" in obj:
                 if any(key in removed_annotations for key in scan.identity(obj, path)):

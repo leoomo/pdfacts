@@ -8,6 +8,11 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `SelectPages` carries AcroForm fields across page deletions (#754).
+  `PageSelectionReport` lists removed widgets, removed and reduced
+  fields, and entries removed from the calculation order. Selection
+  refuses XFA and refuses to remove whole fields in the presence of
+  JavaScript.
 - `SelectPages` extracts, deletes and reorders pages. `Edited.carried`
   reports the page map and navigation changes in a `PageSelectionReport`
   (#746). Selection checks unsupported references before writing,

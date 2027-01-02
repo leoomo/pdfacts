@@ -447,6 +447,26 @@ class AnnotationIdentity(NamedTuple):
     field_name: bytes | str | None
 
 
+class FormCut(NamedTuple):
+    """The slots to remove from an array on a field, or on /AcroForm."""
+
+    owner: tuple[int, int] | None
+    key: str
+    indices: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FormSelection:
+    """Input identities and their losses, in the order of each source."""
+
+    cuts: tuple[FormCut, ...] = ()
+    # Original page, annotation index, indirect identity if any, full name.
+    widgets: tuple[tuple[int, int, tuple[int, int] | None, str], ...] = ()
+    removed: tuple[tuple[tuple[int, int], bytes, str], ...] = ()
+    reduced: tuple[tuple[tuple[int, int], str, int], ...] = ()
+    calculation: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     """Input slots and identities authorized for removal in a selection."""
@@ -456,6 +476,7 @@ class Selection:
     bookmarks: tuple[tuple[int, int], ...]
     names: tuple[bytes, ...]
     opening: bool
+    forms: FormSelection = FormSelection()
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,12 +492,13 @@ class PageEditor(Protocol):
     def catalog_targets(self) -> CatalogTargets: ...
     def check_selection_source(
         self, plan: Selection, decode: Callable[[bytes], str | None]
-    ) -> frozenset[AnnotationIdentity]: ...
+    ) -> tuple[frozenset[AnnotationIdentity], FormSelection]: ...
     def write_selection(self, plan: Selection) -> bytes: ...
     def check_selection(
         self,
         removed: tuple[bytes, ...],
         annotations: frozenset[AnnotationIdentity],
+        forms: FormSelection,
         decode: Callable[[bytes], str | None],
     ) -> None: ...
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes: ...

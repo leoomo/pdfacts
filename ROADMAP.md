@@ -386,6 +386,10 @@ maintainer authorized version 1.4.0 on 2027-01-02 (#743).
 Rotate and crop pages with a verified rewrite (#745).
 Select pages in order, preserving labels and reporting lost targets (#746).
 
+## 1.6 Form fields in page selections
+
+Carry AcroForm fields and report widget, field and calculation order changes (#754).
+
 ## After 1.0
 
 Writing annotations, outlines,

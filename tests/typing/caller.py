@@ -127,7 +127,13 @@ def edit(data: bytes) -> None:
         pdfacts.EditSession,
     )
     selection = pdfacts.EditSession(data).add(pdfacts.SelectPages((0,)))
-    assert_type(selection.apply().carried, pdfacts.PageSelectionReport | None)
+    report = selection.apply().carried
+    assert_type(report, pdfacts.PageSelectionReport | None)
+    if report is not None:
+        assert_type(report.removed_widgets, tuple[tuple[pdfacts.AnnotationRef, str], ...])
+        assert_type(report.removed_fields, tuple[str, ...])
+        assert_type(report.reduced_fields, tuple[tuple[str, int], ...])
+        assert_type(report.removed_calculation_entries, tuple[str, ...])
     assert_type(session.add(pdfacts.Rewrite()), pdfacts.EditSession)
     assert_type(session.add(pdfacts.Decrypt()), pdfacts.EditSession)
     edited = session.apply(limits=pdfacts.Limits())

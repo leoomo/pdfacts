@@ -839,7 +839,16 @@ def test_distinct_containers_are_checked_by_annotation_content_on_reopen(owner, 
         return
     out = edit(data, 0, 2)
     assert out.carried == p.PageSelectionReport(
-        page_map=(0, None, 1), removed_destinations=(b"x",) if target == 4 else ()
+        page_map=(0, None, 1),
+        removed_destinations=(b"x",) if target == 4 else (),
+        removed_widgets=(
+            (
+                p.AnnotationRef(
+                    page_index=1, annotation_index=0, kind="Widget", object_number=10, generation=0
+                ),
+                "t",
+            ),
+        ),
     )
 
 
