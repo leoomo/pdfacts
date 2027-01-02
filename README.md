@@ -343,7 +343,7 @@ copy = session.apply().data
 ```
 
 Use a separate session for page edits. Signed and encrypted files
-are refused. See [Editing pages](docs/conventions.md#editing-pages).
+are refused. See [Editing pages](https://github.com/leoomo/pdfacts/blob/main/docs/conventions.md#editing-pages).
 
 ### Filling forms
 
