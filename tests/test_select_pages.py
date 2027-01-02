@@ -769,3 +769,128 @@ def test_discarded_resource_cannot_refer_to_an_omitted_annotation():
     )
     with pytest.raises(p.PageEditFailedError, match="/Pages/Resources/XObject/F/Extra/Other"):
         edit(data, 0, 2)
+
+
+def names_alias(*, owner, target=4, shared=True, sibling=None):
+    """Object 9 is /Names. Only an explicit alias connects it to page 1."""
+    names = b"/Dests << /Names [(x) [%d 0 R /Fit]] >> " % target
+    if sibling is not None:
+        names += sibling + b" << /Names [(a) 12 0 R] >> "
+    widget = b"/Type /Annot /Subtype /Widget /Rect [20 20 40 40]"
+    if owner:
+        attrs = b"/FT /Tx /T (t)"
+        widget += b" /Parent 9 0 R" if shared else b" /Parent 11 0 R"
+    else:
+        attrs = widget
+    return document(
+        catalog=b"/Names 9 0 R",
+        annotations={1: b"/Annots [9 0 R]" if shared and not owner else b"/Annots [10 0 R]"},
+        extra={
+            9: b"<< " + names + attrs + b" >>",
+            10: b"<< " + widget + b" >>",
+            11: b"<< /FT /Tx /T (t) >>",
+            12: b"<< >>",
+        },
+    )
+
+
+@pytest.mark.parametrize("owner", [False, True])
+@pytest.mark.parametrize("sibling", [None, b"/AP", b"/EmbeddedFiles", b"/JavaScript"])
+def test_rebuilding_names_cannot_copy_an_omitted_widget_or_owner(owner, sibling):
+    data = names_alias(owner=owner, sibling=sibling)
+    with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names "):
+        edit(data, 0, 2)
+    assert edit(data, 2, 1, 0).carried == p.PageSelectionReport(page_map=(2, 1, 0))
+
+
+@pytest.mark.parametrize("owner", [False, True])
+@pytest.mark.parametrize("target", [4, 5])
+def test_names_identity_is_checked_before_writing(monkeypatch, owner, target):
+    def unexpected_write(*args):
+        pytest.fail("the original /Names alias reached the writer")
+
+    monkeypatch.setattr(QpdfDocument, "write_selection", unexpected_write)
+    with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names "):
+        edit(names_alias(owner=owner, target=target), 0, 2)
+
+
+@pytest.mark.parametrize("owner", [False, True])
+@pytest.mark.parametrize("target", [4, 5])
+def test_identical_widget_or_field_entries_on_distinct_objects_are_allowed(owner, target):
+    out = edit(names_alias(owner=owner, target=target, shared=False), 0, 2)
+    assert out.carried == p.PageSelectionReport(
+        page_map=(0, None, 1), removed_destinations=(b"x",) if target == 4 else ()
+    )
+
+
+@pytest.mark.parametrize(
+    "catalog,container,path",
+    [
+        (b"/Names << /Dests 9 0 R >>", b"/Names [(x) [4 0 R /Fit]]", "/Names/Dests"),
+        (
+            b"/Names << /Dests << /Kids [9 0 R] >> >>",
+            b"/Limits [(x) (x)] /Names [(x) [4 0 R /Fit]]",
+            r"/Names/Dests/Kids\[0\]",
+        ),
+        (b"/Dests 9 0 R", b"/x [4 0 R /Fit]", "/Dests"),
+        (b"/PageLabels 9 0 R", b"/Nums [0 << /S /D >>]", "/PageLabels"),
+        (
+            b"/PageLabels << /Kids [9 0 R] >>",
+            b"/Limits [0 0] /Nums [0 << /S /D >>]",
+            r"/PageLabels/Kids\[0\]",
+        ),
+        (b"/PageLabels << /Nums [0 9 0 R] >>", b"/S /D", r"/PageLabels/Nums\[1\]"),
+    ],
+)
+def test_a_rebuilt_tree_cannot_hide_a_widget_owner(catalog, container, path):
+    data = document(
+        catalog=catalog,
+        annotations={1: b"/Annots [10 0 R]"},
+        extra={
+            9: b"<< " + container + b" >>",
+            10: b"<< /Type /Annot /Subtype /Widget /Rect [20 20 40 40] /Parent 9 0 R >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="trailer/Root" + path):
+        edit(data, 0, 2)
+
+
+@pytest.mark.parametrize("key", [b"/AP", b"/EmbeddedFiles", b"/JavaScript"])
+@pytest.mark.parametrize("owner", [False, True])
+def test_other_name_trees_keep_their_original_incoming_edges(key, owner):
+    role = b"/FT /Tx /T (t)" if owner else b"/Type /Annot /Subtype /Widget /Rect [20 20 40 40]"
+    data = document(
+        catalog=b"/Names << /Dests << /Names [(x) [4 0 R /Fit]] >> " + key + b" 9 0 R >>",
+        annotations={1: b"/Annots [10 0 R]" if owner else b"/Annots [9 0 R]"},
+        extra={
+            9: b"<< /Names [(a) 12 0 R] " + role + b" >>",
+            10: b"<< /Subtype /Widget /Rect [20 20 40 40] /Parent 9 0 R >>",
+            12: b"<< >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names" + key.decode()):
+        edit(data, 0, 2)
+
+
+def test_localized_writer_substitution_cannot_conceal_an_indirect_names_alias(monkeypatch):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/Names << /Dests << /Names [(x) [3 0 R /Fit]] >> "
+        b"/Type /Annot /Subtype /Widget /Rect [20 20 40 40] >>",
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names "):
+        edit(names_alias(owner=False, target=3), 0)
+
+
+def test_discarding_a_link_cannot_hide_its_identity_as_a_widget_owner():
+    data = document(
+        annotations={0: b"/Annots [9 0 R]", 1: b"/Annots [10 0 R]"},
+        extra={
+            9: link(b"/Dest [4 0 R /Fit]"),
+            10: b"<< /Subtype /Widget /Rect [20 20 40 40] /Parent 9 0 R >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\]"):
+        edit(data, 0, 2)
