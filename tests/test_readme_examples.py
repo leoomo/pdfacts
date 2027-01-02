@@ -170,6 +170,7 @@ QUICK_START = 'data = Path("form.pdf").read_bytes()'
 READING = [
     ("pdfacts.links(document, 0)", lambda: printed((Rect(*LINK),))),
     ("pdfacts.outline(document)", lambda: "()\n"),
+    ("pdfacts.page_labels(document)", lambda: "None\n"),
     (QUICK_START, quick_start),
     ("for word in pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
     ("matches = pdfacts.find_text(", search_result),

@@ -81,6 +81,7 @@ from pdfacts.backends.protocols import (
     ImagePlacement,
     KidEntry,
     Kids,
+    LabelRange,
     NavigationAction,
     NavigationTarget,
     ObjectCounts,
@@ -847,6 +848,11 @@ class QpdfDocument:
             annots = self._unwalked.get_object(self._annotated_page(index)).Annots
             targets = _Targets(self._unwalked.Root, self._pages)
             return tuple((targets.read(annots[i]), _link_points(annots[i])) for i in positions)
+
+    def label_ranges(self, count):
+        self._check_open()
+        with _translated():
+            return _number_tree(self._unwalked.Root, count)
 
     def annotation_count(self, index: int) -> int | None:
         """The number of entries of the page's /Annots; None when it is no array."""
@@ -20466,4 +20472,87 @@ def _bookmarks(root, pages):
                 target,
             )
         )
+    return tuple(result)
+
+
+def _label_range(index, value):
+    if isinstance(value, pikepdf.Dictionary):
+        kind = value.get("/Type")
+        if kind is not None and (
+            not isinstance(kind, pikepdf.Name) or _name_bytes(kind) != b"PageLabel"
+        ):
+            return LabelRange(index, b"", None, 1, "invalid page label /Type")
+        style = value.get("/S")
+        prefix = value.get("/P")
+        start = value.get("/St", 1)
+        if (
+            (style is None or isinstance(style, pikepdf.Name))
+            and (prefix is None or isinstance(prefix, pikepdf.String))
+            and type(start) is int
+            and start >= 1
+        ):
+            return LabelRange(
+                index,
+                b"" if prefix is None else bytes(prefix),
+                None if style is None else (_name_bytes(style) or b""),
+                start,
+            )
+    return LabelRange(index, b"", None, 1, "invalid page label dictionary, prefix, style or start")
+
+
+def _number_tree(root, count):
+    tree = root.get("/PageLabels")
+    if tree is None:
+        return None
+    result = []
+    seen = set()
+    # An exit frame checks the keys actually visited under this node.
+    stack = [(tree, 0, None)]
+    remaining = 65536
+    while stack:
+        node, depth, first = stack.pop()
+        if first is not None:
+            limits = node.get("/Limits")
+            if depth == 0 and limits is None:
+                continue
+            if not (
+                isinstance(limits, pikepdf.Array)
+                and len(limits) == 2
+                and all(type(n) is int for n in limits)
+                and limits[0] == result[first].index
+                and limits[1] == result[-1].index
+            ):
+                return "inconsistent page label /Limits"
+            continue
+        remaining -= 1
+        if remaining < 0 or depth > 64:
+            return "page label number tree exceeds depth 64 or 65536 nodes and entries"
+        if not isinstance(node, pikepdf.Dictionary) or node.objgen in seen:
+            return "invalid, cyclic or shared page label node"
+        if node.is_indirect:
+            seen.add(node.objgen)
+        if depth and not node.is_indirect:
+            return "direct page label child"
+        kids = node.get("/Kids")
+        nums = node.get("/Nums")
+        stack.append((node, depth, len(result)))
+        if isinstance(kids, pikepdf.Array) and nums is None and len(kids):
+            if len(stack) + len(kids) > remaining + depth + 1:
+                return "too many page label nodes"
+            stack.extend((kids[i], depth + 1, None) for i in reversed(range(len(kids))))
+        elif isinstance(nums, pikepdf.Array) and kids is None and len(nums) and len(nums) % 2 == 0:
+            remaining -= len(nums) // 2
+            if remaining < 0:
+                return "too many page label entries"
+            for i in range(0, len(nums), 2):
+                key = nums[i]
+                if (
+                    type(key) is not int
+                    or key >= count
+                    or (key <= result[-1].index if result else key != 0)
+                ):
+                    return "page label keys must ascend from zero within the document"
+                result.append(_label_range(key, nums[i + 1]))
+        else:
+            return "invalid /Kids or /Nums in page label tree"
     return tuple(result)

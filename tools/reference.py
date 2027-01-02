@@ -54,6 +54,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "outline",
         "OutlineItem",
         "links",
+        "page_labels",
         "Link",
         "LinkAction",
         "Destination",

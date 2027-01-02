@@ -95,6 +95,7 @@ from pdfacts.inspection.report import (
     inspect,
 )
 from pdfacts.inspection.scripts import Script, scripts
+from pdfacts.navigation.labels import page_labels
 from pdfacts.navigation.links import Destination, DestinationView, Link, LinkAction, links
 from pdfacts.navigation.outline import OutlineItem, outline
 from pdfacts.overlay import MarkKind, PlaceImage, PlaceMark, PlaceText
@@ -230,6 +231,7 @@ __all__ = [
     "links",
     "open",
     "outline",
+    "page_labels",
     "paths",
     "recover",
     "require",

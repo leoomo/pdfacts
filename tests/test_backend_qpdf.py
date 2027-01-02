@@ -750,6 +750,7 @@ def test_it_implements_the_object_reader():
         "annotation_count",
         "link_data",
         "bookmark_data",
+        "label_ranges",
         "annotations",
         "annotations_other",
         "annotation_quiet",

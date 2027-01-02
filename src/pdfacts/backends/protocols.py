@@ -1084,6 +1084,8 @@ class AnnotationViewer(Protocol):
         self, index: int, requests: list[tuple[int, bool]]
     ) -> tuple[tuple[CheckedTarget | None, tuple[float, ...] | None], ...]: ...
 
+    def page_label(self, index: int) -> str | None: ...
+
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]: ...
 
 
@@ -1465,6 +1467,8 @@ class ObjectReader(Protocol):
         self, index: int, positions: list[int]
     ) -> tuple[tuple[NavigationTarget, tuple[float, ...] | str | None], ...]: ...
 
+    def label_ranges(self, count: int) -> tuple[LabelRange, ...] | str | None: ...
+
     def annotation_count(self, index: int) -> int | None:
         """The number of entries of the page's /Annots; None when it is no array."""
         ...
@@ -1551,3 +1555,12 @@ class BookmarkCheck:
     parent: int | None
     title: str | None
     target: CheckedTarget | None
+
+
+@dataclass(frozen=True, slots=True)
+class LabelRange:
+    index: int
+    prefix: bytes
+    style: bytes | None
+    start: int
+    error: str | None = None

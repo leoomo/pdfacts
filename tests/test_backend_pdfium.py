@@ -920,5 +920,11 @@ def test_annotation_count_after_close_and_outside_the_pages():
 
 def test_it_implements_the_annotation_viewer():
     members = typing.get_protocol_members(AnnotationViewer)
-    assert members == {"annotation_count", "annotation_views", "link_checks", "bookmark_checks"}
+    assert members == {
+        "annotation_count",
+        "annotation_views",
+        "link_checks",
+        "bookmark_checks",
+        "page_label",
+    }
     assert all(callable(getattr(PdfiumDocument, name)) for name in members)

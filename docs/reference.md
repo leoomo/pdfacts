@@ -900,6 +900,14 @@ links(document: Document, page_index: int) -> tuple[Link, ...] | Unknown
 
 The page's link annotations in /Annots order. No action is taken.
 
+### page_labels
+
+```python
+page_labels(document: Document) -> tuple[str | Unknown, ...] | None | Unknown
+```
+
+One printed label per page, or None if the catalog omits /PageLabels.
+
 ### Link
 
 ```python

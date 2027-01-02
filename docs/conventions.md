@@ -5674,3 +5674,24 @@ the rules for links, except that no target gives None. Conflicting /Dest
 and /A affect only that item's target. PDFium checks the structure, decoded
 titles and resolved destinations. Different structure makes the whole
 outline unknown. A title or destination disagreement affects that value.
+
+### Page labels
+
+`page_labels` gives None when the catalog has no /PageLabels. The caller
+chooses any fallback numbering. QPDF reads the number tree in file order.
+Keys must be page indices ascending strictly from zero. Each child must
+be indirect and give /Limits. The root may omit /Limits. Wherever present,
+/Limits must match the first and last keys found under that node. A cycle,
+shared child, inconsistent /Limits, invalid tree, depth above 64 (root zero) or
+more than 65,536 nodes and entries combined gives Unknown(invalid-in-file) for
+the whole tree.
+
+A range dictionary may omit /Type. If present it must be /PageLabel.
+A wrong type gives Unknown(invalid-in-file) only within that range.
+Each range starts at /St (default 1, minimum 1). The text prefix /P stands
+alone without /S. D appends a decimal number, R or r a Roman numeral from
+1 through 3999, A or a repeated letters (A through Z, AA through ZZ, then
+AAA and so on). Letter suffixes longer than 4096 characters and larger
+Roman numbers give Unknown(not-read) for the page. Invalid range values
+leave the affected labels unknown. PDFium checks each readable label.
+A different string gives Unknown(engines-disagree) for that page.

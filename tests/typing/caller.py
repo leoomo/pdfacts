@@ -59,6 +59,7 @@ def read(data: bytes) -> None:
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
         assert_type(pdfacts.links(document, 0), tuple[pdfacts.Link, ...] | Unknown)
         assert_type(pdfacts.outline(document), tuple[pdfacts.OutlineItem, ...] | Unknown)
+        assert_type(pdfacts.page_labels(document), tuple[str | Unknown, ...] | None | Unknown)
         assert_type(pdfacts.annotations(document, 0), tuple[pdfacts.Annotation, ...] | Unknown)
         streams = pdfacts.appearances(document, 0, max_bytes=1024)
         assert_type(streams, tuple[pdfacts.AppearanceStream, ...] | Unknown)
