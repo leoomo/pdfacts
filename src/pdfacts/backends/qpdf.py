@@ -20264,7 +20264,7 @@ class _Targets:
             n = array[i]
             if n is not None and not _navigation_number(n):
                 return None
-            params.append(float(n) if isinstance(n, Decimal) else n)
+            params.append(n)
         if raw:
             return ExplicitDestination(
                 page.objgen, self.indices.get(page.objgen), raw, tuple(params)
@@ -20294,10 +20294,24 @@ class _Targets:
         if not isinstance(names, pikepdf.Dictionary):
             return "invalid /Names"
         tree = names.get("/Dests")
-        stack = [] if tree is None else [(tree, 0)]
+        # Walk in file order. Strict order across leaves also rules out
+        # overlapping siblings. Exit frames check the actual descendant keys.
+        stack = [] if tree is None else [(tree, 0, None)]
+        keys = []
         seen = set()
         while stack:
-            node, depth = stack.pop()
+            node, depth, first = stack.pop()
+            if first is not None:
+                limits = node.get("/Limits")
+                if not (
+                    isinstance(limits, pikepdf.Array)
+                    and len(limits) == 2
+                    and all(isinstance(v, pikepdf.String) for v in limits)
+                    and bytes(limits[0]) == keys[first]
+                    and bytes(limits[1]) == keys[-1]
+                ):
+                    return "missing or inconsistent destination /Limits"
+                continue
             remaining -= 1
             if depth > 64 or remaining < 0:
                 return "destination name tree exceeds the navigation bound"
@@ -20305,20 +20319,36 @@ class _Targets:
                 return "invalid, cyclic or shared destination tree node"
             if node.is_indirect:
                 seen.add(node.objgen)
+            if depth:
+                if not node.is_indirect:
+                    return "direct destination tree child"
+                stack.append((node, depth, len(keys)))
+            elif "/Limits" in node:
+                return "destination tree root has /Limits"
             kids = node.get("/Kids")
             pairs = node.get("/Names")
-            if isinstance(kids, pikepdf.Array) and pairs is None:
-                if len(kids) + len(stack) > remaining:
+            if isinstance(kids, pikepdf.Array) and pairs is None and len(kids):
+                # Exactly depth exit frames are pending. Only entries cost work.
+                if len(kids) + len(stack) - depth > remaining:
                     return "too many name tree nodes"
-                stack.extend((kid, depth + 1) for kid in kids)
-            elif isinstance(pairs, pikepdf.Array) and kids is None and len(pairs) % 2 == 0:
+                stack.extend((kids[i], depth + 1, None) for i in reversed(range(len(kids))))
+            elif (
+                isinstance(pairs, pikepdf.Array)
+                and kids is None
+                and len(pairs)
+                and len(pairs) % 2 == 0
+            ):
                 remaining -= len(pairs) // 2
                 if remaining < 0:
                     return "too many destinations"
                 for i in range(0, len(pairs), 2):
                     if not isinstance(pairs[i], pikepdf.String):
                         return "invalid destination name"
-                    self._add(bytes(pairs[i]), pairs[i + 1])
+                    key = bytes(pairs[i])
+                    if keys and key <= keys[-1]:
+                        return "destination keys are not in strictly increasing byte order"
+                    keys.append(key)
+                    self._add(key, pairs[i + 1])
             else:
                 return "invalid destination name tree"
         return None

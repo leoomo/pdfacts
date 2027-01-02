@@ -5636,14 +5636,21 @@ order. A null means unchanged. PDFium reports it numerically as zero,
 so QPDF alone distinguishes null from zero.
 
 A key is looked up by bytes in both /Names /Dests and the catalog /Dests.
-Neither takes precedence. Conflicting definitions, missing names, cycles,
+Neither takes precedence. Targets must agree on the exact object, view,
+numeric values and null positions before conversion to floats. Name tree
+keys must increase strictly in byte order across all leaves. The root has
+no /Limits. Each child is indirect and its /Limits must match its first
+and last descendant keys. Conflicting definitions, missing names, cycles,
 shared nodes and non-page targets leave the resolution unknown. The walk
 allows depth 64 (root zero) and 65,536 nodes and entries combined, including
 legacy entries. Exceeding either bound leaves resolution unknown.
 
 A link with both /Dest and /A has an invalid target. QPDF supplies the
 action kind and the data for GoTo (a destination) and URI (a string).
-Other actions give only their kind. Nothing is executed, visited or opened.
+URI strings must be 7-bit ASCII. Percent escapes stay intact. Other bytes
+give Unknown(invalid-in-file) for the URI. Other actions give only their
+kind. /Next chains and arrays and additional actions are unread. Nothing
+is executed, visited or opened.
 PDFium checks the resolved page, view, URI bytes and quad points where
 available. Differences give Unknown(engines-disagree) for that value.
 Numeric comparisons allow relative error 1e-6 or absolute error 1e-7

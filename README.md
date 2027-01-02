@@ -832,8 +832,12 @@ file, use Python's `open(path, "xb")` and write `result.data`.
 
 ```python
 with pdfacts.open(data) as document:
-    for link in pdfacts.links(document, 0):
-        print(link.rect)
+    links = pdfacts.links(document, 0)
+    if isinstance(links, pdfacts.Unknown):
+        print(links.reason)
+    else:
+        for link in links:
+            print(link.rect)
 ```
 
 ## Writing on a page

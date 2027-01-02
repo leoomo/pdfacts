@@ -127,3 +127,65 @@ def test_item_bound():
     with p.open(file_with(b"/Dest [4 0 R /Fit]"), limits=p.Limits(max_items_per_page=1)) as doc:
         with pytest.raises(p.LimitExceededError):
             p.links(doc, 0)
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        LEAF.replace(b"[(key) (key)]", b"[(zzz) (zzz)]"),
+        LEAF.replace(b"/Limits [(key) (key)]", b""),
+        b"<< /Limits [(key) (zzz)] /Kids [7 0 R] >>",
+        b"<< /Limits [(key) (key)] /Kids [7 0 R 8 0 R] >>",
+        b"<< /Limits [(key) (a)] /Names [(key) [4 0 R /Fit] (a) [3 0 R /Fit]] >>",
+    ],
+)
+def test_unproved_bounds_preserve_written_and_explicit(leaf):
+    string, name, explicit = read(
+        b"/Dest (key)",
+        b"/Dest /key",
+        b"/Dest [4 0 R /Fit]",
+        catalog=TREE,
+        extra={6: leaf, 7: LEAF, 8: LEAF},
+    )
+    assert string.target.written == name.target.written.raw == b"key"
+    for link in (string, name):
+        assert link.target.page_index.reason is p.UnknownReason.INVALID
+        assert link.target.view.reason is p.UnknownReason.INVALID
+    assert explicit.target.page_index == 1
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (b"10000000000000000.0", b"10000000000000001.0"),
+        (b"0.12345678912345671", b"0.12345678912345672"),
+        (b"0", b"null"),
+        (b"1", b"1.0"),
+    ],
+)
+def test_exact_named_targets(left, right):
+    catalog = TREE + b" " + LEGACY.replace(b"/Fit", b"/FitH " + left)
+    (link,) = read(
+        b"/Dest (key)", catalog=catalog, extra={6: LEAF.replace(b"/Fit", b"/FitH " + right)}
+    )
+    if left == b"1":
+        assert link.target.page_index == 1 and link.target.view.parameters == (1.0,)
+    else:
+        assert link.target.page_index.reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize("encoded", [b"<78C3A9>", b"<7880>", b"<FEFF0041>"])
+def test_uri_is_ascii(encoded):
+    bad, good = read(b"/A << /S /URI /URI " + encoded + b" >>", b"/A << /S /URI /URI (x%C3%A9) >>")
+    assert bad.target.kind.raw == b"URI"
+    assert bad.target.uri.reason is p.UnknownReason.INVALID
+    assert good.target.uri == "x%C3%A9"
+
+
+def test_ordered_sibling_bounds():
+    catalog = b"/Names << /Dests << /Kids [6 0 R 7 0 R] >> >>"
+    first = LEAF.replace(b"(key)", b"(abc)")
+    (link,) = read(b"/Dest (key)", catalog=catalog, extra={6: first, 7: LEAF})
+    assert link.target.page_index == 1
+    (link,) = read(b"/Dest (key)", catalog=catalog, extra={6: LEAF, 7: first})
+    assert link.target.page_index.reason is p.UnknownReason.INVALID
