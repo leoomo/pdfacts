@@ -76,3 +76,21 @@ def test_depth():
         child = b"/First %d 0 R /Last %d 0 R" % (i + 1, i + 1) if i < 71 else b""
         tree[i] = b"<< /Parent %d 0 R /Title (A) %s >>" % (i - 1, child)
     assert read(tree).reason is p.UnknownReason.INVALID
+
+
+def test_bad_destination_bounds_leave_the_other_bookmark_readable():
+    tree = {
+        **TREE,
+        6: TREE[6].replace(b"/Dest /start", b"/Dest (key)"),
+        10: b"<< /Limits [(zzz) (zzz)] /Names [(key) [3 0 R /Fit]] >>",
+    }
+    items = read(tree, b"/Outlines 5 0 R /Names << /Dests << /Kids [10 0 R] >> >>")
+    assert items[0].target.written == b"key"
+    assert items[0].target.page_index.reason is p.UnknownReason.INVALID
+    assert items[1].target.page_index == 0
+
+
+def test_non_ascii_uri_keeps_the_action_kind():
+    items = read({**TREE, 9: TREE[9].replace(b"(https://example.invalid/)", b"<7880>")})
+    assert items[3].target.kind.raw == b"URI"
+    assert items[3].target.uri.reason is p.UnknownReason.INVALID
