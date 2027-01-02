@@ -5743,13 +5743,19 @@ invalid-in-file. No reference is followed.
 
 Read one RDF graph, either bare or directly inside an XMP xmpmeta
 wrapper. Only its direct Description children supply document properties.
-Nested descriptions do not contribute. A single Description may omit
-rdf:about. Otherwise each must give an empty rdf:about. The legacy
-unqualified `about` has the same meaning. Both forms may appear together
-only if their values agree. Conflicting forms, any other unqualified
-attribute on a direct Description (including ID or nodeID), or an
-ambiguous subject give Unknown(invalid-in-file) for the packet. This
-includes explicit XML bases on the wrapper, graph or description.
+Nested descriptions do not contribute. Under ISO 16684-1:2012, clause 7.4,
+top-level descriptions share one `rdf:about` value, either empty or the
+packet's AboutURI. In catalog metadata that shared value identifies the
+document. The reader accepts a missing `rdf:about` on a lone Description.
+With multiple descriptions, every one must supply the same value.
+Different values, including a mix of empty and nonempty values, or a
+missing value in that group give Unknown(invalid-in-file) for the packet.
+
+Legacy unqualified `about` counts as `rdf:about`. Both forms may appear
+together only if their values agree. Conflicting forms, any other
+unqualified attribute on a direct Description, `rdf:ID`, `rdf:nodeID`
+or an explicit XML base on the wrapper, graph or description also give
+Unknown(invalid-in-file) for the packet.
 
 RDF names and properties are identified by the full IRI formed by
 concatenating namespace and local name. Different splits of the same
