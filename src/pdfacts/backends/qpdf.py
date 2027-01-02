@@ -1380,8 +1380,10 @@ class QpdfDocument:
         """Bind page references to positions across renumbering and selection."""
         with self._own_view() as pdf:
             order = range(len(self._pages)) if plan is None else plan.order
-            graph = _SelectionGraph(plan)
+            graph = _SelectionGraph("page")
             graph.seen.update({self._pages[old]: i for i, old in enumerate(order)})
+            if plan is not None:
+                graph.outline(pdf, self._pages, plan)
             removed = _link_slots(plan.links) if plan is not None else {}
             for old in order:
                 page = pdf.get_object(self._pages[old])
@@ -1395,6 +1397,10 @@ class QpdfDocument:
                     )
                 graph.add(values)
                 graph.add(_inherited(page, "/Resources"))
+                if plan is not None:
+                    # An absent rotation and an explicit zero look the same
+                    # on display but are different written settings.
+                    graph.add(_inherited(page, "/Rotate"))
             if plan is not None:
                 graph.catalog(pdf.Root, self._pages, plan)
             _page_warnings(pdf)
@@ -1439,6 +1445,7 @@ class QpdfDocument:
                             owner = item.get("/Parent")
                             if isinstance(owner, pikepdf.Dictionary) and owner.is_indirect:
                                 owners.add(owner.objgen)
+            _preflight_selection(pdf, self._pages, plan, kept, excluded)
             _select_page_tree(pdf, self._pages, plan)
             _select_navigation(pdf, self._pages, plan)
             _check_page_references(pdf, kept, excluded, set(plan.names), owners)
@@ -1446,8 +1453,14 @@ class QpdfDocument:
 
     def check_selection(self, removed: tuple[bytes, ...]) -> None:
         with self._own_view() as pdf:
-            _check_page_tree(pdf.Root.Pages, self._pages)
             _check_page_references(pdf, set(self._pages), set(), set(removed), set())
+            _check_page_tree(pdf.Root.Pages, self._pages)
+            for i, ref in enumerate(self._pages):
+                page = pdf.get_object(ref)
+                for key in _INHERITED_KEYS:
+                    if key not in page and _inherited(page, key) is not None:
+                        raise EngineFailure(FailureKind.FORMAT, f"page {i}: expected a local {key}")
+            _selection_labels(pdf.Root, len(self._pages))
             _page_warnings(pdf)
 
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:
@@ -20751,7 +20764,6 @@ _INHERITED_KEYS = ("/Resources", "/MediaBox", "/CropBox", "/Rotate")
 
 def _select_page_tree(pdf, pages, plan):
     root = pdf.Root.Pages
-    _check_page_tree(root, pages, selecting=True)
     dropped = _link_slots(plan.links)
     kept = pikepdf.Array()
     for index in plan.order:
@@ -20787,13 +20799,29 @@ def _selection_tree_keys(node, pairs, path):
             raise EngineFailure(FailureKind.FORMAT, f"cannot carry {path}{key}")
 
 
-def _select_labels(root, count, order):
+def _only_keys(value, keys, path):
+    for key in value.keys():
+        if key not in keys:
+            raise EngineFailure(FailureKind.FORMAT, f"cannot carry {path}{key}")
+
+
+def _selection_labels(root, count):
     entries = []
     ranges = _number_tree(root, count, entries=entries)
-    if ranges is None:
-        return
     if isinstance(ranges, str):
         raise EngineFailure(FailureKind.FORMAT, f"/PageLabels: {ranges}")
+    for i, value in enumerate(entries):
+        at = f"/PageLabels/Nums[{2 * i + 1}]"
+        if not isinstance(value, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid label at {at}")
+        _only_keys(value, {"/Type", "/S", "/P", "/St"}, at)
+    return ranges, entries
+
+
+def _select_labels(root, count, order):
+    ranges, entries = _selection_labels(root, count)
+    if ranges is None:
+        return
     starts = [r.index for r in ranges]
     nums = pikepdf.Array()
     previous = None
@@ -20842,8 +20870,69 @@ def _select_destinations(root, pages, removed):
 
 
 def _check_discarded_action(action, path):
-    if isinstance(action, pikepdf.Dictionary) and "/Next" in action:
-        raise EngineFailure(FailureKind.FORMAT, f"cannot carry {path}/Next")
+    if not isinstance(action, pikepdf.Dictionary):
+        return
+    _only_keys(action, {"/Type", "/S", "/D"}, path)
+    if "/Type" in action and action.Type != pikepdf.Name.Action:
+        raise EngineFailure(FailureKind.FORMAT, f"cannot carry {path}/Type")
+    if action.get("/S") != pikepdf.Name.GoTo:
+        raise EngineFailure(FailureKind.FORMAT, f"cannot carry {path}/S")
+
+
+def _outline_items(root, pages):
+    items = _bookmarks(root, pages)
+    if isinstance(items, str):
+        raise EngineFailure(FailureKind.FORMAT, f"/Outlines: {items}")
+    return items
+
+
+def _preflight_selection(pdf, pages, plan, kept, excluded):
+    """Visit every original edge before any removal, even on an omitted branch."""
+    root = pdf.Root
+    cleared = set(plan.bookmarks)
+    allowed = set()
+    if cleared:
+        # The reader proves parent, child and both sibling directions.
+        # Only those slots on those owners can point to an item we clear.
+        items = _outline_items(root, pages)
+        for ref, keys in [(root.Outlines.objgen, ("/First", "/Last"))] + [
+            (item.ref, ("/First", "/Last", "/Parent", "/Prev", "/Next")) for item in items
+        ]:
+            owner = pdf.get_object(ref)
+            for key in keys:
+                if (target := _bookmark_ref(owner.get(key))) in cleared:
+                    allowed.add((ref, key, target))
+    _check_page_references(pdf, set(pages), cleared=cleared, allowed=allowed)
+    _check_page_tree(root.Pages, pages, selecting=True)
+    _selection_labels(root, len(pages))
+    if plan.names:
+        lost = set(plan.names)
+        entries = []
+        if error := _Targets(root, pages)._collect(entries=entries):
+            raise EngineFailure(FailureKind.FORMAT, f"/Names/Dests: {error}")
+        for key, value in root.get("/Dests", {}).items():
+            if _key_bytes(key) in lost and isinstance(value, pikepdf.Dictionary):
+                _only_keys(value, {"/D"}, f"/Dests{key}")
+        for i, (key, value) in enumerate(entries):
+            if bytes(key) in lost and isinstance(value, pikepdf.Dictionary):
+                _only_keys(value, {"/D"}, f"/Names/Dests/Names[{2 * i + 1}]")
+    if plan.opening:
+        _check_discarded_action(root.OpenAction, "/OpenAction")
+    for ref in plan.bookmarks:
+        _check_discarded_action(pdf.get_object(ref).get("/A"), f"/Outlines[{ref[0]}]/A")
+    if plan.links:
+        # Removing a link authorizes its one proven target. Its other
+        # entries must not hide another reference to an omitted object.
+        def link_entries():
+            for old, slot in plan.links:
+                path = f"page {old}/Annots[{slot}]"
+                link = pikepdf.Dictionary(pdf.get_object(pages[old]).Annots[slot])
+                _check_discarded_action(link.get("/A"), path + "/A")
+                del link["/A" if "/A" in link else "/Dest"]
+                yield path, link
+
+        _check_page_references(pdf, kept, excluded, set(plan.names), extras=link_entries())
+    _page_warnings(pdf)
 
 
 def _select_navigation(pdf, pages, plan):
@@ -20851,12 +20940,10 @@ def _select_navigation(pdf, pages, plan):
     for ref in plan.bookmarks:
         item = pdf.get_object(ref)
         if "/A" in item:
-            _check_discarded_action(item.A, "/Outlines/A")
             del item.A
         else:
             del item.Dest
     if plan.opening:
-        _check_discarded_action(root.OpenAction, "/OpenAction")
         del root.OpenAction
     _select_destinations(root, pages, set(plan.names))
     _select_labels(root, len(pages), plan.order)
@@ -20869,14 +20956,24 @@ class _SelectionGraph(_FormResources):
     or bookmark can have aliases outside the place being changed.
     """
 
-    def __init__(self, plan):
-        super().__init__("page")
-        self.cleared = set(plan.bookmarks) if plan is not None else set()
-
-    def _entries(self, obj):
-        if obj.objgen in self.cleared:
-            return ((k, v) for k, v in obj.items() if k not in ("/A", "/Dest"))
-        return obj.items()
+    def outline(self, pdf, pages, plan):
+        # Compare the proven topology by pre-order position. Project the
+        # target loss only on each item's own dictionary, never by filtering
+        # entries throughout the graph based on their object numbers.
+        items = _outline_items(pdf.Root, pages)
+        if not items:
+            return
+        tree = pdf.Root.Outlines
+        cleared = set(plan.bookmarks)
+        self.seen[tree.objgen] = len(self.seen)
+        for item in items:
+            self.seen[item.ref] = len(self.seen)
+        self.add(pikepdf.Dictionary(tree))
+        for item in items:
+            value = pikepdf.Dictionary(pdf.get_object(item.ref))
+            if item.ref in cleared:
+                del value["/A" if "/A" in value else "/Dest"]
+            self.add(value)
 
     def catalog(self, root, pages, plan):
         # The number tree is checked through the labels of each kept page.
@@ -20908,35 +21005,66 @@ class _SelectionGraph(_FormResources):
                 self.add(value)
 
 
-def _reference_children(obj):
+def _reference_children(obj, catalog):
     if isinstance(obj, pikepdf.Array):
         for i in range(len(obj)):
             yield f"[{i}]", obj[i]
+    elif obj.is_indirect and obj.objgen == catalog:
+        # Prefer page-tree paths to detours through destinations or /P.
+        yield "/Pages", obj.Pages
+        yield from ((key, value) for key, value in obj.items() if key != "/Pages")
     else:
         yield from obj.items()
 
 
-def _check_page_references(pdf, kept, excluded, removed_names, owners):
+def _check_page_references(
+    pdf, kept, excluded=(), removed_names=(), owners=(), *, cleared=(), allowed=(), extras=None
+):
     """Walk every trailer edge, including array slots and stream keys.
 
     Charge the size of each container before expanding it. Only indirect
     objects can form cycles. Retain the path of the first visit.
     """
     budget = 1_000_000
-    seen = set()
+    # For extra entries on discarded links, retained pages terminate a
+    # path. The full walks inspect those pages in their own right.
+    seen = set() if extras is None else set(kept)
     owner_path = None
-    stack = [("", iter([("trailer", pdf.trailer)]))]
+    catalog = pdf.Root.objgen
+    roots = iter([("trailer", pdf.trailer)]) if extras is None else extras
+    stack = [("", None, roots)]
     while stack:
-        parent, children = stack[-1]
+        parent, source, children = stack[-1]
         try:
             step, obj = next(children)
         except StopIteration:
             stack.pop()
             continue
+        if len(step) > 8192 - len(parent):
+            raise EngineFailure(
+                FailureKind.FORMAT, f"page reference path exceeds its bound at {parent[:160]}"
+            )
         path = parent + step
+        if removed_names and (
+            step == "/Dest" or (step == "/D" and _subtype_is(source.get("/S"), b"GoTo"))
+        ):
+            if isinstance(obj, pikepdf.Name):
+                name = _name_bytes(obj)
+            elif isinstance(obj, pikepdf.String):
+                name = bytes(obj)
+            else:
+                name = None
+            if name in removed_names:
+                raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
         if obj.is_indirect:
+            if obj.objgen in cleared and (
+                source is None or (source.objgen, step, obj.objgen) not in allowed
+            ):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"{path} aliases a bookmark losing its target"
+                )
             if obj.objgen in excluded:
                 raise EngineFailure(
                     FailureKind.FORMAT, f"{path} refers to a removed page or annotation"
@@ -20950,32 +21078,17 @@ def _check_page_references(pdf, kept, excluded, removed_names, owners):
         if isinstance(obj, pikepdf.Stream):
             obj = obj.stream_dict
         budget -= len(obj)
-        if budget < 0 or len(stack) > 257 or len(path) > 8192:
+        if budget < 0 or len(stack) > 257:
             raise EngineFailure(
                 FailureKind.FORMAT, f"page reference walk exceeds its bound at {parent}"
             )
-        stack.append((path, _reference_children(obj)))
+        stack.append((path, obj, _reference_children(obj, catalog)))
         if isinstance(obj, pikepdf.Array):
             continue
         if _subtype_is(obj.get("/Type"), b"Page") and obj.objgen not in kept:
             raise EngineFailure(
                 FailureKind.FORMAT, f"{path} refers to a page outside the page tree"
             )
-        if removed_names:
-            for key in ("/Dest", "/D"):
-                if key == "/D" and not _subtype_is(obj.get("/S"), b"GoTo"):
-                    continue
-                value = obj.get(key)
-                if isinstance(value, pikepdf.Name):
-                    name = _name_bytes(value)
-                elif isinstance(value, pikepdf.String):
-                    name = bytes(value)
-                else:
-                    continue
-                if name in removed_names:
-                    raise EngineFailure(
-                        FailureKind.FORMAT, f"{path}{key} names a removed destination"
-                    )
     if owner_path is not None:
         raise EngineFailure(FailureKind.FORMAT, f"{owner_path} owns a widget on a removed page")
 

@@ -8,20 +8,34 @@ from synthetic.builder import build, stream
 from synthetic.encryption import encrypt
 
 
-def document(count=3, *, catalog=b"", annotations=None, extra=None, ink=b"0 g"):
+def document(count=3, *, catalog=b"", annotations=None, extra=None, ink=b"0 g", inherited=None):
     refs = b" ".join(b"%d 0 R" % (3 + i) for i in range(count))
+    entries = {
+        "/MediaBox": b"[0 0 300 400]",
+        "/CropBox": b"[5 5 295 395]",
+        "/Rotate": b"90",
+        "/Resources": b"<< /Font << /F 8 0 R >> >>",
+    }
+    if inherited is None:
+        inherited = tuple(entries)
+
+    def settings(on_parent):
+        return b"".join(
+            key.encode() + b" " + value + b" "
+            for key, value in entries.items()
+            if (key in inherited) == on_parent
+        )
+
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R " + catalog + b" >>",
-        2: b"<< /Type /Pages /Count %d /Kids [%s] "
-        % (count, refs)
-        + b"/MediaBox [0 0 300 400] /CropBox [5 5 295 395] /Rotate 90 "
-        b"/Resources << /Font << /F 8 0 R >> >> >>",
+        2: b"<< /Type /Pages /Count %d /Kids [%s] " % (count, refs) + settings(True) + b">>",
         8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         **(extra or {}),
     }
     for i in range(count):
         objects[3 + i] = (
             b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R " % (30 + i)
+            + settings(False)
             + (annotations or {}).get(i, b"")
             + b" >>"
         )
@@ -236,7 +250,7 @@ def test_encrypted_and_signed():
     ],
 )
 def test_reopened_copy_is_checked(monkeypatch, options):
-    changed = document(**options)
+    changed = document(inherited=(), **options)
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
     with pytest.raises(p.PageEditFailedError):
         edit(document(), 0, 1, 2)
@@ -342,7 +356,7 @@ def test_unhandled_entries_on_rebuilt_trees_and_actions(catalog, reason):
 
 def test_opening_action_bytes_are_bound_even_without_a_local_target(monkeypatch):
     before = document(catalog=b"/OpenAction << /S /Named /N /Print >>")
-    after = document(catalog=b"/OpenAction << /S /Named /N /NextPage >>")
+    after = document(inherited=(), catalog=b"/OpenAction << /S /Named /N /NextPage >>")
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: after)
     with pytest.raises(p.PageEditFailedError):
         edit(before, 0, 1, 2)
@@ -371,7 +385,9 @@ def test_the_label_tree_preserves_run_boundaries_and_adjusted_starts():
 
 def test_equal_printed_labels_do_not_prove_the_requested_runs(monkeypatch):
     data = document(catalog=b"/PageLabels << /Nums [0 << /S /D >>] >>")
-    changed = document(catalog=b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /St 2 >>] >>")
+    changed = document(
+        inherited=(), catalog=b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /St 2 >>] >>"
+    )
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
     with pytest.raises(p.PageEditFailedError, match="label"):
         edit(data, 0, 1, 2)
@@ -468,12 +484,14 @@ def test_a_cleared_item_must_only_have_outline_edges(alias):
     "catalog,reason",
     [
         (
-            b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /Private << /Pg 4 0 R >> >> 2 << /S /D >>] >>",
+            b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /Private "
+            b"<< /Pg 4 0 R >> >> 2 << /S /D >>] >>",
             "/PageLabels.*Private",
         ),
         (b"/Dests << /x << /D [4 0 R /Fit] /Private << /Pg 4 0 R >> >> >>", "/Dests.*Private"),
         (
-            b"/Names << /Dests << /Names [(x) << /D [4 0 R /Fit] /Private << /Pg 4 0 R >> >>] >> >>",
+            b"/Names << /Dests << /Names [(x) << /D [4 0 R /Fit] "
+            b"/Private << /Pg 4 0 R >> >>] >> >>",
             "/Names/Dests.*Private",
         ),
         (b"/OpenAction << /S /GoTo /D [4 0 R /Fit] /Extra 4 0 R >>", "/OpenAction/Extra"),
@@ -507,14 +525,75 @@ def test_path_limit_precedes_leaf_identity_and_dangling_checks(value):
     assert len(exc.value.detail) < 256
 
 
-def test_reopen_proves_local_page_entries(monkeypatch):
-    data = document()
-    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: data)
+@pytest.mark.parametrize(
+    "inherited", [None, ("/MediaBox",), ("/CropBox",), ("/Rotate",), ("/Resources",)]
+)
+def test_reopen_proves_local_page_entries(monkeypatch, inherited):
+    changed = document(inherited=inherited)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
     with pytest.raises(p.PageEditFailedError, match="local"):
-        edit(data, 0, 1, 2)
+        edit(document(), 0, 1, 2)
 
 
 def test_unsupported_label_metadata_must_not_disappear():
     data = document(catalog=b"/PageLabels << /Nums [0 << /S /D /Private (entry) >>] >>")
     with pytest.raises(p.PageEditFailedError, match="/PageLabels.*Private"):
         edit(data, 0, 2)
+
+
+def test_deleting_a_link_cannot_hide_a_second_page_pointer():
+    data = document(
+        annotations={0: b"/Annots [13 0 R]"},
+        extra={13: link(b"/Dest [4 0 R /Fit] /Private << /Pg 4 0 R >>")},
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"Annots\[0\]/Private/Pg"):
+        edit(data, 0, 2)
+
+
+def test_proven_outline_sibling_and_parent_edges_still_allow_clearing():
+    data = document(
+        catalog=b"/Outlines 9 0 R",
+        extra={
+            9: b"<< /First 10 0 R /Last 12 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (A) /Next 11 0 R >>",
+            11: b"<< /Parent 9 0 R /Title (B) /Prev 10 0 R /Next 12 0 R /Dest [4 0 R /Fit] >>",
+            12: b"<< /Parent 9 0 R /Title (C) /Prev 11 0 R >>",
+        },
+    )
+    out = edit(data, 0, 2)
+    assert out.carried.cleared_bookmarks == (("B",),)
+    with p.open(out.data) as doc:
+        assert [x.title for x in p.outline(doc)] == ["A", "B", "C"]
+
+
+def test_typed_goto_and_plain_destination_wrapper_may_be_removed():
+    data = document(
+        catalog=b"/Dests << /x << /D [4 0 R /Fit] >> >> "
+        b"/OpenAction << /Type /Action /S /GoTo /D /x >>"
+    )
+    out = edit(data, 0, 2)
+    assert out.carried.removed_destinations == (b"x",)
+    assert out.carried.removed_open_action
+
+
+def test_an_alias_to_an_unchanged_bookmark_keeps_the_action():
+    out = edit(aliased_bookmark(annotation=True), 2, 1, 0)
+    assert out.carried.cleared_bookmarks == ()
+    with p.open(out.data) as doc:
+        assert p.outline(doc)[0].target.destination.page_index == 1
+
+
+def test_correct_local_substitution_is_a_positive_control(monkeypatch):
+    data = document(inherited=())
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: data)
+    assert edit(document(), 0, 1, 2).page_count == 3
+
+
+def test_reopened_label_entry_with_extra_key_is_not_verified(monkeypatch):
+    data = document(catalog=b"/PageLabels << /Nums [0 << /S /D >>] >>")
+    changed = document(
+        inherited=(), catalog=b"/PageLabels << /Nums [0 << /S /D /Private (bad) >>] >>"
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="/PageLabels.*Private"):
+        edit(data, 0, 1, 2)

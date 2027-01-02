@@ -5851,10 +5851,9 @@ A non-tuple or a non-integer index, including a boolean, raises TypeError.
 
 The writer keeps the selected page objects and places inherited /Resources,
 /MediaBox, /CropBox and /Rotate on them before rebuilding the page tree.
-It never invents a missing crop or rotation. Each /Parent must point to
-the node that lists the child. The page tree check allows a million
-child entries and intermediate nodes to depth 256. Unsupported entries
-on discarded intermediate nodes or rebuilt navigation trees are refused.
+It never invents a missing crop or rotation. On reopening, all four
+attributes must be local where present. Unsupported entries on discarded
+intermediate nodes or rebuilt navigation trees are refused.
 
 Reordering keeps the pages named in tags and form fields. Deleting a
 page that those objects still need is refused. This includes a widget on
@@ -5884,11 +5883,17 @@ numbered labels. Prefix-only labels keep their prefix. A document without
 /PageLabels stays without it.
 
 An unknown link destination, outline, bookmark title or destination,
-named destination or page label prevents verification. The writer also
-refuses a discarded bookmark or opening action with a /Next chain. A
-walk from the trailer checks references before saving and again on the
-reopened bytes. It follows arrays and stream dictionaries without decoding
-stream data. A reference to a removed page, an annotation left on one
+named destination or page label prevents verification. A bookmark that
+loses its target may be referenced only through verified outline links.
+Label entries allow only /Type, /S, /P and /St, even in discarded ranges.
+A discarded destination dictionary may contain only /D. A discarded
+GoTo action may contain only /Type, /S and /D. This excludes /Next.
+
+The session walks references from the original trailer before removing
+anything, after rebuilding and again on the reopened bytes. It follows
+arrays and stream dictionaries without decoding stream data. For a link
+being removed, it also checks the remaining entries separately from the
+lost target. A reference to a removed page, an annotation left on one
 or a removed destination in another local GoTo is refused with its path.
 The walk allows one million entries, depth 256 and paths of up to 8,192
 characters.
