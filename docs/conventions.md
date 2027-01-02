@@ -5958,13 +5958,19 @@ leave with its page under the original ownership checks. This alone
 does not count as removal of a field from the tree.
 
 The reference check includes unlisted widgets and links on omitted
-pages. Before writing and on reopening, the session checks action
-targets, including /Fields in ResetForm and SubmitForm, /T in Hide
-and actions in /Next chains. A reference to a deleted field, a string
-matching its raw or strictly decoded full name, or an unreadable target
-prevents the edit. Strings match complete field names only. A
-field-only dictionary target must have a readable name and ancestry
-and be the retained field itself in /AcroForm /Fields or its tree.
+pages. Every edit to the field tree, including a reduction alone,
+checks action targets before writing and on reopening. The slot
+determines each use of a dictionary. The session checks each use,
+including both uses of a field widget in /Kids and /Annots. It
+refuses conflicting uses, such as a field also used as an action.
+A dictionary cannot override a slot check by declaring a different
+type. The checks include /Fields in ResetForm and SubmitForm, /T
+in Hide and actions in /Next chains. A reference to a deleted field,
+a string matching its raw or strictly decoded full name, or an
+unreadable target prevents the edit. Strings match complete field
+names only. A field-only dictionary target must have a readable name
+and ancestry and be the retained field itself in /AcroForm /Fields
+or its tree.
 A Hide target can also refer to an ordinary annotation. The session
 does not rewrite these actions.
 

@@ -1464,7 +1464,7 @@ class QpdfDocument:
                 set(self._pages),
                 removed_names=set(removed),
                 removed_annotations=annotations,
-                removed_fields={name for _, raw, text in forms.removed for name in (raw, text)},
+                forms=forms,
                 decode=decode,
             )
             _check_page_tree(pdf.Root.Pages, self._pages)
@@ -20919,6 +20919,47 @@ class _AnnotationScan:
         self.owners = set()
         self.listed_fields = set()
         self.field_targets = {}
+        self.roles = {}
+
+    def check_role(self, obj, role, path):
+        """Check each incoming use, even for an already visited dictionary.
+
+        A widget can occupy both a field slot and an annotation slot.
+        No other combination of these structural roles is supported.
+        A declaration can contradict a use, never replace it.
+        """
+        if role in ("field", "listed-field"):
+            use = "field"
+        elif role in (
+            "action",
+            "additional",
+            "annotation",
+            "acroform",
+            "appearances",
+            "resources",
+            "names",
+        ):
+            use = role
+        else:
+            return
+        if isinstance(obj, pikepdf.Array) and role == "action":
+            return
+        if not isinstance(obj, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid {use} at {path}")
+        declared = obj.get("/Type")
+        if use != "action" and _subtype_is(declared, b"Action"):
+            raise EngineFailure(FailureKind.FORMAT, f"{path}/Type conflicts with {use} use")
+        if use == "action" and _subtype_is(declared, b"Annot"):
+            raise EngineFailure(FailureKind.FORMAT, f"{path}/Type conflicts with action use")
+        if obj.is_indirect:
+            first = self.roles.setdefault(obj.objgen, use)
+            if first != use and not (
+                {first, use} == {"field", "annotation"}
+                and _subtype_is(obj.get("/Subtype"), b"Widget")
+            ):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"{path} conflicts with an earlier {first} use"
+                )
 
     def charge(self, size, path):
         self.remaining -= size
@@ -21347,17 +21388,13 @@ def _preflight_selection(pdf, pages, plan, decode):
     kept, omitted, blocked, owners, identities, forms = _selection_exclusions(
         pdf, pages, plan, decode
     )
-    if forms.removed:
-        names = root.get("/Names")
-        if isinstance(names, pikepdf.Dictionary) and "/JavaScript" in names:
-            raise EngineFailure(FailureKind.FORMAT, "removed field with /Names/JavaScript")
     if forms.widgets:
         _check_page_references(
             pdf,
             set(pages),
             form_edges=_form_edges(pdf, pages, forms),
-            removed_fields={name for _, raw, text in forms.removed for name in (raw, text)},
-            decode=decode if forms.removed else None,
+            forms=forms,
+            decode=decode if forms.cuts else None,
         )
     if blocked or owners:
         # Only the widgets proved above may also occur in the field tree.
@@ -21576,8 +21613,14 @@ def _field_operand(action, step, obj):
     return True
 
 
-def _selection_role(source, role, step, obj, scan, path, catalog):
-    """Check incoming slots before deduplication, including through aliases."""
+def _declares_action(obj):
+    # Additional scrutiny for explicit actions outside standard slots.
+    # This never assigns a structural role or suppresses a slot check.
+    return isinstance(obj, pikepdf.Dictionary) and _subtype_is(obj.get("/Type"), b"Action")
+
+
+def _selection_role(source, role, step, obj, scan, path, catalog, pages):
+    """Get the incoming role from the slot. Check it before deduplication."""
     if isinstance(role, _FieldKids):
         if (
             not isinstance(obj, pikepdf.Dictionary)
@@ -21596,13 +21639,35 @@ def _selection_role(source, role, step, obj, scan, path, catalog):
         if obj.is_indirect:
             scan.listed_fields.add(obj.objgen)
         return "listed-field"
+    # In an event map each key selects an action. Appearance states
+    # and resources can use the same keys for unrelated objects.
+    if role == "annotations":
+        return "annotation"
+    if role == "additional":
+        return "action"
+    if role in ("targets", "hide-targets"):
+        scan.action_target(obj, path, hide=role == "hide-targets")
+        return None
+    if role == "names":
+        return None
+    if role == "resources":
+        return "names" if isinstance(obj, pikepdf.Dictionary) else None
+    if role == "appearances" and step in ("/N", "/R", "/D"):
+        return "names" if isinstance(obj, pikepdf.Dictionary) else None
+
     if step == "/AcroForm" and source.objgen == catalog:
         return "acroform"
     if role == "acroform" and step == "/Fields":
         return "roots"
-    if role in ("targets", "hide-targets"):
-        scan.action_target(obj, path, hide=role == "hide-targets")
-    elif role == "action" and (
+    if step == "/Annots" and source.objgen in pages:
+        return "annotations"
+    if step in ("/Resources", "/DR"):
+        return "resources"
+    if step == "/AP":
+        return "appearances"
+
+    action = role == "action" or _declares_action(source)
+    if action and (
         _field_operand(source, step, obj)
         or (step == "/T" and _subtype_is(source.get("/S"), b"Hide"))
     ):
@@ -21612,9 +21677,9 @@ def _selection_role(source, role, step, obj, scan, path, catalog):
     elif step == "/AA":
         return "additional"
     elif (
-        step in ("/A", "/OpenAction")
-        or role == "additional"
-        or (role == "action" and (step == "/Next" or isinstance(source, pikepdf.Array)))
+        step == "/A"
+        or (step == "/OpenAction" and not isinstance(obj, pikepdf.Array))
+        or (action and (step == "/Next" or isinstance(source, pikepdf.Array)))
     ):
         return "action"
     elif step == "/Kids" and (
@@ -21623,8 +21688,6 @@ def _selection_role(source, role, step, obj, scan, path, catalog):
         if not isinstance(obj, pikepdf.Array):
             raise EngineFailure(FailureKind.FORMAT, f"invalid field children at {path}")
         return _FieldKids(source.objgen, role == "listed-field")
-    if isinstance(obj, pikepdf.Dictionary) and _subtype_is(obj.get("/Type"), b"Action"):
-        return "action"
     return None
 
 
@@ -21636,7 +21699,7 @@ def _check_page_references(
     owners=(),
     *,
     removed_annotations=(),
-    removed_fields=(),
+    forms=None,
     form_edges=None,
     decode=None,
     terminals=(),
@@ -21654,6 +21717,18 @@ def _check_page_references(
     # Terminal objects still have their incoming identities checked.
     # Only descent into their children is suppressed.
     seen = set(terminals)
+    # A reduction changes the tree too. Only the script refusal depends
+    # on loss of a whole field, independently of target validation.
+    validate_forms = forms is not None and bool(forms.cuts)
+    removed_fields = (
+        {name for _, raw, text in forms.removed for name in (raw, text)}
+        if validate_forms
+        else set()
+    )
+    if removed_fields:
+        names = pdf.Root.get("/Names")
+        if isinstance(names, pikepdf.Dictionary) and "/JavaScript" in names:
+            raise EngineFailure(FailureKind.FORMAT, "removed field with /Names/JavaScript")
     scan = _AnnotationScan(decode, removed_fields) if decode is not None else None
     owner_path = None
     catalog = pdf.Root.objgen
@@ -21687,10 +21762,12 @@ def _check_page_references(
             if name in removed_names:
                 raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
         child_role = None
-        if removed_fields:
-            child_role = _selection_role(source, role, step, obj, scan, path, catalog)
+        if validate_forms:
+            child_role = _selection_role(source, role, step, obj, scan, path, catalog, kept)
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
+        if validate_forms:
+            scan.check_role(obj, child_role, path)
         location = (*holder, step) if form_edges else ()
         if obj.is_indirect:
             if form_edges and obj.objgen in form_edges and location not in form_edges[obj.objgen]:
@@ -21726,8 +21803,10 @@ def _check_page_references(
         stack.append((path, obj, _reference_children(obj, catalog), location, child_role))
         if isinstance(obj, pikepdf.Array):
             continue
-        if child_role in ("action", "additional") and (
-            "/JS" in obj or _subtype_is(obj.get("/S"), b"JavaScript")
+        if (
+            removed_fields
+            and (child_role in ("action", "additional") or _declares_action(obj))
+            and ("/JS" in obj or _subtype_is(obj.get("/S"), b"JavaScript"))
         ):
             key = "/JS" if "/JS" in obj else "/S"
             raise EngineFailure(FailureKind.FORMAT, f"removed field with JavaScript at {path}{key}")
@@ -21739,7 +21818,7 @@ def _check_page_references(
         # design. The content scan below belongs to the reopened copy.
         if form_edges:
             continue
-        if removed_fields and not _subtype_is(obj.get("/Subtype"), b"Widget"):
+        if validate_forms and not _subtype_is(obj.get("/Subtype"), b"Widget"):
             # A Hide action's /T is a target, unless the dictionary also
             # has a field role. A stray /Subtype cannot hide inherited /FT.
             hide = child_role == "action" and _subtype_is(obj.get("/S"), b"Hide")
@@ -21762,7 +21841,7 @@ def _check_page_references(
                 # removed annotation to compare against.
                 scan.charge(len(b"Widget"), path)
                 scan.field_names(obj, path)
-    if removed_fields:
+    if validate_forms:
         for ref, path in scan.field_targets.items():
             if ref not in scan.listed_fields:
                 raise EngineFailure(FailureKind.FORMAT, f"{path} is not a retained field")
