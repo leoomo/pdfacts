@@ -37,6 +37,7 @@ from pdfacts.backends.protocols import (
     EmbeddedFont,
     EncryptionEntries,
     EngineFailure,
+    ExactBox,
     FailureKind,
     FieldTree,
     FileStructure,
@@ -326,6 +327,9 @@ class FeatureAccess:
     def pdfium_crop(self, index: int) -> Box | None:
         return _pdfium_call(lambda: self._pdfium_ready().crop_box(index))
 
+    def check_page_tree(self) -> None:
+        _qpdf_call(self._page_editor().check_page_tree)
+
     def page_settings(self, index: int) -> PageSettings:
         return _qpdf_call(lambda: self._page_editor().page_settings(index))
 
@@ -341,7 +345,7 @@ class FeatureAccess:
     def check_selection(self, removed: tuple[bytes, ...]) -> None:
         _qpdf_call(lambda: self._page_editor().check_selection(removed))
 
-    def write_geometry(self, rotations: dict[int, int], crops: dict[int, Box]) -> bytes:
+    def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_geometry(rotations, crops))
 
     def _page_writer(self) -> PageWriter:

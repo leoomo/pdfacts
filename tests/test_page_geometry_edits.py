@@ -157,3 +157,82 @@ def test_verification_refuses_substitution(monkeypatch, change):
     monkeypatch.setattr(QpdfDocument, "write_geometry", lambda *args: data)
     with pytest.raises(p.PageEditFailedError):
         apply(document(), p.RotatePage(0, 1))
+
+
+def branches(parent=5, *, root=b"", local=b"", extra=b"", other=4):
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Count 2 /Kids [5 0 R 6 0 R] " + root + b" >>",
+            3: b"<< /Type /Page /Parent %d 0 R /Resources << >> " % parent + local + b" >>",
+            4: b"<< /Type /Page /Parent 6 0 R /Resources << >> >>",
+            5: b"<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 "
+            b"/MediaBox [0 0 100 100] /Rotate 90 " + extra + b" >>",
+            6: b"<< /Type /Pages /Parent 2 0 R /Kids [%d 0 R] /Count 1 " % other
+            + b"/MediaBox [0 0 300 300] /Rotate 180 >>",
+        },
+        1,
+    )
+
+
+def test_actual_parent_controls_both_crop_and_rotation():
+    ops = p.CropPage(0, p.Rect(0, 0, 200, 200)), p.RotatePage(0, 1)
+    with pytest.raises(p.PageEditFailedError, match="/Parent"):
+        apply(branches(6), *ops)
+    with pytest.raises(p.PageEditFailedError, match="/MediaBox"):
+        apply(branches(), *ops)
+    with p.open(apply(branches(extra=b"/Other 4 0 R"), ops[1]).data) as doc:
+        assert doc.pages[0].geometry.rotation == 180
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        branches(3, local=b"/MediaBox [0 0 100 100]"),
+        branches(root=b"/Parent 5 0 R"),
+        branches(other=3),
+    ],
+    ids=["self-parent", "root-parent", "repeated-leaf"],
+)
+def test_bad_inheritance_is_not_a_rotation_of_zero(data):
+    with pytest.raises(p.PageEditFailedError):
+        apply(data, p.RotatePage(0, 1))
+
+
+def test_reopened_tree_must_still_be_reciprocal(monkeypatch):
+    changed = branches(6, local=b"/MediaBox [0 0 100 100] /Rotate 180")
+    monkeypatch.setattr(QpdfDocument, "write_geometry", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="/Parent"):
+        apply(branches(), p.RotatePage(0, 1))
+
+
+@pytest.mark.parametrize(
+    "media",
+    [
+        b"[0 0 199.99999999999999 300]",
+        b"[199.99999999999999 300 0 0]",
+    ],
+)
+def test_cross_engine_tolerance_does_not_enlarge_media(media):
+    with pytest.raises(p.PageEditFailedError, match="/MediaBox"):
+        apply(document(media=media), p.CropPage(0, p.Rect(0, 0, 200, 100)))
+
+
+def test_crop_on_exact_inverted_boundary():
+    crop = p.Rect(0, 0, 200, 100)
+    with p.open(apply(document(media=b"[200 300 0 0]"), p.CropPage(0, crop)).data) as doc:
+        assert doc.pages[0].geometry.visible_box == crop
+
+
+@pytest.mark.parametrize(
+    "media,crop",
+    [
+        (b"[0 0 199.99999999999999 300]", b"200"),
+        (b"[0 0 200 300]", b"200.00000000000001"),
+    ],
+)
+def test_reopened_media_and_crop_are_checked_exactly(monkeypatch, media, crop):
+    changed = document(media=media, first=b"/CropBox [0 0 " + crop + b" 100]")
+    monkeypatch.setattr(QpdfDocument, "write_geometry", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError):
+        apply(document(media=b"[0 0 200 300]"), p.CropPage(0, p.Rect(0, 0, 200, 100)))
