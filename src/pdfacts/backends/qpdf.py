@@ -20309,6 +20309,8 @@ class _Targets:
             node, depth, first = stack.pop()
             if first is not None:
                 limits = node.get("/Limits")
+                if depth == 0 and limits is None:
+                    continue
                 if not (
                     isinstance(limits, pikepdf.Array)
                     and len(limits) == 2
@@ -20325,17 +20327,14 @@ class _Targets:
                 return "invalid, cyclic or shared destination tree node"
             if node.is_indirect:
                 seen.add(node.objgen)
-            if depth:
-                if not node.is_indirect:
-                    return "direct destination tree child"
-                stack.append((node, depth, len(keys)))
-            elif "/Limits" in node:
-                return "destination tree root has /Limits"
+            if depth and not node.is_indirect:
+                return "direct destination tree child"
+            stack.append((node, depth, len(keys)))
             kids = node.get("/Kids")
             pairs = node.get("/Names")
             if isinstance(kids, pikepdf.Array) and pairs is None and len(kids):
-                # Exactly depth exit frames are pending. Only entries cost work.
-                if len(kids) + len(stack) - depth > remaining:
+                # Exclude the depth + 1 pending exit frames from the node count.
+                if len(kids) + len(stack) > remaining + depth + 1:
                     return "too many name tree nodes"
                 stack.extend((kids[i], depth + 1, None) for i in reversed(range(len(kids))))
             elif (

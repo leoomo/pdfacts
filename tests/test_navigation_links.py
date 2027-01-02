@@ -189,3 +189,17 @@ def test_ordered_sibling_bounds():
     assert link.target.page_index == 1
     (link,) = read(b"/Dest (key)", catalog=catalog, extra={6: LEAF, 7: first})
     assert link.target.page_index.reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize("bounds", [b"(abc) (key)", b"(aaa) (key)", b"(abc) (zzz)"])
+def test_name_tree_root_bounds(bounds):
+    catalog = b"/Names << /Dests << /Limits [" + bounds + b"] /Kids [6 0 R 7 0 R] >> >>"
+    first = LEAF.replace(b"(key)", b"(abc)")
+    (link,) = read(b"/Dest (key)", catalog=catalog, extra={6: first, 7: LEAF})
+    assert link.target.written == b"key"
+    if bounds == b"(abc) (key)":
+        assert link.target.page_index == 1
+        assert link.target.view.kind == "Fit"
+    else:
+        assert link.target.page_index.reason is p.UnknownReason.INVALID
+        assert link.target.view.reason is p.UnknownReason.INVALID

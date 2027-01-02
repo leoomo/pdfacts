@@ -5638,9 +5638,11 @@ so QPDF alone distinguishes null from zero.
 A key is looked up by bytes in both /Names /Dests and the catalog /Dests.
 Neither takes precedence. Targets must agree on the exact object, view,
 numeric values and null positions before conversion to floats. Name tree
-keys must increase strictly in byte order across all leaves. The root has
-no /Limits. Each child is indirect and its /Limits must match its first
-and last descendant keys. Conflicting definitions, missing names, cycles,
+keys must increase strictly in byte order across all leaves. Each child
+must be indirect and give /Limits. The root may omit /Limits. Wherever
+present, /Limits must match the first and last keys found under that node.
+A mismatch makes the resolution Unknown(invalid-in-file).
+Conflicting definitions, missing names, cycles,
 shared nodes and non-page targets leave the resolution unknown. The walk
 allows depth 64 (root zero) and 65,536 nodes and entries combined, including
 legacy entries. Exceeding either bound leaves resolution unknown.
