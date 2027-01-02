@@ -10,6 +10,21 @@ From 1.0 onward a breaking change requires a new major version.
 
 - `RotatePage` and `CropPage` edit page geometry in a separate session.
   `PageEditFailedError` reports a refused or unverified change (#745).
+
+## 1.4.0 (2027-01-02)
+
+A minor release: it adds readers for the document information dictionary
+and the XMP packet, and a comparison of the two, and it changes nothing a
+caller already uses. No time zone is assumed and neither store is chosen
+over the other. The XMP parser refuses document type declarations,
+entities and external references before parsing. The default
+cross-platform pixel comparison fails on the two known damaged JPEG cases
+(#347), as it did for 1.3.0. Pillow's advisory GHSA-rr9w-vmjp-9cg9 still
+has no patched release (#248); pdfacts does not call `ImageMath`. The
+maintainer accepted both for 1.4.0 only.
+
+### Added
+
 - `xmp_metadata` reads bounded XMP packets, including descriptions with
   a shared nonempty subject, legacy `about` attributes and inert
   `adobe-xap-filters` instructions. `compare_metadata` compares nine
