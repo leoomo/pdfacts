@@ -101,7 +101,6 @@ def test_number_tree_depth():
     [
         (b"<< /Kids [4 0 R] >>", {4: b"<< /Nums [0 << /S /D >>] >>"}),
         (b"<< /Kids [<< /Limits [0 0] /Nums [0 << /S /D >>] >>] >>", {}),
-        (b"<< /Limits [0 0] /Nums [0 << /S /D >>] >>", {}),
     ],
 )
 def test_invalid_node_shape(tree, extra):
@@ -114,3 +113,23 @@ def test_wrong_label_type_only_invalidates_its_range():
     )
     assert a.reason is b.reason is p.UnknownReason.INVALID
     assert c == "1"
+
+
+def test_matching_root_leaf_bounds():
+    assert labels(b"<< /Limits [0 0] /Nums [0 << /S /D >>] >>", count=2) == ("1", "2")
+
+
+@pytest.mark.parametrize("bounds", [b"0 2", b"1 2", b"0 3"])
+def test_number_tree_root_bounds(bounds):
+    result = labels(
+        b"<< /Limits [" + bounds + b"] /Kids [4 0 R 5 0 R] >>",
+        count=4,
+        extra={
+            4: b"<< /Limits [0 0] /Nums [0 << /S /D >>] >>",
+            5: b"<< /Limits [2 2] /Nums [2 << /S /a >>] >>",
+        },
+    )
+    if bounds == b"0 2":
+        assert result == ("1", "2", "a", "b")
+    else:
+        assert result.reason is p.UnknownReason.INVALID

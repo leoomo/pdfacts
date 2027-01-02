@@ -5625,10 +5625,10 @@ be compared fact by fact with a tolerance, not by hash.
 
 `page_labels` gives None when the catalog has no /PageLabels. The caller
 chooses any fallback numbering. QPDF reads the number tree in file order.
-Keys must be page indices ascending strictly from zero. The root must
-omit /Limits. Each child must be indirect and must give /Limits matching
-its first and last descendant keys. A cycle, shared
-child, inconsistent /Limits, invalid tree, depth above 64 (root zero) or
+Keys must be page indices ascending strictly from zero. Each child must
+be indirect and give /Limits. The root may omit /Limits. Wherever present,
+/Limits must match the first and last keys found under that node. A cycle,
+shared child, inconsistent /Limits, invalid tree, depth above 64 (root zero) or
 more than 65,536 nodes and entries combined gives Unknown(invalid-in-file) for
 the whole tree.
 

@@ -20271,6 +20271,8 @@ def _number_tree(root, count):
         node, depth, first = stack.pop()
         if first is not None:
             limits = node.get("/Limits")
+            if depth == 0 and limits is None:
+                continue
             if not (
                 isinstance(limits, pikepdf.Array)
                 and len(limits) == 2
@@ -20289,14 +20291,11 @@ def _number_tree(root, count):
             seen.add(node.objgen)
         if depth and not node.is_indirect:
             return "direct page label child"
-        if not depth and "/Limits" in node:
-            return "page label root has /Limits"
         kids = node.get("/Kids")
         nums = node.get("/Nums")
-        if depth:
-            stack.append((node, depth, len(result)))
+        stack.append((node, depth, len(result)))
         if isinstance(kids, pikepdf.Array) and nums is None and len(kids):
-            if len(stack) + len(kids) > remaining + depth:
+            if len(stack) + len(kids) > remaining + depth + 1:
                 return "too many page label nodes"
             stack.extend((kids[i], depth + 1, None) for i in reversed(range(len(kids))))
         elif isinstance(nums, pikepdf.Array) and kids is None and len(nums) and len(nums) % 2 == 0:
