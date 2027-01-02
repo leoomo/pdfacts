@@ -50,6 +50,7 @@ from pdfacts.backends.protocols import (
     ActiveContent,
     AnnotationAppearance,
     AnnotationEntry,
+    AnnotationIdentity,
     AppearanceBinding,
     AppearanceStreamRow,
     Bookmark,
@@ -1425,25 +1426,30 @@ class QpdfDocument:
             _page_warnings(pdf)
             return CatalogTargets(names, opening)
 
-    def check_selection_source(self, plan: Selection) -> None:
+    def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]:
         # Admission is a property of the original file, independent of
         # which objects the writer retains or the reopened copy exposes.
         with self._own_view() as pdf:
             _check_page_write(pdf)
-            _preflight_selection(pdf, self._pages, plan)
+            removed = _preflight_selection(pdf, self._pages, plan)
             _page_warnings(pdf)
+            return removed
 
     def write_selection(self, plan: Selection) -> bytes:
         with self._own_view() as pdf:
-            kept, omitted, annotations, owners = _selection_exclusions(pdf, self._pages, plan)
+            kept, omitted, blocked, owners, _ = _selection_exclusions(pdf, self._pages, plan)
             _select_page_tree(pdf, self._pages, plan)
             _select_navigation(pdf, self._pages, plan)
-            _check_page_references(pdf, kept, omitted | annotations, set(plan.names), owners)
+            _check_page_references(pdf, kept, omitted | blocked, set(plan.names), owners)
             return _save_pages(pdf)
 
-    def check_selection(self, removed: tuple[bytes, ...]) -> None:
+    def check_selection(
+        self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
+    ) -> None:
         with self._own_view() as pdf:
-            _check_page_references(pdf, set(self._pages), set(), set(removed), set())
+            _check_page_references(
+                pdf, set(self._pages), removed_names=set(removed), removed_annotations=annotations
+            )
             _check_page_tree(pdf.Root.Pages, self._pages)
             for i, ref in enumerate(self._pages):
                 page = pdf.get_object(ref)
@@ -20876,26 +20882,101 @@ def _outline_items(root, pages):
     return items
 
 
+class _AnnotationScan:
+    """Bound the additional work of following field names, including shared parents."""
+
+    def __init__(self):
+        self.steps = 1_000_000
+        self.remaining = 8 * 1024 * 1024
+        self.owners = set()
+
+    def identity(self, item, path):
+        if not isinstance(item, pikepdf.Dictionary):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid annotation at {path}")
+        subtype = item.get("/Subtype")
+        if isinstance(subtype, pikepdf.Name):
+            kind = _name_bytes(subtype)
+        elif isinstance(subtype, pikepdf.String):
+            kind = bytes(subtype).removeprefix(b"/")
+        else:
+            kind = None
+        if not kind:
+            raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Subtype")
+        self.remaining -= len(kind)
+        if self.remaining < 0:
+            raise EngineFailure(FailureKind.FORMAT, f"annotation names exceed 8 MiB at {path}")
+        rect = _edit_box(item.get("/Rect"))
+        if rect is None:
+            raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Rect")
+        x, y, u, v = rect
+        ordered = min(x, u), min(y, v), max(x, u), max(y, v)
+        name = self.field_name(item, path) if kind == b"Widget" else None
+        return AnnotationIdentity(kind, ordered, name)
+
+    def field_name(self, widget, path):
+        parts = []
+        seen = set()
+        field = widget
+        for depth in range(257):
+            self.steps -= 1
+            if self.steps < 0:
+                raise EngineFailure(FailureKind.FORMAT, f"excessive /Parent walk at {path}")
+            if not isinstance(field, pikepdf.Dictionary):
+                raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Parent")
+            if field.is_indirect:
+                if field.objgen in seen:
+                    raise EngineFailure(FailureKind.FORMAT, f"cycle in {path}/Parent chain")
+                seen.add(field.objgen)
+                if depth:
+                    self.owners.add(field.objgen)
+            part = field.get("/T")
+            if part is not None:
+                if not isinstance(part, pikepdf.String):
+                    raise EngineFailure(FailureKind.FORMAT, f"invalid field name at {path}")
+                self.remaining -= len(bytes(part))
+                if self.remaining < 0:
+                    raise EngineFailure(
+                        FailureKind.FORMAT, f"annotation names exceed 8 MiB at {path}"
+                    )
+                text = str(part)
+                if "\ufffd" in text:
+                    raise EngineFailure(FailureKind.FORMAT, f"unreadable field name at {path}")
+                parts.append(text)
+            if "/Parent" not in field:
+                return ".".join(part for part in reversed(parts) if part)
+            field = field.Parent
+        raise EngineFailure(FailureKind.FORMAT, f"excessive {path}/Parent depth")
+
+
 def _selection_exclusions(pdf, pages, plan):
     kept = {pages[i] for i in plan.order}
     omitted = set(pages) - kept
-    annotations = set()
-    # Check ownership in both directions. A widget may omit /P
-    # and its /Parent need not list it in a reciprocal /Kids.
-    owners = set()
-    for ref in omitted:
+    blocked = set()
+    scan = _AnnotationScan()
+    identities = set()
+    for i, ref in enumerate(pages):
+        if ref not in omitted:
+            continue
+        path = f"page {i}/Annots"
         array = pdf.get_object(ref).get("/Annots")
-        if isinstance(array, pikepdf.Array):
-            for item in array:
-                if not isinstance(item, pikepdf.Dictionary):
+        if array is None:
+            continue
+        if not isinstance(array, pikepdf.Array):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid {path}")
+        # Direct values can be shared only through a containing indirect
+        # object. The page already owns a direct array. Protect an indirect
+        # array in its own right, even if it has no indirect children.
+        if array.is_indirect:
+            if array.objgen in blocked:
+                continue
+            blocked.add(array.objgen)
+        for slot, item in enumerate(array):
+            if isinstance(item, pikepdf.Dictionary) and item.is_indirect:
+                if item.objgen in blocked:
                     continue
-                if item.is_indirect:
-                    annotations.add(item.objgen)
-                if _subtype_is(item.get("/Subtype"), b"Widget"):
-                    owner = item.get("/Parent")
-                    if isinstance(owner, pikepdf.Dictionary) and owner.is_indirect:
-                        owners.add(owner.objgen)
-    return kept, omitted, annotations, owners
+                blocked.add(item.objgen)
+            identities.add(scan.identity(item, f"{path}[{slot}]"))
+    return kept, omitted, blocked, scan.owners, frozenset(identities)
 
 
 def _preflight_selection(pdf, pages, plan):
@@ -20922,15 +21003,15 @@ def _preflight_selection(pdf, pages, plan):
                 if (target := _bookmark_ref(owner.get(key))) in isolated:
                     allowed.add((ref, key, target))
     _check_page_references(pdf, set(pages), isolated=isolated, allowed=allowed)
-    kept, omitted, annotations, owners = _selection_exclusions(pdf, pages, plan)
-    if annotations or owners:
+    kept, omitted, blocked, owners, identities = _selection_exclusions(pdf, pages, plan)
+    if blocked or owners:
         # A copy of a dictionary has lost its identity. Check every
         # incoming edge on the original objects first, including tree
         # nodes and values whose children will be filtered or rebuilt.
         # Only omitted pages stop descent here. Their own annotations
         # go with them, but no other path may reach those objects or
         # their owners. The projection below checks page targets.
-        _check_page_references(pdf, set(pages), annotations, owners=owners, terminals=omitted)
+        _check_page_references(pdf, set(pages), blocked, owners=owners, terminals=omitted)
     _selection_labels(root, len(pages))
     if plan.names:
         lost = set(plan.names)
@@ -20950,13 +21031,14 @@ def _preflight_selection(pdf, pages, plan):
     _check_page_references(
         pdf,
         kept,
-        omitted | annotations,
+        omitted | blocked,
         set(plan.names),
         owners,
         terminals=kept,
         cleared=set(plan.bookmarks),
         extras=_selection_entries(pdf, pages, plan),
     )
+    return identities
 
 
 def _selection_entries(pdf, pages, plan):
@@ -21103,6 +21185,7 @@ def _check_page_references(
     removed_names=(),
     owners=(),
     *,
+    removed_annotations=(),
     terminals=(),
     isolated=(),
     allowed=(),
@@ -21118,6 +21201,7 @@ def _check_page_references(
     # Terminal objects still have their incoming identities checked.
     # Only descent into their children is suppressed.
     seen = set(terminals)
+    scan = _AnnotationScan() if removed_annotations else None
     owner_path = None
     catalog = pdf.Root.objgen
     roots = iter([("trailer", pdf.trailer)]) if extras is None else extras
@@ -21160,7 +21244,8 @@ def _check_page_references(
                 )
             if obj.objgen in excluded:
                 raise EngineFailure(
-                    FailureKind.FORMAT, f"{path} refers to a removed page or annotation"
+                    FailureKind.FORMAT,
+                    f"{path} refers to a removed page, annotation array or annotation",
                 )
             if obj.objgen in owners and owner_path is None:
                 # Prefer the exact /Kids slot if the walk reaches it.
@@ -21178,6 +21263,11 @@ def _check_page_references(
         stack.append((path, obj, _reference_children(obj, catalog)))
         if isinstance(obj, pikepdf.Array):
             continue
+        if scan is not None and "/Subtype" in obj and "/Rect" in obj:
+            if scan.identity(obj, path) in removed_annotations:
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"{path} matches an annotation on a removed page"
+                )
         if _subtype_is(obj.get("/Type"), b"Page") and obj.objgen not in kept:
             raise EngineFailure(
                 FailureKind.FORMAT, f"{path} refers to a page outside the page tree"

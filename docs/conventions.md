@@ -5856,12 +5856,22 @@ attributes must be local where present. Unsupported entries on discarded
 intermediate nodes or rebuilt navigation trees are refused.
 
 Reordering keeps the pages named in tags and form fields. Deleting a
-page that those objects still need is refused. This includes a widget on
-a deleted page whose parent field remains reachable, even when the field
-does not list that widget in /Kids. The session checks the original
-references to each container before rebuilding it. A name tree or page
-label entry cannot carry a deleted page's widget or its owner into the
-copy, even if the entry would become a direct dictionary.
+page that those objects still need is refused. The session checks the
+original references before rebuilding any container. It refuses a
+retained path to an omitted page's /Annots array (even an empty one),
+any annotation in it or any ancestor of a widget through /Parent.
+A direct entry shares the identity of its slot in the containing object.
+A field need not list the widget in /Kids for this check to apply.
+
+On reopening, the session looks for the omitted annotations throughout
+the graph reachable from the trailer. It compares subtype and rectangle
+with the corners put in order. For a widget it also compares the full
+field name, joining nonempty /T parts from the root with periods. A
+match causes refusal even if two distinct input annotations had the
+same identifying content. Object numbers can change on rewrite.
+Each scan allows 256 parent levels, one million field visits and 8 MiB
+of subtype and field name bytes. An unreadable identity or a cycle in
+the parent chain prevents verification.
 
 `Edited.carried` gives a `PageSelectionReport` for every selection. Its
 `page_map` gives the new index of each input page, or None for a deletion.
