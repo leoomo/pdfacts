@@ -1426,12 +1426,14 @@ class QpdfDocument:
             _page_warnings(pdf)
             return CatalogTargets(names, opening)
 
-    def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]:
+    def check_selection_source(
+        self, plan: Selection, decode: Callable[[bytes], str | None]
+    ) -> frozenset[AnnotationIdentity]:
         # Admission is a property of the original file, independent of
         # which objects the writer retains or the reopened copy exposes.
         with self._own_view() as pdf:
             _check_page_write(pdf)
-            removed = _preflight_selection(pdf, self._pages, plan)
+            removed = _preflight_selection(pdf, self._pages, plan, decode)
             _page_warnings(pdf)
             return removed
 
@@ -1444,11 +1446,18 @@ class QpdfDocument:
             return _save_pages(pdf)
 
     def check_selection(
-        self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
+        self,
+        removed: tuple[bytes, ...],
+        annotations: frozenset[AnnotationIdentity],
+        decode: Callable[[bytes], str | None],
     ) -> None:
         with self._own_view() as pdf:
             _check_page_references(
-                pdf, set(self._pages), removed_names=set(removed), removed_annotations=annotations
+                pdf,
+                set(self._pages),
+                removed_names=set(removed),
+                removed_annotations=annotations,
+                decode=decode,
             )
             _check_page_tree(pdf.Root.Pages, self._pages)
             for i, ref in enumerate(self._pages):
@@ -20885,10 +20894,18 @@ def _outline_items(root, pages):
 class _AnnotationScan:
     """Bound the additional work of following field names, including shared parents."""
 
-    def __init__(self):
+    def __init__(self, decode: Callable[[bytes], str | None] | None = None):
+        # The writer only needs the owner set. Source admission and
+        # reopened verification also require the strict core decoder.
+        self.decode = decode
         self.steps = 1_000_000
         self.remaining = 8 * 1024 * 1024
         self.owners = set()
+
+    def charge(self, size, path):
+        self.remaining -= size
+        if self.remaining < 0:
+            raise EngineFailure(FailureKind.FORMAT, f"annotation names exceed 8 MiB at {path}")
 
     def identity(self, item, path):
         if not isinstance(item, pikepdf.Dictionary):
@@ -20902,19 +20919,19 @@ class _AnnotationScan:
             kind = None
         if not kind:
             raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Subtype")
-        self.remaining -= len(kind)
-        if self.remaining < 0:
-            raise EngineFailure(FailureKind.FORMAT, f"annotation names exceed 8 MiB at {path}")
+        self.charge(len(kind), path)
         rect = _edit_box(item.get("/Rect"))
         if rect is None:
             raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Rect")
         x, y, u, v = rect
         ordered = min(x, u), min(y, v), max(x, u), max(y, v)
-        name = self.field_name(item, path) if kind == b"Widget" else None
-        return AnnotationIdentity(kind, ordered, name)
+        if kind != b"Widget":
+            return (AnnotationIdentity(kind, ordered, None),)
+        return tuple(AnnotationIdentity(kind, ordered, key) for key in self.field_names(item, path))
 
-    def field_name(self, widget, path):
-        parts = []
+    def field_names(self, widget, path):
+        written = []
+        decoded = []
         seen = set()
         field = widget
         for depth in range(257):
@@ -20922,37 +20939,48 @@ class _AnnotationScan:
             if self.steps < 0:
                 raise EngineFailure(FailureKind.FORMAT, f"excessive /Parent walk at {path}")
             if not isinstance(field, pikepdf.Dictionary):
-                raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/Parent")
+                raise EngineFailure(FailureKind.FORMAT, f"invalid field at {path}")
             if field.is_indirect:
                 if field.objgen in seen:
-                    raise EngineFailure(FailureKind.FORMAT, f"cycle in {path}/Parent chain")
+                    raise EngineFailure(FailureKind.FORMAT, f"cycle in field ancestry at {path}")
                 seen.add(field.objgen)
                 if depth:
                     self.owners.add(field.objgen)
             part = field.get("/T")
             if part is not None:
                 if not isinstance(part, pikepdf.String):
-                    raise EngineFailure(FailureKind.FORMAT, f"invalid field name at {path}")
-                self.remaining -= len(bytes(part))
-                if self.remaining < 0:
-                    raise EngineFailure(
-                        FailureKind.FORMAT, f"annotation names exceed 8 MiB at {path}"
-                    )
-                text = str(part)
-                if "\ufffd" in text:
-                    raise EngineFailure(FailureKind.FORMAT, f"unreadable field name at {path}")
-                parts.append(text)
+                    raise EngineFailure(FailureKind.FORMAT, f"invalid {path}/T")
+                raw = bytes(part)
+                self.charge(len(raw), f"{path}/T")
+                if raw:
+                    written.append(raw)
+                if self.decode is not None:
+                    text = self.decode(raw)
+                    if text is None:
+                        raise EngineFailure(
+                            FailureKind.FORMAT, f"unreadable field name at {path}/T"
+                        )
+                    if text:
+                        decoded.append(text)
             if "/Parent" not in field:
-                return ".".join(part for part in reversed(parts) if part)
+                name = b".".join(reversed(written))
+                if self.decode is None:
+                    return (name,)
+                return name, ".".join(reversed(decoded))
+            if len(path) > 8192 - len("/Parent"):
+                raise EngineFailure(
+                    FailureKind.FORMAT, f"field path exceeds its bound at {path[:160]}"
+                )
+            path += "/Parent"
             field = field.Parent
         raise EngineFailure(FailureKind.FORMAT, f"excessive {path}/Parent depth")
 
 
-def _selection_exclusions(pdf, pages, plan):
+def _selection_exclusions(pdf, pages, plan, decode=None):
     kept = {pages[i] for i in plan.order}
     omitted = set(pages) - kept
     blocked = set()
-    scan = _AnnotationScan()
+    scan = _AnnotationScan(decode)
     identities = set()
     for i, ref in enumerate(pages):
         if ref not in omitted:
@@ -20975,11 +21003,13 @@ def _selection_exclusions(pdf, pages, plan):
                 if item.objgen in blocked:
                     continue
                 blocked.add(item.objgen)
-            identities.add(scan.identity(item, f"{path}[{slot}]"))
+            keys = scan.identity(item, f"{path}[{slot}]")
+            if decode is not None:
+                identities.update(keys)
     return kept, omitted, blocked, scan.owners, frozenset(identities)
 
 
-def _preflight_selection(pdf, pages, plan):
+def _preflight_selection(pdf, pages, plan, decode):
     """Bound the untouched graph, then check it against the actual losses."""
     root = pdf.Root
     isolated = set()
@@ -21003,7 +21033,7 @@ def _preflight_selection(pdf, pages, plan):
                 if (target := _bookmark_ref(owner.get(key))) in isolated:
                     allowed.add((ref, key, target))
     _check_page_references(pdf, set(pages), isolated=isolated, allowed=allowed)
-    kept, omitted, blocked, owners, identities = _selection_exclusions(pdf, pages, plan)
+    kept, omitted, blocked, owners, identities = _selection_exclusions(pdf, pages, plan, decode)
     if blocked or owners:
         # A copy of a dictionary has lost its identity. Check every
         # incoming edge on the original objects first, including tree
@@ -21186,6 +21216,7 @@ def _check_page_references(
     owners=(),
     *,
     removed_annotations=(),
+    decode=None,
     terminals=(),
     isolated=(),
     allowed=(),
@@ -21201,7 +21232,7 @@ def _check_page_references(
     # Terminal objects still have their incoming identities checked.
     # Only descent into their children is suppressed.
     seen = set(terminals)
-    scan = _AnnotationScan() if removed_annotations else None
+    scan = _AnnotationScan(decode) if decode is not None else None
     owner_path = None
     catalog = pdf.Root.objgen
     roots = iter([("trailer", pdf.trailer)]) if extras is None else extras
@@ -21263,11 +21294,17 @@ def _check_page_references(
         stack.append((path, obj, _reference_children(obj, catalog)))
         if isinstance(obj, pikepdf.Array):
             continue
-        if scan is not None and "/Subtype" in obj and "/Rect" in obj:
-            if scan.identity(obj, path) in removed_annotations:
-                raise EngineFailure(
-                    FailureKind.FORMAT, f"{path} matches an annotation on a removed page"
-                )
+        if scan is not None and "/Subtype" in obj:
+            if removed_annotations and "/Rect" in obj:
+                if any(key in removed_annotations for key in scan.identity(obj, path)):
+                    raise EngineFailure(
+                        FailureKind.FORMAT, f"{path} matches an annotation on a removed page"
+                    )
+            elif _subtype_is(obj.get("/Subtype"), b"Widget"):
+                # Validate output names even without a rectangle or a
+                # removed annotation to compare against.
+                scan.charge(len(b"Widget"), path)
+                scan.field_names(obj, path)
         if _subtype_is(obj.get("/Type"), b"Page") and obj.objgen not in kept:
             raise EngineFailure(
                 FailureKind.FORMAT, f"{path} refers to a page outside the page tree"

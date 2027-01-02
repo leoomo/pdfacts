@@ -444,7 +444,7 @@ class AnnotationIdentity(NamedTuple):
 
     subtype: bytes
     rect: ExactBox
-    field_name: str | None
+    field_name: bytes | str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,10 +469,15 @@ class PageEditor(Protocol):
     def page_settings(self, index: int) -> PageSettings: ...
     def page_digest(self, plan: Selection | None = None) -> bytes: ...
     def catalog_targets(self) -> CatalogTargets: ...
-    def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]: ...
+    def check_selection_source(
+        self, plan: Selection, decode: Callable[[bytes], str | None]
+    ) -> frozenset[AnnotationIdentity]: ...
     def write_selection(self, plan: Selection) -> bytes: ...
     def check_selection(
-        self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
+        self,
+        removed: tuple[bytes, ...],
+        annotations: frozenset[AnnotationIdentity],
+        decode: Callable[[bytes], str | None],
     ) -> None: ...
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes: ...
 

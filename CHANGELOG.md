@@ -13,7 +13,8 @@ From 1.0 onward a breaking change requires a new major version.
   (#746). Selection checks unsupported references before writing,
   including those in overridden resources and shared outlines.
   It refuses shared annotation arrays and widget ancestors, and
-  checks for matching omitted annotations on reopening.
+  checks for matching omitted annotations on reopening, comparing
+  both raw and strictly decoded widget names.
 - `RotatePage` and `CropPage` edit page geometry in a separate session.
   `PageEditFailedError` reports a refused or unverified change (#745).
 

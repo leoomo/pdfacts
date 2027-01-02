@@ -1090,3 +1090,118 @@ def test_reopen_uses_the_full_name_even_when_the_ancestry_is_flattened():
     )
     with pytest.raises(p.PageEditFailedError, match="/Annots.*matches"):
         edit(data, 0)
+
+
+def named_widget(raw):
+    return b"<< /Subtype /Widget /Rect [20 20 40 40] /FT /Tx /T <" + raw.hex().encode() + b"> >>"
+
+
+def name_pair(removed, kept):
+    return document(
+        annotations={0: b"/Annots [11 0 R]", 1: b"/Annots [12 0 R]"},
+        extra={11: named_widget(kept), 12: named_widget(removed)},
+    )
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (b"t", b"\xfe\xff" + "\x1ben\x1bt".encode("utf-16-be")),
+        (b"t", b"\xff\xfe" + "\x1ben\x1bt".encode("utf-16-le")),
+        (b"t", b"\xef\xbb\xbf\x1ben\x1bt"),
+        (b"\x80", b"\xef\xbb\xbf" + "•".encode()),
+        (b"t", b"t"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_matching_field_names_across_pdf_encodings(first, second, reverse):
+    data = name_pair(second, first) if reverse else name_pair(first, second)
+    with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\].*matches"):
+        edit(data, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        bytes.fromhex(h)
+        for h in (
+            "FEFFD800",
+            "FEFF007400",
+            "FEFF0074D800",
+            "FFFE740000D8",
+            "EFBBBF74FF",
+            "FEFF001BD800001B0074",
+            "FFFE1B0000D81B007400",
+            "EFBBBF1BFF1B74",
+            "FEFF001BFFFD001B0074",
+            "EFBBBF1BEFBFBD1B74",
+            "7F",
+        )
+    ],
+)
+@pytest.mark.parametrize("removed", [True, False])
+def test_malformed_field_name_in_either_graph_names_its_slot(raw, removed):
+    data = name_pair(raw, b"other") if removed else name_pair(b"other", raw)
+    where = r"page 1/Annots\[0\]" if removed else r"trailer/Root/Pages/Kids\[0\]/Annots\[0\]"
+    with pytest.raises(p.PageEditFailedError, match=where + "/T"):
+        edit(data, 0, 2)
+
+
+def test_invalid_ancestor_name_is_rejected_before_writing(monkeypatch):
+    data = document(
+        annotations={
+            1: b"/Annots [<< /Subtype /Widget /Rect [20 20 40 40] /T (t) /Parent 9 0 R >>]"
+        },
+        extra={9: b"<< /T <FEFF0074D800> >>"},
+    )
+
+    def unexpected_write(*args):
+        pytest.fail("the writer received an invalid ancestor name")
+
+    monkeypatch.setattr(QpdfDocument, "write_selection", unexpected_write)
+    with pytest.raises(p.PageEditFailedError, match=r"page 1/Annots\[0\]/Parent/T"):
+        edit(data, 0)
+
+
+def test_language_escape_cannot_hide_a_reintroduced_widget_in_info(monkeypatch):
+    source = document(
+        annotations={1: b"/Annots [9 0 R]"},
+        extra={9: named_widget(bytes.fromhex("FEFF001B0065006E001B0074"))},
+    )
+    changed = document(1, inherited=(), extra={21: named_widget(b"t")})
+    changed = changed.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Info << /Extra 21 0 R >> >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="trailer/Info/Extra.*matches"):
+        edit(source, 0)
+
+
+@pytest.mark.parametrize(
+    "a,b", [(b"t", b"T"), (b"\xef\xbb\xbf" + "é".encode(), b"\xef\xbb\xbf" + "e\u0301".encode())]
+)
+def test_field_names_are_not_case_folded_or_normalized(a, b):
+    assert edit(name_pair(a, b), 0, 2).page_count == 2
+
+
+def test_matching_raw_full_name_also_refuses():
+    # The child has its own BOM. In a single string after a period the
+    # same bytes have no initial BOM and read as PDFDocEncoding.
+    raw = bytes.fromhex("FEFF0074")
+    data = document(
+        annotations={0: b"/Annots [11 0 R]", 1: b"/Annots [12 0 R]"},
+        extra={
+            11: named_widget(b"one." + raw),
+            12: b"<< /Subtype /Widget /Rect [20 20 40 40] /T <FEFF0074> /Parent 13 0 R >>",
+            13: b"<< /T (one) >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\].*matches"):
+        edit(data, 0)
+
+
+def test_unreadable_output_name_even_when_the_omitted_page_had_no_annotation():
+    data = document(
+        annotations={0: b"/Annots [11 0 R]"},
+        extra={11: named_widget(bytes.fromhex("FEFF007400"))},
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"trailer/Root/Pages/Kids\[0\]/Annots\[0\]/T"):
+        edit(data, 0, 2)
