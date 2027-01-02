@@ -188,7 +188,7 @@ def _parse(packet):
     text = _xml_text(packet)
     if "\x00" in text or re.search(
         r"(?i:<!\s*(?:DOCTYPE|ENTITY)|<\s*(?:[^<>\s:]+:)?include\b)"
-        r"|<\?(?!(?:xml|xpacket)(?:\s|\?))",
+        r"|<\?(?!(?:xml|xpacket|adobe-xap-filters)(?:[ \t\r\n]|\?>))",
         text,
     ):
         raise ValueError("forbidden declaration or external reference in XMP")
@@ -279,6 +279,8 @@ def _descriptions(root):
         # Distinct XML attributes can denote the very same RDF term.
         about = None
         for name, value in node.attrib.items():
+            if name == "about":
+                continue
             if not name.startswith("{"):
                 raise ValueError("unqualified attribute on RDF description")
             iri = _iri(name)
@@ -288,6 +290,12 @@ def _descriptions(root):
                 about = value
             elif name == _BASE or iri in _UNSUPPORTED:
                 raise ValueError("ambiguous RDF document subject")
+        # Legacy XMP permits a bare about alongside an agreeing rdf:about.
+        legacy = node.get("about")
+        if legacy is not None:
+            if about is not None and about != legacy:
+                raise ValueError("conflicting RDF subject attributes")
+            about = legacy
         if about is None and len(root) != 1:
             raise ValueError("unidentified subject among multiple RDF descriptions")
         if about:

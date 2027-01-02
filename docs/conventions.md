@@ -5734,23 +5734,27 @@ The packet retains the exact decoded bytes. XML is read as UTF-8 or
 BOM-marked UTF-16. Before parsing, an encoding declaration must agree
 with the bytes, including any stated UTF-16 byte order. Unsupported
 encodings, NUL, DOCTYPE, entity declarations, include tags and processing
-instructions other than the exact targets xml and xpacket are rejected.
-This conservative check also applies inside comments. The XML parser
-allows 64 nested elements including the root. Unsafe, malformed or deeper
-packets give invalid-in-file. No reference is followed.
+instructions with targets other than `xml`, `xpacket` and
+`adobe-xap-filters` are rejected. Targets match exactly, including case.
+The reader ignores `adobe-xap-filters` instructions. The preflight check
+also applies inside comments. The XML parser allows 64 nested elements
+including the root. Unsafe, malformed or deeper packets give
+invalid-in-file. No reference is followed.
 
 Read one RDF graph, either bare or directly inside an XMP xmpmeta
 wrapper. Only its direct Description children supply document properties.
 Nested descriptions do not contribute. A single Description may omit
-rdf:about. Otherwise each must give an empty rdf:about. Ambiguous
-subjects, including explicit XML bases on the wrapper, graph or
-description, make the packet unknown. Unqualified attributes on a direct
-Description, including about and ID, also make the packet unknown even
-alongside an empty rdf:about.
+rdf:about. Otherwise each must give an empty rdf:about. The legacy
+unqualified `about` has the same meaning. Both forms may appear together
+only if their values agree. Conflicting forms, any other unqualified
+attribute on a direct Description (including ID or nodeID), or an
+ambiguous subject give Unknown(invalid-in-file) for the packet. This
+includes explicit XML bases on the wrapper, graph or description.
 
 RDF names and properties are identified by the full IRI formed by
 concatenating namespace and local name. Different splits of the same
-IRI denote the same term. A repeated rdf:about invalidates the packet.
+IRI denote the same term. Two qualified rdf:about attributes invalidate
+the packet even if their values agree.
 Conflicting values of a mapped property make that property unknown.
 The reader skips unmapped child elements without checking whether they
 are legal RDF predicates. For example, an `rdf:about` child cannot name
