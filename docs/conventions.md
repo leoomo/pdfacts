@@ -5825,6 +5825,15 @@ may change. PDFium checks rotation and the visible intersection, and reads
 local crop boxes before intersection. Box comparisons between engines
 allow 0.001 user units per coordinate.
 
+Before relying on inheritance on input or output, the session checks
+the page tree. The root must have no /Parent. Each child must be an
+indirect object listed once, with a /Parent pointing back to its actual
+owner. The leaves must match the engine's pages in order. The check
+allows one million child entries and intermediate nodes to depth 256.
+Crop containment uses the exact decimal coordinates sent to the writer
+and the exact media bounds read by QPDF. Both are checked again on
+reopening. The engine comparison tolerance never expands the media box.
+
 A graph digest checks every page's effective resources and other entries,
 including content streams, annotations and print boxes. It excludes the
 parent pointer and the three geometry keys checked separately. It compares

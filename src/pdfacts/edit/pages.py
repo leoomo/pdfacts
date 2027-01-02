@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from decimal import Decimal
 
 from pdfacts.backends.protocols import PageSettings
 from pdfacts.core.document import BOX_TOLERANCE, Document, _open
@@ -53,6 +54,8 @@ class CropPage:
 
 
 def _settings(doc: Document) -> list[PageSettings]:
+    with doc._access() as access:
+        access.check_page_tree()
     result = []
     for i, page in enumerate(doc.pages):
         if isinstance(page.ref.object_number, Unknown):
@@ -67,7 +70,8 @@ def _settings(doc: Document) -> list[PageSettings]:
                     crop is None
                     or state.crop is None
                     or any(
-                        abs(a - b) > BOX_TOLERANCE for a, b in zip(crop, state.crop, strict=True)
+                        abs(a - float(b)) > BOX_TOLERANCE
+                        for a, b in zip(crop, state.crop, strict=True)
                     )
                 ):
                     raise PageEditFailedError(detail=f"cannot confirm /CropBox on page {i}")
@@ -107,21 +111,24 @@ def _geometry(
                 if i in crops:
                     raise PageEditFailedError(detail=f"conflicting crops on page {i}")
                 box = op.box
-                media = Rect(*page.media)
+                # Compare the exact decimals sent to the writer. PDFium's
+                # coordinate tolerance applies only between engines.
+                crop = tuple(Decimal(str(v)) for v in (box.x0, box.y0, box.x1, box.y1))
+                x0, y0, x1, y1 = page.media
                 if not (
-                    media.x0 <= box.x0
-                    and box.x1 <= media.x1
-                    and media.y0 <= box.y0
-                    and box.y1 <= media.y1
+                    min(x0, x1) <= crop[0] < crop[2] <= max(x0, x1)
+                    and min(y0, y1) <= crop[1] < crop[3] <= max(y0, y1)
                 ):
                     raise PageEditFailedError(detail=f"crop outside /MediaBox on page {i}")
-                crops[i] = (box.x0, box.y0, box.x1, box.y1)
+                crops[i] = crop
                 expected[i] = replace(page, crop=crops[i], local_crop=True)
         with source._access() as access:
             proof = access.page_digest()
             written = access.write_geometry({i: expected[i].rotation for i in turns}, crops.copy())
     deadline()
     with _open(written, None, limits, deadline) as result:
+        # Equality includes the exact media and crop numbers for every page,
+        # so the containment proved above must still hold after serialization.
         if result.page_count != count or _settings(result) != expected:
             raise PageEditFailedError(detail="written pages differ from expected geometry")
         with result._access() as access:
