@@ -1196,3 +1196,12 @@ def test_matching_raw_full_name_also_refuses():
     )
     with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\].*matches"):
         edit(data, 0)
+
+
+def test_unreadable_output_name_even_when_the_omitted_page_had_no_annotation():
+    data = document(
+        annotations={0: b"/Annots [11 0 R]"},
+        extra={11: named_widget(bytes.fromhex("FEFF007400"))},
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"trailer/Root/Pages/Kids\[0\]/Annots\[0\]/T"):
+        edit(data, 0, 2)

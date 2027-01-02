@@ -5866,9 +5866,13 @@ A field need not list the widget in /Kids for this check to apply.
 On reopening, the session looks for the omitted annotations throughout
 the graph reachable from the trailer. It compares subtype and rectangle
 with the corners put in order. For a widget it also compares the full
-field name, joining nonempty /T parts from the root with periods. A
-match causes refusal even if two distinct input annotations had the
-same identifying content. Object numbers can change on rewrite.
+field name in two forms, raw bytes and decoded text. Each joins the
+nonempty /T parts from the root with periods. The session validates
+each entire string before removing Unicode language escapes. Invalid
+encodings and replacement characters prevent verification. There is
+no case folding or normalization. With matching subtype and rectangle,
+either form of the name suffices to refuse the result, even for two
+distinct widgets. Object numbers can change on rewrite.
 Each scan allows 256 parent levels, one million field visits and 8 MiB
 of subtype and field name bytes. An unreadable identity or a cycle in
 the parent chain prevents verification.

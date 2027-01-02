@@ -92,6 +92,7 @@ from pdfacts.core.errors import (
 from pdfacts.core.geometry import Matrix, PageGeometry, Rect
 from pdfacts.core.limits import Limits
 from pdfacts.core.refs import PageRef
+from pdfacts.core.strings import strict_text_string
 from pdfacts.core.values import Unknown, UnknownReason
 
 HEADER = b"%PDF-"
@@ -341,7 +342,9 @@ class FeatureAccess:
         return _qpdf_call(self._page_editor().catalog_targets)
 
     def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]:
-        return _qpdf_call(lambda: self._page_editor().check_selection_source(plan))
+        return _qpdf_call(
+            lambda: self._page_editor().check_selection_source(plan, strict_text_string)
+        )
 
     def write_selection(self, plan: Selection) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_selection(plan))
@@ -349,7 +352,9 @@ class FeatureAccess:
     def check_selection(
         self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
     ) -> None:
-        _qpdf_call(lambda: self._page_editor().check_selection(removed, annotations))
+        _qpdf_call(
+            lambda: self._page_editor().check_selection(removed, annotations, strict_text_string)
+        )
 
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_geometry(rotations, crops))
