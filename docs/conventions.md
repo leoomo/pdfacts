@@ -5748,9 +5748,13 @@ description, make the packet unknown. Unqualified attributes on a direct
 Description, including about and ID, also make the packet unknown even
 alongside an empty rdf:about.
 
-Properties use namespace URIs on RDF Description elements. Dublin Core
-title and description take the x-default Alt text. Creator takes the Seq
-in order. Attribute forms supply a single text or one creator. PDF
+RDF names and properties are identified by the full IRI formed by
+concatenating namespace and local name. Different splits of the same
+IRI denote the same term. A repeated rdf:about invalidates the packet.
+Conflicting values of a mapped property make that property unknown.
+
+Dublin Core title and description take the x-default Alt text. Creator
+takes the Seq in order. Attribute forms supply a single text or one creator. PDF
 Keywords, Producer and Trapped and XMP CreatorTool, CreateDate, ModifyDate
 and MetadataDate take simple values. Empty literals remain empty.
 Language is inherited from xml:lang until overridden or reset by an empty

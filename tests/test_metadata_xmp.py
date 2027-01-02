@@ -383,3 +383,80 @@ def test_differing_invalid_dates_do_not_select_a_spelling():
     assert value.create_date.reason is p.UnknownReason.INVALID
     assert not hasattr(value.create_date, "written")
     assert value.modify_date.written == b"bad1"
+
+
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+PDF = "http://ns.adobe.com/pdf/1.3/"
+
+
+@pytest.mark.parametrize(
+    "term,cut",
+    [(name, i) for name in ("about", "ID", "nodeID") for i in range(1, len(name))],
+)
+@pytest.mark.parametrize("explicit", ["", 'r:about=""'])
+def test_split_subject_cannot_hide_behind_anonymous_or_document_subject(term, cut, explicit):
+    attrs = f'xmlns:q="{RDF}{term[:cut]}" q:{term[cut:]}="urn:other" {explicit} p:Producer="Y"'
+    value = xmp(packet(attrs=attrs))
+    assert isinstance(value, p.Unknown) and value.reason is p.UnknownReason.INVALID
+    pairs = p.compare_metadata(read(b"/Producer (Y)"), value)
+    assert isinstance(next(c.equal for c in pairs if c.field == "producer"), p.Unknown)
+
+
+def test_same_subject_attribute_cannot_appear_twice():
+    attrs = f'xmlns:q="{RDF}a" q:bout="" r:about="" p:Producer="Y"'
+    assert xmp(packet(attrs=attrs)).reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize("form", ["attribute", "element"])
+@pytest.mark.parametrize("text", ["X", "Y"])
+def test_split_producer_compares_by_iri(form, text):
+    attrs = f'xmlns:q="{PDF}P" r:about="" p:Producer="Y" p:Keywords="kept"'
+    body = ""
+    if form == "attribute":
+        attrs += f' q:roducer="{text}"'
+    else:
+        body = f"<q:roducer>{text}</q:roducer>"
+    value = xmp(packet(body, attrs))
+    assert value.keywords == "kept"
+    pairs = p.compare_metadata(read(b"/Producer (Y)"), value)
+    equal = next(c.equal for c in pairs if c.field == "producer")
+    if text == "X":
+        assert value.producer.reason is p.UnknownReason.INVALID
+        assert isinstance(equal, p.Unknown)
+    else:
+        assert value.producer == "Y" and equal is True
+
+
+def test_unrelated_extension_iris_remain_unrelated():
+    raw = packet("<q:roducer>X</q:roducer>", 'xmlns:q="urn:other:P" q:bout="other" p:Producer="Y"')
+    assert xmp(raw).producer == "Y"
+
+
+@pytest.mark.parametrize("tag", ["RDF", "Description", "Alt", "Seq", "li"])
+def test_split_rdf_syntax(tag):
+    body = """<d:title><r:Alt><r:li xml:lang="x-default">One</r:li></r:Alt></d:title>
+        <d:creator><r:Seq><r:li>A</r:li></r:Seq></d:creator>"""
+    xml = packet(body).decode().replace("r:" + tag, "q:" + tag[1:])
+    xml = xml.replace("xmlns:r=", f'xmlns:q="{RDF}{tag[0]}" xmlns:r=')
+    value = xmp(xml.encode())
+    assert value.title == "One" and value.creators == ("A",)
+
+
+def test_split_mapped_names_and_empty_subject():
+    bases = {"d": "http://purl.org/dc/elements/1.1/", "p": PDF, "x": "http://ns.adobe.com/xap/1.0/"}
+    attrs = [f'xmlns:q="{RDF}ab" q:out=""']
+    for i, (name, value) in enumerate(PROPS.items()):
+        prefix, local = name.split(":")
+        attrs.append(f'xmlns:n{i}="{bases[prefix]}{local[0]}" n{i}:{local[1:]}="{value}"')
+    result = xmp(packet(attrs=" ".join(attrs)))
+    assert result.title == "Title" and result.creators == ("A",) and result.description == "Subject"
+    assert result.keywords == "k" and result.producer == "P" and result.trapped == "True"
+    assert result.creator_tool == "T"
+    assert result.create_date.written == b"2027-01-02T09:00:00+01:00"
+    assert result.modify_date.written == b"2027-01-02T08:00:00Z"
+    assert result.metadata_date.written == b"2027-01-02"
+
+
+def test_longer_iri_with_same_start_is_not_a_subject_attribute():
+    value = xmp(packet(attrs=f'xmlns:q="{RDF}about" q:Extra="unrelated" p:Producer="Y"'))
+    assert value.producer == "Y"
