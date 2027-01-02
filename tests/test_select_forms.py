@@ -834,3 +834,179 @@ def test_reduced_branch_keeps_inherited_flags_type_and_value():
             2,
         )
         assert p.widgets(doc, 0)[0].field == field
+
+
+@pytest.mark.parametrize("kind", [b"/ResetForm", b"/SubmitForm /F (x)"])
+@pytest.mark.parametrize("name", [b"(gone)", b"<FEFFD800>", b"123", b"(stay)"])
+def test_field_target_must_be_the_actual_retained_dictionary(monkeypatch, kind, name):
+    data = action_form(
+        b"<< /S " + kind + b" /Fields [21 0 R] >>",
+        extra={21: b"<< /Subtype /Other /T " + name + b" >>"},
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\]"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("kind", [b"/ResetForm", b"/SubmitForm /F (x)"])
+def test_field_target_reference_to_a_real_survivor(kind):
+    data = action_form(b"<< /S " + kind + b" /Fields [11 0 R] >>")
+    assert edit(data, 0).carried.removed_fields == ("gone",)
+
+
+def test_field_target_alias_is_stricter_than_an_earlier_hide_target():
+    data = action_form(
+        b"<< /S /Hide /T 20 0 R /Next << /S /ResetForm /Fields 20 0 R >> >>",
+        catalog=b"/Alias 20 0 R",
+        extra={20: b"[21 0 R]", 21: b"<< /Subtype /Text /T (stay) /Rect [20 20 40 40] >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Next/Fields\[0\]"):
+        edit(data, 0)
+
+
+def test_hide_can_still_target_an_ordinary_annotation():
+    data = form(
+        b"9 0 R 11 0 R",
+        {0: b"11 0 R 21 0 R", 1: b"9 0 R"},
+        {
+            9: widget(1, b"/FT /Tx /T (gone)"),
+            11: widget(0, b"/FT /Tx /T (stay) /AA << /U << /S /Hide /T [21 0 R] >> >>"),
+            21: b"<< /Subtype /Text /T (gone) /Rect [60 20 80 40] >>",
+        },
+    )
+    assert edit(data, 0).carried.removed_fields == ("gone",)
+
+
+def test_field_target_needs_strict_ancestry_at_the_operand():
+    data = action_form(
+        b"<< /S /ResetForm /Fields [21 0 R] >>",
+        extra={
+            21: b"<< /Subtype /Other /T (b) /Parent 22 0 R >>",
+            22: b"<< /T <FEFFD800> /Kids [21 0 R] >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\]/Parent/T"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("name", [b"(gone)", b"(other)", b"<FEFFD800>"])
+def test_reopened_field_target_needs_a_proved_identity(monkeypatch, name):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/AcroForm << /Fields [] >> /OpenAction << /S /ResetForm /Fields 20 0 R >>",
+        extra={20: b"[21 0 R]", 21: b"<< /Subtype /Other /T " + name + b" >>"},
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"/OpenAction/Fields\[0\]"):
+        edit(merged(), 0)
+
+
+def named_branch(*, catalog=b"", extra=None, action=b""):
+    return form(
+        b"9 0 R",
+        {0: b"11 0 R", 1: b"10 0 R"},
+        {
+            9: b"<< /FT /Tx /T (a) /Kids [10 0 R 11 0 R] >>",
+            10: widget(1, b"/Parent 9 0 R /T (b)"),
+            11: widget(0, b"/Parent 9 0 R /T (c) " + action),
+            **(extra or {}),
+        },
+        catalog=catalog,
+    )
+
+
+@pytest.mark.parametrize("parent", [b"", b"/Parent 23 0 R", b"/Parent 22 0 R"])
+@pytest.mark.parametrize("substitute", [False, True])
+@pytest.mark.parametrize("kids", [b"[21 0 R]", b"24 0 R"])
+def test_named_field_kids_require_the_exact_owner(monkeypatch, parent, substitute, kids):
+    extra = {
+        21: b"<< /Subtype /Other /T (b) " + parent + b" >>",
+        22: b"<< /T (a) /FT /Tx /Kids " + kids + b" >>",
+        23: b"<< /T (x) /FT /Tx >>",
+        24: b"[21 0 R]",
+    }
+    if substitute:
+        data = named_branch()
+        changed = document(
+            1,
+            inherited=(),
+            catalog=b"/AcroForm << /Fields [9 0 R] >>",
+            annotations={0: b"/Annots [11 0 R]"},
+            extra={
+                9: b"<< /FT /Tx /T (a) /Kids [11 0 R] >>",
+                11: widget(0, b"/Parent 9 0 R /T (c)"),
+                **extra,
+            },
+        )
+        changed = changed.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Info << /Extra 22 0 R >> >>")
+        monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+        path = "trailer/Info/Extra"
+    else:
+        data = named_branch(catalog=b"/Other 22 0 R", extra=extra)
+        path = "trailer/Root/Other"
+    with pytest.raises(p.PageEditFailedError, match=path + r"/Kids\[0\]"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("kids", [b"[21 0 R]", b"24 0 R"])
+def test_an_earlier_owner_cannot_prove_another_owners_kid(kids):
+    # The first owner and child are reciprocal. Only the second edge lies.
+    data = named_branch(
+        catalog=b"/Others [23 0 R 22 0 R]",
+        extra={
+            21: b"<< /Subtype /Other /T (b) /Parent 23 0 R >>",
+            22: b"<< /T (a) /FT /Tx /Kids " + kids + b" >>",
+            23: b"<< /T (x) /FT /Tx /Kids " + kids + b" >>",
+            24: b"[21 0 R]",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Others\[1\]/Kids\[0\]/Parent"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("targets", [b"[(b)]", b"[(a) (a.c)]", b"[9 0 R 11 0 R]"])
+def test_only_full_action_names_match_a_removed_field(targets):
+    data = named_branch(action=b"/AA << /U << /S /ResetForm /Fields " + targets + b" >> >>")
+    assert edit(data, 0).carried.removed_fields == ("a.b",)
+
+
+@pytest.mark.parametrize("kind", [b"/ResetForm", b"/SubmitForm"])
+def test_field_shaped_f_operand_cannot_hide_behind_its_subtype(kind):
+    data = action_form(
+        b"<< /S " + kind + b" /F 21 0 R >>",
+        extra={21: b"<< /Subtype /Other /T (gone) >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/F"):
+        edit(data, 0)
+
+
+def test_submitform_file_specification_does_not_name_a_field():
+    data = action_form(
+        b"<< /S /SubmitForm /F 21 0 R /Fields [11 0 R] >>",
+        extra={21: b"<< /Type /Filespec /F (gone) >>"},
+    )
+    assert edit(data, 0).carried.removed_fields == ("gone",)
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+def test_well_typed_copy_cannot_prove_membership_in_the_field_tree(monkeypatch, substitute):
+    copy = b"<< /Subtype /Other /FT /Tx /T (stay) >>"
+    action = b"<< /S /ResetForm /Fields [21 0 R] >>"
+    if substitute:
+        data = action_form(b"<< /S /ResetForm /Fields [11 0 R] >>")
+        changed = document(
+            1,
+            inherited=(),
+            catalog=b"/AcroForm << /Fields [11 0 R] >>",
+            annotations={0: b"/Annots [11 0 R]"},
+            extra={
+                11: widget(0, b"/FT /Tx /T (stay) /AA << /U " + action + b" >>"),
+                21: copy,
+            },
+        )
+        monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    else:
+        data = action_form(action, extra={21: copy})
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\].*not a retained field"):
+        edit(data, 0)
