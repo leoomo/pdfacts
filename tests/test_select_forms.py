@@ -532,3 +532,35 @@ def test_saved_form_facts_must_match_the_projection(monkeypatch, change, path):
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
     with pytest.raises(p.PageEditFailedError, match=path):
         edit(split(), 0)
+
+
+@pytest.mark.parametrize("target", [9, 10])
+@pytest.mark.parametrize("annots", [b"[10 0 R 12 0 R]", b"15 0 R"])
+def test_discarded_link_is_not_an_authorised_form_slot(target, annots):
+    data = document(
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        annotations={1: b"/Annots " + annots},
+        extra={
+            9: b"<< /FT /Tx /T (gone) /Kids [10 0 R] >>",
+            10: widget(1, b"/Parent 9 0 R"),
+            12: b"<< /Subtype /Link /Rect [20 20 40 40] /A << /S /ResetForm /Fields [%d 0 R] >> >>"
+            % target,
+            15: b"[10 0 R 12 0 R]",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/A/Fields\[0\]"):
+        edit(data, 0)
+
+
+def test_indirect_annotation_array_can_lose_its_own_widget():
+    data = document(
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        annotations={1: b"/Annots 15 0 R"},
+        extra={9: widget(1, b"/FT /Tx /T (gone)"), 15: b"[9 0 R]"},
+    )
+    assert edit(data, 0).carried.removed_widgets == ((ref(1, 0, 9), "gone"),)
+
+
+def test_malformed_additional_action_cannot_hide_a_script():
+    with pytest.raises(p.PageEditFailedError, match="/AA/JS"):
+        edit(merged(tail=b"/AA " + SCRIPT), 0)

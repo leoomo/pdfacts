@@ -21136,7 +21136,7 @@ def _selection_forms(pdf, slots, scan):
     )
 
 
-def _form_edges(pdf, forms):
+def _form_edges(pdf, pages, forms):
     """Only these incoming edges may reach a deletion or a rewritten array.
 
     A direct array is identified by its slot in the nearest indirect
@@ -21166,6 +21166,28 @@ def _form_edges(pdf, forms):
             edges.setdefault(ref, set()).add((*location, f"[{i}]"))
             if cut.owner in removed:
                 edges.setdefault(cut.owner, set()).add((ref, "/Parent"))
+    # The discarded page itself may refer to a deleted widget through
+    # its exact /Annots slot. Check other edges even on that page, e.g.
+    # a ResetForm action on a link that is also being discarded.
+    holders = {}
+    for page, slot, ref, _ in forms.widgets:
+        if page not in holders:
+            location = (pages[page], "/Annots")
+            array = pdf.get_object(pages[page]).Annots
+            if array.is_indirect:
+                if array.objgen in edges:
+                    (owner,) = edges[array.objgen]
+                    key = owner[-1]
+                    other = "/AcroForm" + key if key in ("/CO", "/Fields") else key
+                    raise EngineFailure(
+                        FailureKind.FORMAT, f"page {page}/Annots shared with {other}"
+                    )
+                edges[array.objgen] = {location}
+                location = (array.objgen,)
+            holders[page] = location
+        if ref not in edges:
+            raise EngineFailure(FailureKind.FORMAT, f"unproved page {page}/Annots[{slot}]")
+        edges[ref].add((*holders[page], f"[{slot}]"))
     return edges
 
 
@@ -21275,19 +21297,19 @@ def _preflight_selection(pdf, pages, plan, decode):
         names = root.get("/Names")
         if isinstance(names, pikepdf.Dictionary) and "/JavaScript" in names:
             raise EngineFailure(FailureKind.FORMAT, "removed field with /Names/JavaScript")
-        _check_page_references(pdf, set(pages), refuse_scripts=True)
-    if blocked or owners:
-        # Check each incoming edge on the untouched graph. Only proven
-        # tree and calculation slots may lead to a removed form object.
-        edges = _form_edges(pdf, forms)
+    if forms.cuts:
         _check_page_references(
             pdf,
             set(pages),
-            blocked - {ref for _, _, ref, _ in forms.widgets if ref in edges},
-            owners=owners,
-            terminals=omitted,
-            form_edges=edges,
+            form_edges=_form_edges(pdf, pages, forms),
+            refuse_scripts=bool(forms.removed),
         )
+    if blocked or owners:
+        # Only the widgets proved above may also occur in the field tree.
+        protected = blocked
+        if forms.cuts:
+            protected = blocked - {ref for _, _, ref, _ in forms.widgets}
+        _check_page_references(pdf, set(pages), protected, owners=owners, terminals=omitted)
         blocked.update(ref for ref, _, _ in forms.removed)
         _project_forms(pdf, forms)
     _selection_labels(root, len(pages))
@@ -21579,7 +21601,9 @@ def _check_page_references(
         stack.append((path, obj, _reference_children(obj, catalog), location, child_role))
         if isinstance(obj, pikepdf.Array):
             continue
-        if child_role == "action" and ("/JS" in obj or _subtype_is(obj.get("/S"), b"JavaScript")):
+        if child_role in ("action", "additional") and (
+            "/JS" in obj or _subtype_is(obj.get("/S"), b"JavaScript")
+        ):
             key = "/JS" if "/JS" in obj else "/S"
             raise EngineFailure(FailureKind.FORMAT, f"removed field with JavaScript at {path}{key}")
         # Widget names are checked once, in the annotation scan below.
