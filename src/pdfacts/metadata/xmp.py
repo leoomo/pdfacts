@@ -272,6 +272,7 @@ def _descriptions(root):
         language = root.get(_LANG, language)
     if _iri(root.tag) != _R + "RDF" or _mixed(root) or _BASE in root.attrib:
         raise ValueError("expected a document RDF graph")
+    subject = None
     for node in root:
         if _iri(node.tag) != _R + "Description" or _mixed(node):
             raise ValueError("unsupported RDF subject")
@@ -298,8 +299,10 @@ def _descriptions(root):
             about = legacy
         if about is None and len(root) != 1:
             raise ValueError("unidentified subject among multiple RDF descriptions")
-        if about:
-            raise ValueError("ambiguous RDF document subject")
+        if subject is None:
+            subject = about
+        elif about != subject:
+            raise ValueError("different subjects across RDF descriptions")
         yield node, node.get(_LANG, language)
 
 

@@ -274,6 +274,59 @@ def test_ambiguous_subjects_are_not_combined(subject):
     assert xmp(data).reason is p.UnknownReason.INVALID
 
 
+UUID = "uuid:11111111-2222-4333-8444-555555555555"
+OTHER_UUID = "uuid:11111111-2222-4333-8444-555555555556"
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize("attribute", ["r:about", "about"])
+def test_four_descriptions_share_one_document_subject(wrapper, attribute):
+    raw = packet(attrs=f'r:about="{UUID}" d:title="Title"').replace(
+        b"</r:RDF>",
+        f"""<r:Description {attribute}="{UUID}" p:Producer="Producer"/>
+        <r:Description r:about="{UUID}" p:Keywords="Keywords"/>
+        <r:Description {attribute}="{UUID}" x:CreatorTool="Tool"/></r:RDF>""".encode(),
+    )
+    if wrapper:
+        raw = b'<w:xmpmeta xmlns:w="adobe:ns:meta/">' + raw + b"</w:xmpmeta>"
+    value = xmp(raw)
+    assert (value.title, value.producer, value.keywords, value.creator_tool) == (
+        "Title",
+        "Producer",
+        "Keywords",
+        "Tool",
+    )
+
+
+@pytest.mark.parametrize(
+    "subject", [f'r:about="{UUID}"', f'about="{UUID}"', f'r:about="{UUID}" about="{UUID}"']
+)
+def test_single_named_document(subject):
+    assert xmp(packet(attrs=f'{subject} p:Producer="Y"')).producer == "Y"
+
+
+@pytest.mark.parametrize("other", [f'r:about="{OTHER_UUID}"', 'r:about=""', 'about=""', ""])
+@pytest.mark.parametrize("first", [True, False])
+def test_subject_must_agree_across_all_descriptions(other, first):
+    a, b = f'r:about="{UUID}"', other
+    if not first:
+        a, b = b, a
+    data = packet(attrs=f'{a} p:Producer="Y"').replace(
+        b"</r:RDF>", f'<r:Description {b} p:Keywords="K"/></r:RDF>'.encode()
+    )
+    value = xmp(data)
+    assert isinstance(value, p.Unknown) and value.reason is p.UnknownReason.INVALID
+
+
+def test_named_subject_conflict_is_checked_after_the_second_description():
+    data = packet(attrs=f'r:about="{UUID}" p:Producer="Y"').replace(
+        b"</r:RDF>",
+        f"""<r:Description about="{UUID}"/>
+        <r:Description r:about="{OTHER_UUID}"/></r:RDF>""".encode(),
+    )
+    assert xmp(data).reason is p.UnknownReason.INVALID
+
+
 def test_same_document_conflict_stays_local():
     data = packet(attrs='r:about="" p:Producer="Top"').replace(
         b"</r:RDF>", b'<r:Description r:about="" p:Producer="Other" p:Keywords="ok"/></r:RDF>'
@@ -330,7 +383,6 @@ def test_lone_legacy_about_is_the_document():
 @pytest.mark.parametrize(
     "attribute",
     [
-        'about="urn:other"',
         'about="" ID="other"',
         'about="" nodeID="other"',
         'about="" other="Y"',
@@ -349,9 +401,9 @@ def test_ambiguous_or_unsupported_subject_attributes(attribute, explicit):
     assert isinstance(next(c.equal for c in pairs if c.field == "producer"), p.Unknown)
 
 
-@pytest.mark.parametrize("legacy", ["", "urn:other"])
-def test_legacy_about_cannot_override_a_named_subject(legacy):
-    attrs = f'r:about="urn:other" about="{legacy}" p:Producer="Y"'
+@pytest.mark.parametrize("qualified,legacy", [(UUID, ""), ("", UUID), (UUID, OTHER_UUID)])
+def test_legacy_about_cannot_override_a_named_subject(qualified, legacy):
+    attrs = f'r:about="{qualified}" about="{legacy}" p:Producer="Y"'
     assert xmp(packet(attrs=attrs)).reason is p.UnknownReason.INVALID
 
 
@@ -434,9 +486,13 @@ PDF = "http://ns.adobe.com/pdf/1.3/"
     [(name, i) for name in ("about", "ID", "nodeID") for i in range(1, len(name))],
 )
 @pytest.mark.parametrize("explicit", ["", 'r:about=""'])
-def test_split_subject_cannot_hide_behind_anonymous_or_document_subject(term, cut, explicit):
+def test_split_subject_cannot_hide_a_conflict(term, cut, explicit):
     attrs = f'xmlns:q="{RDF}{term[:cut]}" q:{term[cut:]}="urn:other" {explicit} p:Producer="Y"'
-    value = xmp(packet(attrs=attrs))
+    data = packet(attrs=attrs)
+    if term == "about" and not explicit:
+        assert xmp(data).producer == "Y"
+        data = data.replace(b"</r:RDF>", b'<r:Description r:about=""/></r:RDF>')
+    value = xmp(data)
     assert isinstance(value, p.Unknown) and value.reason is p.UnknownReason.INVALID
     pairs = p.compare_metadata(read(b"/Producer (Y)"), value)
     assert isinstance(next(c.equal for c in pairs if c.field == "producer"), p.Unknown)
