@@ -27,13 +27,14 @@ for example `/ToUnicode` CMaps, Type 1 encodings and the headers of object
 streams; and from the input itself, for example the trailers of earlier
 revisions where a check needs them.
 
-> **Status: 1.4.** The reading side is complete through milestone M5b
+> **Status: 1.5.** The reading side is complete through milestone M5b
 > and proven on a corpus of 104 real documents on three platforms; pages
 > render with an optional form preview and text can be searched; links,
 > bookmarks, page labels and document metadata can be read; the edit
-> session can fill and flatten forms and place text, images and marks on
-> any page. A change that breaks callers now needs a new major version —
-> see [Versioning](#versioning) and
+> session can fill and flatten forms, place text, images and marks on
+> any page, and turn, crop and select pages. A change that breaks
+> callers now needs a new major version — see [Versioning](#versioning)
+> and
 > [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md)
 > for what is planned and how each step is accepted.
 
@@ -109,7 +110,7 @@ The package is not on a public index yet. From 0.3.0 on, each version is a
 wheel to a project:
 
 ```bash
-uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v1.4.0/pdfacts-1.4.0-py3-none-any.whl"
+uv add "pdfacts @ https://github.com/leoomo/pdfacts/releases/download/v1.5.0/pdfacts-1.5.0-py3-none-any.whl"
 ```
 
 `pip install` takes the same address in quotes. A checkout of the repository is
