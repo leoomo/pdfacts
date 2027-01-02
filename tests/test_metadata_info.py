@@ -108,3 +108,46 @@ def test_disagreement_is_local(monkeypatch):
     info = read(b"/Title (a) /Author (b)")
     assert info.title.reason is p.UnknownReason.ENGINES_DISAGREE
     assert info.author.text == "b"
+
+
+@pytest.mark.parametrize(
+    "hex_bytes",
+    [
+        "FEFF0041001B00",
+        "FEFF0041001BD800001B0042",
+        "EFBBBF411BFF1B42",
+        "FFFE41001B0000D81B004200",
+        "FEFF0041001BFFFD001B0042",
+    ],
+)
+def test_validate_even_inside_a_language_escape(hex_bytes):
+    raw = bytes.fromhex(hex_bytes)
+    info = read(b"/Title " + string(raw) + b" /Extra " + string(raw) + b" /Author (kept)")
+    assert info.author.text == "kept"
+    for value in (info.title, info.other[0][1]):
+        assert value.written == raw
+        assert value.text.reason is p.UnknownReason.INVALID
+
+
+def test_valid_language_escape():
+    raw = bytes.fromhex("FEFF0041001B0065006E001B0042")
+    assert read(b"/Title " + string(raw)).title == p.TextValue(raw, "AB")
+
+
+def test_hidden_byte_in_date():
+    raw = bytes.fromhex("FEFF0044003A0032003000320037005A001B00")
+    value = read(b"/CreationDate " + string(raw)).creation_date
+    assert value.written == raw
+    assert value.reason is p.UnknownReason.INVALID
+
+
+def test_unknown_dates_compare_by_reason_and_detail_only():
+    info = read(b"/CreationDate (27) /ModDate (28)")
+    a, b = info.creation_date, info.modification_date
+    plain = p.Unknown(a.reason, a.detail)
+    assert a.written == b"27" and b.written == b"28"
+    assert a == b and a == plain and plain == a
+    assert len({plain, a, b}) == 1
+    assert {a: 1}[plain] == {plain: 1}[b] == 1
+    assert a != p.Unknown(p.UnknownReason.UNREADABLE, a.detail)
+    assert a != p.Unknown(a.reason, "different detail")
