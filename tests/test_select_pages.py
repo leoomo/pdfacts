@@ -199,8 +199,15 @@ def test_removed_widget_even_without_back_pointer(where):
     )
     with p.open(edit(source, 2, 1, 0).data) as doc:
         assert len(p.widgets(doc, 1)) == 1
-    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields"):
-        edit(source, 0, 2)
+    result = edit(source, 0, 2)
+    removed = p.AnnotationRef(
+        page_index=1, annotation_index=0, kind="Widget", object_number=9, generation=0
+    )
+    assert result.carried.removed_widgets == ((removed, "f"),)
+    assert result.carried.removed_fields == ("f",)
+    with p.open(result.data) as doc:
+        assert p.fields(doc) == ()
+        assert p.widgets(doc, 0) == p.widgets(doc, 1) == ()
 
 
 @pytest.mark.parametrize(
@@ -290,7 +297,7 @@ def test_dangling_named_action_in_another_chain():
         edit(data, 0, 2)
 
 
-def test_a_retained_form_must_not_lose_an_unlisted_widget():
+def test_removing_the_only_widget_also_removes_its_separate_field():
     data = document(
         annotations={1: b"/Annots [10 0 R]"},
         catalog=b"/AcroForm << /Fields [9 0 R] >>",
@@ -299,8 +306,14 @@ def test_a_retained_form_must_not_lose_an_unlisted_widget():
             10: b"<< /Subtype /Widget /Parent 9 0 R /Rect [20 20 30 30] >>",
         },
     )
-    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields.*Kids"):
-        edit(data, 0, 2)
+    result = edit(data, 0, 2)
+    removed = p.AnnotationRef(
+        page_index=1, annotation_index=0, kind="Widget", object_number=10, generation=0
+    )
+    assert result.carried.removed_widgets == ((removed, "f"),)
+    assert result.carried.removed_fields == ("f",)
+    with p.open(result.data) as doc:
+        assert p.fields(doc) == ()
 
 
 def nested_pages(extra=b""):
