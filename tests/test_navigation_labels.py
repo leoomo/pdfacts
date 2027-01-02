@@ -94,3 +94,23 @@ def test_number_tree_depth():
     result = labels(b"<< /Kids [20 0 R] >>", extra=extra)
     assert result.reason is p.UnknownReason.INVALID
     assert "depth" in result.detail
+
+
+@pytest.mark.parametrize(
+    "tree,extra",
+    [
+        (b"<< /Kids [4 0 R] >>", {4: b"<< /Nums [0 << /S /D >>] >>"}),
+        (b"<< /Kids [<< /Limits [0 0] /Nums [0 << /S /D >>] >>] >>", {}),
+        (b"<< /Limits [0 0] /Nums [0 << /S /D >>] >>", {}),
+    ],
+)
+def test_invalid_node_shape(tree, extra):
+    assert labels(tree, count=2, extra=extra).reason is p.UnknownReason.INVALID
+
+
+def test_wrong_label_type_only_invalidates_its_range():
+    a, b, c = labels(
+        b"<< /Nums [0 << /Type /Pages /S /D >> 2 << /Type /PageLabel /S /D >>] >>", count=3
+    )
+    assert a.reason is b.reason is p.UnknownReason.INVALID
+    assert c == "1"

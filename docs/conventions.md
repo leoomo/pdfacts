@@ -5625,10 +5625,15 @@ be compared fact by fact with a tolerance, not by hash.
 
 `page_labels` gives None when the catalog has no /PageLabels. The caller
 chooses any fallback numbering. QPDF reads the number tree in file order.
-Keys must be page indices ascending strictly from zero. A cycle, shared
+Keys must be page indices ascending strictly from zero. The root must
+omit /Limits. Each child must be indirect and must give /Limits matching
+its first and last descendant keys. A cycle, shared
 child, inconsistent /Limits, invalid tree, depth above 64 (root zero) or
-more than 65,536 nodes and entries combined makes the answer unknown.
+more than 65,536 nodes and entries combined gives Unknown(invalid-in-file) for
+the whole tree.
 
+A range dictionary may omit /Type. If present it must be /PageLabel.
+A wrong type gives Unknown(invalid-in-file) only within that range.
 Each range starts at /St (default 1, minimum 1). The text prefix /P stands
 alone without /S. D appends a decimal number, R or r a Roman numeral from
 1 through 3999, A or a repeated letters (A through Z, AA through ZZ, then

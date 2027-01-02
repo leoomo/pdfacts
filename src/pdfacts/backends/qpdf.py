@@ -20235,6 +20235,11 @@ def _user_unit(value: object) -> tuple[float | None, bool]:
 
 def _label_range(index, value):
     if isinstance(value, pikepdf.Dictionary):
+        kind = value.get("/Type")
+        if kind is not None and (
+            not isinstance(kind, pikepdf.Name) or _name_bytes(kind) != b"PageLabel"
+        ):
+            return LabelRange(index, b"", None, 1, "invalid page label /Type")
         style = value.get("/S")
         prefix = value.get("/P")
         start = value.get("/St", 1)
@@ -20266,7 +20271,7 @@ def _number_tree(root, count):
         node, depth, first = stack.pop()
         if first is not None:
             limits = node.get("/Limits")
-            if limits is not None and not (
+            if not (
                 isinstance(limits, pikepdf.Array)
                 and len(limits) == 2
                 and all(type(n) is int for n in limits)
@@ -20282,11 +20287,16 @@ def _number_tree(root, count):
             return "invalid, cyclic or shared page label node"
         if node.is_indirect:
             seen.add(node.objgen)
+        if depth and not node.is_indirect:
+            return "direct page label child"
+        if not depth and "/Limits" in node:
+            return "page label root has /Limits"
         kids = node.get("/Kids")
         nums = node.get("/Nums")
-        stack.append((node, depth, len(result)))
+        if depth:
+            stack.append((node, depth, len(result)))
         if isinstance(kids, pikepdf.Array) and nums is None and len(kids):
-            if len(stack) + len(kids) > remaining + depth + 1:
+            if len(stack) + len(kids) > remaining + depth:
                 return "too many page label nodes"
             stack.extend((kids[i], depth + 1, None) for i in reversed(range(len(kids))))
         elif isinstance(nums, pikepdf.Array) and kids is None and len(nums) and len(nums) % 2 == 0:
